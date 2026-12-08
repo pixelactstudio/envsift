@@ -45,7 +45,11 @@ export default defineConfig({
       builtin: true,
       es2026: true,
     },
-    ignorePatterns: [...ignorePatterns, "apps/web/src/components/ui/**"],
+    ignorePatterns: [
+      ...ignorePatterns,
+      "apps/web/src/components/ui/**",
+      "fixtures/**",
+    ],
     rules: {
       eqeqeq: ["error", "always"],
       "no-debugger": "error",

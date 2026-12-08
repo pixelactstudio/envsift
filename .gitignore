@@ -28,6 +28,7 @@ blob-report
 !.env.example
 !fixtures/**/.env*
 *.local
+!fixtures/**/*.local
 
 # editors and OS
 .idea/
