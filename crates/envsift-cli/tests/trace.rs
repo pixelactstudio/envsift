@@ -194,7 +194,7 @@ fn summarizes_the_trace() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.contains("Env files loaded:"), "{text}");
     assert!(text.contains("  .env by dotenv (2 variables)"), "{text}");
