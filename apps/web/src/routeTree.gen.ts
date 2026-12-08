@@ -9,7 +9,9 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as WhyRouteImport } from './routes/why'
 import { Route as ValidatorRouteImport } from './routes/validator'
+import { Route as ScoreRouteImport } from './routes/score'
 import { Route as ReportRouteImport } from './routes/report'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as MergeRouteImport } from './routes/merge'
@@ -24,9 +26,19 @@ import { Route as R404RouteImport } from './routes/404'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as GuidesSlugRouteImport } from './routes/guides_.$slug'
 
+const WhyRoute = WhyRouteImport.update({
+  id: '/why',
+  path: '/why',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ValidatorRoute = ValidatorRouteImport.update({
   id: '/validator',
   path: '/validator',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ScoreRoute = ScoreRouteImport.update({
+  id: '/score',
+  path: '/score',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ReportRoute = ReportRouteImport.update({
@@ -108,7 +120,9 @@ export interface FileRoutesByFullPath {
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
   '/report': typeof ReportRoute
+  '/score': typeof ScoreRoute
   '/validator': typeof ValidatorRoute
+  '/why': typeof WhyRoute
   '/guides/$slug': typeof GuidesSlugRoute
 }
 export interface FileRoutesByTo {
@@ -124,7 +138,9 @@ export interface FileRoutesByTo {
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
   '/report': typeof ReportRoute
+  '/score': typeof ScoreRoute
   '/validator': typeof ValidatorRoute
+  '/why': typeof WhyRoute
   '/guides/$slug': typeof GuidesSlugRoute
 }
 export interface FileRoutesById {
@@ -141,7 +157,9 @@ export interface FileRoutesById {
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
   '/report': typeof ReportRoute
+  '/score': typeof ScoreRoute
   '/validator': typeof ValidatorRoute
+  '/why': typeof WhyRoute
   '/guides_/$slug': typeof GuidesSlugRoute
 }
 export interface FileRouteTypes {
@@ -159,7 +177,9 @@ export interface FileRouteTypes {
     | '/merge'
     | '/privacy'
     | '/report'
+    | '/score'
     | '/validator'
+    | '/why'
     | '/guides/$slug'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -175,7 +195,9 @@ export interface FileRouteTypes {
     | '/merge'
     | '/privacy'
     | '/report'
+    | '/score'
     | '/validator'
+    | '/why'
     | '/guides/$slug'
   id:
     | '__root__'
@@ -191,7 +213,9 @@ export interface FileRouteTypes {
     | '/merge'
     | '/privacy'
     | '/report'
+    | '/score'
     | '/validator'
+    | '/why'
     | '/guides_/$slug'
   fileRoutesById: FileRoutesById
 }
@@ -208,17 +232,33 @@ export interface RootRouteChildren {
   MergeRoute: typeof MergeRoute
   PrivacyRoute: typeof PrivacyRoute
   ReportRoute: typeof ReportRoute
+  ScoreRoute: typeof ScoreRoute
   ValidatorRoute: typeof ValidatorRoute
+  WhyRoute: typeof WhyRoute
   GuidesSlugRoute: typeof GuidesSlugRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/why': {
+      id: '/why'
+      path: '/why'
+      fullPath: '/why'
+      preLoaderRoute: typeof WhyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/validator': {
       id: '/validator'
       path: '/validator'
       fullPath: '/validator'
       preLoaderRoute: typeof ValidatorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/score': {
+      id: '/score'
+      path: '/score'
+      fullPath: '/score'
+      preLoaderRoute: typeof ScoreRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/report': {
@@ -328,7 +368,9 @@ const rootRouteChildren: RootRouteChildren = {
   MergeRoute: MergeRoute,
   PrivacyRoute: PrivacyRoute,
   ReportRoute: ReportRoute,
+  ScoreRoute: ScoreRoute,
   ValidatorRoute: ValidatorRoute,
+  WhyRoute: WhyRoute,
   GuidesSlugRoute: GuidesSlugRoute,
 }
 export const routeTree = rootRouteImport

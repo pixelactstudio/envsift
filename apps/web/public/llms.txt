@@ -13,6 +13,8 @@ EnvSift processes all pasted and local file content inside the user's browser. I
 - [ENV Formatter](https://envsift.damnlabs.com/format): Normalize quotes, ordering, comments, and duplicate assignments.
 - [Format Converter](https://envsift.damnlabs.com/convert): Convert ENV or flat JSON to ENV, JSON, shell exports, or Docker Compose syntax.
 - [Report viewer](https://envsift.damnlabs.com/report): Open a report from envsift report. The file stays in the browser tab.
+- [ENV Hygiene Score](https://envsift.damnlabs.com/score): Score a .env file from 0 to 100 for plain-text secrets, public-prefix exposure, weak values, duplicates, naming, and drift from .env.example, with a fix per finding and a shareable card that contains names and counts only.
+- [Why is my env var undefined?](https://envsift.damnlabs.com/why): Interactive troubleshooter for Next.js, Vite, Node.js and dotenv, Docker Compose, and Vercel that returns the likely cause, the load order, and the fix.
 
 ## Project
 
@@ -24,7 +26,7 @@ EnvSift processes all pasted and local file content inside the user's browser. I
 
 ## Browser agent tools
 
-In WebMCP-compatible browsers, EnvSift exposes compare, validate, format, generate-example, merge, and convert tools from the open page. Tool execution remains client-side. Users should only provide ENV content they are willing to share with their browser agent provider.
+In WebMCP-compatible browsers, EnvSift exposes compare, validate, format, generate-example, merge, convert, score (score_env_file), and explain (explain_env_var) tools from the open page. The score and explain tools return variable names, never values. Tool execution remains client-side. Users should only provide ENV content they are willing to share with their browser agent provider.
 
 ## Guides
 
@@ -32,3 +34,4 @@ In WebMCP-compatible browsers, EnvSift exposes compare, validate, format, genera
 - [Validate ENV before deployment](https://envsift.damnlabs.com/guides/validate-env-before-deployment)
 - [Format dotenv for Node, Docker, and shell](https://envsift.damnlabs.com/guides/format-dotenv-node-docker-shell)
 - [Prevent environment configuration drift](https://envsift.damnlabs.com/guides/prevent-environment-configuration-drift)
+- [Why is my environment variable undefined?](https://envsift.damnlabs.com/guides/why-is-my-env-var-undefined)

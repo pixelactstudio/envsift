@@ -1,6 +1,8 @@
 import { useCallback, useEffect } from "react"
 import type { PostHog, PostHogConfig } from "posthog-js"
 
+import type { WhyCauseId, WhySide, WhyStack, WhyWhen } from "@/lib/why"
+
 export type ToolName =
   | "compare"
   | "example"
@@ -8,6 +10,8 @@ export type ToolName =
   | "merge"
   | "format"
   | "convert"
+  | "score"
+  | "why"
 /** Tools with analytics events: the text tools plus pages like /report. */
 export type TrackedTool = ToolName | "report"
 export type ToolErrorCode = "invalid_input" | "file_read_failed" | "copy_failed"
@@ -19,6 +23,8 @@ export type WebMcpToolName =
   | "generate_env_example"
   | "merge_env_files"
   | "convert_env_file"
+  | "score_env_file"
+  | "explain_env_var"
 
 type AnalyticsEvents = {
   "tool opened": { tool: TrackedTool }
@@ -41,6 +47,18 @@ type AnalyticsEvents = {
     input_size: "empty" | "small" | "medium" | "large"
   }
   "install command copied": { method: InstallMethodId }
+  "score computed": {
+    grade: "A" | "B" | "C" | "D" | "F"
+    variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
+    has_example: "yes" | "no"
+  }
+  "score shared": { method: "download" | "clipboard_image" | "badge" }
+  "why diagnosed": {
+    stack: WhyStack
+    diagnosis: WhyCauseId
+    side: WhySide
+    when: WhyWhen
+  }
 }
 
 const EVENT_PROPERTIES: {
@@ -54,6 +72,9 @@ const EVENT_PROPERTIES: {
   "tool error": ["tool", "error_code"],
   "webmcp tool called": ["tool", "result", "input_size"],
   "install command copied": ["method"],
+  "score computed": ["grade", "variable_count", "has_example"],
+  "score shared": ["method"],
+  "why diagnosed": ["stack", "diagnosis", "side", "when"],
 }
 const REQUIRED_POSTHOG_PROPERTIES = [
   "token",
@@ -114,6 +135,8 @@ const TOOL_BY_PATH: Partial<Record<string, TrackedTool>> = {
   "/format": "format",
   "/convert": "convert",
   "/report": "report",
+  "/score": "score",
+  "/why": "why",
 }
 const PAGE_KIND_BY_PATH: Partial<Record<string, PageKind>> = {
   "/": "home",
