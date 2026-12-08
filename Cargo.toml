@@ -26,10 +26,28 @@ thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v4"] }
 
+# Crypto (send/open, team mode)
+age = { version = "0.11.1", features = ["armor", "ssh"] }
+age-core = "0.11"
+base64 = "0.22"
+chacha20poly1305 = "0.10.1"
+ctrlc = "3.4"
+nix = { version = "0.29", default-features = false, features = ["process", "signal"] }
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+rpassword = "7.3"
+sha2 = "0.10"
+signal-hook = "0.3.17"
+ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "encryption", "rand_core", "rsa", "std"] }
+toml = "1"
+zeroize = "1.8"
+
 # Test-only
 assert_cmd = "2"
 predicates = "3"
 tempfile = "3"
+mockito = "1.7"
+proptest = "1.5"
+rand_chacha = "0.3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -52,6 +70,19 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 struct_excessive_bools = "allow"
 unnecessary_wraps = "allow"
+
+# Key derivation (bcrypt-pbkdf) and RSA key generation are very slow unoptimized; tests use both.
+[profile.dev.package.bcrypt-pbkdf]
+opt-level = 3
+
+[profile.dev.package.blowfish]
+opt-level = 3
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1
