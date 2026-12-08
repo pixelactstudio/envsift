@@ -27,7 +27,9 @@ function Invoke-Installer([string]$Version, [string]$InstallDir) {
   $env:ENVSIFT_DOWNLOAD_BASE = "http://127.0.0.1:$port"
   $env:ENVSIFT_INSTALL_DIR = $InstallDir
   try {
-    $output = & { . $installer } *>&1 | Out-String
+    # Windows PowerShell 5.1 wraps Out-String at the console width, so widen it and collapse
+    # whitespace before matching messages.
+    $output = (& { . $installer } *>&1 | Out-String -Width 4096) -replace '\s+', ' '
     $global:LASTEXITCODE = 0
     return @{ Ok = $true; Output = $output }
   }
