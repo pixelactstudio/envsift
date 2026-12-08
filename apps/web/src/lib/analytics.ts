@@ -8,7 +8,10 @@ export type ToolName =
   | "merge"
   | "format"
   | "convert"
+/** Tools with analytics events: the text tools plus pages like /report. */
+export type TrackedTool = ToolName | "report"
 export type ToolErrorCode = "invalid_input" | "file_read_failed" | "copy_failed"
+export type InstallMethodId = "curl" | "powershell" | "npm" | "cargo"
 export type WebMcpToolName =
   | "compare_env_files"
   | "validate_env_file"
@@ -18,25 +21,26 @@ export type WebMcpToolName =
   | "convert_env_file"
 
 type AnalyticsEvents = {
-  "tool opened": { tool: ToolName }
+  "tool opened": { tool: TrackedTool }
   "input added": {
-    tool: ToolName
+    tool: TrackedTool
     source: "paste" | "file" | "drop"
     file_count: "1" | "2" | "3+"
   }
   "tool completed": {
-    tool: ToolName
+    tool: TrackedTool
     variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
     result: "success" | "failure"
   }
-  "output copied": { tool: ToolName }
-  "output downloaded": { tool: ToolName }
-  "tool error": { tool: ToolName; error_code: ToolErrorCode }
+  "output copied": { tool: TrackedTool }
+  "output downloaded": { tool: TrackedTool }
+  "tool error": { tool: TrackedTool; error_code: ToolErrorCode }
   "webmcp tool called": {
     tool: WebMcpToolName
     result: "success" | "failure"
     input_size: "empty" | "small" | "medium" | "large"
   }
+  "install command copied": { method: InstallMethodId }
 }
 
 const EVENT_PROPERTIES: {
@@ -49,6 +53,7 @@ const EVENT_PROPERTIES: {
   "output downloaded": ["tool"],
   "tool error": ["tool", "error_code"],
   "webmcp tool called": ["tool", "result", "input_size"],
+  "install command copied": ["method"],
 }
 const REQUIRED_POSTHOG_PROPERTIES = [
   "token",
@@ -92,20 +97,29 @@ const AUTOMATIC_EVENTS = new Set([
 ])
 
 export const POSTHOG_API_KEY = import.meta.env.VITE_POSTHOG_KEY
-type PageKind = "tool" | "home" | "guides" | "guide" | "privacy" | "other"
+type PageKind =
+  | "tool"
+  | "home"
+  | "guides"
+  | "guide"
+  | "privacy"
+  | "cli"
+  | "other"
 
-const TOOL_BY_PATH: Partial<Record<string, ToolName>> = {
+const TOOL_BY_PATH: Partial<Record<string, TrackedTool>> = {
   "/compare": "compare",
   "/example": "example",
   "/validator": "inspect",
   "/merge": "merge",
   "/format": "format",
   "/convert": "convert",
+  "/report": "report",
 }
 const PAGE_KIND_BY_PATH: Partial<Record<string, PageKind>> = {
   "/": "home",
   "/guides": "guides",
   "/privacy": "privacy",
+  "/cli": "cli",
 }
 
 function cleanUrl(value: unknown) {
