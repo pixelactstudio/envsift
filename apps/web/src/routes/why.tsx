@@ -61,9 +61,9 @@ function WhyPage() {
   const [answers, setAnswers] = useState<WhyAnswers>({})
   const pending = nextQuestion(answers)
   const questions = visibleQuestions(answers)
-  const shown = pending
-    ? questions.slice(0, questions.indexOf(pending) + 1)
-    : questions
+  const pendingIndex = questions.findIndex(({ id }) => id === pending?.id)
+  const shown =
+    pendingIndex === -1 ? questions : questions.slice(0, pendingIndex + 1)
   const complete = isComplete(answers)
   const diagnosis = useMemo(
     () =>
@@ -193,11 +193,7 @@ function WhyPage() {
   )
 }
 
-function Diagnosis({
-  diagnosis,
-}: {
-  diagnosis: ReturnType<typeof diagnose>
-}) {
+function Diagnosis({ diagnosis }: { diagnosis: ReturnType<typeof diagnose> }) {
   const { primary, others, stack } = diagnosis
 
   return (

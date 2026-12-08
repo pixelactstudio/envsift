@@ -86,9 +86,9 @@ describe("scoreEnv", () => {
       exampleProvided: false,
       findings: [],
     })
-    expect(
-      result.categories.find(({ id }) => id === "example")?.checked
-    ).toBe(false)
+    expect(result.categories.find(({ id }) => id === "example")?.checked).toBe(
+      false
+    )
   })
 
   it("scores each category and never returns values", () => {
@@ -142,9 +142,9 @@ describe("scoreEnv", () => {
 
     expect(result.exampleProvided).toBe(true)
     expect(
-      result.findings.map(({ id }) => id).sort((left, right) =>
-        left.localeCompare(right)
-      )
+      result.findings
+        .map(({ id }) => id)
+        .sort((left, right) => left.localeCompare(right))
     ).toEqual([
       "example:B:missing-in-example",
       "example:C:missing-locally",

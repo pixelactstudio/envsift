@@ -313,8 +313,8 @@ function ScoreResult({ result }: { result: EnvScore }) {
             Score a whole project
           </CardTitle>
           <CardDescription>
-            The CLI scores every env file together with how your code reads
-            each variable, on your machine.
+            The CLI scores every env file together with how your code reads each
+            variable, on your machine.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -442,7 +442,7 @@ function ShareCard({ result }: { result: EnvScore }) {
         </figure>
         <div className="min-w-0 space-y-3">
           <p className="text-xs font-medium">README badge</p>
-          <pre className="env-scrollbar overflow-x-auto border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all">
+          <pre className="env-scrollbar overflow-x-auto border bg-muted/40 p-3 text-xs break-all whitespace-pre-wrap">
             {badge}
           </pre>
           <Button type="button" variant="outline" size="sm" onClick={copyBadge}>

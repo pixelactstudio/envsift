@@ -77,10 +77,7 @@ function includes<T>(list: readonly T[] | undefined, value: T | undefined) {
   return !list || (value !== undefined && list.includes(value))
 }
 
-export function matchesCondition(
-  condition: WhyCondition,
-  answers: WhyAnswers
-) {
+export function matchesCondition(condition: WhyCondition, answers: WhyAnswers) {
   return (
     includes(condition.stacks, answers.stack) &&
     includes(condition.locations, answers.location) &&
