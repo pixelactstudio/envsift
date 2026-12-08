@@ -11,3 +11,4 @@ pub mod report;
 pub mod rules;
 pub mod scanner;
 pub mod shape;
+pub mod trace;
