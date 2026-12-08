@@ -238,4 +238,152 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     guide: "format-dotenv-node-docker-shell",
     related: ["format", "merge", "inspect"],
   },
+  send: {
+    heading: "How to send an .env file securely",
+    intro:
+      "Encrypt environment variables in your browser to the SSH keys a teammate already publishes on GitHub. Only the holder of the matching private key can read the result.",
+    steps: [
+      "Paste or drop the .env file, or a single secret value.",
+      "Add one or more GitHub usernames and compare the key fingerprints with your teammate if it matters.",
+      "Encrypt, then share the link or the downloaded .envsift file over any channel.",
+    ],
+    handles: [
+      "ssh-ed25519 and ssh-rsa keys from github.com/<user>.keys",
+      "age X25519 identities published as an envsift.pub gist",
+      "Several recipients in one encrypted payload",
+      "Files that open with envsift open or the age CLI",
+    ],
+    example:
+      "envsift.damnlabs.com/o#v1.eyJ2IjoxLCJ0byI6WyJvY3RvY2F0Il0...\n\nOpen it here, or run:\nenvsift open '<link>'",
+    faqs: [
+      {
+        question: "Can EnvSift read what I send?",
+        answer:
+          "No. Encryption happens in this tab and the encrypted payload lives in the part of the link after #, which browsers never send to a server.",
+      },
+      {
+        question: "What if the link leaks?",
+        answer:
+          "The link is encrypted to the recipient's SSH keys. Without one of their private keys it cannot be decrypted, but rotate the secrets if a private key leaks too.",
+      },
+      {
+        question: "Which file format is used?",
+        answer:
+          "The payload is a standard age file. The .envsift file and link wrap it with a small header naming the recipients; the age bytes also decrypt with age -d -i ~/.ssh/id_ed25519.",
+      },
+    ],
+    guide: "prevent-environment-configuration-drift",
+    related: ["open", "request", "handover"],
+  },
+  open: {
+    heading: "How to open an encrypted .env link",
+    intro:
+      "Decrypt an EnvSift link or file locally with the SSH or age key it was encrypted to. Your private key is read by this tab and never uploaded.",
+    steps: [
+      "Open the link, or paste it or the .envsift file contents.",
+      "Check who sent it and whether the signature matches their GitHub keys.",
+      "Load your private key file, enter its passphrase if it has one, then reveal, copy, download, or merge the result.",
+    ],
+    handles: [
+      "OpenSSH ed25519 and RSA private keys, including passphrase-protected keys",
+      "age identities created by envsift init",
+      "Links, .envsift files, binary .age files, and armored age files",
+      "Merging the decrypted variables into an existing .env",
+    ],
+    example:
+      "envsift open 'https://envsift.damnlabs.com/o#v1....'\n\nor in the browser: load ~/.ssh/id_ed25519",
+    faqs: [
+      {
+        question: "Is it safe to load my private key here?",
+        answer:
+          "The key is parsed in memory in this tab and never leaves it. If you prefer not to, use the shown envsift open command in your terminal instead.",
+      },
+      {
+        question: "What does the signature status mean?",
+        answer:
+          "Links sent with envsift send --sign carry an SSH signature. EnvSift checks it against the sender's public keys on GitHub. Links made in the browser are unsigned.",
+      },
+      {
+        question: "Why does my key not work?",
+        answer:
+          "The payload is encrypted to specific keys. Use a key whose public half is on your GitHub account, or ask the sender to encrypt it again.",
+      },
+    ],
+    guide: "prevent-environment-configuration-drift",
+    related: ["send", "request", "merge"],
+  },
+  request: {
+    heading: "How to request API keys from a client",
+    intro:
+      "Turn an .env.example into a form link. Whoever fills it in encrypts the answers to your key in their browser and sends you back a link only you can open.",
+    steps: [
+      "Paste your .env.example and your GitHub username or age public key.",
+      "Copy the request link and send it to the person who has the keys.",
+      "Open the encrypted response they send back on the open page or with envsift open.",
+    ],
+    handles: [
+      "Comments in .env.example shown as help next to each field",
+      "Hidden inputs for secret-looking variables",
+      "Answers encrypted to every key on your GitHub account",
+      "Responses as links or .envsift files",
+    ],
+    example:
+      "# Stripe dashboard > Developers > API keys\nSTRIPE_SECRET_KEY=\nPORT=3000\n\nResult: a form with two fields",
+    faqs: [
+      {
+        question: "Does the request link contain any secrets?",
+        answer:
+          "No. It holds variable names, help text, and your public keys. Values are only ever typed into the form and encrypted before they leave the page.",
+      },
+      {
+        question: "Does the other person need an account?",
+        answer:
+          "No account or install is needed to fill in the form. Only the requester needs an SSH or age key to open the response.",
+      },
+      {
+        question: "Can someone else read the response?",
+        answer:
+          "Only the keys listed in the request can decrypt it. Check the fingerprints shown on the form if you received the request from someone you do not know.",
+      },
+    ],
+    guide: "compare-env-and-env-example",
+    related: ["open", "send", "example"],
+  },
+  handover: {
+    heading: "How to hand over a project's environment",
+    intro:
+      "When a project changes hands, send its environment encrypted to the new owner and give them a checklist of the accounts and keys that need to move or be rotated.",
+    steps: [
+      "Paste the project's .env and the client's GitHub username.",
+      "Review the detected providers and add notes to the checklist.",
+      "Send the encrypted link and the markdown checklist together.",
+    ],
+    handles: [
+      "Provider detection from variable names and key formats",
+      "A markdown checklist ready for an issue, README, or email",
+      "Encryption to every SSH key on the client's GitHub account",
+      "Rotation reminders for secrets you keep access to",
+    ],
+    example:
+      "## Stripe\n- [ ] Transfer the Stripe account or invite the client\n- [ ] Rotate STRIPE_SECRET_KEY after handover",
+    faqs: [
+      {
+        question: "Does the checklist include secret values?",
+        answer:
+          "No. It lists variable names and providers only. Values travel only inside the encrypted link.",
+      },
+      {
+        question: "Why rotate keys after a handover?",
+        answer:
+          "Anyone who had the old values can still use them. Rotating after the client takes over leaves them as the only holder.",
+      },
+      {
+        question: "Which providers are detected?",
+        answer:
+          "EnvSift recognizes common providers from variable names and key formats, such as Stripe, AWS, GitHub, OpenAI, and database URLs. Anything else is listed under other variables.",
+      },
+    ],
+    guide: "prevent-environment-configuration-drift",
+    related: ["send", "request", "example"],
+  },
 }

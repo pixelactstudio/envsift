@@ -1,0 +1,32 @@
+{
+  "name": "@envsift/crypto",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test:unit": "vp test --project unit",
+    "test:integration": "vp test --project integration",
+    "test:coverage": "vp test --coverage",
+    "clean": "git clean -xdf .cache .turbo coverage node_modules"
+  },
+  "dependencies": {
+    "@noble/ciphers": "catalog:",
+    "@noble/curves": "catalog:",
+    "@noble/hashes": "catalog:",
+    "@scure/base": "catalog:",
+    "age-encryption": "catalog:"
+  },
+  "devDependencies": {
+    "@envsift/typescript-config": "workspace:*",
+    "@types/node": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
