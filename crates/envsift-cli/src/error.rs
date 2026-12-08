@@ -18,6 +18,8 @@ pub enum ExitStatus {
     Success,
     /// The command ran, but found problems the user should fix.
     Findings,
+    /// The command passes on the exit code of a process it ran (for example `envsift trace`).
+    Code(u8),
 }
 
 impl ExitStatus {
@@ -26,6 +28,7 @@ impl ExitStatus {
         match self {
             Self::Success => EXIT_OK,
             Self::Findings => EXIT_FINDINGS,
+            Self::Code(code) => code,
         }
     }
 }
@@ -95,5 +98,6 @@ mod tests {
         assert_eq!(stub.kind(), "not_implemented");
         assert_eq!(CliError::Usage("bad".into()).exit_code(), EXIT_USAGE);
         assert_eq!(ExitStatus::Findings.code(), EXIT_FINDINGS);
+        assert_eq!(ExitStatus::Code(7).code(), 7);
     }
 }
