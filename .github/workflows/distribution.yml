@@ -1,0 +1,90 @@
+name: Distribution
+
+on:
+  pull_request:
+    paths:
+      - "apps/web/public/install.sh"
+      - "apps/web/public/install.ps1"
+      - "packages/npm/**"
+      - "scripts/ci/**"
+      - ".github/workflows/distribution.yml"
+      - ".github/workflows/release.yml"
+  push:
+    branches: [dev, main]
+    paths:
+      - "apps/web/public/install.sh"
+      - "apps/web/public/install.ps1"
+      - "packages/npm/**"
+      - "scripts/ci/**"
+      - ".github/workflows/distribution.yml"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribution-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  install-sh:
+    name: install.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Test with sh
+        run: bash scripts/ci/test-install-sh.sh sh
+
+      - name: Test with bash
+        run: bash scripts/ci/test-install-sh.sh bash
+
+      - name: Test with dash
+        if: runner.os == 'Linux'
+        run: |
+          command -v dash > /dev/null || { sudo apt-get update && sudo apt-get install -y dash; }
+          bash scripts/ci/test-install-sh.sh dash
+
+  install-ps1:
+    name: install.ps1 (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Test install.ps1
+        run: ./scripts/ci/test-install-ps1.ps1
+
+  npm-launcher:
+    name: npm launcher
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Node.js with actions/setup-node v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Stage packages with fake binaries and run the launcher
+        run: bash scripts/ci/test-npm-launcher.sh

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Benchmarks the envsift release binary with hyperfine and writes a markdown summary.
+# Usage: scripts/perf/cli-bench.sh <envsift binary> [output dir]
+set -euo pipefail
+
+binary="${1:?usage: cli-bench.sh <envsift binary> [output dir]}"
+out="${2:-perf-results}"
+summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fixture_files="${SCAN_FIXTURE_FILES:-3000}"
+
+export ENVSIFT_TELEMETRY=0
+export DO_NOT_TRACK=1
+
+mkdir -p "$out"
+binary="$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")"
+
+size_bytes="$(wc -c < "$binary" | tr -d ' ')"
+size_mib="$(awk -v bytes="$size_bytes" 'BEGIN { printf "%.2f", bytes / 1048576 }')"
+version="$("$binary" --version 2> /dev/null || echo unknown)"
+
+{
+  echo "## CLI performance"
+  echo ""
+  echo "| Metric | Value |"
+  echo "| --- | --- |"
+  echo "| Version | \`$version\` |"
+  echo "| Release binary size (linux x86_64) | $size_mib MiB ($size_bytes bytes) |"
+  echo ""
+} >> "$summary"
+
+hyperfine --shell=none --warmup 5 --runs 50 \
+  --command-name "envsift --version" \
+  --export-markdown "$out/startup.md" --export-json "$out/startup.json" \
+  "$binary --version"
+
+{
+  echo "### Startup"
+  echo ""
+  cat "$out/startup.md"
+  echo ""
+} >> "$summary"
+
+fixture="$out/scan-fixture"
+bash "$script_dir/generate-scan-fixture.sh" "$fixture" "$fixture_files"
+
+set +e
+"$binary" -C "$fixture" scan > /dev/null 2> "$out/scan-probe.txt"
+status=$?
+set -e
+
+echo "### Scan ($fixture_files files)" >> "$summary"
+echo "" >> "$summary"
+if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
+  # Exit 1 means findings, which is expected for this fixture.
+  hyperfine --shell=none --warmup 2 --runs 10 --ignore-failure \
+    --command-name "envsift scan" \
+    --export-markdown "$out/scan.md" --export-json "$out/scan.json" \
+    "$binary -C $fixture scan"
+  cat "$out/scan.md" >> "$summary"
+else
+  reason="$(head -n 1 "$out/scan-probe.txt")"
+  echo "Skipped: \`envsift scan\` exited with $status (${reason:-no output}). It is not implemented yet." >> "$summary"
+fi
+echo "" >> "$summary"
