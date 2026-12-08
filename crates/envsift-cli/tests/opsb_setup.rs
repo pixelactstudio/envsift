@@ -56,7 +56,9 @@ fn fills_values_from_compose_generators_and_defaults() {
 
     let gitignore = project.read(".gitignore");
     assert!(
-        gitignore.lines().any(|line| line.trim() == ".env"),
+        gitignore
+            .lines()
+            .any(|line| matches!(line.trim(), ".env" | "/.env")),
         "{gitignore}"
     );
 }
