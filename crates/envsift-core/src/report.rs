@@ -3,7 +3,7 @@
 //! A report holds names, shapes and salted fingerprints. It never holds a value: the builder
 //! reads values only to describe and fingerprint them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -453,25 +453,40 @@ fn variables(
     usages: &[Usage],
     fingerprinter: &Fingerprinter,
 ) -> Vec<Variable> {
-    let mut names: BTreeSet<&str> = usages.iter().map(|usage| usage.variable.as_str()).collect();
-    for file in env_files {
-        names.extend(file.document.keys());
+    // Index usages and entries by name once; looking them up per name is quadratic and shows
+    // on large projects.
+    let mut usages_by_name: BTreeMap<&str, Vec<VariableUsage>> = BTreeMap::new();
+    for usage in usages {
+        usages_by_name
+            .entry(usage.variable.as_str())
+            .or_default()
+            .push(VariableUsage::from(usage));
+    }
+    let entries_by_file: Vec<HashMap<&str, &Entry>> = env_files
+        .iter()
+        .map(|file| {
+            file.document
+                .unique_entries()
+                .into_iter()
+                .map(|entry| (entry.key.as_str(), entry))
+                .collect()
+        })
+        .collect();
+    let mut names: BTreeSet<&str> = usages_by_name.keys().copied().collect();
+    for entries in &entries_by_file {
+        names.extend(entries.keys().copied());
     }
     let rules = rules();
-    let mut variables = Vec::new();
+    let mut variables = Vec::with_capacity(names.len());
     for name in names {
         let mut secret_like = rules.is_secret_name(name);
         let mut per_file = BTreeMap::new();
-        for file in env_files {
-            let entry = file.document.get(name);
+        for (file, entries) in env_files.iter().zip(&entries_by_file) {
+            let entry = entries.get(name).copied();
             secret_like |= entry.is_some_and(|entry| is_secret_like(name, &entry.value));
             per_file.insert(file.path.clone(), describe(name, entry, fingerprinter));
         }
-        let used = usages
-            .iter()
-            .filter(|usage| usage.variable == name)
-            .map(VariableUsage::from)
-            .collect();
+        let used = usages_by_name.remove(name).unwrap_or_default();
         variables.push(Variable {
             name: name.to_owned(),
             per_file,

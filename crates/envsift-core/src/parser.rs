@@ -83,9 +83,15 @@ impl Document {
 
     /// The winning assignment of every key, in first-seen order of the key.
     pub fn unique_entries(&self) -> Vec<&Entry> {
+        // One pass for the winners instead of a `get` per key, which is quadratic in the
+        // number of entries.
+        let mut winners: HashMap<&str, &Entry> = HashMap::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            winners.insert(entry.key.as_str(), entry);
+        }
         self.keys()
             .into_iter()
-            .filter_map(|key| self.get(key))
+            .filter_map(|key| winners.get(key).copied())
             .collect()
     }
 
