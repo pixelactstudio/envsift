@@ -427,10 +427,13 @@ mod tests {
                 1..12,
             )
         ) {
-            let source: String = entries
-                .iter()
-                .map(|(key, value)| format!("{key}={value}\n"))
-                .collect();
+            let mut source = String::new();
+            for (key, value) in &entries {
+                source.push_str(key);
+                source.push('=');
+                source.push_str(value);
+                source.push('\n');
+            }
             let document = parse(&source);
             prop_assert_eq!(document.entries.len(), entries.len());
             for (entry, (key, value)) in document.entries.iter().zip(&entries) {
@@ -446,13 +449,13 @@ mod tests {
                 1..8,
             )
         ) {
-            let source: String = entries
-                .iter()
-                .map(|(key, value)| {
-                    let quoted = serde_json::to_string(value).unwrap();
-                    format!("{key}={quoted}\n")
-                })
-                .collect();
+            let mut source = String::new();
+            for (key, value) in &entries {
+                source.push_str(key);
+                source.push('=');
+                source.push_str(&serde_json::to_string(value).unwrap());
+                source.push('\n');
+            }
             let document = parse(&source);
             prop_assert_eq!(document.entries.len(), entries.len());
             for (entry, (key, value)) in document.entries.iter().zip(&entries) {
