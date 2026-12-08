@@ -229,8 +229,8 @@ pub struct Rules {
     /// Prefixes that frameworks expose to client code.
     pub public_prefixes: Vec<PublicPrefix>,
     prefilter: RegexSet,
-    prefilter_rules: Vec<usize>,
-    unfiltered_rules: Vec<usize>,
+    prefiltered: Vec<usize>,
+    unfiltered: Vec<usize>,
 }
 
 impl Default for Rules {
@@ -242,8 +242,8 @@ impl Default for Rules {
             weak_values: Vec::new(),
             public_prefixes: Vec::new(),
             prefilter: RegexSet::empty(),
-            prefilter_rules: Vec::new(),
-            unfiltered_rules: Vec::new(),
+            prefiltered: Vec::new(),
+            unfiltered: Vec::new(),
         }
     }
 }
@@ -262,18 +262,18 @@ impl Rules {
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut keyword_patterns = Vec::new();
-        let mut prefilter_rules = Vec::new();
-        let mut unfiltered_rules = Vec::new();
+        let mut prefiltered = Vec::new();
+        let mut unfiltered = Vec::new();
         for (index, rule) in rules.iter().enumerate() {
             if !rule.names.is_empty() {
                 continue;
             }
             if rule.keywords.is_empty() {
-                unfiltered_rules.push(index);
+                unfiltered.push(index);
             } else {
                 let escaped: Vec<String> = rule.keywords.iter().map(|k| regex::escape(k)).collect();
                 keyword_patterns.push(escaped.join("|"));
-                prefilter_rules.push(index);
+                prefiltered.push(index);
             }
         }
         let prefilter = RegexSet::new(keyword_patterns).map_err(|source| RulesError::Pattern {
@@ -288,8 +288,8 @@ impl Rules {
             weak_values: file.weak_values,
             public_prefixes: file.public_prefixes,
             prefilter,
-            prefilter_rules,
-            unfiltered_rules,
+            prefiltered,
+            unfiltered,
         })
     }
 
@@ -304,12 +304,12 @@ impl Rules {
     /// When matches overlap, the earlier rule in the file wins, so a Supabase service role key
     /// is reported as that and not as a generic JWT.
     pub fn find(&self, text: &str) -> Vec<SecretMatch<'_>> {
-        let mut candidates = self.unfiltered_rules.clone();
+        let mut candidates = self.unfiltered.clone();
         candidates.extend(
             self.prefilter
                 .matches(text)
                 .iter()
-                .map(|set_index| self.prefilter_rules[set_index]),
+                .map(|set_index| self.prefiltered[set_index]),
         );
         candidates.sort_unstable();
 

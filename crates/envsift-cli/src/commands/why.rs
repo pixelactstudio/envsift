@@ -172,7 +172,9 @@ fn explain(
         .cloned()
         .collect();
     let rules = rules();
-    let core_prefix = rules.public_prefix(name).map(|prefix| prefix.prefix.as_str());
+    let core_prefix = rules
+        .public_prefix(name)
+        .map(|prefix| prefix.prefix.as_str());
     let framework_prefix = framework.public_prefix(name);
     let public_prefix = framework_prefix.or(core_prefix).map(str::to_owned);
     let secret_like = rules.is_secret_name(name)
@@ -306,9 +308,7 @@ fn hints(framework: &Framework, explanation: &Explanation) -> Vec<String> {
                 framework.name
             )
         } else {
-            format!(
-                "Client code only sees {prefix} variables: rename it to {prefix}{name}."
-            )
+            format!("Client code only sees {prefix} variables: rename it to {prefix}{name}.")
         };
         hints.push(hint);
     }

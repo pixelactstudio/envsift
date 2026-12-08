@@ -169,6 +169,8 @@ pub(crate) fn columns<const N: usize>(rows: &[[String; N]]) -> String {
 }
 
 /// A core error as a CLI error: a bad root is a usage error, the rest are runtime errors.
+// Takes the error by value to serve as a `map_err` callback.
+#[allow(clippy::needless_pass_by_value)]
 pub(crate) fn scan_error(error: ScanError) -> CliError {
     match error {
         ScanError::NotADirectory(_) => CliError::Usage(error.to_string()),
@@ -176,6 +178,8 @@ pub(crate) fn scan_error(error: ScanError) -> CliError {
 }
 
 /// Env file errors as CLI errors.
+// Takes the error by value to serve as a `map_err` callback.
+#[allow(clippy::needless_pass_by_value)]
 pub(crate) fn env_files_error(error: EnvFilesError) -> CliError {
     match error {
         EnvFilesError::NotADirectory(_) => CliError::Usage(error.to_string()),

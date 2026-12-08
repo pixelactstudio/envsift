@@ -336,7 +336,9 @@ fn value_findings(file: &EnvFile, entry: &Entry, now: i64, findings: &mut Vec<Fi
         let finding = Finding::new(FindingKind::Expiring, severity, title, detail);
         findings.push(located(finding).fix("Issue a new one and replace it."));
     }
-    let prefix = rules.public_prefix(name).map(|prefix| prefix.prefix.as_str());
+    let prefix = rules
+        .public_prefix(name)
+        .map(|prefix| prefix.prefix.as_str());
     if let Some(prefix) = prefix.filter(|_| is_public_secret(name, value)) {
         let title = format!("{name} is a secret with a public prefix");
         let detail = format!(

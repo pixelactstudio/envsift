@@ -498,9 +498,7 @@ fn javascript_context(language: Language, path: &str, text: &str) -> Option<Usag
 fn has_use_client(text: &str) -> bool {
     text.lines()
         .map(str::trim)
-        .find(|line| {
-            !line.is_empty() && !line.starts_with(['/', '*'])
-        })
+        .find(|line| !line.is_empty() && !line.starts_with(['/', '*']))
         .is_some_and(|line| {
             let directive = line.trim_end_matches(';').trim_end();
             directive == "\"use client\"" || directive == "'use client'"
@@ -565,7 +563,11 @@ fn sveltekit(text: &str, hits: &mut Vec<Hit>) {
             let (Some(body), Some(kind)) = (captures.get(1), captures.get(2)) else {
                 continue;
             };
-            let context = if kind.as_str() == "private" { Server } else { Client };
+            let context = if kind.as_str() == "private" {
+                Server
+            } else {
+                Client
+            };
             for (name, offset) in list_items(body.as_str(), body.start()) {
                 hits.push(Hit::new(name, offset, context));
             }
@@ -729,18 +731,15 @@ fn top_level_keys(text: &str, open: usize, close: usize) -> Vec<(String, usize)>
 /// The object key at `start`: `(name, name offset, end of the key)`.
 fn object_key(text: &str, start: usize) -> Option<(String, usize, usize)> {
     let bytes = text.as_bytes();
-    let (name_start, name_end, end) = match bytes[start] {
-        quote @ (b'"' | b'\'') => {
-            let close = start + 1 + text[start + 1..].find(char::from(quote))?;
-            (start + 1, close, close + 1)
-        }
-        _ => {
-            let length = text[start..]
-                .bytes()
-                .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-                .count();
-            (start, start + length, start + length)
-        }
+    let (name_start, name_end, end) = if let quote @ (b'"' | b'\'') = bytes[start] {
+        let close = start + 1 + text[start + 1..].find(char::from(quote))?;
+        (start + 1, close, close + 1)
+    } else {
+        let length = text[start..]
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .count();
+        (start, start + length, start + length)
     };
     let name = &text[name_start..name_end];
     let rest = text[end..].trim_start();
@@ -1032,7 +1031,10 @@ mod tests {
     }
 
     fn names(path: &str, text: &str) -> Vec<String> {
-        found(path, text).into_iter().map(|(name, ..)| name).collect()
+        found(path, text)
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect()
     }
 
     #[test]
