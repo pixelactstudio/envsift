@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/pixelactstudio/envsift"
+homepage = "https://envsift.damnlabs.com"
+authors = ["Pixelact Studio"]
+
+[workspace.dependencies]
+envsift-core = { path = "crates/envsift-core", version = "0.1.0" }
+envsift-crypto = { path = "crates/envsift-crypto", version = "0.1.0" }
+
+anstream = "0.6"
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+clap_complete = "4.5"
+directories = "6"
+owo-colors = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Test-only
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+# Pedantic lints that add noise without catching bugs in this codebase.
+doc_markdown = "allow"
+fn_params_excessive_bools = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"
+unnecessary_wraps = "allow"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
