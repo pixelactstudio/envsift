@@ -54,7 +54,9 @@ zeroize = "1.8"
 
 # Test-only
 assert_cmd = "2"
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.5", default-features = false, features = [
+  "cargo_bench_support",
+] }
 insta = "1"
 predicates = "3"
 tempfile = "3"
