@@ -37,3 +37,4 @@ pub mod shape;
 pub mod suggest;
 mod text;
 pub mod time;
+pub mod trace;

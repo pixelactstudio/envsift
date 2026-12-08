@@ -318,6 +318,11 @@ jobs:
           tools: cargo-nextest
           cache-key: system
 
+      - name: Build the native trace library
+        run: |
+          cargo build -p envsift-trace-preload
+          echo "ENVSIFT_TRACE_LIB=$PWD/target/debug/libenvsift_trace_preload.so" >> "$GITHUB_ENV"
+
       - name: System tests
         run: cargo nextest run --workspace --profile ci -E 'binary(/^system_/)'
 
