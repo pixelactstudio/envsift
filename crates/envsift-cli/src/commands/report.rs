@@ -11,12 +11,15 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use clap::Args;
-use envsift_core::report::{Report, ReportBuilder};
+use envsift_core::report::{Report, ReportBuilder, Trace, TraceLoad, TraceRead};
+use envsift_core::trace;
 use tiny_http::{Header, Request, Response, Server};
 
+use super::exposed::{new_fingerprinter, scan_options};
 use super::scan::{plural, report_error};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
+use crate::ops;
 use crate::report_page::REPORT_HTML;
 
 /// Opening tag of the element that carries the report JSON.
@@ -62,22 +65,22 @@ pub struct ReportArgs {
 
 /// Runs `envsift report`.
 pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
-    if args.machine {
-        ctx.output.warn(
-            "--machine is not available yet: it arrives with `envsift exposed`. \
-             The report is built without machine results.",
-        );
-    }
-    if args.trace.is_some() {
-        ctx.output.warn(
-            "--trace is not available yet: it arrives with `envsift trace`. \
-             The report is built without runtime data.",
-        );
-    }
-    let report = ReportBuilder::new(&ctx.root)
+    // One salt for the project and the machine scan, so equal values get equal fingerprints.
+    let fingerprinter = new_fingerprinter()?;
+    let mut builder = ReportBuilder::new(&ctx.root)
         .tool_version(env!("CARGO_PKG_VERSION"))
-        .build()
-        .map_err(report_error)?;
+        .fingerprinter(fingerprinter.clone());
+    if args.machine {
+        let options = scan_options(&ctx.root, &[], None, true)?;
+        let exposed = ops::exposed::scan(&options, &fingerprinter);
+        builder = builder
+            .machine(exposed.machine())
+            .findings(exposed.findings());
+    }
+    if let Some(file) = &args.trace {
+        builder = builder.trace(load_trace(&ctx.root, file)?);
+    }
+    let report = builder.build().map_err(report_error)?;
     let json = serde_json::to_string_pretty(&report)?;
 
     let mut exported = false;
@@ -113,6 +116,37 @@ fn summary(report: &Report) -> String {
     let grade = score.grade.as_str();
     let value = score.value;
     format!("Score {value} ({grade}): {findings}, {variables}, {files}")
+}
+
+/// The report's `trace` section from a file recorded with `envsift trace`. Relative paths are
+/// relative to the project root, as in `envsift trace --out`.
+fn load_trace(root: &Path, file: &Path) -> Result<Trace, CliError> {
+    let log = match trace::read_jsonl(&root.join(file)) {
+        Ok(log) => log,
+        Err(error) => return Err(CliError::io("could not read the trace file", error)),
+    };
+    let summary = trace::summarize(&log.events, std::iter::empty::<&str>(), None);
+    let section = summary.to_report();
+    let loads = section
+        .loads
+        .into_iter()
+        .map(|load| TraceLoad {
+            file: load.file,
+            loader: load.loader,
+            variables: load.variables,
+            overrides: load.overrides,
+        })
+        .collect();
+    let reads = section
+        .reads
+        .into_iter()
+        .map(|read| TraceRead {
+            variable: read.variable,
+            by: read.by,
+            count: usize::try_from(read.count).unwrap_or(usize::MAX),
+        })
+        .collect();
+    Ok(Trace { loads, reads })
 }
 
 fn write_file(path: &Path, contents: &str) -> Result<(), CliError> {

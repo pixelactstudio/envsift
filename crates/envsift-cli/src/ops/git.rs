@@ -1,0 +1,101 @@
+//! Running `git` and reading its output.
+//!
+//! Every call goes through the `git` binary so it honours the user's config, worktrees and the
+//! index a hook runs against (`GIT_INDEX_FILE`). Output that holds paths is read with `-z`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::error::CliError;
+use crate::share::failed;
+
+/// Runs git commands in one directory.
+#[derive(Debug, Clone)]
+pub struct Git {
+    dir: PathBuf,
+}
+
+impl Git {
+    /// Git commands that run in `dir`.
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    /// The top directory of the work tree that contains `dir`.
+    pub fn toplevel(dir: &Path) -> Result<Self, CliError> {
+        let git = Self::new(dir);
+        let Some(top) = git.optional(&["rev-parse", "--show-toplevel"]) else {
+            return Err(CliError::Usage(format!(
+                "{} is not inside a git repository",
+                dir.display()
+            )));
+        };
+        Ok(Self::new(Path::new(top.trim())))
+    }
+
+    /// The directory the commands run in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Stdout of a successful command. A non-zero exit is an error with git's message.
+    pub fn bytes(&self, args: &[&str]) -> Result<Vec<u8>, CliError> {
+        let output = self
+            .command(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| CliError::io("could not run git", error))?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let reason = stderr.lines().next().unwrap_or("no message").trim();
+        let command = args.first().copied().unwrap_or("git");
+        Err(failed("git", format!("git {command} failed: {reason}")))
+    }
+
+    /// Stdout of a successful command as text.
+    pub fn text(&self, args: &[&str]) -> Result<String, CliError> {
+        let bytes = self.bytes(args)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Stdout of a command, or `None` when it fails (for example an unset config key).
+    pub fn optional(&self, args: &[&str]) -> Option<String> {
+        self.text(args).ok()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(&self.dir)
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stderr(Stdio::piped());
+        command
+    }
+}
+
+/// Splits `-z` output into its non-empty fields.
+pub fn nul_fields(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .map(|field| String::from_utf8_lossy(field).into_owned())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_nul_separated_output() {
+        let fields = nul_fields(b"a\0b c\0\0d\n\0");
+        assert_eq!(fields, vec!["a", "b c", "d\n"]);
+        assert_eq!(nul_fields(b""), Vec::<String>::new());
+    }
+}

@@ -1,0 +1,115 @@
+//! `envsift panic` against temporary git repositories.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod ops_common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ops_common::{Sandbox, run, stripe_live, write};
+use serde_json::Value;
+
+fn panic_json(sandbox: &Sandbox, repo: &Path, code: i32) -> (Value, String) {
+    let mut command = sandbox.envsift(repo);
+    command.args(["panic", "--json"]);
+    let (stdout, _) = run(&mut command, code);
+    (serde_json::from_str(&stdout).unwrap(), stdout)
+}
+
+/// A repository whose `main` never had `.env`, and a `leak` branch that added it and then
+/// deleted it again.
+fn leaked_on_a_branch(sandbox: &Sandbox, key: &str) -> PathBuf {
+    let repo = sandbox.repo("app");
+    write(&repo.join("README.md"), "# app\n");
+    sandbox.git(&repo, &["add", "README.md"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "initial commit"]);
+    sandbox.git(&repo, &["checkout", "-q", "-b", "leak"]);
+    let env = format!("PORT=3000\nSTRIPE_SECRET_KEY={key}\n");
+    write(&repo.join(".env"), &env);
+    write(&repo.join(".env.example"), "PORT=\nSTRIPE_SECRET_KEY=\n");
+    sandbox.git(&repo, &["add", ".env", ".env.example"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "add config"]);
+    sandbox.git(&repo, &["rm", "-q", "--cached", ".env"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "remove env"]);
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    repo
+}
+
+#[test]
+fn finds_an_env_file_deleted_on_another_branch() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    let repo = leaked_on_a_branch(&sandbox, &key);
+
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert!(!stdout.contains(&key), "{stdout}");
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{stdout}");
+    let file = &files[0];
+    assert_eq!(file["path"], ".env");
+    assert_eq!(file["tracked"], false);
+    let changes: Vec<&str> = file["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|commit| commit["change"].as_str().unwrap())
+        .collect();
+    assert_eq!(changes, vec!["deleted", "added"]);
+    assert_eq!(file["commits"][1]["author"], "Test Author");
+    assert_eq!(file["commits"][1]["subject"], "add config");
+    let leak = &file["leaks"][0];
+    assert_eq!(leak["variable"], "STRIPE_SECRET_KEY");
+    assert_eq!(leak["provider"], "Stripe");
+    assert_eq!(leak["revokeUrl"], "https://dashboard.stripe.com/apikeys");
+
+    let command = report["commands"][0].as_str().unwrap();
+    assert_eq!(command, "git filter-repo --invert-paths --path .env");
+    let state_path = repo.join(".envsift").join("panic-state.json");
+    let state = fs::read_to_string(state_path).unwrap();
+    assert!(state.contains("STRIPE_SECRET_KEY"));
+    assert!(!state.contains(&key));
+    let ignore = fs::read_to_string(repo.join(".gitignore")).unwrap();
+    assert!(ignore.contains(".envsift/panic-state.json"));
+}
+
+#[test]
+fn prints_purge_steps_and_the_checklist() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    let repo = leaked_on_a_branch(&sandbox, &key);
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (stdout, stderr) = run(&mut command, 1);
+    assert!(!stdout.contains(&key) && !stderr.contains(&key));
+    let purge = "git filter-repo --invert-paths --path .env";
+    assert!(stdout.contains(purge), "{stdout}");
+    assert!(stderr.contains("re-clone"), "{stderr}");
+    let item = "[ ] STRIPE_SECRET_KEY in .env (Stripe)";
+    assert!(stdout.contains(item), "{stdout}");
+}
+
+#[test]
+fn searches_one_file_with_file() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    let repo = leaked_on_a_branch(&sandbox, &key);
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--json", "--file", ".env.example"]);
+    let (stdout, _) = run(&mut command, 1);
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["files"][0]["path"], ".env.example");
+    assert_eq!(report["files"][0]["leaks"], Value::Array(Vec::new()));
+}
+
+#[test]
+fn reports_a_clean_history() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("clean");
+    write(&repo.join(".env.example"), "PORT=\n");
+    sandbox.git(&repo, &["add", ".env.example"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "template"]);
+    let (report, _) = panic_json(&sandbox, &repo, 0);
+    assert_eq!(report["files"], Value::Array(Vec::new()));
+    assert!(!repo.join(".envsift").exists());
+}

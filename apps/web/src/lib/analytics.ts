@@ -1,6 +1,8 @@
 import { useCallback, useEffect } from "react"
 import type { PostHog, PostHogConfig } from "posthog-js"
 
+import type { WhyCauseId, WhySide, WhyStack, WhyWhen } from "@/lib/why"
+
 export type ToolName =
   | "compare"
   | "example"
@@ -8,6 +10,8 @@ export type ToolName =
   | "merge"
   | "format"
   | "convert"
+  | "score"
+  | "why"
   | "send"
   | "open"
   | "request"
@@ -31,6 +35,8 @@ export type WebMcpToolName =
   | "generate_env_example"
   | "merge_env_files"
   | "convert_env_file"
+  | "score_env_file"
+  | "explain_env_var"
 
 type AnalyticsEvents = {
   "tool opened": { tool: TrackedTool }
@@ -73,6 +79,18 @@ type AnalyticsEvents = {
     variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
   }
   "install command copied": { method: InstallMethodId }
+  "score computed": {
+    grade: "A" | "B" | "C" | "D" | "F"
+    variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
+    has_example: "yes" | "no"
+  }
+  "score shared": { method: "download" | "clipboard_image" | "badge" }
+  "why diagnosed": {
+    stack: WhyStack
+    diagnosis: WhyCauseId
+    side: WhySide
+    when: WhyWhen
+  }
 }
 
 const EVENT_PROPERTIES: {
@@ -90,6 +108,9 @@ const EVENT_PROPERTIES: {
   "payload opened": ["tool", "result", "key_type", "signature"],
   "request created": ["tool", "variable_count"],
   "install command copied": ["method"],
+  "score computed": ["grade", "variable_count", "has_example"],
+  "score shared": ["method"],
+  "why diagnosed": ["stack", "diagnosis", "side", "when"],
 }
 const REQUIRED_POSTHOG_PROPERTIES = [
   "token",
@@ -154,6 +175,8 @@ const TOOL_BY_PATH: Partial<Record<string, TrackedTool>> = {
   "/request": "request",
   "/handover": "handover",
   "/report": "report",
+  "/score": "score",
+  "/why": "why",
 }
 const PAGE_KIND_BY_PATH: Partial<Record<string, PageKind>> = {
   "/": "home",

@@ -19,6 +19,7 @@
 //! - [`redact::mask`] shortens a value for display, for example `sk_l••••9F2`.
 //! - [`schema::parse`] reads `.env.example` decorators; [`compose::parse`] reads compose services
 //!   and [`compose::propose`] suggests local connection values from them.
+//! - [`scrub::Scrubber`] replaces secret values and their encodings in streamed output.
 //!
 //! No function in this crate sends data anywhere, and nothing it returns for display or for a
 //! report contains a full value.
@@ -37,6 +38,7 @@ pub mod report;
 pub mod rules;
 pub mod scanner;
 pub mod schema;
+pub mod scrub;
 pub mod shape;
 pub mod suggest;
 mod text;

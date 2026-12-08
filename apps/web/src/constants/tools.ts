@@ -1,7 +1,9 @@
 import {
+  BugIcon,
   CombineIcon,
   FileKeyIcon,
   FileSearchIcon,
+  GaugeIcon,
   GitCompareArrowsIcon,
   HandshakeIcon,
   InboxIcon,
@@ -61,6 +63,24 @@ export const TOOLS = [
     title: "Format Converter",
     description: "Convert ENV or JSON to JSON, shell, ENV, or Compose syntax.",
     icon: RefreshCwIcon,
+  },
+  {
+    id: "score",
+    to: "/score",
+    nav: "Score",
+    title: "ENV Hygiene Score",
+    description:
+      "Grade a .env file from 0 to 100 and get a fix for every finding.",
+    icon: GaugeIcon,
+  },
+  {
+    id: "why",
+    to: "/why",
+    nav: "Why",
+    title: "Why Is My Env Var Undefined?",
+    description:
+      "Answer a few questions and get the likely cause, plus the fix.",
+    icon: BugIcon,
   },
 ] as const
 

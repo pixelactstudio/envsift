@@ -238,6 +238,82 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     guide: "format-dotenv-node-docker-shell",
     related: ["format", "merge", "inspect"],
   },
+  score: {
+    heading: "How the ENV hygiene score works",
+    intro:
+      "The score starts at 100 and loses points per finding, capped per category so one noisy problem cannot hide the rest. Each finding names the variable and the fix, never the value.",
+    steps: [
+      "Paste or load a .env file, and optionally the matching .env.example.",
+      "Read the category breakdown and fix the highest-severity findings first.",
+      "Share the PNG card or the README badge. Both contain the score, names, and counts only.",
+    ],
+    handles: [
+      "Live provider keys and inline private keys in plain files",
+      "Secrets behind public prefixes such as NEXT_PUBLIC_, VITE_, and EXPO_PUBLIC_",
+      "Empty, short, and placeholder secrets like changeme",
+      "Names missing from .env or .env.example",
+      "Duplicates, invalid lines, unclosed quotes, unquoted spaces, and naming",
+    ],
+    example:
+      "NEXT_PUBLIC_STRIPE_SECRET=...\nJWT_SECRET=changeme\nPORT=3000\nPORT=4000\n\nResult: public secret, weak secret, and a duplicate",
+    faqs: [
+      {
+        question: "Is my .env file uploaded to calculate the score?",
+        answer:
+          "No. Scoring runs in this tab with the same open source rules the EnvSift CLI uses. Analytics only receive the grade and a coarse variable count.",
+      },
+      {
+        question: "What does the share card contain?",
+        answer:
+          "The score, grade, category counts, and up to three finding titles with variable names. Values never reach the card, the badge, or the URL.",
+      },
+      {
+        question: "Can I score a whole project instead of one file?",
+        answer:
+          "Yes. Run envsift report in the project to score every env file together with how the code uses each variable.",
+      },
+    ],
+    guide: "validate-env-before-deployment",
+    related: ["inspect", "example", "why"],
+  },
+  why: {
+    heading: "How to debug an undefined environment variable",
+    intro:
+      "Most undefined variables come from a handful of causes: a missing client prefix, a file that is never loaded, a value baked in at build time, or a process that was never restarted. The troubleshooter checks them in that order for your stack.",
+    steps: [
+      "Pick your stack and, optionally, type the variable name.",
+      "Answer where it is defined, where it is read, and when it is undefined.",
+      "Apply the fix for the most likely cause, then work through the other checks.",
+    ],
+    handles: [
+      "Next.js NEXT_PUBLIC_ and Vite VITE_ client exposure rules",
+      "Load order for Next.js, Vite, dotenv, Docker Compose, and Vercel",
+      "Build-time inlining versus runtime environment",
+      "Compose .env interpolation versus container environment",
+      "Restart, redeploy, and environment-scope mistakes",
+    ],
+    example:
+      "Stack: Next.js\nVariable: API_URL\nRead in: browser code\n\nDiagnosis: rename to NEXT_PUBLIC_API_URL, then restart",
+    faqs: [
+      {
+        question: "Is the variable name sent anywhere?",
+        answer:
+          "No. The diagnosis is computed in this tab. Analytics only receive the stack and the diagnosis category, never names or values.",
+      },
+      {
+        question: "Can it look at my actual project?",
+        answer:
+          "The website only knows your answers. Run envsift why VAR in the project to see which files define it, which one wins, and where the code reads it.",
+      },
+      {
+        question: "Why does it work locally but not in production?",
+        answer:
+          ".env files are usually gitignored, so they never reach the host, and client-side values are fixed at build time. Set the variable on the platform and rebuild.",
+      },
+    ],
+    guide: "why-is-my-env-var-undefined",
+    related: ["score", "compare", "inspect"],
+  },
   send: {
     heading: "How to send an .env file securely",
     intro:

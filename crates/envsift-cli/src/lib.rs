@@ -3,10 +3,12 @@
 //! `main.rs` only calls [`run`]. Commands live in [`commands`], one module each, so feature work
 //! touches its own module plus additive dependency lines.
 
+pub mod broker;
 pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod error;
+pub mod ops;
 pub mod output;
 pub mod report_page;
 pub mod share;

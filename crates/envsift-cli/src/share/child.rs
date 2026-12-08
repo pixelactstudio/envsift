@@ -4,22 +4,32 @@
 //! which is in the same process group) and forwards SIGTERM and SIGHUP to the child on Unix.
 //! When envsift is not attached to a terminal, SIGINT and SIGQUIT are forwarded too.
 
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 
 use crate::error::CliError;
 
 /// Spawns `command`, waits for it and returns its exit code (128 + signal when it was killed by
 /// a signal on Unix).
 pub fn run(command: &mut Command, program: &str) -> Result<u8, CliError> {
-    let mut child = command.spawn().map_err(|error| {
+    let mut child = spawn(command, program)?;
+    wait_for(&mut child, program)
+}
+
+/// Spawns `command` with a clear error when the program does not exist.
+pub fn spawn(command: &mut Command, program: &str) -> Result<Child, CliError> {
+    command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             super::failed("spawn", format!("command not found: {program}"))
         } else {
             CliError::io(format!("starting {program}"), error)
         }
-    })?;
+    })
+}
+
+/// Waits for a spawned child while forwarding signals and returns its exit code.
+pub fn wait_for(child: &mut Child, program: &str) -> Result<u8, CliError> {
     let status =
-        wait(&mut child).map_err(|error| CliError::io(format!("waiting for {program}"), error))?;
+        wait(child).map_err(|error| CliError::io(format!("waiting for {program}"), error))?;
     Ok(exit_code(status))
 }
 
@@ -75,7 +85,8 @@ fn wait(child: &mut std::process::Child) -> std::io::Result<ExitStatus> {
     child.wait()
 }
 
-fn exit_code(status: ExitStatus) -> u8 {
+/// Exit code of a finished child: its code, 128 + signal when a signal killed it on Unix, else 1.
+pub fn exit_code(status: ExitStatus) -> u8 {
     if let Some(code) = status.code() {
         return u8::try_from(code).unwrap_or(1);
     }

@@ -71,8 +71,3 @@ pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
         Command::Completions(args) => completions::run(ctx, args),
     }
 }
-
-/// The error every unimplemented command returns (exit code 3).
-pub fn not_implemented(command: &'static str) -> CommandResult {
-    Err(CliError::NotImplemented { command })
-}

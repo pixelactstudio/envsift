@@ -24,7 +24,7 @@ use super::{CommandResult, Context};
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, write_private};
-use crate::share::team_values::{self, TeamValues};
+use crate::share::team_env::{self, TeamValues};
 use crate::share::{failed, gitignore, hint, merge, note, prompt};
 
 /// Example files, in the order they are looked for.
@@ -233,10 +233,10 @@ fn load_services(ctx: &Context, existing: &[(String, Zeroizing<String>)]) -> Vec
 
 /// Team values when the project uses team mode and this machine can open them.
 fn load_team(ctx: &Context, args: &SetupArgs) -> Option<TeamValues> {
-    if !team_values::exists(&ctx.root) {
+    if !team_env::exists(&ctx.root) {
         return None;
     }
-    match team_values::decrypt(ctx, args.identity.as_deref(), args.env.as_deref()) {
+    match team_env::decrypt(ctx, args.env.as_deref(), args.identity.as_deref()) {
         Ok(values) => {
             ctx.output.detail(&format!(
                 "Using {} team values from {}",

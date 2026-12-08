@@ -3,7 +3,10 @@ export type Guide = {
   title: string
   description: string
   intro: string
-  tool: { to: "/compare" | "/validator" | "/format"; label: string }
+  tool: {
+    to: "/compare" | "/validator" | "/format" | "/why"
+    label: string
+  }
   sections: readonly {
     heading: string
     paragraphs: readonly string[]
@@ -160,6 +163,60 @@ export const GUIDES: readonly Guide[] = [
           "Compare every environment against that contract before release.",
           "Resolve missing variables through the secret manager, not chat or tickets.",
           "Record intentional environment-only keys so they do not become permanent mystery state.",
+        ],
+      },
+    ],
+  },
+  {
+    slug: "why-is-my-env-var-undefined",
+    title: "Why Is My Environment Variable Undefined?",
+    description:
+      "Fix undefined environment variables in Next.js, Vite, Node.js, Docker Compose, and Vercel: client prefixes, load order, build-time inlining, and restarts.",
+    intro:
+      "process.env.SOMETHING is undefined, the value is right there in .env, and nothing in the logs says why. Almost every case comes down to one of five causes. Check them in this order.",
+    tool: { to: "/why", label: "Run the troubleshooter" },
+    sections: [
+      {
+        heading: "1. Browser code only sees prefixed variables",
+        paragraphs: [
+          "Bundlers replace environment variables in client code at build time, and they only do it for names with a public prefix: NEXT_PUBLIC_ in Next.js, VITE_ in Vite, EXPO_PUBLIC_ in Expo. Every other name becomes undefined in the browser, on purpose, so server secrets do not leak.",
+          "Rename the variable only if the value is safe for every visitor to see. Otherwise read it in server code and pass the result down.",
+        ],
+        code: "# .env\nAPI_URL=https://api.example.com              # undefined in the browser\nNEXT_PUBLIC_API_URL=https://api.example.com  # inlined at build time",
+      },
+      {
+        heading: "2. Nothing loaded the file",
+        paragraphs: [
+          "Plain Node.js never reads .env. Use node --env-file=.env (Node 20.6+) or import dotenv/config as the very first import. dotenv only loads .env from the current directory by default, so .env.local and files in another folder are ignored unless you name them.",
+          "Docker Compose uses the .env next to compose.yaml only to fill ${VAR} placeholders. The container receives just what the service lists under environment: or env_file:.",
+        ],
+      },
+      {
+        heading: "3. The wrong file wins",
+        paragraphs: [
+          "Frameworks load several files with a fixed precedence, and a variable already set in the shell beats all of them. An empty value higher up the list still counts as set.",
+        ],
+        bullets: [
+          "Next.js: shell, .env.$(NODE_ENV).local, .env.local (not in tests), .env.$(NODE_ENV), .env.",
+          "Vite: shell, .env.[mode].local, .env.[mode], .env.local, .env.",
+          "Compose: run -e, environment:, env_file:, Dockerfile ENV.",
+        ],
+      },
+      {
+        heading: "4. The value was fixed at build time",
+        paragraphs: [
+          "Client-side values are baked into the bundle when it is built. Changing them on the server, in a container, or in a hosting dashboard has no effect until you rebuild. The same applies to docker build: environment: values do not exist during RUN steps, so pass build arguments instead.",
+          "This is also why it works locally but not in production: .env is gitignored, so the host never had the value. Set it in the platform's environment settings and redeploy.",
+        ],
+      },
+      {
+        heading: "5. The process never restarted",
+        paragraphs: [
+          "A process reads its environment once, when it starts. Restart the dev server after editing .env, recreate containers with docker compose up -d instead of restart, and redeploy on Vercel, where changes only apply to new deployments.",
+        ],
+        bullets: [
+          "Still stuck? Check the exact spelling: names are case-sensitive on Linux and macOS.",
+          "Run envsift why VAR in the project to see every file that defines it, which one wins, and where the code reads it.",
         ],
       },
     ],

@@ -11,7 +11,7 @@ use clap::Args;
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::share::child;
-use crate::share::team_values::{self, TeamValues};
+use crate::share::team_env::{self, TeamValues};
 
 /// Arguments for `envsift run`.
 #[derive(Debug, Clone, Args)]
@@ -35,7 +35,7 @@ pub fn run(ctx: &Context, args: &RunArgs) -> CommandResult {
         return Err(CliError::Usage("give a command after --".into()));
     };
     let TeamValues { env, values } =
-        team_values::decrypt(ctx, args.identity.as_deref(), args.env.as_deref())?;
+        team_env::decrypt(ctx, args.env.as_deref(), args.identity.as_deref())?;
     ctx.output.detail(&format!(
         "Running {program} with {} variables from {env}",
         values.len()

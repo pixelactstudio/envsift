@@ -29,7 +29,11 @@ export type HomeGroup = {
   entries: readonly HomeEntry[]
 }
 
-const FILE_ENTRIES: readonly HomeEntry[] = TOOLS.map((tool) => ({
+// Score and why live in the Check group, not with the file tools.
+const CHECK_TOOL_IDS: readonly string[] = ["score", "why"]
+
+const FILE_TOOLS = TOOLS.filter((tool) => !CHECK_TOOL_IDS.includes(tool.id))
+const FILE_ENTRIES: readonly HomeEntry[] = FILE_TOOLS.map((tool) => ({
   id: tool.id,
   to: tool.to,
   title: tool.title,
@@ -93,7 +97,7 @@ export const HOME_GROUPS: readonly HomeGroup[] = [
         id: "why",
         to: "/why",
         title: "Why",
-        description: "Find out what a variable is for and who reads it.",
+        description: "Find out why a variable is undefined and how to fix it.",
         cta: "Explain a variable",
         icon: MessageCircleQuestionIcon,
       },
