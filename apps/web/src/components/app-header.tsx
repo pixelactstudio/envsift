@@ -99,6 +99,32 @@ export function AppHeader() {
         </NavigationMenu>
 
         <Link
+          to="/report"
+          data-ph-capture
+          data-ph-capture-attribute-action="navigate"
+          data-ph-capture-attribute-destination="report"
+          data-ph-capture-attribute-location="header"
+          className={cn(
+            buttonVariants({ variant: "ghost", size: "sm" }),
+            "hidden md:inline-flex"
+          )}
+        >
+          Report
+        </Link>
+        <Link
+          to="/cli"
+          data-ph-capture
+          data-ph-capture-attribute-action="navigate"
+          data-ph-capture-attribute-destination="cli"
+          data-ph-capture-attribute-location="header"
+          className={cn(
+            buttonVariants({ variant: "ghost", size: "sm" }),
+            "hidden md:inline-flex"
+          )}
+        >
+          CLI
+        </Link>
+        <Link
           to="/guides"
           data-ph-capture
           data-ph-capture-attribute-action="navigate"
@@ -172,6 +198,28 @@ export function AppHeader() {
               </Link>
             ))}
             <div className="mt-1 border-t pt-1">
+              <Link
+                to="/report"
+                data-ph-capture
+                data-ph-capture-attribute-action="navigate"
+                data-ph-capture-attribute-destination="report"
+                data-ph-capture-attribute-location="mobile_menu"
+                className="block px-2 py-2 text-xs outline-none hover:bg-muted focus-visible:bg-muted"
+                onClick={closeMobileMenu}
+              >
+                Open a report
+              </Link>
+              <Link
+                to="/cli"
+                data-ph-capture
+                data-ph-capture-attribute-action="navigate"
+                data-ph-capture-attribute-destination="cli"
+                data-ph-capture-attribute-location="mobile_menu"
+                className="block px-2 py-2 text-xs outline-none hover:bg-muted focus-visible:bg-muted"
+                onClick={closeMobileMenu}
+              >
+                EnvSift CLI
+              </Link>
               <Link
                 to="/guides"
                 data-ph-capture
