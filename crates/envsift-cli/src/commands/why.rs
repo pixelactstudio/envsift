@@ -212,7 +212,7 @@ fn explain(
     };
     explanation.hints = hints(framework, &explanation);
     if !explanation.defined {
-        explanation.suggestions = similar_names(name, files, &explanation.usages, resolution);
+        explanation.suggestions = similar_names(name, files, &explanation.usages);
     }
     explanation
 }
@@ -252,12 +252,7 @@ fn masked(value: &str) -> String {
 }
 
 /// Names from env files and code that look like a misspelling of the variable.
-fn similar_names(
-    name: &str,
-    files: &[EnvFile],
-    usages: &[Usage],
-    resolution: &Resolution,
-) -> Vec<String> {
+fn similar_names(name: &str, files: &[EnvFile], usages: &[Usage]) -> Vec<String> {
     let mut names: BTreeSet<&str> = files.iter().flat_map(|file| file.document.keys()).collect();
     let used = usages.iter().map(|usage| usage.variable.as_str());
     names.extend(used);
