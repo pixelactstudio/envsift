@@ -25,7 +25,7 @@ it("turns an .env.example into form fields with help text", () => {
     { name: "PORT", help: "Example: 3000", secret: false, required: false },
     {
       name: "NEXT_PUBLIC_SITE_URL",
-      help: "Example: https://example.com",
+      help: "Public URL of the site for Next.js client code. Example: https://example.com",
       secret: false,
       required: true,
     },
