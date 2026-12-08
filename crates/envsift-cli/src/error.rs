@@ -18,7 +18,8 @@ pub enum ExitStatus {
     Success,
     /// The command ran, but found problems the user should fix.
     Findings,
-    /// Exit with this code, for example the exit code of a child process (`envsift run`).
+    /// Exit with this code, for example the exit code of a child process
+    /// (`envsift run`, `envsift trace`).
     Code(u8),
 }
 
