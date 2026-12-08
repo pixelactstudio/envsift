@@ -313,6 +313,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     ],
     guide: "why-is-my-env-var-undefined",
     related: ["score", "compare", "inspect"],
+  },
   send: {
     heading: "How to send an .env file securely",
     intro:
