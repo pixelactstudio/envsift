@@ -1,0 +1,48 @@
+name: Lockfiles
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ENVSIFT_TELEMETRY: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update:
+    name: Regenerate and commit lockfiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Vite+ v1.17.0
+        uses: voidzero-dev/setup-vp@313600b80b104eadebb9111787d37a2e83e014ca # v1.17.0
+        with:
+          node-version-file: .node-version
+          cache: false
+          run-install: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          cache-key: lockfiles
+
+      - name: Regenerate the lockfiles
+        id: regenerate
+        run: bash scripts/check-lockfiles.sh
+
+      - name: Commit the lockfiles
+        if: steps.regenerate.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pnpm-lock.yaml Cargo.lock
+          git commit -m "chore: update lockfiles"
+          git push
