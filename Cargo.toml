@@ -37,7 +37,13 @@ rand_core = { version = "0.6.4", features = ["getrandom"] }
 rpassword = "7.3"
 sha2 = "0.10"
 signal-hook = "0.3.17"
-ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "encryption", "rand_core", "rsa", "std"] }
+ssh-key = { version = "0.6.7", default-features = false, features = [
+  "ed25519",
+  "encryption",
+  "rand_core",
+  "rsa",
+  "std",
+] }
 toml = "1"
 zeroize = "1.8"
 
