@@ -32,9 +32,8 @@ export type HomeGroup = {
 // Score and why live in the Check group, not with the file tools.
 const CHECK_TOOL_IDS: readonly string[] = ["score", "why"]
 
-const FILE_ENTRIES: readonly HomeEntry[] = TOOLS.filter(
-  (tool) => !CHECK_TOOL_IDS.includes(tool.id)
-).map((tool) => ({
+const FILE_TOOLS = TOOLS.filter((tool) => !CHECK_TOOL_IDS.includes(tool.id))
+const FILE_ENTRIES: readonly HomeEntry[] = FILE_TOOLS.map((tool) => ({
   id: tool.id,
   to: tool.to,
   title: tool.title,
