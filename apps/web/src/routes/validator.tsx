@@ -13,7 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { useToolCompletion } from "@/lib/analytics"
-import { parseEnv } from "@/lib/env"
+import { parseEnv } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
 
 export const Route = createFileRoute("/validator")({

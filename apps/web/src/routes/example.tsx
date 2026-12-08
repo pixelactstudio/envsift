@@ -5,7 +5,7 @@ import { EnvEditor, OutputPanel, ToolPage } from "@/components/tool-ui"
 import { Badge } from "@/components/ui/badge"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useToolCompletion } from "@/lib/analytics"
-import { generateExample, parseEnv } from "@/lib/env"
+import { generateExample, parseEnv } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
 
 export const Route = createFileRoute("/example")({

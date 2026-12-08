@@ -12,8 +12,8 @@ import {
 } from "@/components/ui/card"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useToolCompletion } from "@/lib/analytics"
-import { mergeEnvs, parseEnv } from "@/lib/env"
-import type { MergeResolution, MergeWinner } from "@/lib/env"
+import { mergeEnvs, parseEnv } from "@envsift/core"
+import type { MergeResolution, MergeWinner } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
 import { cn } from "@/lib/utils"
 

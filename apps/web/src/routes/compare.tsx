@@ -29,8 +29,8 @@ import {
 import { INITIAL_COMPARE_FILES } from "@/constants/env"
 import { useAnalytics, useToolCompletion } from "@/lib/analytics"
 import { copyText } from "@/lib/clipboard"
-import { compareManyEnvs, formatEnv, parseEnv } from "@/lib/env"
-import type { EnvEntry } from "@/lib/env"
+import { compareManyEnvs, formatEnv, parseEnv } from "@envsift/core"
+import type { EnvEntry } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
 
 type CompareFile = { id: number; name: string; content: string }

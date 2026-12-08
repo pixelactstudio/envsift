@@ -2,7 +2,7 @@
 
 import { createElement, useEffect } from "react"
 import { act, render, waitFor } from "@testing-library/react"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test"
 
 const state = vi.hoisted(() => ({ imports: 0 }))
 const posthog = vi.hoisted(() => ({

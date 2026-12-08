@@ -6,8 +6,8 @@ import { EnvEditor, OutputPanel, ToolPage } from "@/components/tool-ui"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { ENV_OUTPUT_FILENAMES } from "@/constants/env"
 import { useToolCompletion } from "@/lib/analytics"
-import { convertEnvironment, parseEnv } from "@/lib/env"
-import type { DockerValueMode, EnvFormat } from "@/lib/env"
+import { convertEnvironment, parseEnv } from "@envsift/core"
+import type { DockerValueMode, EnvFormat } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
 
 export const Route = createFileRoute("/convert")({

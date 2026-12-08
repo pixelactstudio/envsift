@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { expect, it, vi } from "vitest"
+import { expect, it, vi } from "vite-plus/test"
 
 import { copyText } from "./clipboard"
 

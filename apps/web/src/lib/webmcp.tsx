@@ -7,7 +7,7 @@ import {
   generateExample,
   mergeEnvs,
   parseEnv,
-} from "@/lib/env"
+} from "@envsift/core"
 import { contentSizeBucket, useAnalytics } from "@/lib/analytics"
 import type { WebMcpToolName } from "@/lib/analytics"
 

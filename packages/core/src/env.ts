@@ -1,4 +1,4 @@
-import { ENV_KEY_PATTERN, UNQUOTED_ENV_VALUE_PATTERN } from "@/constants/env"
+import { ENV_KEY_PATTERN, UNQUOTED_ENV_VALUE_PATTERN } from "./constants"
 
 export type EnvEntry = {
   key: string

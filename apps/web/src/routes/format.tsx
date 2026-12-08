@@ -5,8 +5,8 @@ import { EnvEditor, OutputPanel, ToolPage } from "@/components/tool-ui"
 import { Badge } from "@/components/ui/badge"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useToolCompletion } from "@/lib/analytics"
-import { formatEnvFile, parseEnv } from "@/lib/env"
-import type { EnvQuoteMode } from "@/lib/env"
+import { formatEnvFile, parseEnv } from "@envsift/core"
+import type { EnvQuoteMode } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
 
 export const Route = createFileRoute("/format")({

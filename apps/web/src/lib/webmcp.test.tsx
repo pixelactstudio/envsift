@@ -2,7 +2,7 @@
 
 import { createElement } from "react"
 import { render, waitFor } from "@testing-library/react"
-import { beforeEach, expect, it, vi } from "vitest"
+import { beforeEach, expect, it, vi } from "vite-plus/test"
 
 beforeEach(() => {
   vi.resetModules()

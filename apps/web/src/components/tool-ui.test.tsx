@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { expect, it, vi } from "vitest"
+import { expect, it, vi } from "vite-plus/test"
 
 import { EnvEditor } from "./tool-ui"
 
