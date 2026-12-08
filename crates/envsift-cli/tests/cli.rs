@@ -52,10 +52,10 @@ fn prints_the_version() {
 fn unimplemented_commands_exit_with_3() {
     let config = tempfile::tempdir().unwrap();
     envsift(&config)
-        .args(["agent", "init"])
+        .arg("drift")
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("`envsift agent init`"));
+        .stderr(predicate::str::contains("`envsift drift`"));
 }
 
 #[test]
