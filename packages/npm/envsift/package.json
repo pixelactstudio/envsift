@@ -1,0 +1,23 @@
+{
+  "name": "envsift",
+  "version": "0.0.0",
+  "description": "Understand, share and protect your env, without trusting a server.",
+  "keywords": ["env", "dotenv", "secrets", "cli", "environment-variables"],
+  "license": "Apache-2.0",
+  "homepage": "https://envsift.damnlabs.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pixelactstudio/envsift.git",
+    "directory": "packages/npm/envsift"
+  },
+  "bugs": "https://github.com/pixelactstudio/envsift/issues",
+  "type": "module",
+  "bin": {
+    "envsift": "bin/envsift.js"
+  },
+  "files": ["bin", "lib"],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {}
+}
