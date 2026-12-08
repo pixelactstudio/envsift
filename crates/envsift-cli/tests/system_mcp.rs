@@ -211,10 +211,10 @@ fn an_mcp_session_never_reveals_values() {
     assert_eq!(output["truncated"], false);
     assert!(text(&ran).starts_with("exit code 4"), "{ran}");
 
-    let line = session.call("run_with_env", json!({ "command": BASE64_LINE }));
+    let encoded = session.call("run_with_env", json!({ "command": BASE64_LINE }));
     assert_eq!(
-        line["structuredContent"]["stdout"], "[API_TOKEN]\n",
-        "{line}"
+        encoded["structuredContent"]["stdout"], "[API_TOKEN]\n",
+        "{encoded}"
     );
 
     let production = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
