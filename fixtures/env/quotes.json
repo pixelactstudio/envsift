@@ -1,0 +1,14 @@
+{
+  "name": "quotes and inline comments",
+  "input": "SINGLE='two words'\nDOUBLE=\"line\\nbreak\"\nINLINE=value # comment\nHASH=\"a#b\"",
+  "expected": {
+    "entries": [
+      { "key": "SINGLE", "value": "two words", "line": 1 },
+      { "key": "DOUBLE", "value": "line\nbreak", "line": 2 },
+      { "key": "INLINE", "value": "value", "line": 3 },
+      { "key": "HASH", "value": "a#b", "line": 4 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

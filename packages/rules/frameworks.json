@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "frameworks": [
+    {
+      "id": "next",
+      "name": "Next.js",
+      "detect": {
+        "dependencies": ["next"],
+        "files": ["next.config.js", "next.config.mjs", "next.config.ts"]
+      },
+      "publicPrefixes": ["NEXT_PUBLIC_"],
+      "loadOrder": [
+        ".env.$(NODE_ENV).local",
+        ".env.local",
+        ".env.$(NODE_ENV)",
+        ".env"
+      ],
+      "shellWins": true,
+      "notes": [".env.local is not loaded when NODE_ENV is test."]
+    },
+    {
+      "id": "vite",
+      "name": "Vite",
+      "detect": {
+        "dependencies": ["vite"],
+        "files": ["vite.config.js", "vite.config.mjs", "vite.config.ts"]
+      },
+      "publicPrefixes": ["VITE_"],
+      "loadOrder": [".env.[mode].local", ".env.[mode]", ".env.local", ".env"],
+      "shellWins": true,
+      "notes": []
+    },
+    {
+      "id": "generic",
+      "name": "Generic",
+      "detect": { "dependencies": [], "files": [] },
+      "publicPrefixes": [],
+      "loadOrder": [".env"],
+      "shellWins": true,
+      "notes": []
+    }
+  ]
+}

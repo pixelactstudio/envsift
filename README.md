@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./public/envsift-mark.svg" alt="EnvSift" width="56" height="56" />
+  <img src="./apps/web/public/envsift-mark.svg" alt="EnvSift" width="56" height="56" />
   <h1>EnvSift</h1>
   <p>Private, client-side tools for working with environment variables.</p>
 </div>
@@ -21,14 +21,15 @@ local files are processed in the browser.
 
 ## Getting started
 
-Requirements: Node.js and pnpm.
+Requirements: Node.js 24 with [Vite+](https://viteplus.dev) (`vp`) and pnpm. Rust stable for the
+CLI.
 
 ```bash
 git clone https://github.com/pixelactstudio/envsift.git
 cd envsift
-pnpm install
-cp .env.example .env.local
-pnpm dev
+vp install
+cp apps/web/.env.example apps/web/.env.local
+vp run dev
 ```
 
 The development server runs at [http://localhost:3000](http://localhost:3000).
@@ -57,26 +58,43 @@ reuse the same local ENV parser and transformers as the visible interface.
 Unsupported browsers ignore this integration. Any content a user supplies to a
 browser agent is also subject to that agent provider's privacy terms.
 
-## Scripts
+## Repository layout
 
-| Command          | Purpose                                                |
-| ---------------- | ------------------------------------------------------ |
-| `pnpm dev`       | Start the local development server.                    |
-| `pnpm build`     | Create the production build and prerender tool routes. |
-| `pnpm preview`   | Preview the production build locally.                  |
-| `pnpm test`      | Run the Vitest suite.                                  |
-| `pnpm typecheck` | Check TypeScript without emitting files.               |
-| `pnpm lint`      | Run ESLint.                                            |
-| `pnpm format`    | Format JavaScript and TypeScript files with Prettier.  |
-| `pnpm check`     | Check JavaScript and TypeScript formatting.            |
+| Path                         | Contents                                                     |
+| ---------------------------- | ------------------------------------------------------------ |
+| `apps/web`                   | `@envsift/web`, the TanStack Start website                   |
+| `apps/e2e`                   | `@envsift/e2e`, Playwright tests against the built website   |
+| `packages/core`              | `@envsift/core`, the TypeScript ENV engine                   |
+| `packages/rules`             | `@envsift/rules`, JSON data shared by TypeScript and Rust    |
+| `tooling/typescript-config`  | Shared `tsconfig` presets                                    |
+| `crates/envsift-core`        | Rust parser, rules, scanner and report model                 |
+| `crates/envsift-crypto`      | Rust encryption, signing and team mode                       |
+| `crates/envsift-cli`         | The `envsift` command line tool                              |
+| `fixtures`                   | Test data shared by both languages (fake secrets only)       |
 
-## Commit workflow
+Turborepo runs the JavaScript tasks and Vite+ provides formatting (`vp fmt`), linting
+(`vp lint`) and tests (`vp test`). Cargo drives the Rust workspace.
 
-`pnpm install` configures Husky automatically.
+## Checks
 
-- The pre-commit hook runs ESLint and Prettier against staged files through
-  lint-staged.
-- The commit-message hook enforces Conventional Commits through Commitlint.
+Every check runs in GitHub Actions on each pull request, so you do not need to run anything
+locally. If you want to:
+
+| Command                                            | Purpose                                 |
+| -------------------------------------------------- | --------------------------------------- |
+| `vp fmt . --check` / `vp fmt . --write`            | Check or fix formatting                 |
+| `vp lint . --deny-warnings`                        | Lint                                    |
+| `vp exec turbo run check-types`                    | Type-check every workspace              |
+| `vp exec turbo run test:unit test:integration`     | Unit and integration tests              |
+| `vp exec turbo run test:e2e --filter=@envsift/e2e` | Playwright tests (builds the site first) |
+| `vp run build`                                     | Build the site into `dist/client`       |
+| `cargo fmt --all --check`                          | Check Rust formatting                   |
+| `cargo clippy --workspace --all-targets`           | Lint Rust                               |
+| `cargo nextest run --workspace`                    | Rust tests                              |
+| `cargo deny check`                                 | Rust dependency licenses and advisories |
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org) and are
+checked in CI:
 
 ```text
 feat: add a new ENV helper
@@ -84,12 +102,25 @@ fix: preserve multiline values
 chore: update dependencies
 ```
 
+## CLI telemetry
+
+The `envsift` CLI sends one anonymous event per command: the command name, success or error
+code, a duration bucket, version, OS, architecture and whether it runs in CI. It never sends
+env names, values, file paths or error messages. Turn it off with any of:
+
+```bash
+envsift telemetry disable
+export ENVSIFT_TELEMETRY=0
+export DO_NOT_TRACK=1
+```
+
 ## Stack
 
 - TanStack Start with statically prerendered routes
 - React and TypeScript
 - Tailwind CSS and shadcn/ui components built on Base UI
-- Vitest, ESLint, Prettier, Husky, lint-staged, and Commitlint
+- Turborepo, pnpm workspaces and Vite+ (oxfmt, oxlint, Vitest), Playwright
+- Rust (clap) for the `envsift` CLI
 
 Active development happens on `dev`; `main` is the release branch.
 

@@ -1,0 +1,12 @@
+{
+  "name": "missing references",
+  "input": "HOST=localhost\nURL=http://${HOST}:${PORT}",
+  "expected": {
+    "entries": [
+      { "key": "HOST", "value": "localhost", "line": 1 },
+      { "key": "URL", "value": "http://${HOST}:${PORT}", "line": 2 }
+    ],
+    "issues": [{ "severity": "warning", "line": 2, "key": "URL" }],
+    "duplicateKeys": []
+  }
+}

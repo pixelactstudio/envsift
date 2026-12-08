@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://envsift.damnlabs.com/schemas/report.schema.json",
+  "title": "EnvSift report",
+  "description": "Names, shapes and salted fingerprints only. Never values.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "generatedAt",
+    "tool",
+    "project",
+    "envFiles",
+    "variables",
+    "findings",
+    "score"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "tool": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "const": "envsift" },
+        "version": { "type": "string" }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": ["name", "root", "frameworks", "packageManagers"],
+      "properties": {
+        "name": { "type": "string" },
+        "root": { "const": "." },
+        "frameworks": { "type": "array", "items": { "type": "string" } },
+        "packageManagers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "envFiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "environment",
+          "variables",
+          "gitignored",
+          "tracked"
+        ],
+        "properties": {
+          "path": { "type": "string" },
+          "environment": { "type": "string" },
+          "variables": { "type": "integer", "minimum": 0 },
+          "gitignored": { "type": "boolean" },
+          "tracked": { "type": "boolean" }
+        }
+      }
+    },
+    "variables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "perFile", "usages", "public", "secretLike"],
+        "properties": {
+          "name": { "type": "string" },
+          "perFile": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["present"],
+              "properties": {
+                "present": { "type": "boolean" },
+                "fingerprint": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{16}$"
+                },
+                "shape": { "$ref": "#/$defs/shape" },
+                "line": { "type": "integer", "minimum": 1 }
+              }
+            }
+          },
+          "usages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["file", "line", "language", "context"],
+              "properties": {
+                "file": { "type": "string" },
+                "line": { "type": "integer", "minimum": 1 },
+                "language": { "type": "string" },
+                "context": {
+                  "enum": ["server", "client", "build", "config", "unknown"]
+                }
+              }
+            }
+          },
+          "public": { "type": "boolean" },
+          "secretLike": { "type": "boolean" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "trace": {
+      "type": "object",
+      "required": ["loads", "reads"],
+      "properties": {
+        "loads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "loader", "variables", "overrides"],
+            "properties": {
+              "file": { "type": "string" },
+              "loader": { "type": "string" },
+              "variables": { "type": "integer", "minimum": 0 },
+              "overrides": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "reads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["variable", "by", "count"],
+            "properties": {
+              "variable": { "type": "string" },
+              "by": { "type": "string" },
+              "count": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "team": {
+      "type": "object",
+      "required": ["environments"],
+      "properties": {
+        "environments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "members", "variables"],
+            "properties": {
+              "name": { "type": "string" },
+              "members": { "type": "array", "items": { "type": "string" } },
+              "variables": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "machine": {
+      "type": "object",
+      "required": ["findings"],
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["location", "kind", "fingerprint", "severity"],
+            "properties": {
+              "location": { "type": "string" },
+              "kind": { "type": "string" },
+              "provider": { "type": "string" },
+              "fingerprint": { "type": "string" },
+              "severity": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "score": {
+      "type": "object",
+      "required": ["value", "grade"],
+      "properties": {
+        "value": { "type": "number", "minimum": 0, "maximum": 100 },
+        "grade": { "enum": ["A", "B", "C", "D", "F"] }
+      }
+    }
+  },
+  "$defs": {
+    "shape": {
+      "type": "object",
+      "required": ["kind", "length", "public"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "url",
+            "postgres-url",
+            "mysql-url",
+            "redis-url",
+            "mongo-url",
+            "jwt",
+            "pem-private-key",
+            "pem-certificate",
+            "json",
+            "base64",
+            "hex",
+            "uuid",
+            "boolean",
+            "number",
+            "email",
+            "secret",
+            "text",
+            "empty"
+          ]
+        },
+        "provider": { "type": "string" },
+        "mode": { "enum": ["live", "test"] },
+        "length": { "type": "integer", "minimum": 0 },
+        "public": { "type": "boolean" },
+        "host": { "type": "string" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["id", "severity", "kind", "title", "detail"],
+      "properties": {
+        "id": { "type": "string" },
+        "severity": { "enum": ["critical", "high", "medium", "low", "info"] },
+        "kind": {
+          "enum": [
+            "missing-in-example",
+            "unused",
+            "public-secret",
+            "same-secret-across-envs",
+            "weak-value",
+            "expiring",
+            "duplicate-key",
+            "committed-env-file",
+            "invalid-line",
+            "live-key-in-dev",
+            "exposed",
+            "trace-unexpected-read"
+          ]
+        },
+        "title": { "type": "string" },
+        "detail": { "type": "string" },
+        "variable": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "fix": { "type": "string" },
+        "command": { "type": "string" }
+      }
+    }
+  }
+}

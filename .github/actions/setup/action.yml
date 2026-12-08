@@ -1,0 +1,27 @@
+name: Set up the workspace
+description: Install Node.js through Vite+ and the workspace dependencies.
+inputs:
+  frozen-lockfile:
+    description: Fail when pnpm-lock.yaml is out of date ("true") or update it in place ("false").
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Set up Vite+ v1.17.0
+      uses: voidzero-dev/setup-vp@313600b80b104eadebb9111787d37a2e83e014ca # v1.17.0
+      with:
+        node-version-file: .node-version
+        cache: true
+        run-install: false
+
+    - name: Install dependencies
+      shell: bash
+      env:
+        FROZEN_LOCKFILE: ${{ inputs.frozen-lockfile }}
+      run: |
+        if [ "$FROZEN_LOCKFILE" = "true" ]; then
+          vp install --frozen-lockfile
+        else
+          vp install --no-frozen-lockfile
+        fi
