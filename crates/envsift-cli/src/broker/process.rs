@@ -19,7 +19,9 @@ use envsift_core::scrub::Scrubber;
 use crate::error::CliError;
 use crate::share::child;
 
-const READ_BUFFER: usize = 8 * 1024;
+/// Pipe reads return at most what the kernel buffered, 64 KiB by default on Linux. A buffer
+/// that size keeps high-volume output to one read and one write per pipe refill.
+const READ_BUFFER: usize = 64 * 1024;
 /// How long to wait for output after the child exited (a background process may keep the
 /// pipes open).
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
