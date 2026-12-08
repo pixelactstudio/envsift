@@ -1,0 +1,9 @@
+{
+  "name": "leading whitespace",
+  "input": "  PADDED=value",
+  "expected": {
+    "entries": [{ "key": "PADDED", "value": "value", "line": 1 }],
+    "issues": [{ "severity": "warning", "line": 1, "key": "PADDED" }],
+    "duplicateKeys": []
+  }
+}

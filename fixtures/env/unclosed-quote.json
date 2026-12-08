@@ -1,0 +1,9 @@
+{
+  "name": "unclosed quote consumes the rest of the file",
+  "input": "BROKEN=\"never closed\nNEXT=1",
+  "expected": {
+    "entries": [{ "key": "BROKEN", "value": "\"never closed\nNEXT=1", "line": 1 }],
+    "issues": [{ "severity": "error", "line": 1, "key": "BROKEN" }],
+    "duplicateKeys": []
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "variables": [
+    {
+      "name": "DATABASE_URL",
+      "description": "Connection string for the primary database.",
+      "example": "postgres://user:password@localhost:5432/app",
+      "secret": true,
+      "docsUrl": "https://www.postgresql.org/docs/current/libpq-connect.html"
+    },
+    {
+      "name": "NODE_ENV",
+      "description": "Runtime mode used by Node.js tooling.",
+      "example": "development",
+      "secret": false
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "name": "quoted multiline value",
+  "input": "PRIVATE_KEY=\"-----BEGIN PRIVATE KEY-----\nfake-key-data\n-----END PRIVATE KEY-----\"\nPORT=3000",
+  "expected": {
+    "entries": [
+      {
+        "key": "PRIVATE_KEY",
+        "value": "-----BEGIN PRIVATE KEY-----\nfake-key-data\n-----END PRIVATE KEY-----",
+        "line": 1
+      },
+      { "key": "PORT", "value": "3000", "line": 4 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

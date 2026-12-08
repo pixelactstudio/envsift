@@ -1,0 +1,12 @@
+{
+  "name": "CRLF line endings, blank lines and comments",
+  "input": "\r\n# comment\r\n   \r\n  # indented comment\r\nA=1\r\nB=2\r\n",
+  "expected": {
+    "entries": [
+      { "key": "A", "value": "1", "line": 5 },
+      { "key": "B", "value": "2", "line": 6 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}
