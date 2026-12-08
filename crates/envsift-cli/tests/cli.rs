@@ -51,12 +51,6 @@ fn prints_the_version() {
 #[test]
 fn unimplemented_commands_exit_with_3() {
     let config = tempfile::tempdir().unwrap();
-    let message = "`envsift scan` is not implemented yet";
-    envsift(&config)
-        .arg("scan")
-        .assert()
-        .code(3)
-        .stderr(predicate::str::contains(message));
     envsift(&config)
         .args(["agent", "init"])
         .assert()

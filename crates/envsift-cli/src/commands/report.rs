@@ -1,10 +1,36 @@
 //! `envsift report`: build the report and serve it locally, or export it.
+//!
+//! The report holds names, shapes and salted fingerprints, never values. The local server
+//! listens on 127.0.0.1 only and answers only requests addressed to that host.
 
-use std::path::PathBuf;
+use std::error::Error;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
 
 use clap::Args;
+use envsift_core::report::{Report, ReportBuilder};
+use tiny_http::{Header, Request, Response, Server};
 
-use super::{CommandResult, Context, not_implemented};
+use super::scan::{plural, report_error};
+use super::{CommandResult, Context};
+use crate::error::{CliError, ExitStatus};
+use crate::report_page::REPORT_HTML;
+
+/// Opening tag of the element that carries the report JSON.
+const REPORT_ELEMENT: &str = r#"<script type="application/json" id="envsift-report">"#;
+
+/// Closing tag of a script element.
+const SCRIPT_END: &str = "</script>";
+
+/// Headers sent with every response.
+const COMMON_HEADERS: &[&str] = &[
+    "Cache-Control: no-store",
+    "X-Content-Type-Options: nosniff",
+    "Referrer-Policy: no-referrer",
+];
 
 /// Arguments for `envsift report`.
 #[derive(Debug, Clone, Args)]
@@ -35,6 +61,208 @@ pub struct ReportArgs {
 }
 
 /// Runs `envsift report`.
-pub fn run(_ctx: &Context, _args: &ReportArgs) -> CommandResult {
-    not_implemented("report")
+pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
+    if args.machine {
+        ctx.output.warn(
+            "--machine is not available yet: it arrives with `envsift exposed`. \
+             The report is built without machine results.",
+        );
+    }
+    if args.trace.is_some() {
+        ctx.output.warn(
+            "--trace is not available yet: it arrives with `envsift trace`. \
+             The report is built without runtime data.",
+        );
+    }
+    let report = ReportBuilder::new(&ctx.root)
+        .tool_version(env!("CARGO_PKG_VERSION"))
+        .build()
+        .map_err(report_error)?;
+    let json = serde_json::to_string_pretty(&report)?;
+
+    let mut exported = false;
+    if let Some(path) = &args.json_file {
+        write_file(path, &json)?;
+        let message = format!("Wrote the report JSON to {}", path.display());
+        ctx.output.success(&message);
+        exported = true;
+    }
+    if let Some(path) = &args.html {
+        write_file(path, &inject(REPORT_HTML, &json))?;
+        let message = format!("Wrote the HTML report to {}", path.display());
+        ctx.output.success(&message);
+        exported = true;
+    }
+    if ctx.output.is_json() {
+        ctx.output.json(&report)?;
+        return Ok(ExitStatus::Success);
+    }
+    ctx.output.line(&summary(&report));
+    if exported {
+        return Ok(ExitStatus::Success);
+    }
+    serve(ctx, args, &json)
+}
+
+/// `Score 72 (C): 4 findings, 9 variables, 3 env files`.
+fn summary(report: &Report) -> String {
+    let score = report.score;
+    let findings = plural(report.findings.len(), "finding");
+    let variables = plural(report.variables.len(), "variable");
+    let files = plural(report.env_files.len(), "env file");
+    let grade = score.grade.as_str();
+    let value = score.value;
+    format!("Score {value} ({grade}): {findings}, {variables}, {files}")
+}
+
+fn write_file(path: &Path, contents: &str) -> Result<(), CliError> {
+    let context = format!("could not write {}", path.display());
+    fs::write(path, contents).map_err(|error| CliError::io(context, error))
+}
+
+/// Puts the report JSON into the page, replacing an existing report element or adding one
+/// before `</head>`.
+pub fn inject(page: &str, json: &str) -> String {
+    // `<` only appears inside JSON strings, where `\u003c` means the same. This keeps
+    // `</script>` in a value from closing the element.
+    let data = json.replace('<', "\\u003c");
+    let element = format!("{REPORT_ELEMENT}{data}{SCRIPT_END}");
+    let existing = page.find(REPORT_ELEMENT).and_then(|start| {
+        let end = start + page[start..].find(SCRIPT_END)? + SCRIPT_END.len();
+        Some((start, end))
+    });
+    if let Some((start, end)) = existing {
+        return format!("{}{element}{}", &page[..start], &page[end..]);
+    }
+    match page.find("</head>") {
+        Some(head) => format!("{}{element}\n{}", &page[..head], &page[head..]),
+        None => format!("{element}\n{page}"),
+    }
+}
+
+fn serve(ctx: &Context, args: &ReportArgs, json: &str) -> CommandResult {
+    let address = ("127.0.0.1", args.port.unwrap_or(0));
+    let server = Server::http(address).map_err(start_error)?;
+    let Some(local) = server.server_addr().to_ip() else {
+        return Err(start_error("the server has no IP address"));
+    };
+    let url = format!("http://{local}/");
+    ctx.output.success(&format!("Report at {url} (press Ctrl-C to stop)"));
+    if !args.no_open {
+        open_browser(ctx, &url);
+    }
+    let page = inject(REPORT_HTML, json);
+    for request in server.incoming_requests() {
+        respond(request, &page, json, local.port());
+    }
+    Ok(ExitStatus::Success)
+}
+
+fn start_error<E>(error: E) -> CliError
+where
+    E: Into<Box<dyn Error + Send + Sync>>,
+{
+    let source = io::Error::other(error);
+    CliError::io("could not start the report server", source)
+}
+
+/// Opens the URL in the default browser without blocking the server.
+fn open_browser(ctx: &Context, url: &str) {
+    let mut command = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", ""]);
+        command
+    } else {
+        Command::new("xdg-open")
+    };
+    command
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let output = ctx.output;
+    let url = url.to_owned();
+    thread::spawn(move || {
+        let opened = command.status().is_ok_and(|status| status.success());
+        if !opened {
+            output.warn(&format!("Could not open a browser. Open {url} yourself."));
+        }
+    });
+}
+
+fn respond(request: Request, page: &str, json: &str, port: u16) {
+    let host_ok = request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv("Host"))
+        .is_none_or(|header| is_local_host(header.value.as_str(), port));
+    let path = request.url().split('?').next().unwrap_or("/");
+    let (status, body, content_type): (u16, &str, &str) = match path {
+        _ if !host_ok => (403, "Forbidden", "text/plain; charset=utf-8"),
+        "/" | "/index.html" => (200, page, "text/html; charset=utf-8"),
+        "/report.json" => (200, json, "application/json"),
+        _ => (404, "Not found", "text/plain; charset=utf-8"),
+    };
+    let mut response = Response::from_string(body).with_status_code(status);
+    let content_type = format!("Content-Type: {content_type}");
+    for line in COMMON_HEADERS.iter().copied().chain([content_type.as_str()]) {
+        if let Ok(header) = line.parse::<Header>() {
+            response.add_header(header);
+        }
+    }
+    // A client that hung up is not an error worth reporting.
+    let _ = request.respond(response);
+}
+
+/// Whether a `Host` header names this server, which blocks DNS rebinding.
+fn is_local_host(host: &str, port: u16) -> bool {
+    let host = host.trim();
+    let (name, host_port) = match host.rsplit_once(':') {
+        Some((name, host_port)) if !name.ends_with(':') => (name, Some(host_port)),
+        _ => (host, None),
+    };
+    let local = matches!(name, "127.0.0.1" | "localhost" | "[::1]");
+    let port = port.to_string();
+    local && host_port.is_none_or(|value| value == port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn injects_into_a_placeholder() {
+        let page = format!("<html><head>{REPORT_ELEMENT}{{}}</script></head></html>");
+        let injected = inject(&page, r#"{"a":"</script>"}"#);
+        let expected = format!(
+            "<html><head>{REPORT_ELEMENT}{{\"a\":\"\\u003c/script>\"}}</script></head></html>"
+        );
+        assert_eq!(injected, expected);
+    }
+
+    #[test]
+    fn injects_before_head_or_at_the_start() {
+        let injected = inject("<head></head><body></body>", "{}");
+        let expected = format!("<head>{REPORT_ELEMENT}{{}}</script>\n</head><body></body>");
+        assert_eq!(injected, expected);
+        let bare = inject("<p>x</p>", "{}");
+        assert!(bare.starts_with(REPORT_ELEMENT));
+    }
+
+    #[test]
+    fn accepts_only_local_hosts() {
+        assert!(is_local_host("127.0.0.1:8080", 8080));
+        assert!(is_local_host("localhost:8080", 8080));
+        assert!(is_local_host("localhost", 8080));
+        assert!(!is_local_host("127.0.0.1:9090", 8080));
+        assert!(!is_local_host("evil.example:8080", 8080));
+    }
+
+    #[test]
+    fn embedded_page_reads_the_report_element() {
+        let page = inject(REPORT_HTML, "{}");
+        assert!(page.contains(REPORT_ELEMENT));
+    }
 }
