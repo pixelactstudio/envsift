@@ -146,7 +146,7 @@ mod tests {
         append(&dir, &second).unwrap();
         let mut text = fs::read_to_string(path(&dir)).unwrap();
         text.push_str("not json\n");
-        fs::write(path(&dir), text).unwrap();
+        fs::write(path(&dir), &text).unwrap();
         assert_eq!(read(&dir).unwrap(), [first, second]);
         assert!(text.contains("\"outcome\":\"not-granted\""), "{text}");
         assert!(text.contains("\"exitCode\":0"), "{text}");

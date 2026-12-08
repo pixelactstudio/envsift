@@ -86,7 +86,9 @@ impl Session {
     fn request(&mut self, method: &str, params: Value) -> Value {
         self.next_id += 1;
         let id = self.next_id;
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
+        message["params"] = params;
+        self.send(&message);
         let response = self.receive();
         assert_eq!(response["id"], id, "{response}");
         response
@@ -94,7 +96,8 @@ impl Session {
 
     /// Calls a tool and returns its result.
     fn call(&mut self, tool: &str, arguments: Value) -> Value {
-        let params = json!({ "name": tool, "arguments": arguments });
+        let mut params = json!({ "name": tool });
+        params["arguments"] = arguments;
         let response = self.request("tools/call", params);
         response["result"].clone()
     }
