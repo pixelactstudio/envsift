@@ -286,7 +286,7 @@ impl Setup<'_> {
                     .max(Duration::from_millis(100));
                 check
                     .wait_for(left.min(CHECK_LIMIT))
-                    .is_some_and(std::process::ExitStatus::success)
+                    .is_some_and(|status| status.success())
             }
         }
     }
@@ -418,7 +418,11 @@ fn tasks(variables: &[(String, String)], break_values: bool) -> Vec<(usize, Chan
 }
 
 /// Runs every task on `jobs` workers. Worker `slot` uses port base + slot.
-fn run_all(setup: &Setup, tasks: &[(usize, Change)], jobs: usize) -> Result<Vec<Trial>, CliError> {
+fn run_all(
+    setup: &Setup<'_>,
+    tasks: &[(usize, Change)],
+    jobs: usize,
+) -> Result<Vec<Trial>, CliError> {
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<(usize, Result<Trial, CliError>)>> = Mutex::new(Vec::new());
     thread::scope(|scope| {
@@ -453,7 +457,7 @@ fn run_all(setup: &Setup, tasks: &[(usize, Change)], jobs: usize) -> Result<Vec<
 }
 
 /// Starts the app with `change`, waits for the check and stops the app.
-fn trial(setup: &Setup, slot: usize, change: &Change) -> Result<Trial, CliError> {
+fn trial(setup: &Setup<'_>, slot: usize, change: &Change) -> Result<Trial, CliError> {
     let (plan, port) = setup.plan(slot, change);
     let mut app =
         process::spawn(setup.program, setup.args, setup.root, &plan, true).map_err(|error| {
@@ -475,7 +479,7 @@ fn trial(setup: &Setup, slot: usize, change: &Change) -> Result<Trial, CliError>
 }
 
 /// Polls the app and the check until one decides or time runs out.
-fn watch(setup: &Setup, app: &mut Running, plan: &EnvPlan, port: Option<u16>) -> Outcome {
+fn watch(setup: &Setup<'_>, app: &mut Running, plan: &EnvPlan, port: Option<u16>) -> Outcome {
     let deadline = Instant::now() + setup.timeout;
     loop {
         if setup.interrupted.load(Ordering::SeqCst) {

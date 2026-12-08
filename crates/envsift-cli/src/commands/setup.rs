@@ -300,11 +300,11 @@ fn ask(
     if answer.is_empty() {
         return Ok(proposal.map(|proposal| (proposal.value, proposal.source)));
     }
-    let same = proposal
+    let unchanged = proposal
         .as_ref()
         .is_some_and(|proposal| proposal.value.as_str() == answer.as_str());
     let source = match proposal {
-        Some(proposal) if same => proposal.source,
+        Some(proposal) if unchanged => proposal.source,
         _ => Source::Input,
     };
     Ok(Some((answer, source)))

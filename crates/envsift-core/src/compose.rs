@@ -1,8 +1,8 @@
 //! Docker Compose services as a source of local values.
 //!
 //! [`parse`] reads the services of a compose file (image, `environment:` and published ports),
-//! recognises well known images (Postgres, MySQL/MariaDB, Redis/Valkey, MongoDB, RabbitMQ, MinIO,
-//! Mailpit) and [`propose`] suggests values such as
+//! recognises well known images (Postgres, `MySQL`/`MariaDB`, Redis/Valkey, `MongoDB`,
+//! `RabbitMQ`, `MinIO`, Mailpit) and [`propose`] suggests values such as
 //! `DATABASE_URL=postgres://app:app@localhost:5432/app` for variables that point at them.
 //!
 //! Everything here is pure: the caller reads the file and supplies the values used for `${VAR}`
@@ -31,19 +31,19 @@ pub struct ComposeError(String);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceKind {
-    /// PostgreSQL (and PostGIS, TimescaleDB).
+    /// `PostgreSQL` (and `PostGIS`, `TimescaleDB`).
     Postgres,
-    /// MySQL or MariaDB.
+    /// `MySQL` or `MariaDB`.
     Mysql,
-    /// Redis, Valkey, KeyDB or Dragonfly.
+    /// Redis, Valkey, `KeyDB` or Dragonfly.
     Redis,
-    /// MongoDB.
+    /// `MongoDB`.
     Mongo,
-    /// RabbitMQ.
+    /// `RabbitMQ`.
     Rabbitmq,
-    /// MinIO (S3 compatible storage).
+    /// `MinIO` (S3 compatible storage).
     Minio,
-    /// Mailpit or MailHog (local SMTP).
+    /// Mailpit or `MailHog` (local SMTP).
     Mailpit,
 }
 
@@ -244,7 +244,7 @@ pub struct Connection {
     pub user: Option<String>,
     /// Password.
     pub password: Option<String>,
-    /// Database name (RabbitMQ: virtual host).
+    /// Database name (`RabbitMQ`: virtual host).
     pub database: Option<String>,
 }
 
