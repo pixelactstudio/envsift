@@ -63,3 +63,18 @@ else
   echo "Skipped: \`envsift scan\` exited with $status (${reason:-no output}). It is not implemented yet." >> "$summary"
 fi
 echo "" >> "$summary"
+
+# Full pipeline: scan, env files, findings and the report JSON, without a browser.
+if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
+  report_out="$(mktemp)"
+  echo "### Report and why ($fixture_files files)" >> "$summary"
+  echo "" >> "$summary"
+  hyperfine --shell=none --warmup 2 --runs 10 --ignore-failure \
+    --command-name "envsift report --json-file" \
+    --command-name "envsift why SERVICE_VAR_1" \
+    --export-markdown "$out/report.md" --export-json "$out/report.json" \
+    "$binary -C $fixture --quiet report --no-open --json-file $report_out" \
+    "$binary -C $fixture why SERVICE_VAR_1"
+  cat "$out/report.md" >> "$summary"
+  echo "" >> "$summary"
+fi

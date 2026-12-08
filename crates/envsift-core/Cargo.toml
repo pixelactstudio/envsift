@@ -31,5 +31,9 @@ tempfile = { workspace = true }
 name = "scan"
 harness = false
 
+[[bench]]
+name = "scrub"
+harness = false
+
 [lints]
 workspace = true
