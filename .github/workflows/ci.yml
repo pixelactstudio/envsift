@@ -166,6 +166,14 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: vp exec turbo run test:unit --continue
 
+      - name: Install age for the crypto interop tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y age openssh-client
+          age --version
+          ssh -V
+
       - name: Integration tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: vp exec turbo run test:integration --continue
@@ -355,6 +363,7 @@ jobs:
             rust-lcov.info
             apps/web/coverage/
             packages/core/coverage/
+            packages/crypto/coverage/
           retention-days: 14
           if-no-files-found: ignore
 
