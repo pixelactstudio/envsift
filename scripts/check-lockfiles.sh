@@ -5,7 +5,7 @@
 # Writes `changed=true|false` to $GITHUB_OUTPUT when it runs in GitHub Actions.
 set -euo pipefail
 
-vp install --lockfile-only --ignore-scripts --no-frozen-lockfile
+vp install --lockfile-only --ignore-scripts --no-frozen-lockfile --fix-lockfile
 cargo metadata --format-version 1 >/dev/null
 
 changed=false
