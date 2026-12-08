@@ -8,6 +8,7 @@ pub mod hints;
 pub mod identities;
 pub mod merge;
 pub mod prompt;
+pub mod team_values;
 
 use anstream::eprintln;
 use owo_colors::OwoColorize;

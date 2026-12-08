@@ -7,12 +7,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use clap::Args;
-use envsift_crypto::team::Team;
 
-use super::team::resolve_env;
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
-use crate::share::{child, identities};
+use crate::share::child;
+use crate::share::team_values::{self, TeamValues};
 
 /// Arguments for `envsift run`.
 #[derive(Debug, Clone, Args)]
@@ -35,12 +34,8 @@ pub fn run(ctx: &Context, args: &RunArgs) -> CommandResult {
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let team = Team::load(&ctx.root)?;
-    let env = resolve_env(&team, args.env.as_deref())?;
-    let file = team.read_env(&env)?;
-    let identities = identities::load(ctx, args.identity.as_deref())?;
-    let key = file.unlock(&identities)?;
-    let values = file.decrypt_all(&key)?;
+    let TeamValues { env, values } =
+        team_values::decrypt(ctx, args.identity.as_deref(), args.env.as_deref())?;
     ctx.output.detail(&format!(
         "Running {program} with {} variables from {env}",
         values.len()
