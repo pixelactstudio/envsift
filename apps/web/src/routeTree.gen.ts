@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as ValidatorRouteImport } from './routes/validator'
 import { Route as SendRouteImport } from './routes/send'
 import { Route as RequestRouteImport } from './routes/request'
+import { Route as ReportRouteImport } from './routes/report'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ORouteImport } from './routes/o'
 import { Route as MergeRouteImport } from './routes/merge'
@@ -22,6 +23,7 @@ import { Route as FormatRouteImport } from './routes/format'
 import { Route as ExampleRouteImport } from './routes/example'
 import { Route as ConvertRouteImport } from './routes/convert'
 import { Route as CompareRouteImport } from './routes/compare'
+import { Route as CliRouteImport } from './routes/cli'
 import { Route as R404RouteImport } from './routes/404'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as GuidesSlugRouteImport } from './routes/guides_.$slug'
@@ -49,6 +51,11 @@ const RequestRoute = RequestRouteImport.update({
 const SendRoute = SendRouteImport.update({
   id: '/send',
   path: '/send',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReportRoute = ReportRouteImport.update({
+  id: '/report',
+  path: '/report',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PrivacyRoute = PrivacyRouteImport.update({
@@ -91,6 +98,11 @@ const CompareRoute = CompareRouteImport.update({
   path: '/compare',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CliRoute = CliRouteImport.update({
+  id: '/cli',
+  path: '/cli',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const R404Route = R404RouteImport.update({
   id: '/404',
   path: '/404',
@@ -110,6 +122,7 @@ const GuidesSlugRoute = GuidesSlugRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/404': typeof R404Route
+  '/cli': typeof CliRoute
   '/compare': typeof CompareRoute
   '/convert': typeof ConvertRoute
   '/example': typeof ExampleRoute
@@ -118,6 +131,7 @@ export interface FileRoutesByFullPath {
   '/inspect': typeof InspectRoute
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
+  '/report': typeof ReportRoute
   '/validator': typeof ValidatorRoute
   '/send': typeof SendRoute
   '/request': typeof RequestRoute
@@ -128,6 +142,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/404': typeof R404Route
+  '/cli': typeof CliRoute
   '/compare': typeof CompareRoute
   '/convert': typeof ConvertRoute
   '/example': typeof ExampleRoute
@@ -136,6 +151,7 @@ export interface FileRoutesByTo {
   '/inspect': typeof InspectRoute
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
+  '/report': typeof ReportRoute
   '/validator': typeof ValidatorRoute
   '/send': typeof SendRoute
   '/request': typeof RequestRoute
@@ -147,6 +163,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/404': typeof R404Route
+  '/cli': typeof CliRoute
   '/compare': typeof CompareRoute
   '/convert': typeof ConvertRoute
   '/example': typeof ExampleRoute
@@ -155,6 +172,7 @@ export interface FileRoutesById {
   '/inspect': typeof InspectRoute
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
+  '/report': typeof ReportRoute
   '/validator': typeof ValidatorRoute
   '/send': typeof SendRoute
   '/request': typeof RequestRoute
@@ -167,6 +185,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/404'
+    | '/cli'
     | '/compare'
     | '/convert'
     | '/example'
@@ -175,6 +194,7 @@ export interface FileRouteTypes {
     | '/inspect'
     | '/merge'
     | '/privacy'
+    | '/report'
     | '/validator'
     | '/send'
     | '/request'
@@ -185,6 +205,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/404'
+    | '/cli'
     | '/compare'
     | '/convert'
     | '/example'
@@ -193,6 +214,7 @@ export interface FileRouteTypes {
     | '/inspect'
     | '/merge'
     | '/privacy'
+    | '/report'
     | '/validator'
     | '/send'
     | '/request'
@@ -203,6 +225,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/404'
+    | '/cli'
     | '/compare'
     | '/convert'
     | '/example'
@@ -211,6 +234,7 @@ export interface FileRouteTypes {
     | '/inspect'
     | '/merge'
     | '/privacy'
+    | '/report'
     | '/validator'
     | '/send'
     | '/request'
@@ -222,6 +246,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   R404Route: typeof R404Route
+  CliRoute: typeof CliRoute
   CompareRoute: typeof CompareRoute
   ConvertRoute: typeof ConvertRoute
   ExampleRoute: typeof ExampleRoute
@@ -230,6 +255,7 @@ export interface RootRouteChildren {
   InspectRoute: typeof InspectRoute
   MergeRoute: typeof MergeRoute
   PrivacyRoute: typeof PrivacyRoute
+  ReportRoute: typeof ReportRoute
   ValidatorRoute: typeof ValidatorRoute
   SendRoute: typeof SendRoute
   RequestRoute: typeof RequestRoute
@@ -273,6 +299,13 @@ declare module '@tanstack/react-router' {
       path: '/validator'
       fullPath: '/validator'
       preLoaderRoute: typeof ValidatorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/report': {
+      id: '/report'
+      path: '/report'
+      fullPath: '/report'
+      preLoaderRoute: typeof ReportRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/privacy': {
@@ -331,6 +364,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CompareRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/cli': {
+      id: '/cli'
+      path: '/cli'
+      fullPath: '/cli'
+      preLoaderRoute: typeof CliRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/404': {
       id: '/404'
       path: '/404'
@@ -358,6 +398,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   R404Route: R404Route,
+  CliRoute: CliRoute,
   CompareRoute: CompareRoute,
   ConvertRoute: ConvertRoute,
   ExampleRoute: ExampleRoute,
@@ -366,6 +407,7 @@ const rootRouteChildren: RootRouteChildren = {
   InspectRoute: InspectRoute,
   MergeRoute: MergeRoute,
   PrivacyRoute: PrivacyRoute,
+  ReportRoute: ReportRoute,
   ValidatorRoute: ValidatorRoute,
   SendRoute: SendRoute,
   RequestRoute: RequestRoute,

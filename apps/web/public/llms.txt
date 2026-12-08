@@ -12,6 +12,7 @@ EnvSift processes all pasted and local file content inside the user's browser. I
 - [Merge and Clean](https://envsift.damnlabs.com/merge): Combine ENV files with explicit conflict resolution and stable ordering.
 - [ENV Formatter](https://envsift.damnlabs.com/format): Normalize quotes, ordering, comments, and duplicate assignments.
 - [Format Converter](https://envsift.damnlabs.com/convert): Convert ENV or flat JSON to ENV, JSON, shell exports, or Docker Compose syntax.
+- [Report viewer](https://envsift.damnlabs.com/report): Open a report from envsift report. The file stays in the browser tab.
 
 ## Share encrypted
 
@@ -25,6 +26,7 @@ Encrypted payloads travel in the URL fragment (after #), which browsers never se
 ## Project
 
 - [EnvSift](https://envsift.damnlabs.com): Open the web application.
+- [EnvSift CLI](https://envsift.damnlabs.com/cli): Install the envsift command line tool and browse every command.
 - [Source code](https://github.com/pixelactstudio/envsift): Review the implementation, documentation, and license.
 - [ENV guides](https://envsift.damnlabs.com/guides): Practical guidance for comparing, validating, formatting, and managing environment configuration.
 - [Privacy and methodology](https://envsift.damnlabs.com/privacy): How browser-only file processing and privacy-filtered analytics work.

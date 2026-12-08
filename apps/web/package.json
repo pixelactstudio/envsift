@@ -18,6 +18,7 @@
     "@base-ui/react": "catalog:",
     "@envsift/core": "workspace:*",
     "@envsift/crypto": "workspace:*",
+    "@envsift/report-ui": "workspace:*",
     "@envsift/rules": "workspace:*",
     "@fontsource-variable/inter": "catalog:",
     "@tailwindcss/vite": "catalog:",
