@@ -1,5 +1,7 @@
 //! `envsift drift` against mocked platform APIs.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod opsb_common;
 
 use mockito::{Matcher, Server};

@@ -1,5 +1,7 @@
 //! `envsift setup --yes` on a project with decorators and a compose file.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod opsb_common;
 
 use opsb_common::{Project, output, stdout};

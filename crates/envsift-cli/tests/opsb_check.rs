@@ -1,5 +1,7 @@
 //! `envsift check` in temporary git repositories, with a mocked GitHub API for the comment.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod opsb_common;
 
 use mockito::{Matcher, Server};
