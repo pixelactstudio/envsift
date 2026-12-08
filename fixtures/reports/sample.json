@@ -1,0 +1,303 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-08T14:32:10Z",
+  "tool": { "name": "envsift", "version": "0.1.0" },
+  "project": {
+    "name": "acme-shop",
+    "root": ".",
+    "frameworks": ["next", "docker-compose"],
+    "packageManagers": ["pnpm"]
+  },
+  "envFiles": [
+    { "path": ".env.local", "environment": "development", "variables": 3, "gitignored": true, "tracked": false },
+    { "path": ".env.production", "environment": "production", "variables": 6, "gitignored": false, "tracked": true },
+    { "path": ".env", "environment": "development", "variables": 11, "gitignored": true, "tracked": false },
+    { "path": ".env.example", "environment": "example", "variables": 8, "gitignored": false, "tracked": true }
+  ],
+  "variables": [
+    {
+      "name": "DATABASE_URL",
+      "perFile": {
+        ".env.local": { "present": true, "fingerprint": "3fa1c09e5b7d2e44", "shape": { "kind": "postgres-url", "length": 61, "public": false, "host": "localhost:5432" }, "line": 1 },
+        ".env.production": { "present": true, "fingerprint": "b81f6d2c0a9e7731", "shape": { "kind": "postgres-url", "length": 94, "public": false, "host": "db.acme.internal:5432" }, "line": 1 },
+        ".env": { "present": true, "fingerprint": "c2d7e1f04a8b9356", "shape": { "kind": "postgres-url", "length": 58, "public": false, "host": "localhost:5432" }, "line": 1 },
+        ".env.example": { "present": true, "shape": { "kind": "postgres-url", "length": 45, "public": false, "host": "localhost:5432" }, "line": 1 }
+      },
+      "usages": [
+        { "file": "src/lib/db.ts", "line": 4, "language": "typescript", "context": "server" },
+        { "file": "prisma/schema.prisma", "line": 8, "language": "prisma", "context": "config" },
+        { "file": "compose.yaml", "line": 14, "language": "yaml", "context": "config" }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "NEXT_PUBLIC_API_URL",
+      "perFile": {
+        ".env.local": { "present": true, "fingerprint": "0d4e8a1b6c3f9e27", "shape": { "kind": "url", "length": 21, "public": true, "host": "localhost:4000" }, "line": 2 },
+        ".env.production": { "present": true, "fingerprint": "7e5a2c9d1b0f4863", "shape": { "kind": "url", "length": 24, "public": true, "host": "api.acme.example" }, "line": 2 },
+        ".env": { "present": true, "fingerprint": "5c1b9e7a3d2f0864", "shape": { "kind": "url", "length": 21, "public": true, "host": "localhost:3001" }, "line": 2 },
+        ".env.example": { "present": true, "shape": { "kind": "url", "length": 21, "public": true, "host": "localhost:3001" }, "line": 2 }
+      },
+      "usages": [
+        { "file": "src/app/page.tsx", "line": 12, "language": "typescript", "context": "client" },
+        { "file": "src/lib/api.ts", "line": 3, "language": "typescript", "context": "client" }
+      ],
+      "public": true,
+      "secretLike": false
+    },
+    {
+      "name": "STRIPE_SECRET_KEY",
+      "perFile": {
+        ".env.production": { "present": true, "fingerprint": "e4a7b2c91d0f3658", "shape": { "kind": "secret", "provider": "Stripe", "mode": "live", "length": 107, "public": false }, "line": 3 },
+        ".env": { "present": true, "fingerprint": "91c3e5a7b2d40f68", "shape": { "kind": "secret", "provider": "Stripe", "mode": "test", "length": 107, "public": false }, "line": 3 },
+        ".env.example": { "present": true, "shape": { "kind": "empty", "length": 0, "public": false }, "line": 3 }
+      },
+      "usages": [
+        { "file": "src/app/api/checkout/route.ts", "line": 7, "language": "typescript", "context": "server" }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "NEXT_PUBLIC_STRIPE_SECRET_KEY",
+      "perFile": {
+        ".env": { "present": true, "fingerprint": "91c3e5a7b2d40f68", "shape": { "kind": "secret", "provider": "Stripe", "mode": "test", "length": 107, "public": true }, "line": 4 }
+      },
+      "usages": [
+        { "file": "src/components/checkout-button.tsx", "line": 5, "language": "typescript", "context": "client" }
+      ],
+      "public": true,
+      "secretLike": true
+    },
+    {
+      "name": "STRIPE_WEBHOOK_SECRET",
+      "perFile": {
+        ".env.production": { "present": true, "fingerprint": "2b8d4f6a0c1e3957", "shape": { "kind": "secret", "provider": "Stripe", "length": 38, "public": false }, "line": 4 },
+        ".env": { "present": true, "fingerprint": "6f0a2c4e8b1d3579", "shape": { "kind": "secret", "provider": "Stripe", "length": 38, "public": false }, "line": 5 },
+        ".env.example": { "present": false }
+      },
+      "usages": [
+        { "file": "src/app/api/webhooks/stripe/route.ts", "line": 9, "language": "typescript", "context": "server" }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "JWT_SECRET",
+      "perFile": {
+        ".env.production": { "present": true, "fingerprint": "a0b1c2d3e4f50617", "shape": { "kind": "text", "length": 8, "public": false }, "line": 5 },
+        ".env": { "present": true, "fingerprint": "a0b1c2d3e4f50617", "shape": { "kind": "text", "length": 8, "public": false }, "line": 6 },
+        ".env.example": { "present": true, "shape": { "kind": "empty", "length": 0, "public": false }, "line": 4 }
+      },
+      "usages": [
+        { "file": "src/lib/auth.ts", "line": 11, "language": "typescript", "context": "server" },
+        { "file": "src/middleware.ts", "line": 6, "language": "typescript", "context": "server" }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "REDIS_URL",
+      "perFile": {
+        ".env": { "present": true, "fingerprint": "4d6f8a0c2e1b3957", "shape": { "kind": "redis-url", "length": 22, "public": false, "host": "localhost:6379" }, "line": 7 },
+        ".env.example": { "present": true, "shape": { "kind": "redis-url", "length": 22, "public": false, "host": "localhost:6379" }, "line": 5 }
+      },
+      "usages": [
+        { "file": "src/lib/cache.ts", "line": 3, "language": "typescript", "context": "server" },
+        { "file": "compose.yaml", "line": 22, "language": "yaml", "context": "config" }
+      ],
+      "public": false,
+      "secretLike": false
+    },
+    {
+      "name": "NEXT_PUBLIC_SENTRY_DSN",
+      "perFile": {
+        ".env.production": { "present": true, "fingerprint": "8c0e2a4b6d1f3579", "shape": { "kind": "url", "length": 78, "public": true, "host": "o0.ingest.sentry.io" }, "line": 6 },
+        ".env": { "present": true, "fingerprint": "8c0e2a4b6d1f3579", "shape": { "kind": "url", "length": 78, "public": true, "host": "o0.ingest.sentry.io" }, "line": 8 },
+        ".env.example": { "present": true, "shape": { "kind": "empty", "length": 0, "public": true }, "line": 6 }
+      },
+      "usages": [
+        { "file": "sentry.client.config.ts", "line": 4, "language": "typescript", "context": "client" }
+      ],
+      "public": true,
+      "secretLike": false
+    },
+    {
+      "name": "SUPABASE_SERVICE_ROLE_KEY",
+      "perFile": {
+        ".env.local": { "present": true, "fingerprint": "1e3a5c7b9d0f2468", "shape": { "kind": "jwt", "provider": "Supabase", "length": 219, "public": false, "expiresAt": "2027-01-05T00:00:00Z" }, "line": 3 },
+        ".env.example": { "present": true, "shape": { "kind": "empty", "length": 0, "public": false }, "line": 7 }
+      },
+      "usages": [
+        { "file": "src/lib/supabase-admin.ts", "line": 5, "language": "typescript", "context": "server" }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "LEGACY_MAILGUN_KEY",
+      "perFile": {
+        ".env": { "present": true, "fingerprint": "f1e2d3c4b5a69788", "shape": { "kind": "secret", "provider": "Mailgun", "length": 50, "public": false }, "line": 10 }
+      },
+      "usages": [],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "ANALYTICS_WRITE_KEY",
+      "perFile": {},
+      "usages": [
+        { "file": "src/lib/analytics.ts", "line": 2, "language": "typescript", "context": "server" }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "NODE_ENV",
+      "perFile": {
+        ".env.example": { "present": true, "shape": { "kind": "text", "length": 11, "public": false }, "line": 8 }
+      },
+      "usages": [
+        { "file": "next.config.mjs", "line": 3, "language": "javascript", "context": "build" },
+        { "file": "Dockerfile", "line": 12, "language": "dockerfile", "context": "build" }
+      ],
+      "public": false,
+      "secretLike": false
+    }
+  ],
+  "findings": [
+    {
+      "id": "public-secret:NEXT_PUBLIC_STRIPE_SECRET_KEY",
+      "severity": "critical",
+      "kind": "public-secret",
+      "title": "Stripe secret key is exposed to the browser",
+      "detail": "NEXT_PUBLIC_ variables are inlined into the client bundle, so anyone can read this key.",
+      "variable": "NEXT_PUBLIC_STRIPE_SECRET_KEY",
+      "file": "src/components/checkout-button.tsx",
+      "line": 5,
+      "fix": "Rename it to a server-only variable, call Stripe from an API route, and rotate the key."
+    },
+    {
+      "id": "committed-env-file:.env.production",
+      "severity": "critical",
+      "kind": "committed-env-file",
+      "title": ".env.production is committed to git",
+      "detail": "Anyone with access to the repository can read its 6 variables.",
+      "file": ".env.production",
+      "fix": "Remove it from the index, add it to .gitignore and rotate the secrets it holds.",
+      "command": "git rm --cached .env.production"
+    },
+    {
+      "id": "weak-value:JWT_SECRET",
+      "severity": "high",
+      "kind": "weak-value",
+      "title": "JWT_SECRET uses a weak value",
+      "detail": "The value is short and matches a common placeholder.",
+      "variable": "JWT_SECRET",
+      "file": ".env",
+      "line": 6,
+      "fix": "Generate a random value of at least 32 bytes.",
+      "command": "openssl rand -base64 32"
+    },
+    {
+      "id": "same-secret-across-envs:JWT_SECRET",
+      "severity": "high",
+      "kind": "same-secret-across-envs",
+      "title": "JWT_SECRET is the same in development and production",
+      "detail": ".env and .env.production share the same fingerprint.",
+      "variable": "JWT_SECRET",
+      "fix": "Use a separate secret per environment."
+    },
+    {
+      "id": "trace-unexpected-read:analytics-sdk:STRIPE_SECRET_KEY",
+      "severity": "high",
+      "kind": "trace-unexpected-read",
+      "title": "analytics-sdk read STRIPE_SECRET_KEY",
+      "detail": "A third-party package read a secret at runtime. It may be enumerating the environment.",
+      "variable": "STRIPE_SECRET_KEY",
+      "fix": "Check why the package needs it, or run it without the variable."
+    },
+    {
+      "id": "missing-in-example:STRIPE_WEBHOOK_SECRET",
+      "severity": "medium",
+      "kind": "missing-in-example",
+      "title": "STRIPE_WEBHOOK_SECRET is not in .env.example",
+      "detail": "New teammates will not know they need it.",
+      "variable": "STRIPE_WEBHOOK_SECRET",
+      "file": ".env.example",
+      "fix": "Add STRIPE_WEBHOOK_SECRET= to .env.example."
+    },
+    {
+      "id": "missing-in-example:ANALYTICS_WRITE_KEY",
+      "severity": "medium",
+      "kind": "missing-in-example",
+      "title": "ANALYTICS_WRITE_KEY is read but never defined",
+      "detail": "src/lib/analytics.ts reads it, but no env file defines it.",
+      "variable": "ANALYTICS_WRITE_KEY",
+      "file": "src/lib/analytics.ts",
+      "line": 2,
+      "fix": "Define it in .env and document it in .env.example."
+    },
+    {
+      "id": "expiring:SUPABASE_SERVICE_ROLE_KEY",
+      "severity": "medium",
+      "kind": "expiring",
+      "title": "SUPABASE_SERVICE_ROLE_KEY expires on 2027-01-05",
+      "detail": "The JWT exp claim is less than 30 days away.",
+      "variable": "SUPABASE_SERVICE_ROLE_KEY",
+      "file": ".env.local",
+      "line": 3,
+      "fix": "Create a new key in the Supabase dashboard before it expires."
+    },
+    {
+      "id": "unused:LEGACY_MAILGUN_KEY",
+      "severity": "low",
+      "kind": "unused",
+      "title": "LEGACY_MAILGUN_KEY is never read",
+      "detail": "No code or config in the project mentions it.",
+      "variable": "LEGACY_MAILGUN_KEY",
+      "file": ".env",
+      "line": 10,
+      "fix": "Delete it and revoke the key if nothing else uses it."
+    },
+    {
+      "id": "duplicate-key:.env:REDIS_URL",
+      "severity": "info",
+      "kind": "duplicate-key",
+      "title": "REDIS_URL is set twice in .env",
+      "detail": "The later assignment on line 7 wins.",
+      "variable": "REDIS_URL",
+      "file": ".env",
+      "line": 7
+    }
+  ],
+  "trace": {
+    "loads": [
+      { "file": ".env.local", "loader": "@next/env", "variables": 3, "overrides": [] },
+      { "file": ".env", "loader": "@next/env", "variables": 11, "overrides": ["DATABASE_URL", "NEXT_PUBLIC_API_URL"] }
+    ],
+    "reads": [
+      { "variable": "DATABASE_URL", "by": "app", "count": 4 },
+      { "variable": "STRIPE_SECRET_KEY", "by": "app", "count": 2 },
+      { "variable": "JWT_SECRET", "by": "app", "count": 6 },
+      { "variable": "DATABASE_URL", "by": "@prisma/client", "count": 3 },
+      { "variable": "STRIPE_SECRET_KEY", "by": "analytics-sdk", "count": 1 },
+      { "variable": "NODE_ENV", "by": "react-dom", "count": 42 }
+    ]
+  },
+  "team": {
+    "environments": [
+      { "name": "development", "members": ["devtalan", "octocat"], "variables": 11 },
+      { "name": "production", "members": ["devtalan"], "variables": 6 }
+    ]
+  },
+  "machine": {
+    "findings": [
+      { "location": "~/.zsh_history:1043", "kind": "Stripe live secret key", "provider": "Stripe", "fingerprint": "e4a7b2c91d0f3658", "severity": "critical" },
+      { "location": "~/code/old-shop/.env:3", "kind": "Stripe live secret key", "provider": "Stripe", "fingerprint": "e4a7b2c91d0f3658", "severity": "critical" },
+      { "location": "~/.npmrc", "kind": "npm token", "provider": "npm", "fingerprint": "5a6b7c8d9e0f1a2b", "severity": "high" }
+    ]
+  },
+  "score": { "value": 58, "grade": "D" }
+}

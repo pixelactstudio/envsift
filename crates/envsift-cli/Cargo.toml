@@ -26,11 +26,14 @@ directories = { workspace = true }
 envsift-core = { workspace = true }
 envsift-crypto = { workspace = true }
 owo-colors = { workspace = true }
+rpassword = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
@@ -40,9 +43,12 @@ signal-hook = { workspace = true }
 ctrlc = { workspace = true }
 
 [dev-dependencies]
+age = { workspace = true }
 assert_cmd = { workspace = true }
+mockito = { workspace = true }
 predicates = { workspace = true }
-tempfile = { workspace = true }
+rand_chacha = { workspace = true }
+ssh-key = { workspace = true }
 
 [lints]
 workspace = true

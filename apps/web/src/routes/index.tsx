@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router"
+import { createFileRoute, Link, useRouter } from "@tanstack/react-router"
 import { ArrowUpRightIcon } from "lucide-react"
 
 import { GithubIcon } from "@/components/github-icon"
@@ -10,7 +10,8 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { SITE_CONFIG } from "@/constants/site"
-import { TOOLS } from "@/constants/tools"
+import { HOME_GROUPS } from "@/constants/tool-groups"
+import type { HomeEntry, HomeGroup } from "@/constants/tool-groups"
 import { seoHead } from "@/lib/seo"
 
 export const Route = createFileRoute("/")({
@@ -26,7 +27,7 @@ export const Route = createFileRoute("/")({
 
 function HomePage() {
   return (
-    <main className="mx-auto flex min-h-[calc(100svh-3.5rem)] w-full max-w-7xl flex-col px-4 py-8 sm:px-6 lg:h-[calc(100svh-3.5rem)] lg:min-h-0 lg:justify-center lg:overflow-hidden lg:px-8 lg:py-7">
+    <main className="mx-auto flex min-h-[calc(100svh-3.5rem)] w-full max-w-7xl flex-col px-4 py-8 sm:px-6 lg:px-8 lg:py-7">
       <section className="grid items-end gap-5 border-b pb-7 lg:grid-cols-[1fr_auto]">
         <div className="max-w-3xl">
           <p className="text-xs font-semibold tracking-[0.18em] text-primary uppercase">
@@ -46,57 +47,9 @@ function HomePage() {
         </div>
       </section>
 
-      <section className="py-6">
-        <div className="mb-4 flex items-end justify-between gap-4">
-          <div>
-            <p className="text-[11px] font-semibold tracking-widest text-muted-foreground uppercase">
-              Developer toolkit
-            </p>
-            <h2 className="mt-1 text-xl font-semibold tracking-tight">
-              Choose a helper
-            </h2>
-          </div>
-          <p className="hidden text-xs text-muted-foreground sm:block">
-            {TOOLS.length} tools
-          </p>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {TOOLS.map((tool) => (
-            <Link
-              key={tool.to}
-              to={tool.to}
-              className="group outline-none"
-              data-ph-capture
-              data-ph-capture-attribute-action="navigate"
-              data-ph-capture-attribute-destination={tool.to}
-              data-ph-capture-attribute-location="home_tool_grid"
-              data-ph-capture-attribute-tool={tool.id}
-            >
-              <Card
-                size="sm"
-                className="h-full border-transparent transition-colors group-hover:bg-muted/50 group-focus-visible:ring-2 group-focus-visible:ring-ring"
-              >
-                <CardHeader>
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="grid size-8 place-items-center border bg-background text-primary">
-                      <tool.icon className="size-4" />
-                    </span>
-                    <ArrowUpRightIcon className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
-                  </div>
-                  <CardTitle className="text-sm">{tool.title}</CardTitle>
-                  <CardDescription className="line-clamp-2">
-                    {tool.description}
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="mt-auto text-xs font-medium text-primary">
-                  Open {tool.nav.toLowerCase()}
-                </CardContent>
-              </Card>
-            </Link>
-          ))}
-        </div>
-      </section>
+      {HOME_GROUPS.map((group) => (
+        <HomeGroupSection key={group.id} group={group} />
+      ))}
 
       <footer className="flex flex-col gap-1 border-t pt-4 text-[11px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <p>{SITE_CONFIG.name} processes every file locally in this tab.</p>
@@ -163,4 +116,88 @@ function HomePage() {
       </footer>
     </main>
   )
+}
+
+function EntryCard({ entry, ready }: { entry: HomeEntry; ready: boolean }) {
+  return (
+    <Card
+      size="sm"
+      className="h-full border-transparent transition-colors group-hover:bg-muted/50 group-focus-visible:ring-2 group-focus-visible:ring-ring"
+    >
+      <CardHeader>
+        <div className="mb-2 flex items-center justify-between">
+          <span className="grid size-8 place-items-center border bg-background text-primary">
+            <entry.icon className="size-4" />
+          </span>
+          {ready && (
+            <ArrowUpRightIcon className="size-4 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground" />
+          )}
+        </div>
+        <CardTitle className="text-sm">{entry.title}</CardTitle>
+        <CardDescription className="line-clamp-2">
+          {entry.description}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="mt-auto text-xs font-medium text-primary">
+        {ready ? entry.cta : "Coming soon"}
+      </CardContent>
+    </Card>
+  )
+}
+
+function HomeGroupSection({ group }: { group: HomeGroup }) {
+  const router = useRouter()
+
+  return (
+    <section className="py-6" aria-labelledby={`home-group-${group.id}`}>
+      <div className="mb-4 flex items-end justify-between gap-4">
+        <div>
+          <h2
+            id={`home-group-${group.id}`}
+            className="text-xl font-semibold tracking-tight"
+          >
+            {group.title}
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {group.description}
+          </p>
+        </div>
+        <p className="hidden text-xs text-muted-foreground sm:block">
+          {plural(group.entries.length)}
+        </p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {group.entries.map((entry) => {
+          // Routes from other workstreams show as "Coming soon" until built.
+          if (!Object.hasOwn(router.routesByPath, entry.to)) {
+            return (
+              <div key={entry.to} aria-disabled="true" className="opacity-70">
+                <EntryCard entry={entry} ready={false} />
+              </div>
+            )
+          }
+
+          return (
+            <Link
+              key={entry.to}
+              to={entry.to as "/"}
+              className="group outline-none"
+              data-ph-capture
+              data-ph-capture-attribute-action="navigate"
+              data-ph-capture-attribute-destination={entry.to}
+              data-ph-capture-attribute-location={`home_${group.id}_grid`}
+              data-ph-capture-attribute-tool={entry.id}
+            >
+              <EntryCard entry={entry} ready />
+            </Link>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function plural(count: number) {
+  return count === 1 ? "1 tool" : `${count} tools`
 }

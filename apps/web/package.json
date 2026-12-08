@@ -17,6 +17,7 @@
   "dependencies": {
     "@base-ui/react": "catalog:",
     "@envsift/core": "workspace:*",
+    "@envsift/report-ui": "workspace:*",
     "@fontsource-variable/inter": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tanstack/react-router": "catalog:",
