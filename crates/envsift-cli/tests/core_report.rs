@@ -141,7 +141,10 @@ fn equal_values_share_a_fingerprint() {
     assert_eq!(local, &jwt["perFile"][".env.production"]["fingerprint"]);
     let stripe = variable("STRIPE_SECRET_KEY");
     let local_key = &stripe["perFile"][".env.local"]["fingerprint"];
-    assert_ne!(local_key, &stripe["perFile"][".env.production"]["fingerprint"]);
+    assert_ne!(
+        local_key,
+        &stripe["perFile"][".env.production"]["fingerprint"]
+    );
     assert_eq!(stripe["perFile"][".env"]["fingerprint"], Value::Null);
 }
 
