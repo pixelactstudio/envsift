@@ -1,15 +1,19 @@
 import { useEffect } from "react"
 
 import {
+  DEFAULT_SECRET_RULES,
   compareManyEnvs,
   convertEnvironment,
   formatEnvFile,
   generateExample,
   mergeEnvs,
   parseEnv,
+  scoreEnv,
 } from "@envsift/core"
 import { contentSizeBucket, useAnalytics } from "@/lib/analytics"
 import type { WebMcpToolName } from "@/lib/analytics"
+import { cleanVariableName, diagnose } from "@/lib/why"
+import type { WhyCauseView } from "@/lib/why"
 
 const MAX_INPUT_LENGTH = 100_000
 const annotations = { readOnlyHint: true, untrustedContentHint: true }
@@ -63,6 +67,36 @@ function enumOption<const T extends readonly string[]>(
     throw new Error(`${key} must be one of: ${values.join(", ")}.`)
   }
   return value as T[number]
+}
+
+const WHY_STACK_IDS = [
+  "next",
+  "vite",
+  "node",
+  "docker",
+  "vercel",
+  "other",
+] as const
+const WHY_LOCATIONS = [
+  "env",
+  "env-local",
+  "env-mode",
+  "compose",
+  "platform",
+  "shell",
+  "unsure",
+] as const
+const WHY_SIDES = ["client", "server", "config", "unsure"] as const
+const WHY_WHEN = ["dev", "build", "production", "test"] as const
+
+function optionalEnum<const T extends readonly string[]>(
+  input: ToolInput,
+  key: string,
+  values: T
+) {
+  return input[key] === undefined
+    ? undefined
+    : enumOption(input, key, values, values[0])
 }
 
 function validEnv(source: string, label = "source") {
@@ -253,6 +287,112 @@ export const WEBMCP_TOOLS: WebMcpTool[] = [
         enumOption(input, "output", ["env", "json", "shell", "docker"], "json"),
         enumOption(input, "docker_mode", ["values", "references"], "values")
       )
+    },
+  },
+  {
+    name: "score_env_file",
+    description:
+      "Score ENV file hygiene from 0 to 100 with categories and findings. Returns variable names and fixes, never values. Only use content the user chose to share with the browser agent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: sourceSchema,
+        example: {
+          ...sourceSchema,
+          description: "Optional .env.example content to compare names with.",
+        },
+      },
+      required: ["source"],
+      additionalProperties: false,
+    },
+    annotations,
+    execute(input) {
+      const source = requiredString(input, "source")
+      const example =
+        input.example === undefined
+          ? undefined
+          : requiredString(input, "example")
+      const result = scoreEnv(source, { example, rules: DEFAULT_SECRET_RULES })
+      return JSON.stringify({
+        score: result.score,
+        grade: result.grade,
+        variable_count: result.variableCount,
+        categories: result.categories.map((category) => ({
+          id: category.id,
+          label: category.label,
+          score: category.score,
+          findings: category.findings,
+          checked: category.checked,
+        })),
+        findings: result.findings.slice(0, 50).map((finding) => ({
+          category: finding.category,
+          severity: finding.severity,
+          variable: finding.variable,
+          file: finding.file,
+          line: finding.line,
+          title: finding.title,
+          fix: finding.fix,
+        })),
+        truncated: result.findings.length > 50,
+      })
+    },
+  },
+  {
+    name: "explain_env_var",
+    description:
+      "Explain why an environment variable is undefined for a stack (Next.js, Vite, Node, Docker, Vercel) and return the likely cause, fix, and load order. Read-only; needs no file content.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        variable: {
+          type: "string",
+          maxLength: 200,
+          description: "Variable name, for example API_URL.",
+        },
+        stack: { type: "string", enum: WHY_STACK_IDS },
+        location: { type: "string", enum: WHY_LOCATIONS },
+        side: { type: "string", enum: WHY_SIDES },
+        when: { type: "string", enum: WHY_WHEN },
+        restarted: { type: "boolean" },
+      },
+      required: ["variable", "stack"],
+      additionalProperties: false,
+    },
+    annotations,
+    execute(input) {
+      const variable = requiredString(input, "variable")
+      if (!cleanVariableName(variable)) {
+        throw new Error("variable must be a portable ENV variable name.")
+      }
+      let restarted: "yes" | "no" | undefined
+      if (input.restarted !== undefined) {
+        restarted = booleanOption(input, "restarted", true) ? "yes" : "no"
+      }
+      const result = diagnose({
+        variable,
+        stack: enumOption(input, "stack", WHY_STACK_IDS, "other"),
+        location: optionalEnum(input, "location", WHY_LOCATIONS),
+        side: optionalEnum(input, "side", WHY_SIDES),
+        when: optionalEnum(input, "when", WHY_WHEN),
+        restarted,
+      })
+      const cause = ({ id, title, explanation, fix, docs }: WhyCauseView) => ({
+        id,
+        title,
+        explanation,
+        fix,
+        docs: docs.url,
+      })
+      return JSON.stringify({
+        stack: result.stack.label,
+        variable: result.variable,
+        client_prefix: result.prefix,
+        diagnosis: cause(result.primary),
+        also_check: result.others.map(cause),
+        load_order: result.stack.loadOrder,
+        notes: result.stack.notes,
+        cli: result.cliCommand,
+      })
     },
   },
 ]
