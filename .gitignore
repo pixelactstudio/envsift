@@ -1,17 +1,36 @@
+# dependencies
 node_modules
-.idea/
-.DS_Store
+
+# build output
 dist
 dist-ssr
-*.local
-.env*
-!.env.example
+.output
 .tanstack
 .wrangler
-.output
 .vinxi
+.nitro
+target
+
+# caches
+.turbo
+.cache
+*.tsbuildinfo
+coverage
+lcov.info
+
+# test output
+playwright-report
+test-results
+blob-report
+
+# env files
+.env*
+!.env.example
+!fixtures/**/.env*
+*.local
+
+# editors and OS
+.idea/
+.DS_Store
 __unconfig*
 todos.json
-
-# typescript
-*.tsbuildinfo
