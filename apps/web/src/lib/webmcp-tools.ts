@@ -390,4 +390,3 @@ export const WEBMCP_TOOLS: WebMcpTool[] = [
     },
   },
 ]
-
