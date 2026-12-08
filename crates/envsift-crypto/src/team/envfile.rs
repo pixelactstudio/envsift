@@ -242,7 +242,10 @@ mod tests {
         let (_alice, alice_ids, alice_key) = person();
         let key = DataKey::generate();
         let readers = vec![("alice".to_owned(), vec![alice_key])];
-        let input = values(&[("API_KEY", "plaintext-marker-4f1c9e"), ("DATABASE_URL", "postgres://x")]);
+        let input = values(&[
+            ("API_KEY", "plaintext-marker-4f1c9e"),
+            ("DATABASE_URL", "postgres://x"),
+        ]);
         let file = EnvFile::seal("development", &input, &key, &readers).unwrap();
         let text = file.render();
         assert!(text.starts_with("# envsift:v1 env=development\n# envsift:key alice "));

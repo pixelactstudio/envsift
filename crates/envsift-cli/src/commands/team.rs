@@ -254,26 +254,23 @@ fn init(ctx: &Context, identity: Option<&Path>, env: &str, user: Option<&str>) -
     let identities = identities::load(ctx, identity)?;
     let local_keys = identities.public_keys();
     let user = user.map(str::to_owned).or_else(github_user);
-    let (name, keys, github) = match user {
-        Some(user) => {
-            let keys = github_keys_for_init(ctx, &user, &local_keys)?;
-            (user, keys, true)
+    let (name, keys, github) = if let Some(user) = user {
+        let keys = github_keys_for_init(ctx, &user, &local_keys)?;
+        (user, keys, true)
+    } else {
+        if local_keys.is_empty() {
+            return Err(failed(
+                "no_keys",
+                "none of your keys has a known public key; pass --user <GitHub username> \
+                 or use an envsift identity (`envsift init`)",
+            ));
         }
-        None => {
-            if local_keys.is_empty() {
-                return Err(failed(
-                    "no_keys",
-                    "none of your keys has a known public key; pass --user <GitHub username> \
-                     or use an envsift identity (`envsift init`)",
-                ));
-            }
-            let name = local_member_name();
-            let keys = local_keys
-                .into_iter()
-                .map(|key| (key, "local".to_owned()))
-                .collect();
-            (name, keys, false)
-        }
+        let name = local_member_name();
+        let keys = local_keys
+            .into_iter()
+            .map(|key| (key, "local".to_owned()))
+            .collect();
+        (name, keys, false)
     };
     print_keys(ctx, &name, &keys);
 

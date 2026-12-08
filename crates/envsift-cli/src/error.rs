@@ -93,7 +93,7 @@ impl CliError {
             Self::Usage(_) => "usage",
             Self::Io { .. } => "io",
             Self::Json(_) => "json",
-            Self::Failed { kind, .. } => *kind,
+            Self::Failed { kind, .. } => kind,
         }
     }
 }
