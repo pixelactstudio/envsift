@@ -871,9 +871,9 @@ mod tests {
         assert_eq!(files, expected);
         assert_eq!(summary.loads[0].count, 2);
         assert_eq!(summary.loads[0].variables, 2);
-        assert!(summary.loads[0].overrides.is_empty());
+        assert_eq!(summary.loads[0].overrides, Vec::<String>::new());
         assert_eq!(summary.loads[1].overrides, ["API_URL"]);
-        assert!(summary.loads[2].overrides.is_empty());
+        assert_eq!(summary.loads[2].overrides, Vec::<String>::new());
     }
 
     #[test]

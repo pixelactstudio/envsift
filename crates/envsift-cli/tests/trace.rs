@@ -135,7 +135,9 @@ fn fails_when_the_command_is_missing() {
         .args(["trace", "--", "envsift-no-such-command"])
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("could not run `envsift-no-such-command`"));
+        .stderr(predicate::str::contains(
+            "could not run `envsift-no-such-command`",
+        ));
 }
 
 #[test]

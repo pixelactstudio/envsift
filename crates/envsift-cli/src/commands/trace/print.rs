@@ -30,7 +30,9 @@ pub fn render(summary: &TraceSummary, trace_file: &str) -> Vec<String> {
         lines.push(format!("Skipped {skipped} unreadable trace lines."));
     }
     lines.push(format!("Trace saved to {trace_file}."));
-    lines.push(format!("Add it to a report: envsift report --trace {trace_file}"));
+    lines.push(format!(
+        "Add it to a report: envsift report --trace {trace_file}"
+    ));
     lines
 }
 

@@ -268,7 +268,10 @@ describe("envsift-trace.mjs in a Node.js process", () => {
       const text = readFileSync(traceFile, "utf8")
       expect(text).not.toContain("app-value")
       expect(text).not.toContain("not-a-real-key")
-      const events = text.trim().split("\n").map((line) => JSON.parse(line))
+      const events = text
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
       const read = { t: "read", runtime: "node" }
       expect(total(events, { ...read, var: "APP_VAR", by: "app" })).toBe(2)
       const secret = { ...read, var: "STRIPE_SECRET_KEY", by: "fake-pkg" }

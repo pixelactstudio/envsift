@@ -12,7 +12,10 @@ pub fn run(
     vars: &[(OsString, OsString)],
 ) -> io::Result<ExitStatus> {
     let Some((name, args)) = program.split_first() else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no command given"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no command given",
+        ));
     };
     let mut command = Command::new(name);
     command.args(args).current_dir(cwd);

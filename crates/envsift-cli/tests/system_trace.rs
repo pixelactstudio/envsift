@@ -50,7 +50,9 @@ fn caller<'a>(summary: &'a Value, by: &str) -> &'a Value {
 /// Variables `by` read, as listed in `callers`.
 fn variables_of(summary: &Value, by: &str) -> Vec<String> {
     let list = caller(summary, by)["variables"].as_array().unwrap();
-    list.iter().map(|name| name.as_str().unwrap().to_owned()).collect()
+    list.iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// Reads of `variable` by `by`, from `reads`.
@@ -65,7 +67,9 @@ fn read_count(summary: &Value, variable: &str, by: &str) -> u64 {
 
 fn names(value: &Value) -> Vec<String> {
     let list = value.as_array().unwrap();
-    list.iter().map(|name| name.as_str().unwrap().to_owned()).collect()
+    list.iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect()
 }
 
 const NODE_PACKAGE_JSON: &str = r#"{ "name": "fake-pkg", "type": "module", "main": "index.js" }
