@@ -320,7 +320,10 @@ fn skipped_dir(name: &str) -> bool {
 
 fn skipped_ssh_file(name: &str) -> bool {
     let known = SSH_NON_KEYS.iter().any(|prefix| name.starts_with(prefix));
-    name.ends_with(".pub") || known || name.starts_with('.')
+    let public = Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pub"));
+    public || known || name.starts_with('.')
 }
 
 fn unencrypted_key() -> Detection {

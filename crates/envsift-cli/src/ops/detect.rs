@@ -297,7 +297,7 @@ mod tests {
     fn finds_credentials_by_name_only_when_asked() {
         let token = format!("{}{}", "0f3c9a77", "e21b4d5c");
         let text = format!("//registry.example.com/:_authToken={token}\npassword=changeme\n");
-        assert!(scan_text(&text, false).first().is_none());
+        assert!(scan_text(&text, false).is_empty());
         let found = scan_text(&text, true);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].line, 1);
@@ -308,7 +308,7 @@ mod tests {
     fn skips_allowed_lines_and_placeholders() {
         let key = stripe_live();
         let text = format!("KEY={key} # envsift:allow\nAPI_TOKEN=${{API_TOKEN}}\n");
-        assert!(scan_text(&text, true).first().is_none());
+        assert!(scan_text(&text, true).is_empty());
         assert!(!plausible_credential("/home/me/.ssh/id"));
         assert!(!plausible_credential("xxxxxxxxxxxx"));
         assert!(plausible_credential("hunter2hunter2"));

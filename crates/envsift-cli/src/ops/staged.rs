@@ -185,8 +185,8 @@ mod tests {
     #[test]
     fn finds_live_secrets_but_not_test_keys() {
         let live = format!("sk_{}_{}", "live", "4eC39HqLyjWDarjtT1zdp7dc");
-        let test = format!("sk_{}_{}", "test", "4eC39HqLyjWDarjtT1zdp7dc");
-        let text = format!("const a = \"{test}\";\nconst b = \"{live}\";\n");
+        let test_key = format!("sk_{}_{}", "test", "4eC39HqLyjWDarjtT1zdp7dc");
+        let text = format!("const a = \"{test_key}\";\nconst b = \"{live}\";\n");
         let blocked = secrets_in("src/pay.ts", &text);
         assert_eq!(blocked.len(), 1);
         let Problem::Secret { line, masked, .. } = &blocked[0].problem else {

@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn parses_log_lines() {
-        let log = "abc\0Dev\02026-01-02T03:04:05+00:00\0add config\n\ndef\0A\0B\0C\n";
+        let log = "abc\0Dev\x002026-01-02T03:04:05+00:00\0add config\n\ndef\0A\0B\0C\n";
         let commits = parse_log(log);
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].subject, "add config");
