@@ -1,5 +1,7 @@
 //! Human-readable trace summary.
 
+use std::fmt::Write as _;
+
 use envsift_core::trace::{CallerKind, CallerSummary, TraceSummary};
 
 /// Names shown per list before "and N more".
@@ -67,7 +69,7 @@ fn loads(summary: &TraceSummary, lines: &mut Vec<String>) {
         let mut line = format!("  {file} by {loader} ({variables}");
         if !load.overrides.is_empty() {
             let overrides = names(&load.overrides);
-            line.push_str(&format!(", overrides {overrides}"));
+            let _ = write!(line, ", overrides {overrides}");
         }
         line.push(')');
         lines.push(line);
@@ -136,7 +138,7 @@ fn names(list: &[String]) -> String {
     let mut text = shown.join(", ");
     if list.len() > MAX_NAMES {
         let more = list.len() - MAX_NAMES;
-        text.push_str(&format!(" and {more} more"));
+        let _ = write!(text, " and {more} more");
     }
     text
 }

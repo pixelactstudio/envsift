@@ -180,7 +180,10 @@ mod tests {
         fs::write(dir.path().join(".envrc"), "export D=4\n").unwrap();
         fs::create_dir(dir.path().join(".env.d")).unwrap();
         assert_eq!(env_file_names(dir.path()), ["A", "B", "C"]);
-        assert!(env_file_names(&dir.path().join("missing")).is_empty());
+        assert_eq!(
+            env_file_names(&dir.path().join("missing")),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

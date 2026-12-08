@@ -4,6 +4,7 @@
 //! `PYTHONPATH` (as `sitecustomize.py`) and, on Linux, the native shim into `LD_PRELOAD`.
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -227,7 +228,7 @@ pub fn file_url(path: &Path) -> String {
         if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
             url.push(char::from(byte));
         } else {
-            url.push_str(&format!("%{byte:02X}"));
+            let _ = write!(url, "%{byte:02X}");
         }
     }
     url
