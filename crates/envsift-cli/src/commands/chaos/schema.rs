@@ -45,7 +45,8 @@ fn zod_type(kind: ShapeKind) -> &'static str {
 
 /// A zod object of the required variables.
 pub fn zod(required: &[(String, ShapeKind)]) -> String {
-    let mut text = String::from("import { z } from \"zod\";\n\nexport const envSchema = z.object({\n");
+    let mut text =
+        String::from("import { z } from \"zod\";\n\nexport const envSchema = z.object({\n");
     for (name, kind) in required {
         let _ = writeln!(text, "  {name}: {},", zod_type(*kind));
     }
@@ -111,7 +112,10 @@ mod tests {
     #[test]
     fn writes_json_schema() {
         let schema = json_schema(&required());
-        assert_eq!(schema["required"], json!(["DATABASE_URL", "PORT", "API_KEY"]));
+        assert_eq!(
+            schema["required"],
+            json!(["DATABASE_URL", "PORT", "API_KEY"])
+        );
         assert_eq!(schema["properties"]["DATABASE_URL"]["format"], "uri");
         assert_eq!(schema["properties"]["API_KEY"]["minLength"], 1);
         assert!(schema["properties"]["PORT"]["pattern"].is_string());

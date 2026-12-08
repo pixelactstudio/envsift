@@ -118,7 +118,11 @@ impl Project {
             .env("GIT_CONFIG_GLOBAL", self.outside("gitconfig"))
             .output()
             .unwrap();
-        assert!(output.status.success(), "git {args:?} failed:\n{}", describe(&output));
+        assert!(
+            output.status.success(),
+            "git {args:?} failed:\n{}",
+            describe(&output)
+        );
         String::from_utf8(output.stdout).unwrap()
     }
 
@@ -131,7 +135,14 @@ impl Project {
     /// Commits every change.
     pub fn commit_all(&self, message: &str) {
         self.git(&["add", "--all"]);
-        self.git(&["commit", "--quiet", "--allow-empty", "--no-verify", "-m", message]);
+        self.git(&[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--no-verify",
+            "-m",
+            message,
+        ]);
     }
 }
 

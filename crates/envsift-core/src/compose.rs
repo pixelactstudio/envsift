@@ -607,7 +607,11 @@ fn kinds_for(name: &str) -> Vec<ServiceKind> {
         kinds.push(ServiceKind::Postgres);
     }
     if contains("DATABASE") || has("DB") {
-        kinds.extend([ServiceKind::Postgres, ServiceKind::Mysql, ServiceKind::Mongo]);
+        kinds.extend([
+            ServiceKind::Postgres,
+            ServiceKind::Mysql,
+            ServiceKind::Mongo,
+        ]);
     }
     if contains("REDIS") || contains("VALKEY") {
         kinds.push(ServiceKind::Redis);
@@ -653,7 +657,10 @@ fn part_for(name: &str) -> Option<Part> {
         ("_NAME", Part::Database),
         ("_DB", Part::Database),
     ];
-    if matches!(name, "DATABASE_URL" | "DB_URL" | "REDIS_URL" | "MONGODB_URI") {
+    if matches!(
+        name,
+        "DATABASE_URL" | "DB_URL" | "REDIS_URL" | "MONGODB_URI"
+    ) {
         return Some(Part::Url);
     }
     SUFFIXES
@@ -726,7 +733,9 @@ services:
         let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
-            ["db", "cache", "mysql", "queue", "storage", "mail", "mongo", "web"]
+            [
+                "db", "cache", "mysql", "queue", "storage", "mail", "mongo", "web"
+            ]
         );
         let kinds: Vec<Option<ServiceKind>> = services.iter().map(|s| s.kind).collect();
         assert_eq!(
@@ -784,7 +793,10 @@ services:
         assert_eq!(proposed("DB_HOST", None).as_deref(), Some("localhost"));
         assert_eq!(proposed("DB_PORT", None).as_deref(), Some("5433"));
         assert_eq!(proposed("DB_NAME", None).as_deref(), Some("shop"));
-        assert_eq!(proposed("POSTGRES_PASSWORD", None).as_deref(), Some("p@ss:word"));
+        assert_eq!(
+            proposed("POSTGRES_PASSWORD", None).as_deref(),
+            Some("p@ss:word")
+        );
         assert_eq!(
             proposed("MYSQL_URL", None).as_deref(),
             Some("mysql://root:root@localhost:3306/legacy")
@@ -801,7 +813,10 @@ services:
             proposed("S3_ENDPOINT", None).as_deref(),
             Some("http://localhost:9000")
         );
-        assert_eq!(proposed("S3_ACCESS_KEY_ID", None).as_deref(), Some("minioadmin"));
+        assert_eq!(
+            proposed("S3_ACCESS_KEY_ID", None).as_deref(),
+            Some("minioadmin")
+        );
         assert_eq!(proposed("SMTP_HOST", None).as_deref(), Some("localhost"));
         assert_eq!(proposed("SMTP_PORT", None).as_deref(), Some("1026"));
         assert_eq!(proposed("STRIPE_SECRET_KEY", None), None);
@@ -843,11 +858,7 @@ services:
             ("${MISSING:?required}", None),
         ];
         for (text, expected) in cases {
-            assert_eq!(
-                interpolate(text, &lookup).as_deref(),
-                expected,
-                "{text}"
-            );
+            assert_eq!(interpolate(text, &lookup).as_deref(), expected, "{text}");
         }
     }
 
@@ -862,7 +873,10 @@ services:
     #[test]
     fn handles_odd_files() {
         assert_eq!(parse("", &no_env).unwrap(), Vec::<Service>::new());
-        assert_eq!(parse("version: '3'\n", &no_env).unwrap(), Vec::<Service>::new());
+        assert_eq!(
+            parse("version: '3'\n", &no_env).unwrap(),
+            Vec::<Service>::new()
+        );
         assert!(parse("services: [unclosed", &no_env).is_err());
         assert_eq!(encode("a b/é"), "a%20b%2F%C3%A9");
     }

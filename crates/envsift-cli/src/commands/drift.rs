@@ -328,7 +328,8 @@ pub fn run(ctx: &Context, args: &DriftArgs) -> CommandResult {
             ctx.output.line(&line);
         }
         if found {
-            ctx.output.warn("Drift found between the project and its platforms.");
+            ctx.output
+                .warn("Drift found between the project and its platforms.");
         } else {
             ctx.output.success("Every platform matches the project.");
         }

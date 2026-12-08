@@ -144,14 +144,9 @@ exec python3 -m http.server \"$PORT\" --bind 127.0.0.1
         let url = format!("http://127.0.0.1:{port}/");
         project.write(".env", &format!("OPTIONAL_Y=whatever\nPORT={port}\n"));
         let out = output(
-            project.envsift().args([
-                "chaos",
-                "--check",
-                url.as_str(),
-                "--",
-                "sh",
-                "app.sh",
-            ]),
+            project
+                .envsift()
+                .args(["chaos", "--check", url.as_str(), "--", "sh", "app.sh"]),
             3,
         );
         let stderr = String::from_utf8_lossy(&out.stderr);

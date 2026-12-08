@@ -43,7 +43,12 @@ fn names(report: &Value) -> Vec<(String, bool)> {
 #[test]
 fn finds_new_undocumented_variables() {
     let project = repository();
-    let out = stdout(project.envsift().args(["check", "--base", "main", "--json"]), 1);
+    let out = stdout(
+        project
+            .envsift()
+            .args(["check", "--base", "main", "--json"]),
+        1,
+    );
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["passed"], json!(false));
     assert_eq!(report["changedFiles"], json!(2));
@@ -64,19 +69,28 @@ fn finds_new_undocumented_variables() {
 fn prints_markdown() {
     let project = repository();
     let out = stdout(project.envsift().args(["check", "--base", "main"]), 1);
-    assert!(out.starts_with("<!-- envsift-check -->\n## EnvSift check\n"), "{out}");
+    assert!(
+        out.starts_with("<!-- envsift-check -->\n## EnvSift check\n"),
+        "{out}"
+    );
     assert!(
         out.contains("✗ 2 new environment variable(s) are not in `.env.example`"),
         "{out}"
     );
     assert!(out.contains("| `STRIPE_KEY` | `src/app.js:2` |"), "{out}");
-    assert!(out.contains("| `PAYMENTS_URL` | `src/billing.js:1` |"), "{out}");
+    assert!(
+        out.contains("| `PAYMENTS_URL` | `src/billing.js:1` |"),
+        "{out}"
+    );
 }
 
 #[test]
 fn passes_once_the_example_lists_them() {
     let project = repository();
-    project.write(".env.example", "DATABASE_URL=\nSTRIPE_KEY=\nPAYMENTS_URL=\n");
+    project.write(
+        ".env.example",
+        "DATABASE_URL=\nSTRIPE_KEY=\nPAYMENTS_URL=\n",
+    );
     let out = stdout(project.envsift().args(["check", "--base", "main"]), 0);
     assert!(
         out.contains("✓ No new environment variables missing from `.env.example`."),
@@ -96,7 +110,12 @@ fn ignores_variables_the_base_already_read() {
         "// refactor\nconst db = process.env.LEGACY_URL;\n",
     );
     project.commit_all("refactor");
-    let out = stdout(project.envsift().args(["check", "--base", "main", "--json"]), 0);
+    let out = stdout(
+        project
+            .envsift()
+            .args(["check", "--base", "main", "--json"]),
+        0,
+    );
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["variables"], json!([]));
 }
@@ -145,7 +164,10 @@ fn creates_the_comment() {
     let stderr = check_with_comment(&project, &server);
     list.assert();
     create.assert();
-    assert!(stderr.contains("Created the pull request comment."), "{stderr}");
+    assert!(
+        stderr.contains("Created the pull request comment."),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -178,17 +200,20 @@ fn updates_the_existing_comment() {
     list.assert();
     update.assert();
     create.assert();
-    assert!(stderr.contains("Updated the pull request comment."), "{stderr}");
+    assert!(
+        stderr.contains("Updated the pull request comment."),
+        "{stderr}"
+    );
 }
 
 #[test]
 fn warns_instead_of_failing_when_the_comment_cannot_be_posted() {
     let project = repository();
     let mut server = Server::new();
-    let _list = server
-        .mock("GET", Matcher::Any)
-        .with_status(500)
-        .create();
+    let _list = server.mock("GET", Matcher::Any).with_status(500).create();
     let stderr = check_with_comment(&project, &server);
-    assert!(stderr.contains("could not post the pull request comment"), "{stderr}");
+    assert!(
+        stderr.contains("could not post the pull request comment"),
+        "{stderr}"
+    );
 }

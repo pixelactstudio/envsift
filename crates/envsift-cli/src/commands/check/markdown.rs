@@ -139,7 +139,10 @@ fn render_drift(text: &mut String, outcome: &CheckOutcome) {
     }
     let _ = writeln!(text, "\n### Platforms\n");
     if !outcome.drift.is_empty() {
-        let _ = writeln!(text, "| Platform | Missing on platform | Only on platform |");
+        let _ = writeln!(
+            text,
+            "| Platform | Missing on platform | Only on platform |"
+        );
         let _ = writeln!(text, "| --- | --- | --- |");
         for drift in &outcome.drift {
             let label = if drift.has_drift() {

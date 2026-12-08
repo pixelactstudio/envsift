@@ -109,10 +109,9 @@ fn default_base(root: &Path) -> Option<String> {
         root,
         &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
     );
-    if let Some(branch) = head.and_then(|head| {
-        head.strip_prefix("refs/remotes/")
-            .map(str::to_owned)
-    }) {
+    if let Some(branch) =
+        head.and_then(|head| head.strip_prefix("refs/remotes/").map(str::to_owned))
+    {
         return Some(branch);
     }
     ["origin/main", "origin/master", "main", "master"]
@@ -135,8 +134,8 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
         ],
     )
     .ok_or_else(|| failed("git", format!("git diff against {base} failed")))?;
-    let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])
-        .unwrap_or_default();
+    let untracked =
+        git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     let mut files: Vec<String> = diff
         .split(|byte| *byte == 0)
         .chain(untracked.split(|byte| *byte == 0))

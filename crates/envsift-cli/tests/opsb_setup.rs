@@ -29,7 +29,10 @@ fn fills_values_from_compose_generators_and_defaults() {
             { "name": "SMTP_PORT", "source": "compose:mail" },
         ])
     );
-    assert_eq!(report["skipped"], json!(["SENTRY_DSN", "STRIPE_SECRET_KEY"]));
+    assert_eq!(
+        report["skipped"],
+        json!(["SENTRY_DSN", "STRIPE_SECRET_KEY"])
+    );
     assert_eq!(report["written"], json!(true));
 
     let env = project.read(".env");
@@ -37,7 +40,10 @@ fn fills_values_from_compose_generators_and_defaults() {
         env_value(&env, "DATABASE_URL").as_deref(),
         Some("postgres://app:local-dev-only@localhost:5433/app")
     );
-    assert_eq!(env_value(&env, "REDIS_URL").as_deref(), Some("redis://localhost:6380"));
+    assert_eq!(
+        env_value(&env, "REDIS_URL").as_deref(),
+        Some("redis://localhost:6380")
+    );
     assert_eq!(env_value(&env, "PORT").as_deref(), Some("3000"));
     assert_eq!(env_value(&env, "SMTP_PORT").as_deref(), Some("1025"));
     let secret = env_value(&env, "SESSION_SECRET").unwrap();
@@ -49,7 +55,10 @@ fn fills_values_from_compose_generators_and_defaults() {
     assert!(!out.contains("local-dev-only"));
 
     let gitignore = project.read(".gitignore");
-    assert!(gitignore.lines().any(|line| line.trim() == ".env"), "{gitignore}");
+    assert!(
+        gitignore.lines().any(|line| line.trim() == ".env"),
+        "{gitignore}"
+    );
 }
 
 #[test]
@@ -65,7 +74,10 @@ fn keeps_existing_values_and_the_rest_of_the_file() {
 
     let env = project.read(".env");
     assert!(env.starts_with("# my notes\nDATABASE_URL=postgres://me@localhost/mine\nEXTRA=1\n"));
-    assert_eq!(env_value(&env, "SESSION_SECRET").as_deref().map(str::len), Some(64));
+    assert_eq!(
+        env_value(&env, "SESSION_SECRET").as_deref().map(str::len),
+        Some(64)
+    );
     assert_eq!(env.matches("DATABASE_URL=").count(), 1);
 }
 
@@ -78,7 +90,10 @@ fn fails_without_writing_when_a_required_value_is_unknown() {
     );
     let out = output(project.envsift().args(["setup", "--yes"]), 3);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("PAYMENT_API_KEY (see https://example.com/keys)"), "{stderr}");
+    assert!(
+        stderr.contains("PAYMENT_API_KEY (see https://example.com/keys)"),
+        "{stderr}"
+    );
     assert!(!project.root.join(".env").exists());
 }
 

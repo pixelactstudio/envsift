@@ -340,7 +340,10 @@ pub fn run(ctx: &Context, args: &ChaosArgs) -> CommandResult {
     let jobs = job_count(ctx, args);
     note(
         ctx.output,
-        &format!("Baseline passed. Trying {} runs, {jobs} at a time…", tasks.len()),
+        &format!(
+            "Baseline passed. Trying {} runs, {jobs} at a time…",
+            tasks.len()
+        ),
     );
     let trials = run_all(&setup, &tasks, jobs)?;
     if interrupted.load(Ordering::SeqCst) {
@@ -415,11 +418,7 @@ fn tasks(variables: &[(String, String)], break_values: bool) -> Vec<(usize, Chan
 }
 
 /// Runs every task on `jobs` workers. Worker `slot` uses port base + slot.
-fn run_all(
-    setup: &Setup,
-    tasks: &[(usize, Change)],
-    jobs: usize,
-) -> Result<Vec<Trial>, CliError> {
+fn run_all(setup: &Setup, tasks: &[(usize, Change)], jobs: usize) -> Result<Vec<Trial>, CliError> {
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<(usize, Result<Trial, CliError>)>> = Mutex::new(Vec::new());
     thread::scope(|scope| {
@@ -714,15 +713,28 @@ mod tests {
         assert_eq!(Verdict::from_outcome(Outcome::Passed), Verdict::Optional);
         assert_eq!(Verdict::from_outcome(Outcome::Failed), Verdict::Required);
         assert_eq!(Verdict::from_outcome(Outcome::TimedOut), Verdict::Unknown);
-        assert_eq!(Verdict::from_outcome(Outcome::ExitedCleanly), Verdict::Unknown);
-        assert_eq!(BreakVerdict::from_outcome(Outcome::Passed), BreakVerdict::Accepted);
-        assert_eq!(BreakVerdict::from_outcome(Outcome::Failed), BreakVerdict::Rejected);
+        assert_eq!(
+            Verdict::from_outcome(Outcome::ExitedCleanly),
+            Verdict::Unknown
+        );
+        assert_eq!(
+            BreakVerdict::from_outcome(Outcome::Passed),
+            BreakVerdict::Accepted
+        );
+        assert_eq!(
+            BreakVerdict::from_outcome(Outcome::Failed),
+            BreakVerdict::Rejected
+        );
     }
 
     #[test]
     fn renders_the_table() {
         let findings = vec![
-            finding("DATABASE_URL", Verdict::Required, Some("Error: [DATABASE_URL] missing")),
+            finding(
+                "DATABASE_URL",
+                Verdict::Required,
+                Some("Error: [DATABASE_URL] missing"),
+            ),
             finding("LOG_LEVEL", Verdict::Optional, None),
         ];
         assert_eq!(

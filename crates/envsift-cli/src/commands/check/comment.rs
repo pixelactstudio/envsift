@@ -102,7 +102,11 @@ fn find_comment(
         let list = comments.as_array().map_or(&[][..], Vec::as_slice);
         let found = list
             .iter()
-            .find(|comment| comment["body"].as_str().is_some_and(|text| text.contains(MARKER)))
+            .find(|comment| {
+                comment["body"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(MARKER))
+            })
             .and_then(|comment| comment["id"].as_u64());
         if found.is_some() {
             return Ok(found);

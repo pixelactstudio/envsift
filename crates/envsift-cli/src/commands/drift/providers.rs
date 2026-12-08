@@ -418,9 +418,12 @@ fn cloudflare(lookup: &Lookup<'_>) -> Result<Platform, String> {
         let mut found = platform(Provider::Cloudflare, name, lookup);
         found.environment = Some(environment.to_owned());
         let vars = &body["deployment_configs"][environment]["env_vars"];
-        found
-            .names
-            .extend(vars.as_object().into_iter().flatten().map(|(key, _)| key.clone()));
+        found.names.extend(
+            vars.as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, _)| key.clone()),
+        );
         return Ok(found);
     }
 
@@ -665,7 +668,11 @@ mod tests {
             ("https://github.com/acme", None),
         ];
         for (remote, expected) in cases {
-            assert_eq!(repository_from_remote(remote).as_deref(), expected, "{remote}");
+            assert_eq!(
+                repository_from_remote(remote).as_deref(),
+                expected,
+                "{remote}"
+            );
         }
     }
 

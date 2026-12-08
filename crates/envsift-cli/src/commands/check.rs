@@ -129,8 +129,8 @@ fn new_variables(
         if usages.is_empty() {
             continue;
         }
-        let before: BTreeSet<String> = git::show(root, base, file)
-            .map_or_else(BTreeSet::new, |old| {
+        let before: BTreeSet<String> =
+            git::show(root, base, file).map_or_else(BTreeSet::new, |old| {
                 scan_source(file, &old)
                     .into_iter()
                     .map(|usage| usage.variable)
@@ -200,9 +200,9 @@ fn post_comment(ctx: &Context, body: &str) {
     match comment::post(&Http::new(), &target, body) {
         Ok(Posted::Created) => note(ctx.output, "Created the pull request comment."),
         Ok(Posted::Updated) => note(ctx.output, "Updated the pull request comment."),
-        Err(message) => ctx
-            .output
-            .warn(&format!("could not post the pull request comment: {message}")),
+        Err(message) => ctx.output.warn(&format!(
+            "could not post the pull request comment: {message}"
+        )),
     }
 }
 

@@ -169,10 +169,13 @@ fn schema_files(root: &Path) -> Result<Vec<(&'static str, Schema)>, CliError> {
 }
 
 fn merge_files(files: Vec<(&'static str, Schema)>) -> Option<Schema> {
-    files.into_iter().map(|(_, schema)| schema).reduce(|mut base, next| {
-        base.merge(next);
-        base
-    })
+    files
+        .into_iter()
+        .map(|(_, schema)| schema)
+        .reduce(|mut base, next| {
+            base.merge(next);
+            base
+        })
 }
 
 /// The project's example and schema files merged, or `None` when there are none. Decorator
@@ -377,7 +380,11 @@ fn print_report(ctx: &Context, report: &SetupReport) -> Result<(), CliError> {
     if report.gitignore_updated {
         note(ctx.output, &format!("Added {} to .gitignore", report.file));
     }
-    if report.filled.iter().any(|filled| filled.source == "generated") {
+    if report
+        .filled
+        .iter()
+        .any(|filled| filled.source == "generated")
+    {
         hint(
             ctx.output,
             "Generated secrets are for local use only; never reuse them in production.",

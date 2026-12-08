@@ -405,7 +405,12 @@ pub fn parse(text: &str) -> Schema {
         let mut description: Vec<&str> = Vec::new();
         for (comment_line, comment) in &comments {
             if comment.starts_with('@') {
-                read_decorators(comment, *comment_line, &mut decorators, &mut schema.warnings);
+                read_decorators(
+                    comment,
+                    *comment_line,
+                    &mut decorators,
+                    &mut schema.warnings,
+                );
             } else if !comment.is_empty() {
                 description.push(comment);
             }
@@ -415,7 +420,14 @@ pub fn parse(text: &str) -> Schema {
                 read_decorators(inline, line_number, &mut decorators, &mut schema.warnings);
             }
         }
-        let item = build_item(name, line_number, example, &description, decorators, defaults);
+        let item = build_item(
+            name,
+            line_number,
+            example,
+            &description,
+            decorators,
+            defaults,
+        );
         schema.items.retain(|known| known.name != item.name);
         schema.items.push(item);
         comments.clear();
@@ -464,9 +476,8 @@ fn assignment_name(line: &str) -> Option<&str> {
 
 /// `KEY= # comment`: no value, only a comment (the dotenv parser would keep `# comment`).
 fn only_comment_after_equals(line: &str) -> bool {
-    line.split_once('=').is_some_and(|(_, raw)| {
-        raw.starts_with([' ', '\t']) && raw.trim_start().starts_with('#')
-    })
+    line.split_once('=')
+        .is_some_and(|(_, raw)| raw.starts_with([' ', '\t']) && raw.trim_start().starts_with('#'))
 }
 
 /// The comment after a value: `KEY=value # comment`, skipping `#` inside quotes.
@@ -659,7 +670,16 @@ fn full_match_regex(pattern: &str) -> Option<Regex> {
 
 /// Words that mark a value in an example file as a placeholder.
 const PLACEHOLDER_WORDS: &[&str] = &[
-    "your", "change", "replace", "xxx", "todo", "fixme", "example", "placeholder", "<", "...",
+    "your",
+    "change",
+    "replace",
+    "xxx",
+    "todo",
+    "fixme",
+    "example",
+    "placeholder",
+    "<",
+    "...",
 ];
 
 /// Whether a value from an example file is a placeholder rather than a usable default.
@@ -804,15 +824,16 @@ ADMIN_EMAIL=admin@example.com
         assert!(secret.sensitive, "inferred from the name");
 
         let stripe = item(&schema, "STRIPE_SECRET_KEY");
-        assert_eq!(
-            stripe.docs.as_deref(),
-            Some("https://docs.stripe.com/keys")
-        );
+        assert_eq!(stripe.docs.as_deref(), Some("https://docs.stripe.com/keys"));
         assert_eq!(
             stripe.pattern.as_deref(),
             Some("^sk_(test|live)_[A-Za-z0-9]+$")
         );
-        assert_eq!(stripe.default_value(), None, "placeholders are not defaults");
+        assert_eq!(
+            stripe.default_value(),
+            None,
+            "placeholders are not defaults"
+        );
 
         let email = item(&schema, "ADMIN_EMAIL");
         assert_eq!(email.value_type, ValueType::Email);

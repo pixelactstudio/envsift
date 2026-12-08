@@ -83,17 +83,19 @@ pub fn spawn(
 }
 
 /// A shell command: `sh -c` on Unix, `cmd /C` on Windows.
-pub fn spawn_shell(
-    script: &str,
-    root: &Path,
-    plan: &EnvPlan,
-) -> std::io::Result<Running> {
+pub fn spawn_shell(script: &str, root: &Path, plan: &EnvPlan) -> std::io::Result<Running> {
     let (shell, flag) = if cfg!(windows) {
         ("cmd", "/C")
     } else {
         ("sh", "-c")
     };
-    spawn(shell, &[flag.to_owned(), script.to_owned()], root, plan, false)
+    spawn(
+        shell,
+        &[flag.to_owned(), script.to_owned()],
+        root,
+        plan,
+        false,
+    )
 }
 
 impl Running {
@@ -213,8 +215,10 @@ pub fn is_error_line(line: &str) -> bool {
 /// Replaces every value (4 characters or longer) in `line` with `[NAME]` and shortens it.
 pub fn redact(line: &str, values: &[(String, String)]) -> String {
     let mut text = line.trim().to_owned();
-    let mut ordered: Vec<&(String, String)> =
-        values.iter().filter(|(_, value)| value.len() >= 4).collect();
+    let mut ordered: Vec<&(String, String)> = values
+        .iter()
+        .filter(|(_, value)| value.len() >= 4)
+        .collect();
     ordered.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
     for (name, value) in ordered {
         if text.contains(value.as_str()) {
@@ -290,6 +294,9 @@ mod tests {
         while nix::sys::signal::kill(pid, None).is_ok() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(nix::sys::signal::kill(pid, None).is_err(), "grandchild survived");
+        assert!(
+            nix::sys::signal::kill(pid, None).is_err(),
+            "grandchild survived"
+        );
     }
 }

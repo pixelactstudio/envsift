@@ -198,7 +198,10 @@ mod tests {
 
     #[test]
     fn skips_proposals_that_fail_validation() {
-        let result = proposals("# @type=email\nDATABASE_URL=\n# @type=port\nPORT=abc\n", None);
+        let result = proposals(
+            "# @type=email\nDATABASE_URL=\n# @type=port\nPORT=abc\n",
+            None,
+        );
         assert_eq!(result, ["DATABASE_URL: none", "PORT: none"]);
     }
 
