@@ -54,8 +54,8 @@ comment instead of adding new ones. It lists:
 - missing and extra variables on deploy platforms, when their tokens are set in the job
   environment (see `envsift drift`).
 
-The step fails (exit code 1) when a new variable is undocumented. The same markdown goes to the
-job summary.
+The step fails (exit code 1) when a new variable is undocumented or a platform drifted. The same
+markdown goes to the job summary.
 
 ## Platform drift
 
@@ -78,3 +78,5 @@ envsift check --json
 
 `--github-comment` needs `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_EVENT_PATH`, which
 GitHub Actions sets. `GITHUB_API_URL` points it at GitHub Enterprise Server.
+
+All flags are in the [command reference](./cli.md#envsift-check).
