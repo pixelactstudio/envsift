@@ -28,9 +28,12 @@ function Invoke-Installer([string]$Version, [string]$InstallDir) {
   $env:ENVSIFT_INSTALL_DIR = $InstallDir
   try {
     $output = & { . $installer } *>&1 | Out-String
+    $global:LASTEXITCODE = 0
     return @{ Ok = $true; Output = $output }
   }
   catch {
+    # Expected failures can leave a non-zero native exit code behind.
+    $global:LASTEXITCODE = 0
     return @{ Ok = $false; Output = "$_" }
   }
 }
@@ -88,3 +91,4 @@ if ($failures -gt 0) {
   exit 1
 }
 Write-Host "All install.ps1 tests passed on PowerShell $($PSVersionTable.PSVersion)"
+exit 0
