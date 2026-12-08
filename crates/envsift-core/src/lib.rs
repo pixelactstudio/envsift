@@ -3,12 +3,38 @@
 //!
 //! Shared data (secret rules, framework rules, known variables, the report schema) lives in
 //! `packages/rules` and is embedded at compile time, so Rust and TypeScript read the same files.
+//!
+//! The main entry points:
+//!
+//! - [`parser::parse`] parses `.env` text exactly like `@envsift/core` does.
+//! - [`rules::rules`] returns the compiled secret rules; [`rules::detect_secrets`] finds secrets in
+//!   free text and [`rules::detect_named`] classifies the value of a named variable.
+//! - [`shape::shape`] describes a value (kind, provider, length, host, expiry) without the value.
+//! - [`fingerprint::Fingerprinter`] makes salted fingerprints that only compare within one report.
+//! - [`scanner::scan`] finds every env var mention in a project; [`scanner::scan_source`] does the
+//!   same for one file.
+//! - [`envfiles::discover`] finds and parses the project's env files.
+//! - [`frameworks::detect`] and [`frameworks::resolve`] explain which env file wins for a variable.
+//! - [`report::ReportBuilder`] builds the report (names, shapes and fingerprints only).
+//! - [`redact::mask`] shortens a value for display, for example `sk_l••••9F2`.
+//!
+//! No function in this crate sends data anywhere, and nothing it returns for display or for a
+//! report contains a full value.
 
+#![forbid(unsafe_code)]
+
+pub mod envfiles;
+pub mod findings;
 pub mod fingerprint;
 pub mod frameworks;
 pub mod parser;
+pub mod project;
+pub mod redact;
 pub mod report;
 pub mod rules;
 pub mod scanner;
 pub mod shape;
+pub mod suggest;
+mod text;
+pub mod time;
 pub mod trace;

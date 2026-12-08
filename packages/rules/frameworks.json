@@ -5,38 +5,340 @@
       "id": "next",
       "name": "Next.js",
       "detect": {
-        "dependencies": ["next"],
+        "npm": ["next"],
         "files": ["next.config.js", "next.config.mjs", "next.config.ts"]
       },
       "publicPrefixes": ["NEXT_PUBLIC_"],
-      "loadOrder": [
-        ".env.$(NODE_ENV).local",
-        ".env.local",
-        ".env.$(NODE_ENV)",
-        ".env"
-      ],
+      "modeVariable": "NODE_ENV",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.local", ".env.{mode}", ".env"],
+      "skipInTest": [".env.local"],
+      "exclusive": false,
       "shellWins": true,
-      "notes": [".env.local is not loaded when NODE_ENV is test."]
+      "restartHint": "Restart `next dev` after changing env files; they are read once at startup.",
+      "rebuildHint": "NEXT_PUBLIC_ values are inlined at build time: run `next build` and redeploy after changing them.",
+      "docsUrl": "https://nextjs.org/docs/app/guides/environment-variables",
+      "notes": [
+        "next dev uses the development mode, next build and next start use production.",
+        ".env.local is not loaded when NODE_ENV is test, so tests get the same values everywhere."
+      ]
+    },
+    {
+      "id": "t3-env",
+      "name": "T3 Env",
+      "detect": {
+        "npm": ["@t3-oss/env-nextjs", "@t3-oss/env-core", "@t3-oss/env-nuxt"],
+        "files": []
+      },
+      "publicPrefixes": [],
+      "defaultMode": "development",
+      "loadOrder": [],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "createEnv validates variables at startup: restart the dev server after changing env files.",
+      "docsUrl": "https://env.t3.gg/docs/introduction",
+      "notes": [
+        "Add every new variable to the server or client schema in createEnv and to runtimeEnv."
+      ]
+    },
+    {
+      "id": "nuxt",
+      "name": "Nuxt",
+      "detect": {
+        "npm": ["nuxt"],
+        "files": ["nuxt.config.ts", "nuxt.config.js"]
+      },
+      "publicPrefixes": ["NUXT_PUBLIC_"],
+      "defaultMode": "development",
+      "loadOrder": [".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `nuxi dev` after changing .env.",
+      "rebuildHint": "runtimeConfig.public values are read at runtime from NUXT_PUBLIC_ variables; restart the server after changing them.",
+      "docsUrl": "https://nuxt.com/docs/guide/directory-structure/env",
+      "notes": [
+        "Nuxt reads .env in development only. In production, set real environment variables."
+      ]
+    },
+    {
+      "id": "sveltekit",
+      "name": "SvelteKit",
+      "detect": {
+        "npm": ["@sveltejs/kit"],
+        "files": ["svelte.config.js"]
+      },
+      "publicPrefixes": ["PUBLIC_"],
+      "modeVariable": "mode",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `vite dev` after changing env files.",
+      "rebuildHint": "$env/static values are inlined at build time: rebuild and redeploy after changing them.",
+      "docsUrl": "https://svelte.dev/docs/kit/$env-static-private",
+      "notes": [
+        "Import private values from $env/static/private or $env/dynamic/private in server code only."
+      ]
+    },
+    {
+      "id": "astro",
+      "name": "Astro",
+      "detect": {
+        "npm": ["astro"],
+        "files": ["astro.config.mjs", "astro.config.ts"]
+      },
+      "publicPrefixes": ["PUBLIC_"],
+      "modeVariable": "mode",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `astro dev` after changing env files.",
+      "rebuildHint": "import.meta.env values are inlined at build time: rebuild and redeploy after changing them.",
+      "docsUrl": "https://docs.astro.build/en/guides/environment-variables/",
+      "notes": []
+    },
+    {
+      "id": "remix",
+      "name": "Remix / React Router",
+      "detect": {
+        "npm": ["@remix-run/dev", "@react-router/dev"],
+        "files": []
+      },
+      "publicPrefixes": [],
+      "modeVariable": "mode",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart the dev server after changing env files.",
+      "docsUrl": "https://reactrouter.com/explanation/environment-variables",
+      "notes": [
+        "Loaders and actions read process.env on the server; pass values to the browser through loader data."
+      ]
+    },
+    {
+      "id": "laravel",
+      "name": "Laravel",
+      "detect": {
+        "composer": ["laravel/framework"],
+        "files": ["artisan"]
+      },
+      "publicPrefixes": ["VITE_"],
+      "modeVariable": "APP_ENV",
+      "defaultMode": "local",
+      "loadOrder": [".env.{mode}", ".env"],
+      "skipInTest": [],
+      "exclusive": true,
+      "shellWins": true,
+      "restartHint": "Run `php artisan config:clear` after changing .env: cached config ignores it.",
+      "rebuildHint": "VITE_ values are inlined by Vite at build time: run `npm run build` after changing them.",
+      "docsUrl": "https://laravel.com/docs/configuration#environment-configuration",
+      "notes": [
+        "When APP_ENV is set outside .env and .env.{APP_ENV} exists, Laravel loads that file instead of .env.",
+        "Call env() only inside config files; application code should use config()."
+      ]
+    },
+    {
+      "id": "rails",
+      "name": "Ruby on Rails",
+      "detect": {
+        "gem": ["rails"],
+        "files": ["config/application.rb"]
+      },
+      "publicPrefixes": [],
+      "modeVariable": "RAILS_ENV",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.local", ".env.{mode}", ".env"],
+      "skipInTest": [".env.local"],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `bin/rails server` after changing env files.",
+      "docsUrl": "https://github.com/bkeepers/dotenv#rails",
+      "notes": [
+        "Rails only reads .env files through the dotenv-rails gem; Rails credentials are a separate store."
+      ]
+    },
+    {
+      "id": "django",
+      "name": "Django",
+      "detect": {
+        "pypi": ["django"],
+        "files": ["manage.py"]
+      },
+      "publicPrefixes": [],
+      "modeVariable": "DJANGO_SETTINGS_MODULE",
+      "defaultMode": "development",
+      "loadOrder": [".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `manage.py runserver` after changing .env.",
+      "docsUrl": "https://django-environ.readthedocs.io/en/latest/quickstart.html",
+      "notes": [
+        "django-environ's read_env() loads .env without overriding variables that are already set."
+      ]
     },
     {
       "id": "vite",
       "name": "Vite",
       "detect": {
-        "dependencies": ["vite"],
+        "npm": ["vite"],
         "files": ["vite.config.js", "vite.config.mjs", "vite.config.ts"]
       },
       "publicPrefixes": ["VITE_"],
-      "loadOrder": [".env.[mode].local", ".env.[mode]", ".env.local", ".env"],
+      "modeVariable": "mode",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
+      "skipInTest": [],
+      "exclusive": false,
       "shellWins": true,
+      "restartHint": "Restart `vite` after changing env files; they are read once at startup.",
+      "rebuildHint": "VITE_ values are inlined at build time: run `vite build` and redeploy after changing them.",
+      "docsUrl": "https://vite.dev/guide/env-and-mode",
+      "notes": [
+        "Only VITE_ variables reach client code through import.meta.env (change it with envPrefix)."
+      ]
+    },
+    {
+      "id": "cra",
+      "name": "Create React App",
+      "detect": {
+        "npm": ["react-scripts"],
+        "files": []
+      },
+      "publicPrefixes": ["REACT_APP_"],
+      "modeVariable": "NODE_ENV",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.local", ".env.{mode}", ".env"],
+      "skipInTest": [".env.local"],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `npm start` after changing env files.",
+      "rebuildHint": "REACT_APP_ values are inlined at build time: rebuild and redeploy after changing them.",
+      "docsUrl": "https://create-react-app.dev/docs/adding-custom-environment-variables/",
       "notes": []
+    },
+    {
+      "id": "expo",
+      "name": "Expo",
+      "detect": {
+        "npm": ["expo"],
+        "files": []
+      },
+      "publicPrefixes": ["EXPO_PUBLIC_"],
+      "modeVariable": "NODE_ENV",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}.local", ".env.local", ".env.{mode}", ".env"],
+      "skipInTest": [".env.local"],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `npx expo start --clear` after changing env files.",
+      "rebuildHint": "EXPO_PUBLIC_ values are inlined into the JavaScript bundle: rebuild the app after changing them.",
+      "docsUrl": "https://docs.expo.dev/guides/environment-variables/",
+      "notes": []
+    },
+    {
+      "id": "gatsby",
+      "name": "Gatsby",
+      "detect": {
+        "npm": ["gatsby"],
+        "files": ["gatsby-config.js", "gatsby-config.ts"]
+      },
+      "publicPrefixes": ["GATSBY_"],
+      "modeVariable": "NODE_ENV",
+      "defaultMode": "development",
+      "loadOrder": [".env.{mode}"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `gatsby develop` after changing env files.",
+      "rebuildHint": "GATSBY_ values are inlined at build time: rebuild and redeploy after changing them.",
+      "docsUrl": "https://www.gatsbyjs.com/docs/how-to/local-development/environment-variables/",
+      "notes": []
+    },
+    {
+      "id": "node-dotenv",
+      "name": "Node.js + dotenv",
+      "detect": {
+        "npm": ["dotenv", "dotenv-flow", "@dotenvx/dotenvx"],
+        "files": []
+      },
+      "publicPrefixes": [],
+      "defaultMode": "development",
+      "loadOrder": [".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart the Node.js process after changing .env.",
+      "docsUrl": "https://github.com/motdotla/dotenv#readme",
+      "notes": [
+        "dotenv does not override variables that are already set unless you pass override: true.",
+        "Call dotenv.config() (or import 'dotenv/config') before any module reads process.env."
+      ]
+    },
+    {
+      "id": "go-godotenv",
+      "name": "Go + godotenv",
+      "detect": {
+        "go": ["github.com/joho/godotenv"],
+        "files": []
+      },
+      "publicPrefixes": [],
+      "defaultMode": "development",
+      "loadOrder": [".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart the Go process after changing .env.",
+      "docsUrl": "https://github.com/joho/godotenv#readme",
+      "notes": [
+        "godotenv.Load does not override variables that are already set; godotenv.Overload does."
+      ]
+    },
+    {
+      "id": "docker-compose",
+      "name": "Docker Compose",
+      "detect": {
+        "npm": [],
+        "files": [
+          "compose.yaml",
+          "compose.yml",
+          "docker-compose.yml",
+          "docker-compose.yaml"
+        ]
+      },
+      "publicPrefixes": [],
+      "defaultMode": "default",
+      "loadOrder": [".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Run `docker compose up -d` again to recreate the containers with the new values.",
+      "docsUrl": "https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/",
+      "notes": [
+        "Compose reads .env for ${VAR} interpolation in the compose file only.",
+        "Containers get variables from environment: and env_file:, not from your shell or .env automatically."
+      ]
     },
     {
       "id": "generic",
       "name": "Generic",
-      "detect": { "dependencies": [], "files": [] },
+      "detect": {
+        "files": []
+      },
       "publicPrefixes": [],
+      "defaultMode": "development",
       "loadOrder": [".env"],
+      "skipInTest": [],
+      "exclusive": false,
       "shellWins": true,
+      "restartHint": "Restart the process after changing .env; most loaders read it once at startup.",
       "notes": []
     }
   ]

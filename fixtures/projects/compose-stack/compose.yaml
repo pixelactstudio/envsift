@@ -1,0 +1,16 @@
+services:
+  web:
+    build:
+      context: .
+      args:
+        - NODE_VERSION
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://db:5432/app
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "${WEB_PORT}:3000"
+  db:
+    image: postgres:17
+    environment:
+      - POSTGRES_PASSWORD

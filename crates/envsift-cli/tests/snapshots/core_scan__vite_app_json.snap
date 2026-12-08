@@ -1,0 +1,84 @@
+---
+source: crates/envsift-cli/tests/core_scan.rs
+expression: text.trim_end()
+---
+{
+  "filesScanned": 3,
+  "variables": [
+    {
+      "name": "API_TOKEN",
+      "contexts": [
+        "client"
+      ],
+      "usages": [
+        {
+          "variable": "API_TOKEN",
+          "file": "src/main.ts",
+          "line": 4,
+          "language": "typescript",
+          "context": "client"
+        }
+      ]
+    },
+    {
+      "name": "DATABASE_URL",
+      "contexts": [
+        "server"
+      ],
+      "usages": [
+        {
+          "variable": "DATABASE_URL",
+          "file": "server/index.js",
+          "line": 3,
+          "language": "javascript",
+          "context": "server"
+        }
+      ]
+    },
+    {
+      "name": "PORT",
+      "contexts": [
+        "build"
+      ],
+      "usages": [
+        {
+          "variable": "PORT",
+          "file": "vite.config.ts",
+          "line": 4,
+          "language": "typescript",
+          "context": "build"
+        }
+      ]
+    },
+    {
+      "name": "VITE_API_URL",
+      "contexts": [
+        "client"
+      ],
+      "usages": [
+        {
+          "variable": "VITE_API_URL",
+          "file": "src/main.ts",
+          "line": 1,
+          "language": "typescript",
+          "context": "client"
+        }
+      ]
+    },
+    {
+      "name": "VITE_SENTRY_DSN",
+      "contexts": [
+        "client"
+      ],
+      "usages": [
+        {
+          "variable": "VITE_SENTRY_DSN",
+          "file": "src/main.ts",
+          "line": 3,
+          "language": "typescript",
+          "context": "client"
+        }
+      ]
+    }
+  ]
+}

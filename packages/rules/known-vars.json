@@ -2,17 +2,1536 @@
   "version": 1,
   "variables": [
     {
-      "name": "DATABASE_URL",
-      "description": "Connection string for the primary database.",
-      "example": "postgres://user:password@localhost:5432/app",
-      "secret": true,
-      "docsUrl": "https://www.postgresql.org/docs/current/libpq-connect.html"
+      "name": "NODE_ENV",
+      "provider": "Node.js",
+      "description": "Runtime mode used by Node.js tools and frameworks.",
+      "docsUrl": "https://nodejs.org/en/learn/getting-started/nodejs-the-difference-between-development-and-production",
+      "format": "^(development|production|test)$",
+      "sensitive": false
     },
     {
-      "name": "NODE_ENV",
-      "description": "Runtime mode used by Node.js tooling.",
-      "example": "development",
-      "secret": false
+      "name": "PORT",
+      "provider": "Runtime",
+      "description": "Port the HTTP server listens on.",
+      "format": "^[0-9]{1,5}$",
+      "sensitive": false
+    },
+    {
+      "name": "HOST",
+      "provider": "Runtime",
+      "description": "Interface the HTTP server binds to, for example 0.0.0.0.",
+      "sensitive": false
+    },
+    {
+      "name": "LOG_LEVEL",
+      "provider": "Runtime",
+      "description": "Minimum level of log messages to print.",
+      "format": "^(trace|debug|info|warn|warning|error|fatal|silent)$",
+      "sensitive": false
+    },
+    {
+      "name": "DEBUG",
+      "provider": "Runtime",
+      "description": "Enables debug output (a boolean, or namespaces for the debug package).",
+      "docsUrl": "https://github.com/debug-js/debug#readme",
+      "sensitive": false
+    },
+    {
+      "name": "TZ",
+      "provider": "Runtime",
+      "description": "Time zone of the process, for example UTC.",
+      "docsUrl": "https://en.wikipedia.org/wiki/List_of_tz_database_time_zones",
+      "sensitive": false
+    },
+    {
+      "name": "NODE_OPTIONS",
+      "provider": "Node.js",
+      "description": "Extra command line options for every Node.js process.",
+      "docsUrl": "https://nodejs.org/api/cli.html#node_optionsoptions",
+      "sensitive": false
+    },
+    {
+      "name": "APP_URL",
+      "provider": "Runtime",
+      "description": "Public base URL of the application.",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "BASE_URL",
+      "provider": "Runtime",
+      "description": "Base URL used to build absolute links.",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "PUBLIC_URL",
+      "provider": "Runtime",
+      "description": "Public URL the app is served from.",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "APP_NAME",
+      "provider": "Runtime",
+      "description": "Display name of the application.",
+      "sensitive": false
+    },
+    {
+      "name": "APP_ENV",
+      "provider": "Laravel",
+      "description": "Laravel environment name, for example local or production.",
+      "docsUrl": "https://laravel.com/docs/configuration#environment-configuration",
+      "sensitive": false
+    },
+    {
+      "name": "APP_DEBUG",
+      "provider": "Laravel",
+      "description": "Shows detailed error pages. Must be false in production.",
+      "docsUrl": "https://laravel.com/docs/configuration#debug-mode",
+      "format": "^(true|false)$",
+      "sensitive": false
+    },
+    {
+      "name": "APP_KEY",
+      "provider": "Laravel",
+      "description": "Encryption key for sessions and encrypted values. Generate with php artisan key:generate.",
+      "docsUrl": "https://laravel.com/docs/encryption#configuration",
+      "format": "^base64:",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "LOG_CHANNEL",
+      "provider": "Laravel",
+      "description": "Default Laravel log channel.",
+      "docsUrl": "https://laravel.com/docs/logging",
+      "sensitive": false
+    },
+    {
+      "name": "DB_CONNECTION",
+      "provider": "Laravel",
+      "description": "Laravel database driver.",
+      "docsUrl": "https://laravel.com/docs/database#configuration",
+      "format": "^(mysql|mariadb|pgsql|sqlite|sqlsrv)$",
+      "sensitive": false
+    },
+    {
+      "name": "DB_HOST",
+      "provider": "Database",
+      "description": "Database server host name.",
+      "sensitive": false
+    },
+    {
+      "name": "DB_PORT",
+      "provider": "Database",
+      "description": "Database server port.",
+      "format": "^[0-9]{1,5}$",
+      "sensitive": false
+    },
+    {
+      "name": "DB_DATABASE",
+      "provider": "Database",
+      "description": "Database name.",
+      "sensitive": false
+    },
+    {
+      "name": "DB_USERNAME",
+      "provider": "Database",
+      "description": "Database user name.",
+      "sensitive": false
+    },
+    {
+      "name": "DB_PASSWORD",
+      "provider": "Database",
+      "description": "Database user password.",
+      "generate": "base64:24",
+      "sensitive": true
+    },
+    {
+      "name": "CACHE_STORE",
+      "provider": "Laravel",
+      "description": "Default Laravel cache store.",
+      "docsUrl": "https://laravel.com/docs/cache#configuration",
+      "sensitive": false
+    },
+    {
+      "name": "QUEUE_CONNECTION",
+      "provider": "Laravel",
+      "description": "Default Laravel queue connection.",
+      "docsUrl": "https://laravel.com/docs/queues#connections-vs-queues",
+      "sensitive": false
+    },
+    {
+      "name": "SESSION_DRIVER",
+      "provider": "Laravel",
+      "description": "Where Laravel stores sessions.",
+      "docsUrl": "https://laravel.com/docs/session#configuration",
+      "sensitive": false
+    },
+    {
+      "name": "SECRET_KEY",
+      "provider": "Django",
+      "description": "Django secret key used for signing. Keep it out of version control.",
+      "docsUrl": "https://docs.djangoproject.com/en/stable/ref/settings/#secret-key",
+      "generate": "base64:50",
+      "sensitive": true
+    },
+    {
+      "name": "DJANGO_SECRET_KEY",
+      "provider": "Django",
+      "description": "Django secret key used for signing.",
+      "docsUrl": "https://docs.djangoproject.com/en/stable/ref/settings/#secret-key",
+      "generate": "base64:50",
+      "sensitive": true
+    },
+    {
+      "name": "DJANGO_SETTINGS_MODULE",
+      "provider": "Django",
+      "description": "Python path of the settings module, for example app.settings.",
+      "docsUrl": "https://docs.djangoproject.com/en/stable/topics/settings/#designating-the-settings",
+      "sensitive": false
+    },
+    {
+      "name": "DJANGO_DEBUG",
+      "provider": "Django",
+      "description": "Enables Django debug mode. Must be off in production.",
+      "docsUrl": "https://docs.djangoproject.com/en/stable/ref/settings/#debug",
+      "format": "^(true|false|True|False|1|0)$",
+      "sensitive": false
+    },
+    {
+      "name": "ALLOWED_HOSTS",
+      "provider": "Django",
+      "description": "Comma separated host names Django will serve.",
+      "docsUrl": "https://docs.djangoproject.com/en/stable/ref/settings/#allowed-hosts",
+      "sensitive": false
+    },
+    {
+      "name": "RAILS_ENV",
+      "provider": "Rails",
+      "description": "Rails environment name.",
+      "docsUrl": "https://guides.rubyonrails.org/configuring.html#rails-environment-settings",
+      "sensitive": false
+    },
+    {
+      "name": "RAILS_MASTER_KEY",
+      "provider": "Rails",
+      "description": "Key that decrypts config/credentials.yml.enc.",
+      "docsUrl": "https://guides.rubyonrails.org/security.html#custom-credentials",
+      "format": "^[0-9a-f]{32}$",
+      "generate": "hex:16",
+      "sensitive": true
+    },
+    {
+      "name": "SECRET_KEY_BASE",
+      "provider": "Rails",
+      "description": "Secret used to sign and encrypt Rails cookies.",
+      "docsUrl": "https://guides.rubyonrails.org/security.html#session-storage",
+      "generate": "hex:64",
+      "sensitive": true
+    },
+    {
+      "name": "RACK_ENV",
+      "provider": "Rack",
+      "description": "Rack environment name.",
+      "sensitive": false
+    },
+    {
+      "name": "FLASK_APP",
+      "provider": "Flask",
+      "description": "Module or factory that the flask command loads.",
+      "docsUrl": "https://flask.palletsprojects.com/en/stable/cli/",
+      "sensitive": false
+    },
+    {
+      "name": "FLASK_DEBUG",
+      "provider": "Flask",
+      "description": "Enables Flask debug mode.",
+      "docsUrl": "https://flask.palletsprojects.com/en/stable/config/#DEBUG",
+      "format": "^(0|1|true|false)$",
+      "sensitive": false
+    },
+    {
+      "name": "PYTHONUNBUFFERED",
+      "provider": "Python",
+      "description": "Disables output buffering, common in containers.",
+      "docsUrl": "https://docs.python.org/3/using/cmdline.html#envvar-PYTHONUNBUFFERED",
+      "sensitive": false
+    },
+    {
+      "name": "RUST_LOG",
+      "provider": "Rust",
+      "description": "Log filter for env_logger and tracing-subscriber.",
+      "docsUrl": "https://docs.rs/env_logger",
+      "sensitive": false
+    },
+    {
+      "name": "RUST_BACKTRACE",
+      "provider": "Rust",
+      "description": "Prints a backtrace when a Rust program panics.",
+      "docsUrl": "https://doc.rust-lang.org/std/backtrace/index.html#environment-variables",
+      "format": "^(0|1|full)$",
+      "sensitive": false
+    },
+    {
+      "name": "JAVA_OPTS",
+      "provider": "Java",
+      "description": "Extra options for the JVM.",
+      "sensitive": false
+    },
+    {
+      "name": "CORS_ORIGIN",
+      "provider": "Runtime",
+      "description": "Origins allowed to call the API from a browser.",
+      "sensitive": false
+    },
+    {
+      "name": "SESSION_SECRET",
+      "provider": "Runtime",
+      "description": "Secret used to sign session cookies.",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "COOKIE_SECRET",
+      "provider": "Runtime",
+      "description": "Secret used to sign cookies.",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "JWT_SECRET",
+      "provider": "Runtime",
+      "description": "Secret used to sign JSON Web Tokens.",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "ENCRYPTION_KEY",
+      "provider": "Runtime",
+      "description": "Key used to encrypt data at rest.",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "DATABASE_URL",
+      "provider": "Database",
+      "description": "Connection string for the primary database.",
+      "docsUrl": "https://www.prisma.io/docs/orm/reference/connection-urls",
+      "format": "^[a-z][a-z0-9+.-]*:",
+      "sensitive": true
+    },
+    {
+      "name": "DIRECT_URL",
+      "provider": "Prisma",
+      "description": "Direct database connection that bypasses a pooler, used by Prisma migrations.",
+      "docsUrl": "https://www.prisma.io/docs/orm/reference/prisma-schema-reference#fields",
+      "format": "^postgres(ql)?://",
+      "sensitive": true
+    },
+    {
+      "name": "SHADOW_DATABASE_URL",
+      "provider": "Prisma",
+      "description": "Temporary database Prisma Migrate uses to detect drift.",
+      "docsUrl": "https://www.prisma.io/docs/orm/prisma-migrate/understanding-prisma-migrate/shadow-database",
+      "sensitive": true
+    },
+    {
+      "name": "POSTGRES_URL",
+      "provider": "Postgres",
+      "description": "Postgres connection string.",
+      "docsUrl": "https://vercel.com/docs/storage/vercel-postgres",
+      "format": "^postgres(ql)?://",
+      "sensitive": true
+    },
+    {
+      "name": "POSTGRES_PRISMA_URL",
+      "provider": "Postgres",
+      "description": "Pooled Postgres connection string for Prisma.",
+      "docsUrl": "https://vercel.com/docs/storage/vercel-postgres",
+      "format": "^postgres(ql)?://",
+      "sensitive": true
+    },
+    {
+      "name": "POSTGRES_USER",
+      "provider": "Postgres",
+      "description": "User the Postgres container creates.",
+      "docsUrl": "https://hub.docker.com/_/postgres",
+      "sensitive": false
+    },
+    {
+      "name": "POSTGRES_PASSWORD",
+      "provider": "Postgres",
+      "description": "Password for the Postgres container user.",
+      "docsUrl": "https://hub.docker.com/_/postgres",
+      "generate": "base64:24",
+      "sensitive": true
+    },
+    {
+      "name": "POSTGRES_DB",
+      "provider": "Postgres",
+      "description": "Database the Postgres container creates.",
+      "docsUrl": "https://hub.docker.com/_/postgres",
+      "sensitive": false
+    },
+    {
+      "name": "POSTGRES_HOST",
+      "provider": "Postgres",
+      "description": "Postgres server host name.",
+      "sensitive": false
+    },
+    {
+      "name": "POSTGRES_PORT",
+      "provider": "Postgres",
+      "description": "Postgres server port.",
+      "format": "^[0-9]{1,5}$",
+      "sensitive": false
+    },
+    {
+      "name": "PGHOST",
+      "provider": "Postgres",
+      "description": "Default host for libpq clients such as psql.",
+      "docsUrl": "https://www.postgresql.org/docs/current/libpq-envars.html",
+      "sensitive": false
+    },
+    {
+      "name": "PGPORT",
+      "provider": "Postgres",
+      "description": "Default port for libpq clients.",
+      "docsUrl": "https://www.postgresql.org/docs/current/libpq-envars.html",
+      "format": "^[0-9]{1,5}$",
+      "sensitive": false
+    },
+    {
+      "name": "PGUSER",
+      "provider": "Postgres",
+      "description": "Default user for libpq clients.",
+      "docsUrl": "https://www.postgresql.org/docs/current/libpq-envars.html",
+      "sensitive": false
+    },
+    {
+      "name": "PGPASSWORD",
+      "provider": "Postgres",
+      "description": "Password for libpq clients. Prefer a .pgpass file.",
+      "docsUrl": "https://www.postgresql.org/docs/current/libpq-envars.html",
+      "sensitive": true
+    },
+    {
+      "name": "PGDATABASE",
+      "provider": "Postgres",
+      "description": "Default database for libpq clients.",
+      "docsUrl": "https://www.postgresql.org/docs/current/libpq-envars.html",
+      "sensitive": false
+    },
+    {
+      "name": "MYSQL_HOST",
+      "provider": "MySQL",
+      "description": "MySQL server host name.",
+      "sensitive": false
+    },
+    {
+      "name": "MYSQL_USER",
+      "provider": "MySQL",
+      "description": "User the MySQL container creates.",
+      "docsUrl": "https://hub.docker.com/_/mysql",
+      "sensitive": false
+    },
+    {
+      "name": "MYSQL_PASSWORD",
+      "provider": "MySQL",
+      "description": "Password for the MySQL container user.",
+      "docsUrl": "https://hub.docker.com/_/mysql",
+      "generate": "base64:24",
+      "sensitive": true
+    },
+    {
+      "name": "MYSQL_DATABASE",
+      "provider": "MySQL",
+      "description": "Database the MySQL container creates.",
+      "docsUrl": "https://hub.docker.com/_/mysql",
+      "sensitive": false
+    },
+    {
+      "name": "MYSQL_ROOT_PASSWORD",
+      "provider": "MySQL",
+      "description": "Root password for the MySQL container.",
+      "docsUrl": "https://hub.docker.com/_/mysql",
+      "generate": "base64:24",
+      "sensitive": true
+    },
+    {
+      "name": "MONGODB_URI",
+      "provider": "MongoDB",
+      "description": "MongoDB connection string.",
+      "docsUrl": "https://www.mongodb.com/docs/manual/reference/connection-string/",
+      "format": "^mongodb(\\+srv)?://",
+      "sensitive": true
+    },
+    {
+      "name": "MONGO_URL",
+      "provider": "MongoDB",
+      "description": "MongoDB connection string.",
+      "docsUrl": "https://www.mongodb.com/docs/manual/reference/connection-string/",
+      "format": "^mongodb(\\+srv)?://",
+      "sensitive": true
+    },
+    {
+      "name": "REDIS_URL",
+      "provider": "Redis",
+      "description": "Redis connection string.",
+      "docsUrl": "https://redis.io/docs/latest/develop/clients/",
+      "format": "^rediss?://",
+      "sensitive": true
+    },
+    {
+      "name": "REDIS_HOST",
+      "provider": "Redis",
+      "description": "Redis server host name.",
+      "sensitive": false
+    },
+    {
+      "name": "REDIS_PORT",
+      "provider": "Redis",
+      "description": "Redis server port.",
+      "format": "^[0-9]{1,5}$",
+      "sensitive": false
+    },
+    {
+      "name": "REDIS_PASSWORD",
+      "provider": "Redis",
+      "description": "Redis password.",
+      "generate": "base64:24",
+      "sensitive": true
+    },
+    {
+      "name": "KV_REST_API_URL",
+      "provider": "Vercel KV",
+      "description": "REST endpoint of the Redis database.",
+      "docsUrl": "https://vercel.com/docs/storage",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "KV_REST_API_TOKEN",
+      "provider": "Vercel KV",
+      "description": "Token for the Redis REST API.",
+      "docsUrl": "https://vercel.com/docs/storage",
+      "sensitive": true
+    },
+    {
+      "name": "UPSTASH_REDIS_REST_URL",
+      "provider": "Upstash",
+      "description": "REST endpoint of the Upstash Redis database.",
+      "docsUrl": "https://upstash.com/docs/redis/overall/getstarted",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "UPSTASH_REDIS_REST_TOKEN",
+      "provider": "Upstash",
+      "description": "Token for the Upstash Redis REST API.",
+      "docsUrl": "https://upstash.com/docs/redis/overall/getstarted",
+      "sensitive": true
+    },
+    {
+      "name": "TURSO_DATABASE_URL",
+      "provider": "Turso",
+      "description": "URL of the Turso database.",
+      "docsUrl": "https://docs.turso.tech/sdk/ts/quickstart",
+      "format": "^(libsql|https|wss?)://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "TURSO_AUTH_TOKEN",
+      "provider": "Turso",
+      "description": "Auth token for the Turso database.",
+      "docsUrl": "https://docs.turso.tech/sdk/ts/quickstart",
+      "sensitive": true
+    },
+    {
+      "name": "NEXTAUTH_URL",
+      "provider": "Auth.js",
+      "description": "Canonical URL of the site for NextAuth.js callbacks.",
+      "docsUrl": "https://next-auth.js.org/configuration/options#nextauth_url",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "NEXTAUTH_SECRET",
+      "provider": "Auth.js",
+      "description": "Secret used to encrypt NextAuth.js tokens.",
+      "docsUrl": "https://next-auth.js.org/configuration/options#nextauth_secret",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "AUTH_SECRET",
+      "provider": "Auth.js",
+      "description": "Secret used to encrypt Auth.js tokens and cookies.",
+      "docsUrl": "https://authjs.dev/getting-started/deployment#auth_secret",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "AUTH_URL",
+      "provider": "Auth.js",
+      "description": "Canonical URL of the site for Auth.js.",
+      "docsUrl": "https://authjs.dev/getting-started/deployment#auth_url",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH_TRUST_HOST",
+      "provider": "Auth.js",
+      "description": "Trusts the Host header behind a proxy.",
+      "docsUrl": "https://authjs.dev/getting-started/deployment#auth_trust_host",
+      "format": "^(true|false)$",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH_GITHUB_ID",
+      "provider": "GitHub",
+      "description": "Client ID of the GitHub OAuth app.",
+      "docsUrl": "https://github.com/settings/developers",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH_GITHUB_SECRET",
+      "provider": "GitHub",
+      "description": "Client secret of the GitHub OAuth app.",
+      "docsUrl": "https://github.com/settings/developers",
+      "sensitive": true
+    },
+    {
+      "name": "AUTH_GOOGLE_ID",
+      "provider": "Google",
+      "description": "Client ID of the Google OAuth client.",
+      "docsUrl": "https://console.cloud.google.com/apis/credentials",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH_GOOGLE_SECRET",
+      "provider": "Google",
+      "description": "Client secret of the Google OAuth client.",
+      "docsUrl": "https://console.cloud.google.com/apis/credentials",
+      "sensitive": true
+    },
+    {
+      "name": "GITHUB_CLIENT_ID",
+      "provider": "GitHub",
+      "description": "Client ID of the GitHub OAuth app.",
+      "docsUrl": "https://github.com/settings/developers",
+      "sensitive": false
+    },
+    {
+      "name": "GITHUB_CLIENT_SECRET",
+      "provider": "GitHub",
+      "description": "Client secret of the GitHub OAuth app.",
+      "docsUrl": "https://github.com/settings/developers",
+      "sensitive": true
+    },
+    {
+      "name": "GOOGLE_CLIENT_ID",
+      "provider": "Google",
+      "description": "Client ID of the Google OAuth client.",
+      "docsUrl": "https://console.cloud.google.com/apis/credentials",
+      "sensitive": false
+    },
+    {
+      "name": "GOOGLE_CLIENT_SECRET",
+      "provider": "Google",
+      "description": "Client secret of the Google OAuth client.",
+      "docsUrl": "https://console.cloud.google.com/apis/credentials",
+      "sensitive": true
+    },
+    {
+      "name": "CLERK_SECRET_KEY",
+      "provider": "Clerk",
+      "description": "Clerk secret key for server-side calls.",
+      "docsUrl": "https://dashboard.clerk.com/last-active?path=api-keys",
+      "format": "^sk_(live|test)_",
+      "sensitive": true
+    },
+    {
+      "name": "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY",
+      "provider": "Clerk",
+      "description": "Clerk publishable key for the browser.",
+      "docsUrl": "https://dashboard.clerk.com/last-active?path=api-keys",
+      "format": "^pk_(live|test)_",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH0_SECRET",
+      "provider": "Auth0",
+      "description": "Secret used to encrypt the Auth0 session cookie.",
+      "docsUrl": "https://auth0.com/docs/quickstart/webapp/nextjs",
+      "generate": "hex:32",
+      "sensitive": true
+    },
+    {
+      "name": "AUTH0_BASE_URL",
+      "provider": "Auth0",
+      "description": "Base URL of the application for Auth0 callbacks.",
+      "docsUrl": "https://auth0.com/docs/quickstart/webapp/nextjs",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH0_ISSUER_BASE_URL",
+      "provider": "Auth0",
+      "description": "URL of the Auth0 tenant.",
+      "docsUrl": "https://auth0.com/docs/quickstart/webapp/nextjs",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH0_CLIENT_ID",
+      "provider": "Auth0",
+      "description": "Client ID of the Auth0 application.",
+      "docsUrl": "https://manage.auth0.com/",
+      "sensitive": false
+    },
+    {
+      "name": "AUTH0_CLIENT_SECRET",
+      "provider": "Auth0",
+      "description": "Client secret of the Auth0 application.",
+      "docsUrl": "https://manage.auth0.com/",
+      "sensitive": true
+    },
+    {
+      "name": "BETTER_AUTH_SECRET",
+      "provider": "Better Auth",
+      "description": "Secret used by Better Auth to sign and encrypt.",
+      "docsUrl": "https://www.better-auth.com/docs/installation",
+      "generate": "base64:32",
+      "sensitive": true
+    },
+    {
+      "name": "BETTER_AUTH_URL",
+      "provider": "Better Auth",
+      "description": "Base URL of the application for Better Auth.",
+      "docsUrl": "https://www.better-auth.com/docs/installation",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "STRIPE_SECRET_KEY",
+      "provider": "Stripe",
+      "description": "Stripe secret key for server-side API calls.",
+      "docsUrl": "https://dashboard.stripe.com/apikeys",
+      "format": "^(sk|rk)_(live|test)_[0-9A-Za-z]+$",
+      "sensitive": true
+    },
+    {
+      "name": "STRIPE_PUBLISHABLE_KEY",
+      "provider": "Stripe",
+      "description": "Stripe publishable key for the browser.",
+      "docsUrl": "https://dashboard.stripe.com/apikeys",
+      "format": "^pk_(live|test)_[0-9A-Za-z]+$",
+      "sensitive": false
+    },
+    {
+      "name": "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY",
+      "provider": "Stripe",
+      "description": "Stripe publishable key exposed to Next.js client code.",
+      "docsUrl": "https://dashboard.stripe.com/apikeys",
+      "format": "^pk_(live|test)_[0-9A-Za-z]+$",
+      "sensitive": false
+    },
+    {
+      "name": "STRIPE_WEBHOOK_SECRET",
+      "provider": "Stripe",
+      "description": "Signing secret that verifies Stripe webhook events. Use stripe listen locally.",
+      "docsUrl": "https://dashboard.stripe.com/webhooks",
+      "format": "^whsec_[0-9A-Za-z]+$",
+      "sensitive": true
+    },
+    {
+      "name": "LEMONSQUEEZY_API_KEY",
+      "provider": "Lemon Squeezy",
+      "description": "Lemon Squeezy API key.",
+      "docsUrl": "https://app.lemonsqueezy.com/settings/api",
+      "sensitive": true
+    },
+    {
+      "name": "AWS_ACCESS_KEY_ID",
+      "provider": "AWS",
+      "description": "AWS access key ID. Prefer IAM roles or SSO over long-lived keys.",
+      "docsUrl": "https://console.aws.amazon.com/iam/home#/security_credentials",
+      "format": "^(AKIA|ASIA)[0-9A-Z]{16}$",
+      "sensitive": true
+    },
+    {
+      "name": "AWS_SECRET_ACCESS_KEY",
+      "provider": "AWS",
+      "description": "AWS secret access key that pairs with AWS_ACCESS_KEY_ID.",
+      "docsUrl": "https://console.aws.amazon.com/iam/home#/security_credentials",
+      "format": "^[A-Za-z0-9/+=]{40}$",
+      "sensitive": true
+    },
+    {
+      "name": "AWS_SESSION_TOKEN",
+      "provider": "AWS",
+      "description": "Session token for temporary AWS credentials.",
+      "docsUrl": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_use-resources.html",
+      "sensitive": true
+    },
+    {
+      "name": "AWS_REGION",
+      "provider": "AWS",
+      "description": "AWS region, for example us-east-1.",
+      "docsUrl": "https://docs.aws.amazon.com/general/latest/gr/rande.html",
+      "format": "^[a-z]{2}(-[a-z]+)+-[0-9]$",
+      "sensitive": false
+    },
+    {
+      "name": "AWS_DEFAULT_REGION",
+      "provider": "AWS",
+      "description": "Default AWS region for the CLI and SDKs.",
+      "docsUrl": "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html",
+      "format": "^[a-z]{2}(-[a-z]+)+-[0-9]$",
+      "sensitive": false
+    },
+    {
+      "name": "AWS_PROFILE",
+      "provider": "AWS",
+      "description": "Named profile from ~/.aws/config.",
+      "docsUrl": "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-envvars.html",
+      "sensitive": false
+    },
+    {
+      "name": "S3_BUCKET",
+      "provider": "AWS",
+      "description": "Name of the S3 bucket.",
+      "docsUrl": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html",
+      "sensitive": false
+    },
+    {
+      "name": "GOOGLE_APPLICATION_CREDENTIALS",
+      "provider": "Google Cloud",
+      "description": "Path to a service account key file. The file is the secret; keep it outside the repository.",
+      "docsUrl": "https://cloud.google.com/docs/authentication/application-default-credentials",
+      "sensitive": false
+    },
+    {
+      "name": "GOOGLE_CLOUD_PROJECT",
+      "provider": "Google Cloud",
+      "description": "Google Cloud project ID.",
+      "docsUrl": "https://cloud.google.com/resource-manager/docs/creating-managing-projects",
+      "sensitive": false
+    },
+    {
+      "name": "AZURE_STORAGE_CONNECTION_STRING",
+      "provider": "Azure",
+      "description": "Connection string for an Azure Storage account.",
+      "docsUrl": "https://learn.microsoft.com/azure/storage/common/storage-configure-connection-string",
+      "sensitive": true
+    },
+    {
+      "name": "AZURE_CLIENT_ID",
+      "provider": "Azure",
+      "description": "Application (client) ID of an Azure service principal.",
+      "docsUrl": "https://learn.microsoft.com/azure/developer/javascript/sdk/authentication/overview",
+      "format": "^[0-9a-f-]{36}$",
+      "sensitive": false
+    },
+    {
+      "name": "AZURE_CLIENT_SECRET",
+      "provider": "Azure",
+      "description": "Client secret of an Azure service principal.",
+      "docsUrl": "https://learn.microsoft.com/azure/developer/javascript/sdk/authentication/overview",
+      "sensitive": true
+    },
+    {
+      "name": "AZURE_TENANT_ID",
+      "provider": "Azure",
+      "description": "Directory (tenant) ID in Azure.",
+      "docsUrl": "https://learn.microsoft.com/azure/developer/javascript/sdk/authentication/overview",
+      "format": "^[0-9a-f-]{36}$",
+      "sensitive": false
+    },
+    {
+      "name": "CLOUDFLARE_API_TOKEN",
+      "provider": "Cloudflare",
+      "description": "Scoped Cloudflare API token, used by Wrangler in CI.",
+      "docsUrl": "https://dash.cloudflare.com/profile/api-tokens",
+      "sensitive": true
+    },
+    {
+      "name": "CLOUDFLARE_ACCOUNT_ID",
+      "provider": "Cloudflare",
+      "description": "Cloudflare account ID.",
+      "docsUrl": "https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/",
+      "format": "^[0-9a-f]{32}$",
+      "sensitive": false
+    },
+    {
+      "name": "R2_ACCESS_KEY_ID",
+      "provider": "Cloudflare",
+      "description": "Access key ID for the R2 S3-compatible API.",
+      "docsUrl": "https://developers.cloudflare.com/r2/api/tokens/",
+      "sensitive": true
+    },
+    {
+      "name": "R2_SECRET_ACCESS_KEY",
+      "provider": "Cloudflare",
+      "description": "Secret access key for the R2 S3-compatible API.",
+      "docsUrl": "https://developers.cloudflare.com/r2/api/tokens/",
+      "sensitive": true
+    },
+    {
+      "name": "VERCEL_TOKEN",
+      "provider": "Vercel",
+      "description": "Vercel access token for the CLI and API.",
+      "docsUrl": "https://vercel.com/account/settings/tokens",
+      "sensitive": true
+    },
+    {
+      "name": "VERCEL_URL",
+      "provider": "Vercel",
+      "description": "Deployment host name, set by Vercel.",
+      "docsUrl": "https://vercel.com/docs/environment-variables/system-environment-variables",
+      "sensitive": false
+    },
+    {
+      "name": "VERCEL_ENV",
+      "provider": "Vercel",
+      "description": "Vercel environment of the deployment, set by Vercel.",
+      "docsUrl": "https://vercel.com/docs/environment-variables/system-environment-variables",
+      "format": "^(production|preview|development)$",
+      "sensitive": false
+    },
+    {
+      "name": "NETLIFY_AUTH_TOKEN",
+      "provider": "Netlify",
+      "description": "Netlify personal access token for the CLI.",
+      "docsUrl": "https://app.netlify.com/user/applications#personal-access-tokens",
+      "sensitive": true
+    },
+    {
+      "name": "RAILWAY_TOKEN",
+      "provider": "Railway",
+      "description": "Railway project token for the CLI.",
+      "docsUrl": "https://docs.railway.com/guides/cli#tokens",
+      "sensitive": true
+    },
+    {
+      "name": "FLY_API_TOKEN",
+      "provider": "Fly.io",
+      "description": "Fly.io API token for flyctl.",
+      "docsUrl": "https://fly.io/docs/security/tokens/",
+      "sensitive": true
+    },
+    {
+      "name": "DIGITALOCEAN_ACCESS_TOKEN",
+      "provider": "DigitalOcean",
+      "description": "DigitalOcean API token for doctl and the API.",
+      "docsUrl": "https://cloud.digitalocean.com/account/api/tokens",
+      "format": "^do[opr]_v1_[a-f0-9]{64}$",
+      "sensitive": true
+    },
+    {
+      "name": "HEROKU_API_KEY",
+      "provider": "Heroku",
+      "description": "Heroku API key for the CLI.",
+      "docsUrl": "https://dashboard.heroku.com/account",
+      "sensitive": true
+    },
+    {
+      "name": "SUPABASE_URL",
+      "provider": "Supabase",
+      "description": "URL of the Supabase project.",
+      "docsUrl": "https://supabase.com/dashboard/project/_/settings/api",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "SUPABASE_ANON_KEY",
+      "provider": "Supabase",
+      "description": "Supabase anon key. Safe in the browser only with row level security enabled.",
+      "docsUrl": "https://supabase.com/dashboard/project/_/settings/api-keys",
+      "sensitive": false
+    },
+    {
+      "name": "SUPABASE_SERVICE_ROLE_KEY",
+      "provider": "Supabase",
+      "description": "Supabase service role key. It bypasses row level security; never expose it.",
+      "docsUrl": "https://supabase.com/dashboard/project/_/settings/api-keys",
+      "sensitive": true
+    },
+    {
+      "name": "NEXT_PUBLIC_SUPABASE_URL",
+      "provider": "Supabase",
+      "description": "URL of the Supabase project for Next.js client code.",
+      "docsUrl": "https://supabase.com/dashboard/project/_/settings/api",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+      "provider": "Supabase",
+      "description": "Supabase anon key for Next.js client code.",
+      "docsUrl": "https://supabase.com/dashboard/project/_/settings/api-keys",
+      "sensitive": false
+    },
+    {
+      "name": "FIREBASE_PROJECT_ID",
+      "provider": "Firebase",
+      "description": "Firebase project ID.",
+      "docsUrl": "https://console.firebase.google.com/",
+      "sensitive": false
+    },
+    {
+      "name": "FIREBASE_CLIENT_EMAIL",
+      "provider": "Firebase",
+      "description": "Service account email for the Firebase Admin SDK.",
+      "docsUrl": "https://console.firebase.google.com/project/_/settings/serviceaccounts/adminsdk",
+      "format": "^[^@\\s]+@[^@\\s]+$",
+      "sensitive": false
+    },
+    {
+      "name": "FIREBASE_PRIVATE_KEY",
+      "provider": "Firebase",
+      "description": "Service account private key for the Firebase Admin SDK.",
+      "docsUrl": "https://console.firebase.google.com/project/_/settings/serviceaccounts/adminsdk",
+      "format": "BEGIN PRIVATE KEY",
+      "sensitive": true
+    },
+    {
+      "name": "NEXT_PUBLIC_FIREBASE_API_KEY",
+      "provider": "Firebase",
+      "description": "Firebase web API key. It identifies the project and is public by design.",
+      "docsUrl": "https://console.firebase.google.com/project/_/settings/general",
+      "format": "^AIza[0-9A-Za-z_-]{35}$",
+      "sensitive": false
+    },
+    {
+      "name": "OPENAI_API_KEY",
+      "provider": "OpenAI",
+      "description": "OpenAI API key.",
+      "docsUrl": "https://platform.openai.com/api-keys",
+      "format": "^sk-",
+      "sensitive": true
+    },
+    {
+      "name": "OPENAI_ORG_ID",
+      "provider": "OpenAI",
+      "description": "OpenAI organization ID.",
+      "docsUrl": "https://platform.openai.com/settings/organization/general",
+      "format": "^org-",
+      "sensitive": false
+    },
+    {
+      "name": "ANTHROPIC_API_KEY",
+      "provider": "Anthropic",
+      "description": "Anthropic API key.",
+      "docsUrl": "https://console.anthropic.com/settings/keys",
+      "format": "^sk-ant-",
+      "sensitive": true
+    },
+    {
+      "name": "GEMINI_API_KEY",
+      "provider": "Google",
+      "description": "Gemini API key from Google AI Studio.",
+      "docsUrl": "https://aistudio.google.com/apikey",
+      "format": "^AIza",
+      "sensitive": true
+    },
+    {
+      "name": "GOOGLE_GENERATIVE_AI_API_KEY",
+      "provider": "Google",
+      "description": "Gemini API key used by the Vercel AI SDK.",
+      "docsUrl": "https://aistudio.google.com/apikey",
+      "format": "^AIza",
+      "sensitive": true
+    },
+    {
+      "name": "MISTRAL_API_KEY",
+      "provider": "Mistral",
+      "description": "Mistral API key.",
+      "docsUrl": "https://console.mistral.ai/api-keys",
+      "sensitive": true
+    },
+    {
+      "name": "GROQ_API_KEY",
+      "provider": "Groq",
+      "description": "Groq API key.",
+      "docsUrl": "https://console.groq.com/keys",
+      "format": "^gsk_",
+      "sensitive": true
+    },
+    {
+      "name": "COHERE_API_KEY",
+      "provider": "Cohere",
+      "description": "Cohere API key.",
+      "docsUrl": "https://dashboard.cohere.com/api-keys",
+      "sensitive": true
+    },
+    {
+      "name": "HF_TOKEN",
+      "provider": "Hugging Face",
+      "description": "Hugging Face access token.",
+      "docsUrl": "https://huggingface.co/settings/tokens",
+      "format": "^hf_",
+      "sensitive": true
+    },
+    {
+      "name": "REPLICATE_API_TOKEN",
+      "provider": "Replicate",
+      "description": "Replicate API token.",
+      "docsUrl": "https://replicate.com/account/api-tokens",
+      "format": "^r8_",
+      "sensitive": true
+    },
+    {
+      "name": "PINECONE_API_KEY",
+      "provider": "Pinecone",
+      "description": "Pinecone API key.",
+      "docsUrl": "https://app.pinecone.io/",
+      "sensitive": true
+    },
+    {
+      "name": "OPENROUTER_API_KEY",
+      "provider": "OpenRouter",
+      "description": "OpenRouter API key.",
+      "docsUrl": "https://openrouter.ai/settings/keys",
+      "format": "^sk-or-",
+      "sensitive": true
+    },
+    {
+      "name": "RESEND_API_KEY",
+      "provider": "Resend",
+      "description": "Resend API key.",
+      "docsUrl": "https://resend.com/api-keys",
+      "format": "^re_",
+      "sensitive": true
+    },
+    {
+      "name": "SENDGRID_API_KEY",
+      "provider": "SendGrid",
+      "description": "SendGrid API key.",
+      "docsUrl": "https://app.sendgrid.com/settings/api_keys",
+      "format": "^SG\\.",
+      "sensitive": true
+    },
+    {
+      "name": "MAILGUN_API_KEY",
+      "provider": "Mailgun",
+      "description": "Mailgun API key.",
+      "docsUrl": "https://app.mailgun.com/settings/api_security",
+      "sensitive": true
+    },
+    {
+      "name": "MAILGUN_DOMAIN",
+      "provider": "Mailgun",
+      "description": "Sending domain configured in Mailgun.",
+      "docsUrl": "https://app.mailgun.com/mg/sending/domains",
+      "sensitive": false
+    },
+    {
+      "name": "POSTMARK_API_TOKEN",
+      "provider": "Postmark",
+      "description": "Postmark server API token.",
+      "docsUrl": "https://account.postmarkapp.com/servers",
+      "format": "^[0-9a-f-]{36}$",
+      "sensitive": true
+    },
+    {
+      "name": "SMTP_HOST",
+      "provider": "Email",
+      "description": "SMTP server host name.",
+      "sensitive": false
+    },
+    {
+      "name": "SMTP_PORT",
+      "provider": "Email",
+      "description": "SMTP server port, usually 587 or 465.",
+      "format": "^[0-9]{1,5}$",
+      "sensitive": false
+    },
+    {
+      "name": "SMTP_USER",
+      "provider": "Email",
+      "description": "SMTP user name.",
+      "sensitive": false
+    },
+    {
+      "name": "SMTP_PASSWORD",
+      "provider": "Email",
+      "description": "SMTP password.",
+      "sensitive": true
+    },
+    {
+      "name": "MAIL_MAILER",
+      "provider": "Laravel",
+      "description": "Default Laravel mailer.",
+      "docsUrl": "https://laravel.com/docs/mail#configuration",
+      "sensitive": false
+    },
+    {
+      "name": "MAIL_HOST",
+      "provider": "Laravel",
+      "description": "SMTP host for Laravel mail.",
+      "docsUrl": "https://laravel.com/docs/mail#configuration",
+      "sensitive": false
+    },
+    {
+      "name": "MAIL_PORT",
+      "provider": "Laravel",
+      "description": "SMTP port for Laravel mail.",
+      "docsUrl": "https://laravel.com/docs/mail#configuration",
+      "format": "^[0-9]{1,5}$",
+      "sensitive": false
+    },
+    {
+      "name": "MAIL_USERNAME",
+      "provider": "Laravel",
+      "description": "SMTP user name for Laravel mail.",
+      "docsUrl": "https://laravel.com/docs/mail#configuration",
+      "sensitive": false
+    },
+    {
+      "name": "MAIL_PASSWORD",
+      "provider": "Laravel",
+      "description": "SMTP password for Laravel mail.",
+      "docsUrl": "https://laravel.com/docs/mail#configuration",
+      "sensitive": true
+    },
+    {
+      "name": "MAIL_FROM_ADDRESS",
+      "provider": "Laravel",
+      "description": "Default sender address for Laravel mail.",
+      "docsUrl": "https://laravel.com/docs/mail#configuring-the-sender",
+      "format": "^[^@\\s]+@[^@\\s]+$",
+      "sensitive": false
+    },
+    {
+      "name": "EMAIL_FROM",
+      "provider": "Email",
+      "description": "Default sender address, for example App <hello@example.com>.",
+      "sensitive": false
+    },
+    {
+      "name": "TWILIO_ACCOUNT_SID",
+      "provider": "Twilio",
+      "description": "Twilio account SID.",
+      "docsUrl": "https://console.twilio.com/",
+      "format": "^AC[0-9a-f]{32}$",
+      "sensitive": false
+    },
+    {
+      "name": "TWILIO_AUTH_TOKEN",
+      "provider": "Twilio",
+      "description": "Twilio auth token.",
+      "docsUrl": "https://console.twilio.com/",
+      "format": "^[0-9a-f]{32}$",
+      "sensitive": true
+    },
+    {
+      "name": "SENTRY_DSN",
+      "provider": "Sentry",
+      "description": "Sentry DSN. It only allows sending events and is safe in client code.",
+      "docsUrl": "https://docs.sentry.io/concepts/key-terms/dsn-explainer/",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "NEXT_PUBLIC_SENTRY_DSN",
+      "provider": "Sentry",
+      "description": "Sentry DSN for Next.js client code.",
+      "docsUrl": "https://docs.sentry.io/concepts/key-terms/dsn-explainer/",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "SENTRY_AUTH_TOKEN",
+      "provider": "Sentry",
+      "description": "Sentry auth token for uploading source maps in CI.",
+      "docsUrl": "https://sentry.io/orgredirect/organizations/:orgslug/settings/auth-tokens/",
+      "format": "^sntrys_",
+      "sensitive": true
+    },
+    {
+      "name": "SENTRY_ORG",
+      "provider": "Sentry",
+      "description": "Sentry organization slug.",
+      "docsUrl": "https://docs.sentry.io/cli/configuration/",
+      "sensitive": false
+    },
+    {
+      "name": "SENTRY_PROJECT",
+      "provider": "Sentry",
+      "description": "Sentry project slug.",
+      "docsUrl": "https://docs.sentry.io/cli/configuration/",
+      "sensitive": false
+    },
+    {
+      "name": "NEXT_PUBLIC_POSTHOG_KEY",
+      "provider": "PostHog",
+      "description": "PostHog project API key. It is public by design.",
+      "docsUrl": "https://posthog.com/docs/libraries/next-js",
+      "format": "^phc_",
+      "sensitive": false
+    },
+    {
+      "name": "NEXT_PUBLIC_POSTHOG_HOST",
+      "provider": "PostHog",
+      "description": "PostHog ingestion host or reverse proxy URL.",
+      "docsUrl": "https://posthog.com/docs/libraries/next-js",
+      "format": "^https://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "POSTHOG_PERSONAL_API_KEY",
+      "provider": "PostHog",
+      "description": "PostHog personal API key for the private API.",
+      "docsUrl": "https://posthog.com/docs/api",
+      "format": "^phx_",
+      "sensitive": true
+    },
+    {
+      "name": "DD_API_KEY",
+      "provider": "Datadog",
+      "description": "Datadog API key.",
+      "docsUrl": "https://app.datadoghq.com/organization-settings/api-keys",
+      "format": "^[0-9a-f]{32}$",
+      "sensitive": true
+    },
+    {
+      "name": "NEW_RELIC_LICENSE_KEY",
+      "provider": "New Relic",
+      "description": "New Relic license key.",
+      "docsUrl": "https://one.newrelic.com/api-keys",
+      "sensitive": true
+    },
+    {
+      "name": "SLACK_BOT_TOKEN",
+      "provider": "Slack",
+      "description": "Slack bot token (xoxb-).",
+      "docsUrl": "https://api.slack.com/apps",
+      "format": "^xoxb-",
+      "sensitive": true
+    },
+    {
+      "name": "SLACK_SIGNING_SECRET",
+      "provider": "Slack",
+      "description": "Secret that verifies requests from Slack.",
+      "docsUrl": "https://api.slack.com/apps",
+      "format": "^[0-9a-f]{32}$",
+      "sensitive": true
+    },
+    {
+      "name": "SLACK_WEBHOOK_URL",
+      "provider": "Slack",
+      "description": "Slack incoming webhook URL. Anyone with it can post to the channel.",
+      "docsUrl": "https://api.slack.com/apps",
+      "format": "^https://hooks\\.slack\\.com/",
+      "sensitive": true
+    },
+    {
+      "name": "DISCORD_BOT_TOKEN",
+      "provider": "Discord",
+      "description": "Discord bot token.",
+      "docsUrl": "https://discord.com/developers/applications",
+      "sensitive": true
+    },
+    {
+      "name": "DISCORD_WEBHOOK_URL",
+      "provider": "Discord",
+      "description": "Discord webhook URL. Anyone with it can post to the channel.",
+      "docsUrl": "https://support.discord.com/hc/en-us/articles/228383668",
+      "format": "^https://(discord|discordapp)\\.com/api/webhooks/",
+      "sensitive": true
+    },
+    {
+      "name": "TELEGRAM_BOT_TOKEN",
+      "provider": "Telegram",
+      "description": "Telegram bot token from BotFather.",
+      "docsUrl": "https://t.me/BotFather",
+      "format": "^[0-9]{8,10}:",
+      "sensitive": true
+    },
+    {
+      "name": "GITHUB_TOKEN",
+      "provider": "GitHub",
+      "description": "GitHub token for the API and CLI. In Actions it is created for each run.",
+      "docsUrl": "https://github.com/settings/tokens",
+      "sensitive": true
+    },
+    {
+      "name": "GH_TOKEN",
+      "provider": "GitHub",
+      "description": "GitHub token used by the gh CLI.",
+      "docsUrl": "https://cli.github.com/manual/gh_help_environment",
+      "sensitive": true
+    },
+    {
+      "name": "GITHUB_APP_ID",
+      "provider": "GitHub",
+      "description": "ID of a GitHub App.",
+      "docsUrl": "https://github.com/settings/apps",
+      "format": "^[0-9]+$",
+      "sensitive": false
+    },
+    {
+      "name": "GITHUB_APP_PRIVATE_KEY",
+      "provider": "GitHub",
+      "description": "Private key of a GitHub App (PEM).",
+      "docsUrl": "https://github.com/settings/apps",
+      "format": "BEGIN",
+      "sensitive": true
+    },
+    {
+      "name": "GITHUB_WEBHOOK_SECRET",
+      "provider": "GitHub",
+      "description": "Secret that verifies GitHub webhook deliveries.",
+      "docsUrl": "https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries",
+      "generate": "hex:32",
+      "sensitive": true
+    },
+    {
+      "name": "NPM_TOKEN",
+      "provider": "npm",
+      "description": "npm access token for publishing or installing private packages.",
+      "docsUrl": "https://www.npmjs.com/settings/~/tokens",
+      "format": "^npm_",
+      "sensitive": true
+    },
+    {
+      "name": "CODECOV_TOKEN",
+      "provider": "Codecov",
+      "description": "Codecov upload token.",
+      "docsUrl": "https://app.codecov.io/",
+      "sensitive": true
+    },
+    {
+      "name": "TURBO_TOKEN",
+      "provider": "Vercel",
+      "description": "Token for the Turborepo remote cache.",
+      "docsUrl": "https://turborepo.com/docs/core-concepts/remote-caching",
+      "sensitive": true
+    },
+    {
+      "name": "TURBO_TEAM",
+      "provider": "Vercel",
+      "description": "Team slug for the Turborepo remote cache.",
+      "docsUrl": "https://turborepo.com/docs/core-concepts/remote-caching",
+      "sensitive": false
+    },
+    {
+      "name": "ALGOLIA_APP_ID",
+      "provider": "Algolia",
+      "description": "Algolia application ID.",
+      "docsUrl": "https://dashboard.algolia.com/account/api-keys",
+      "format": "^[A-Z0-9]{10}$",
+      "sensitive": false
+    },
+    {
+      "name": "ALGOLIA_API_KEY",
+      "provider": "Algolia",
+      "description": "Algolia admin or write API key.",
+      "docsUrl": "https://dashboard.algolia.com/account/api-keys",
+      "format": "^[0-9a-f]{32}$",
+      "sensitive": true
+    },
+    {
+      "name": "UPLOADTHING_TOKEN",
+      "provider": "UploadThing",
+      "description": "UploadThing token.",
+      "docsUrl": "https://uploadthing.com/dashboard",
+      "sensitive": true
+    },
+    {
+      "name": "CLOUDINARY_URL",
+      "provider": "Cloudinary",
+      "description": "Cloudinary URL with API key and secret.",
+      "docsUrl": "https://console.cloudinary.com/settings/api-keys",
+      "format": "^cloudinary://",
+      "sensitive": true
+    },
+    {
+      "name": "SHOPIFY_API_KEY",
+      "provider": "Shopify",
+      "description": "Client ID of the Shopify app.",
+      "docsUrl": "https://partners.shopify.com/",
+      "sensitive": false
+    },
+    {
+      "name": "SHOPIFY_API_SECRET",
+      "provider": "Shopify",
+      "description": "Client secret of the Shopify app.",
+      "docsUrl": "https://partners.shopify.com/",
+      "sensitive": true
+    },
+    {
+      "name": "PUSHER_APP_ID",
+      "provider": "Pusher",
+      "description": "Pusher app ID.",
+      "docsUrl": "https://dashboard.pusher.com/",
+      "format": "^[0-9]+$",
+      "sensitive": false
+    },
+    {
+      "name": "PUSHER_KEY",
+      "provider": "Pusher",
+      "description": "Pusher key. It is public by design.",
+      "docsUrl": "https://dashboard.pusher.com/",
+      "sensitive": false
+    },
+    {
+      "name": "PUSHER_SECRET",
+      "provider": "Pusher",
+      "description": "Pusher secret for server-side calls.",
+      "docsUrl": "https://dashboard.pusher.com/",
+      "sensitive": true
+    },
+    {
+      "name": "NEXT_PUBLIC_MAPBOX_TOKEN",
+      "provider": "Mapbox",
+      "description": "Public Mapbox access token. Restrict it to your URLs.",
+      "docsUrl": "https://console.mapbox.com/account/access-tokens/",
+      "format": "^pk\\.",
+      "sensitive": false
+    },
+    {
+      "name": "GOOGLE_MAPS_API_KEY",
+      "provider": "Google",
+      "description": "Google Maps API key. Restrict it to your URLs or apps.",
+      "docsUrl": "https://console.cloud.google.com/google/maps-apis/credentials",
+      "format": "^AIza",
+      "sensitive": false
+    },
+    {
+      "name": "NEXT_PUBLIC_SITE_URL",
+      "provider": "Next.js",
+      "description": "Public URL of the site for Next.js client code.",
+      "docsUrl": "https://nextjs.org/docs/app/guides/environment-variables",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "NEXT_PUBLIC_API_URL",
+      "provider": "Next.js",
+      "description": "URL of the API for Next.js client code.",
+      "docsUrl": "https://nextjs.org/docs/app/guides/environment-variables",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "VITE_API_URL",
+      "provider": "Vite",
+      "description": "URL of the API for Vite client code.",
+      "docsUrl": "https://vite.dev/guide/env-and-mode",
+      "format": "^https?://\\S+$",
+      "sensitive": false
+    },
+    {
+      "name": "CI",
+      "provider": "CI",
+      "description": "Set by most CI services to tell tools they run non-interactively.",
+      "format": "^(true|1)$",
+      "sensitive": false
     }
   ]
 }
