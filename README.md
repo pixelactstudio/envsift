@@ -1,134 +1,196 @@
 <div align="center">
   <img src="./apps/web/public/envsift-mark.svg" alt="EnvSift" width="56" height="56" />
   <h1>EnvSift</h1>
-  <p>Private, client-side tools for working with environment variables.</p>
+  <p>Understand, share and protect your env, without trusting a server.</p>
 </div>
 
-EnvSift helps developers compare, inspect, format, merge, redact, and convert
-`.env` files without sending their contents to a server. Pasted values and
-local files are processed in the browser.
+EnvSift is two things:
 
-## Tools
+- **Web tools** at [envsift.damnlabs.com](https://envsift.damnlabs.com) that compare, check,
+  score, encrypt and decrypt `.env` files in your browser tab.
+- **`envsift`**, a local CLI that explains where a variable comes from, shares env files
+  encrypted to GitHub users' SSH keys, keeps secrets away from AI agents and checks pull
+  requests for undocumented variables.
 
-| Tool                     | Purpose                                                                                       |
-| ------------------------ | --------------------------------------------------------------------------------------------- |
-| ENV Compare              | Find missing or changed variables across two or more files.                                   |
-| `.env.example` Generator | Remove values and create a safe template.                                                     |
-| ENV Validator            | Detect invalid lines, duplicate keys, empty values, missing references, and risky whitespace. |
-| Merge & Clean            | Merge two files with automatic or manual conflict resolution.                                 |
-| ENV Formatter            | Normalize quotes and ordering while optionally preserving comments.                           |
-| Format Converter         | Convert ENV or flat JSON to ENV, JSON, shell exports, or Docker Compose syntax.               |
+Values stay on your machine. The only time anything leaves it is when you ask a command to send
+encrypted data (`envsift send`, team files you commit) or to list variable _names_ on a hosting
+platform (`envsift drift`, `envsift check`). Reports hold names, shapes and salted fingerprints,
+never values.
 
-## Getting started
+## Install
 
-Requirements: Node.js 24 with [Vite+](https://viteplus.dev) (`vp`) and pnpm. Rust stable for the
-CLI.
+macOS and Linux:
 
-```bash
-git clone https://github.com/pixelactstudio/envsift.git
-cd envsift
-vp install
-cp apps/web/.env.example apps/web/.env.local
-vp run dev
+```sh
+curl -fsSL https://envsift.damnlabs.com/install.sh | sh
 ```
 
-The development server runs at [http://localhost:3000](http://localhost:3000).
-Analytics is disabled unless `VITE_POSTHOG_KEY` is set. The host is optional and
-defaults to PostHog US Cloud:
+Windows (PowerShell):
 
-```bash
-VITE_POSTHOG_KEY=phc_your_project_key
-VITE_POSTHOG_HOST=https://us.i.posthog.com
+```powershell
+irm https://envsift.damnlabs.com/install.ps1 | iex
 ```
 
-Enable **Cookieless server hash mode** in PostHog under **Project settings →
-Web analytics**. EnvSift then records privacy-filtered tool events, pageviews,
-page leaves, Web Vitals, heatmaps, WebMCP outcomes, and clicks on explicitly
-annotated navigation controls without storing analytics identifiers in browser
-storage. Session replay, surveys, person profiles, exception capture, GeoIP
-enrichment, raw user agents, URL query strings, and URL fragments remain
-disabled or removed. ENV contents, keys, values, filenames, copied text, tool
-arguments, tool results, and raw error messages are never included.
+With npm (any OS with Node.js 18+):
 
-Cookieless visitors receive a server-generated daily identifier, so weekly and
-monthly unique-user or retention measurements are not reliable.
+```sh
+npm install --global envsift
+# or run it once without installing
+npx envsift --help
+```
 
-Compatible browser agents can progressively discover six WebMCP tools that
-reuse the same local ENV parser and transformers as the visible interface.
-Unsupported browsers ignore this integration. Any content a user supplies to a
-browser agent is also subject to that agent provider's privacy terms.
+Pin a version with `ENVSIFT_VERSION=0.2.0` and choose the folder with `ENVSIFT_INSTALL_DIR`
+(default `~/.local/bin`, or `%LOCALAPPDATA%\envsift\bin` on Windows). The scripts verify the
+SHA-256 checksum of every download. Prebuilt binaries are on the
+[releases page](https://github.com/pixelactstudio/envsift/releases): Linux x64 (glibc and static
+musl), Linux arm64, macOS (Apple silicon and Intel) and Windows x64.
+
+From source: `cargo install --git https://github.com/pixelactstudio/envsift envsift-cli`
+
+## CLI tour
+
+```sh
+envsift scan                       # every env var the code and config read, with file:line
+envsift why DATABASE_URL           # which file wins, shell overrides, usages, restart hints
+envsift report                     # health report in your browser (names and shapes only)
+envsift send --to octocat          # encrypt .env to a GitHub user's SSH keys, get a link
+envsift open 'https://envsift.damnlabs.com/o#v1...' --merge .env
+envsift team init && envsift team add octocat --env development
+envsift run -- npm run dev         # run with decrypted team values, nothing written to disk
+envsift agent init                 # give AI agents the envsift MCP server instead of your .env
+envsift exec -- npm test           # run with values; secrets in the output become [NAME]
+envsift mask -- docker compose up  # hide secret values in any command's output
+envsift trace -- node server.js    # which files load and which packages read which variables
+envsift setup                      # fill .env from .env.example, compose services and team
+envsift check --base origin/main   # PR check: new variables missing from .env.example
+```
+
+Every command takes `--json`, `--quiet`, `--verbose`, `--no-color` and `-C <dir>`. Exit code 0
+means success, 1 means the command found problems, 2 is a usage error and 3 a runtime error.
+
+- [Command reference](./docs/cli.md)
+- [AI agents: exec, mask and MCP](./docs/agents.md)
+- [GitHub Action](./docs/github-action.md)
+
+## Web tools
+
+The site groups its tools like this. Everything runs in the tab; crypto pages encrypt and
+decrypt in the browser and keep payloads in the URL fragment, which browsers never send to a
+server.
+
+**Files**
+
+- [ENV Compare](https://envsift.damnlabs.com/compare): find missing or changed variables across
+  files.
+- [.env.example Generator](https://envsift.damnlabs.com/example): strip values and create a
+  safe template.
+- [ENV Validator](https://envsift.damnlabs.com/validator): invalid lines, duplicate keys,
+  empty values, missing references and risky whitespace.
+- [Merge & Clean](https://envsift.damnlabs.com/merge): merge files with explicit precedence.
+- [ENV Formatter](https://envsift.damnlabs.com/format): normalize quotes, ordering and
+  duplicates.
+- [Format Converter](https://envsift.damnlabs.com/convert): ENV or JSON to JSON, shell
+  exports, ENV or Docker Compose.
+
+**Share**
+
+- [Send](https://envsift.damnlabs.com/send): encrypt an env file to GitHub users and share a
+  link. Recipients open it on [/o](https://envsift.damnlabs.com/o) with their SSH key, or with
+  `envsift open`.
+- [Request](https://envsift.damnlabs.com/request): ask a teammate for the values you are
+  missing; their answers are encrypted to you.
+- [Handover](https://envsift.damnlabs.com/handover): pass a project's env setup and a checklist
+  to the next person.
+
+**Check**
+
+- [Score](https://envsift.damnlabs.com/score): grade an env file and share a card or badge.
+- [Why](https://envsift.damnlabs.com/why): find out why a variable is undefined.
+- [Report](https://envsift.damnlabs.com/report): open a report from `envsift report`.
+
+**CLI**: [install and command reference](https://envsift.damnlabs.com/cli).
+
+Compatible browser agents can call eight read-only WebMCP tools (compare, validate, format,
+generate an example, merge, convert, score and explain) that use the same local code as the page.
+
+## Privacy and telemetry
+
+- The website uses PostHog in cookieless mode: no analytics identifier in cookies or browser
+  storage, Do Not Track respected, URLs stripped of query strings and fragments, and only
+  allowlisted event properties with bucketed counts.
+- The CLI sends one anonymous event per command (command name, result, error code, duration
+  bucket, version, OS, architecture, CI). Turn it off with `envsift telemetry disable`,
+  `ENVSIFT_TELEMETRY=0` or `DO_NOT_TRACK=1`.
+- Neither ever sends env names, values, file names or error messages.
+
+The exact events and properties are in [docs/telemetry.md](./docs/telemetry.md).
 
 ## Repository layout
 
-| Path                         | Contents                                                     |
-| ---------------------------- | ------------------------------------------------------------ |
-| `apps/web`                   | `@envsift/web`, the TanStack Start website                   |
-| `apps/e2e`                   | `@envsift/e2e`, Playwright tests against the built website   |
-| `packages/core`              | `@envsift/core`, the TypeScript ENV engine                   |
-| `packages/rules`             | `@envsift/rules`, JSON data shared by TypeScript and Rust    |
-| `tooling/typescript-config`  | Shared `tsconfig` presets                                    |
-| `crates/envsift-core`        | Rust parser, rules, scanner and report model                 |
-| `crates/envsift-crypto`      | Rust encryption, signing and team mode                       |
-| `crates/envsift-cli`         | The `envsift` command line tool                              |
-| `fixtures`                   | Test data shared by both languages (fake secrets only)       |
+| Path                           | Contents                                                   |
+| ------------------------------ | ---------------------------------------------------------- |
+| `apps/web`                     | `@envsift/web`, the TanStack Start website                 |
+| `apps/e2e`                     | `@envsift/e2e`, Playwright tests against the built website |
+| `packages/core`                | `@envsift/core`, the TypeScript ENV engine                 |
+| `packages/rules`               | Secret, framework and known-variable rules (TS and Rust)   |
+| `packages/crypto`              | Browser age and SSH encryption, link codec                 |
+| `packages/report-ui`           | Report viewer, also built as the page the CLI embeds       |
+| `packages/trace-node`          | Node.js hook used by `envsift trace`                       |
+| `packages/trace-python`        | Python hook used by `envsift trace`                        |
+| `packages/npm`                 | npm launcher and per-platform binary packages              |
+| `crates/envsift-core`          | Rust parser, rules, scanner, scrubber and report model     |
+| `crates/envsift-crypto`        | Rust encryption, signing and team mode                     |
+| `crates/envsift-cli`           | The `envsift` binary                                       |
+| `crates/envsift-trace-preload` | Linux `LD_PRELOAD` shim for tracing native programs        |
+| `tooling/typescript-config`    | Shared `tsconfig` presets                                  |
+| `fixtures`                     | Test data shared by both languages (fake secrets only)     |
+| `action.yml`                   | The EnvSift check GitHub Action                            |
 
-Turborepo runs the JavaScript tasks and Vite+ provides formatting (`vp fmt`), linting
-(`vp lint`) and tests (`vp test`). Cargo drives the Rust workspace.
+Turborepo runs the JavaScript tasks and Vite+ provides formatting (`vp fmt`, oxfmt), linting
+(`vp lint`, oxlint) and tests (`vp test`). Cargo drives the Rust workspace.
 
-## Checks
+## Development
 
-Every check runs in GitHub Actions on each pull request, so you do not need to run anything
-locally. If you want to:
+All checks run in GitHub Actions on every pull request; you do not need any toolchain locally
+to contribute. Open a pull request and read the **CI** workflow:
 
-| Command                                            | Purpose                                 |
-| -------------------------------------------------- | --------------------------------------- |
-| `vp fmt . --check` / `vp fmt . --write`            | Check or fix formatting                 |
-| `vp lint . --deny-warnings`                        | Lint                                    |
-| `vp exec turbo run check-types`                    | Type-check every workspace              |
-| `vp exec turbo run test:unit test:integration`     | Unit and integration tests              |
-| `vp exec turbo run test:e2e --filter=@envsift/e2e` | Playwright tests (builds the site first) |
-| `vp run build`                                     | Build the site into `dist/client`       |
-| `cargo fmt --all --check`                          | Check Rust formatting                   |
-| `cargo clippy --workspace --all-targets`           | Lint Rust                               |
-| `cargo nextest run --workspace`                    | Rust tests                              |
-| `cargo deny check`                                 | Rust dependency licenses and advisories |
+| Job                          | What it checks                                             |
+| ---------------------------- | ---------------------------------------------------------- |
+| Changes                      | Which parts changed, so unrelated jobs are skipped         |
+| Lockfiles                    | `pnpm-lock.yaml` and `Cargo.lock` are up to date           |
+| JS checks                    | Formatting, lint, type checks, unit and integration tests  |
+| Website end-to-end           | Playwright against the built site                          |
+| Rust lint                    | `cargo fmt`, `clippy -D warnings`, `cargo deny`            |
+| Rust tests (os)              | `cargo nextest` on Linux, macOS and Windows                |
+| Rust system tests            | The binary against real `git`, `age`, `node` and `python3` |
+| Coverage (report only)       | `cargo llvm-cov` report, never blocks                      |
+| Security and repository lint | gitleaks, actionlint, shellcheck                           |
+| Conventional commits         | Commit messages and the PR title                           |
+| CI OK                        | Passes when every job above passed or was skipped          |
 
-Commit messages follow [Conventional Commits](https://www.conventionalcommits.org) and are
-checked in CI:
+**CI OK** sums up the others. When it fails, open the first failed job above it. When
+formatting fails, the job uploads the fix as a patch artifact (`format-js` or `format-rust`)
+that you can download and apply with `git apply`.
 
-```text
-feat: add a new ENV helper
-fix: preserve multiline values
-chore: update dependencies
+Other workflows: **Distribution** tests the install scripts and the npm launcher,
+**Performance** reports Lighthouse scores and CLI benchmarks without blocking, and **Release**
+builds tagged versions (see [docs/releasing.md](./docs/releasing.md)).
+
+If you do want to run things locally (Node.js 24, pnpm, [Vite+](https://viteplus.dev) and
+stable Rust):
+
+```sh
+vp install
+cp apps/web/.env.example apps/web/.env.local
+vp run dev                      # website at http://localhost:3000
+cargo run -p envsift-cli -- --help
 ```
 
-## CLI telemetry
-
-The `envsift` CLI sends one anonymous event per command: the command name, success or error
-code, a duration bucket, version, OS, architecture and whether it runs in CI. It never sends
-env names, values, file paths or error messages. Turn it off with any of:
-
-```bash
-envsift telemetry disable
-export ENVSIFT_TELEMETRY=0
-export DO_NOT_TRACK=1
-```
-
-## Stack
-
-- TanStack Start with statically prerendered routes
-- React and TypeScript
-- Tailwind CSS and shadcn/ui components built on Base UI
-- Turborepo, pnpm workspaces and Vite+ (oxfmt, oxlint, Vitest), Playwright
-- Rust (clap) for the `envsift` CLI
-
-Active development happens on `dev`; `main` is the release branch.
-
-EnvSift is available at [envsift.damnlabs.com](https://envsift.damnlabs.com). It is
-a [Damn Labs](https://damnlabs.com) product by
-[Pixelact Studio](https://pixelactstudio.com).
+Analytics is off unless `VITE_POSTHOG_KEY` is set. Commit messages follow
+[Conventional Commits](https://www.conventionalcommits.org). Active development happens on
+`dev`; `main` is the release branch.
 
 ## License
 
-EnvSift is open-source software licensed under the
-[Apache License 2.0](./LICENSE).
+EnvSift is open-source software licensed under the [Apache License 2.0](./LICENSE). It is a
+[Damn Labs](https://damnlabs.com) product by [Pixelact Studio](https://pixelactstudio.com).
