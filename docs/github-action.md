@@ -1,0 +1,80 @@
+# GitHub Action
+
+The EnvSift action runs `envsift check` on pull requests. It finds environment variables that
+the changed files start to use and that are not documented in `.env.example`, `.env.schema` or
+the team files in `.envsift/`, and keeps one comment on the pull request up to date.
+
+Only variable names are read and posted. Values never leave the runner.
+
+## Usage
+
+```yaml
+name: Env check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  envsift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - uses: pixelactstudio/envsift@v1
+```
+
+`fetch-depth: 0` lets the check find the merge base with the target branch. With a shallow
+clone the action fetches the base branch and compares with its tip instead, which can list
+variables that the base branch added in the meantime.
+
+## Inputs
+
+| Input          | Default               | Description                                            |
+| -------------- | --------------------- | ------------------------------------------------------ |
+| `version`      | `latest`              | EnvSift release to install, such as `1.2.0`.           |
+| `args`         | (empty)               | Extra arguments for `envsift check`.                   |
+| `github-token` | `${{ github.token }}` | Token used to create and update the comment.           |
+
+The action downloads the release archive for the runner (Linux, macOS or Windows, x64 or
+arm64) and verifies it against the release's `checksums.txt` before running it.
+
+## The comment
+
+The comment starts with the hidden marker `<!-- envsift-check -->`. Later runs edit that
+comment instead of adding new ones. It lists:
+
+- each new variable with the file and line of its first use and where it runs (server,
+  client, CI),
+- whether `.env.example` or a team file documents it,
+- missing and extra variables on deploy platforms, when their tokens are set in the job
+  environment (see `envsift drift`).
+
+The step fails (exit code 1) when a new variable is undocumented. The same markdown goes to the
+job summary.
+
+## Platform drift
+
+Set a platform token in the job to include drift in the comment:
+
+```yaml
+      - uses: pixelactstudio/envsift@v1
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+```
+
+Tokens are used to list variable names. `envsift check` never reads platform values.
+
+## Running it locally
+
+```sh
+envsift check --base origin/main
+envsift check --json
+```
+
+`--github-comment` needs `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `GITHUB_EVENT_PATH`, which
+GitHub Actions sets. `GITHUB_API_URL` points it at GitHub Enterprise Server.
