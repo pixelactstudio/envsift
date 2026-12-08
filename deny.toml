@@ -4,7 +4,16 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+  # rsa (via ssh-key, needed for ssh-rsa recipients and keys): Marvin timing attack on RSA
+  # decryption. envsift never decrypts or signs with RSA over a network, so there is no remote
+  # timing oracle. No fixed rsa release exists yet.
+  { id = "RUSTSEC-2023-0071", reason = "no remote timing oracle; no fixed rsa release" },
+  # curve25519-dalek 4.1.3 (via age, ed25519-dalek, x25519-dalek, all pinned to ^4): the bug
+  # is in the AVX-512 backend, which is only selected at runtime on nightly builds. envsift
+  # is built with stable Rust, which never uses that backend.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is nightly-only; envsift builds on stable" },
+]
 
 [licenses]
 version = 2
