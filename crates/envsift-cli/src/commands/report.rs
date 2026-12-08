@@ -11,7 +11,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use clap::Args;
-use envsift_core::report::{Report, ReportBuilder};
+use envsift_core::report::{Report, ReportBuilder, Trace, TraceLoad, TraceRead};
+use envsift_core::trace;
 use tiny_http::{Header, Request, Response, Server};
 
 use super::exposed::{new_fingerprinter, scan_options};
@@ -64,12 +65,6 @@ pub struct ReportArgs {
 
 /// Runs `envsift report`.
 pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
-    if args.trace.is_some() {
-        ctx.output.warn(
-            "--trace is not available yet: it arrives with `envsift trace`. \
-             The report is built without runtime data.",
-        );
-    }
     // One salt for the project and the machine scan, so equal values get equal fingerprints.
     let fingerprinter = new_fingerprinter()?;
     let mut builder = ReportBuilder::new(&ctx.root)
@@ -81,6 +76,9 @@ pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
         builder = builder
             .machine(exposed.machine())
             .findings(exposed.findings());
+    }
+    if let Some(file) = &args.trace {
+        builder = builder.trace(load_trace(&ctx.root, file)?);
     }
     let report = builder.build().map_err(report_error)?;
     let json = serde_json::to_string_pretty(&report)?;
@@ -118,6 +116,37 @@ fn summary(report: &Report) -> String {
     let grade = score.grade.as_str();
     let value = score.value;
     format!("Score {value} ({grade}): {findings}, {variables}, {files}")
+}
+
+/// The report's `trace` section from a file recorded with `envsift trace`. Relative paths are
+/// relative to the project root, as in `envsift trace --out`.
+fn load_trace(root: &Path, file: &Path) -> Result<Trace, CliError> {
+    let log = match trace::read_jsonl(&root.join(file)) {
+        Ok(log) => log,
+        Err(error) => return Err(CliError::io("could not read the trace file", error)),
+    };
+    let summary = trace::summarize(&log.events, std::iter::empty::<&str>(), None);
+    let section = summary.to_report();
+    let loads = section
+        .loads
+        .into_iter()
+        .map(|load| TraceLoad {
+            file: load.file,
+            loader: load.loader,
+            variables: load.variables,
+            overrides: load.overrides,
+        })
+        .collect();
+    let reads = section
+        .reads
+        .into_iter()
+        .map(|read| TraceRead {
+            variable: read.variable,
+            by: read.by,
+            count: usize::try_from(read.count).unwrap_or(usize::MAX),
+        })
+        .collect();
+    Ok(Trace { loads, reads })
 }
 
 fn write_file(path: &Path, contents: &str) -> Result<(), CliError> {
