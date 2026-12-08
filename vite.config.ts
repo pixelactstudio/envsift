@@ -75,7 +75,7 @@ export default defineConfig({
     },
     overrides: [
       {
-        files: ["apps/web/**/*"],
+        files: ["apps/web/**/*", "packages/report-ui/**/*"],
         env: { browser: true },
       },
       {
