@@ -25,6 +25,7 @@ use crate::share::files::{read_optional, write_private};
 use crate::share::hints::RulesHints;
 use crate::share::merge;
 use crate::share::prompt::{confirm, secret_value};
+use crate::share::team_env::{self, TeamValues};
 use crate::share::{failed, github_user, gitignore, hint, identities, note};
 
 /// Arguments for `envsift team`.
@@ -916,12 +917,7 @@ struct PullReport {
 }
 
 fn pull(ctx: &Context, identity: Option<&Path>, env: Option<&str>, yes: bool) -> CommandResult {
-    let team = Team::load(&ctx.root)?;
-    let env = resolve_env(&team, env)?;
-    let file = team.read_env(&env)?;
-    let identities = identities::load(ctx, identity)?;
-    let key = file.unlock(&identities)?;
-    let values = file.decrypt_all(&key)?;
+    let TeamValues { env, values } = team_env::decrypt(ctx, env, identity)?;
     let name = local_file_name(&env);
     let path = ctx.root.join(&name);
 

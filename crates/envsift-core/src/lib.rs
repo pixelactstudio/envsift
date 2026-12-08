@@ -17,6 +17,8 @@
 //! - [`frameworks::detect`] and [`frameworks::resolve`] explain which env file wins for a variable.
 //! - [`report::ReportBuilder`] builds the report (names, shapes and fingerprints only).
 //! - [`redact::mask`] shortens a value for display, for example `sk_l••••9F2`.
+//! - [`schema::parse`] reads `.env.example` decorators; [`compose::parse`] reads compose services
+//!   and [`compose::propose`] suggests local connection values from them.
 //! - [`scrub::Scrubber`] replaces secret values and their encodings in streamed output.
 //!
 //! No function in this crate sends data anywhere, and nothing it returns for display or for a
@@ -24,6 +26,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod compose;
 pub mod envfiles;
 pub mod findings;
 pub mod fingerprint;
@@ -34,6 +37,7 @@ pub mod redact;
 pub mod report;
 pub mod rules;
 pub mod scanner;
+pub mod schema;
 pub mod scrub;
 pub mod shape;
 pub mod suggest;

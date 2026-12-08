@@ -1,4 +1,4 @@
-//! Decrypting team environments, shared by `run`, `exec`, `mcp` and `mask`.
+//! Decrypting team environments, shared by `team pull`, `run`, `setup`, `exec`, `mcp` and `mask`.
 
 use std::path::Path;
 
@@ -11,20 +11,32 @@ use crate::commands::Context;
 use crate::commands::team::resolve_env;
 use crate::error::CliError;
 
-/// Decrypted `(name, value)` pairs of one environment.
+/// Decrypted `(name, value)` pairs of one environment, in file order.
 pub type Values = Vec<(String, Zeroizing<String>)>;
 
+/// The decrypted values of one team environment.
+pub struct TeamValues {
+    /// Environment name, for example `development`.
+    pub env: String,
+    /// Name and value pairs in file order.
+    pub values: Values,
+}
+
+/// Whether the project uses team mode (`.envsift/team.toml`).
+pub fn exists(root: &Path) -> bool {
+    Team::exists(root)
+}
+
 /// Loads the team, picks the environment (`--env`, else the default) and decrypts it.
-/// Returns the environment name and its values.
 pub fn decrypt(
     ctx: &Context,
     env: Option<&str>,
     identity: Option<&Path>,
-) -> Result<(String, Values), CliError> {
+) -> Result<TeamValues, CliError> {
     let team = Team::load(&ctx.root)?;
     let env = resolve_env(&team, env)?;
     let values = decrypt_env(ctx, &team, &env, identity)?;
-    Ok((env, values))
+    Ok(TeamValues { env, values })
 }
 
 /// Decrypts the environment `env` of `team` with the identities from `-i` or the defaults.

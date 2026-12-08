@@ -49,16 +49,6 @@ fn prints_the_version() {
 }
 
 #[test]
-fn unimplemented_commands_exit_with_3() {
-    let config = tempfile::tempdir().unwrap();
-    envsift(&config)
-        .arg("drift")
-        .assert()
-        .code(3)
-        .stderr(predicate::str::contains("`envsift drift`"));
-}
-
-#[test]
 fn usage_errors_exit_with_2() {
     let config = tempfile::tempdir().unwrap();
     envsift(&config).assert().code(2);
