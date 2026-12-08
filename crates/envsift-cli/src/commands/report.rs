@@ -203,7 +203,11 @@ fn respond(request: Request, page: &str, json: &str, port: u16) {
         "/report.json" => (200, json, "application/json"),
         _ => (404, "Not found", "text/plain; charset=utf-8"),
     };
-    let mut response = Response::from_string(body).with_status_code(status);
+    // The body is already in memory, so send its length rather than chunks: tiny_http
+    // chunks bodies of 32 KiB or more by default.
+    let mut response = Response::from_string(body)
+        .with_status_code(status)
+        .with_chunked_threshold(usize::MAX);
     let content_type = format!("Content-Type: {content_type}");
     for line in COMMON_HEADERS
         .iter()
