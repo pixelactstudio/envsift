@@ -1,6 +1,8 @@
 //! `envsift chaos` against a real app: a shell script that needs `REQUIRED_X` and serves HTTP
 //! on `$PORT` with Python. Needs `sh` and `python3`, so it runs on Unix only.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod opsb_common;
 
 #[cfg(windows)]
