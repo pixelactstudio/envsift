@@ -1,0 +1,17 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: local-dev-only
+      POSTGRES_DB: app
+    ports:
+      - "5433:5432"
+  cache:
+    image: redis:7
+    ports:
+      - "6380:6379"
+  mail:
+    image: axllent/mailpit
+    ports:
+      - "1025:1025"

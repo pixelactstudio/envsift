@@ -25,12 +25,14 @@ clap_complete = { workspace = true }
 directories = { workspace = true }
 envsift-core = { workspace = true }
 envsift-crypto = { workspace = true }
+inquire = { workspace = true }
 owo-colors = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
+toml = { workspace = true }
 tiny_http = { workspace = true }
 ureq = { workspace = true }
 uuid = { workspace = true }
