@@ -1,0 +1,19 @@
+{
+  "name": "@envsift/trace-node",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Node.js hook for `envsift trace`, embedded in the envsift binary.",
+  "type": "module",
+  "exports": {
+    ".": "./src/envsift-trace.mjs"
+  },
+  "scripts": {
+    "test:unit": "vp test",
+    "clean": "git clean -xdf .cache .turbo coverage node_modules"
+  },
+  "devDependencies": {
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}
