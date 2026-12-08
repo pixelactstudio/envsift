@@ -228,7 +228,7 @@ pub fn compare(platform: &Platform, local: &Local) -> Drift {
         let missing = local
             .required()
             .into_iter()
-            .filter(|name| !names.contains(*name) && !managed(*name))
+            .filter(|name| !names.contains(*name) && !managed(name))
             .map(str::to_owned)
             .collect();
         let extra = names

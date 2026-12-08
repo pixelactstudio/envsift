@@ -510,14 +510,14 @@ fn railway(lookup: &Lookup<'_>) -> Result<Platform, String> {
             &json!({ "id": project }),
         )?;
         let edges = data["project"]["environments"]["edges"].as_array();
-        environment = edges
+        edges
             .into_iter()
             .flatten()
             .map(|edge| &edge["node"])
             .find(|node| str_field(node, "name") == Some(wanted))
             .and_then(|node| str_field(node, "id"))
             .ok_or_else(|| format!("Railway has no `{wanted}` environment in this project"))?
-            .to_owned();
+            .clone_into(&mut environment);
     }
     let variables = json!({
         "projectId": project,
