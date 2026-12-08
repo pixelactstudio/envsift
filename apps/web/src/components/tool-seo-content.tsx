@@ -2,13 +2,13 @@ import { Link } from "@tanstack/react-router"
 import { ArrowUpRightIcon, ShieldCheckIcon } from "lucide-react"
 
 import { TOOL_CONTENT } from "@/constants/tool-content"
-import { TOOLS } from "@/constants/tools"
+import { ALL_TOOLS } from "@/constants/tools"
 import type { ToolName } from "@/lib/analytics"
 
 export function ToolSeoContent({ tool }: { tool: ToolName }) {
   const content = TOOL_CONTENT[tool]
   const related = content.related.map((id) =>
-    TOOLS.find((item) => item.id === id)!
+    ALL_TOOLS.find((item) => item.id === id)!
   )
 
   return (

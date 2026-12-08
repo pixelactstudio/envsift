@@ -12,10 +12,14 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as WhyRouteImport } from './routes/why'
 import { Route as ValidatorRouteImport } from './routes/validator'
 import { Route as ScoreRouteImport } from './routes/score'
+import { Route as SendRouteImport } from './routes/send'
+import { Route as RequestRouteImport } from './routes/request'
 import { Route as ReportRouteImport } from './routes/report'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as ORouteImport } from './routes/o'
 import { Route as MergeRouteImport } from './routes/merge'
 import { Route as InspectRouteImport } from './routes/inspect'
+import { Route as HandoverRouteImport } from './routes/handover'
 import { Route as GuidesRouteImport } from './routes/guides'
 import { Route as FormatRouteImport } from './routes/format'
 import { Route as ExampleRouteImport } from './routes/example'
@@ -39,6 +43,26 @@ const ValidatorRoute = ValidatorRouteImport.update({
 const ScoreRoute = ScoreRouteImport.update({
   id: '/score',
   path: '/score',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HandoverRoute = HandoverRouteImport.update({
+  id: '/handover',
+  path: '/handover',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ORoute = ORouteImport.update({
+  id: '/o',
+  path: '/o',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RequestRoute = RequestRouteImport.update({
+  id: '/request',
+  path: '/request',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SendRoute = SendRouteImport.update({
+  id: '/send',
+  path: '/send',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ReportRoute = ReportRouteImport.update({
@@ -123,6 +147,10 @@ export interface FileRoutesByFullPath {
   '/score': typeof ScoreRoute
   '/validator': typeof ValidatorRoute
   '/why': typeof WhyRoute
+  '/send': typeof SendRoute
+  '/request': typeof RequestRoute
+  '/o': typeof ORoute
+  '/handover': typeof HandoverRoute
   '/guides/$slug': typeof GuidesSlugRoute
 }
 export interface FileRoutesByTo {
@@ -141,6 +169,10 @@ export interface FileRoutesByTo {
   '/score': typeof ScoreRoute
   '/validator': typeof ValidatorRoute
   '/why': typeof WhyRoute
+  '/send': typeof SendRoute
+  '/request': typeof RequestRoute
+  '/o': typeof ORoute
+  '/handover': typeof HandoverRoute
   '/guides/$slug': typeof GuidesSlugRoute
 }
 export interface FileRoutesById {
@@ -160,6 +192,10 @@ export interface FileRoutesById {
   '/score': typeof ScoreRoute
   '/validator': typeof ValidatorRoute
   '/why': typeof WhyRoute
+  '/send': typeof SendRoute
+  '/request': typeof RequestRoute
+  '/o': typeof ORoute
+  '/handover': typeof HandoverRoute
   '/guides_/$slug': typeof GuidesSlugRoute
 }
 export interface FileRouteTypes {
@@ -180,6 +216,10 @@ export interface FileRouteTypes {
     | '/score'
     | '/validator'
     | '/why'
+    | '/send'
+    | '/request'
+    | '/o'
+    | '/handover'
     | '/guides/$slug'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -198,6 +238,10 @@ export interface FileRouteTypes {
     | '/score'
     | '/validator'
     | '/why'
+    | '/send'
+    | '/request'
+    | '/o'
+    | '/handover'
     | '/guides/$slug'
   id:
     | '__root__'
@@ -216,6 +260,10 @@ export interface FileRouteTypes {
     | '/score'
     | '/validator'
     | '/why'
+    | '/send'
+    | '/request'
+    | '/o'
+    | '/handover'
     | '/guides_/$slug'
   fileRoutesById: FileRoutesById
 }
@@ -235,6 +283,10 @@ export interface RootRouteChildren {
   ScoreRoute: typeof ScoreRoute
   ValidatorRoute: typeof ValidatorRoute
   WhyRoute: typeof WhyRoute
+  SendRoute: typeof SendRoute
+  RequestRoute: typeof RequestRoute
+  ORoute: typeof ORoute
+  HandoverRoute: typeof HandoverRoute
   GuidesSlugRoute: typeof GuidesSlugRoute
 }
 
@@ -245,6 +297,34 @@ declare module '@tanstack/react-router' {
       path: '/why'
       fullPath: '/why'
       preLoaderRoute: typeof WhyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/handover': {
+      id: '/handover'
+      path: '/handover'
+      fullPath: '/handover'
+      preLoaderRoute: typeof HandoverRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/o': {
+      id: '/o'
+      path: '/o'
+      fullPath: '/o'
+      preLoaderRoute: typeof ORouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/request': {
+      id: '/request'
+      path: '/request'
+      fullPath: '/request'
+      preLoaderRoute: typeof RequestRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/send': {
+      id: '/send'
+      path: '/send'
+      fullPath: '/send'
+      preLoaderRoute: typeof SendRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/validator': {
@@ -371,6 +451,10 @@ const rootRouteChildren: RootRouteChildren = {
   ScoreRoute: ScoreRoute,
   ValidatorRoute: ValidatorRoute,
   WhyRoute: WhyRoute,
+  SendRoute: SendRoute,
+  RequestRoute: RequestRoute,
+  ORoute: ORoute,
+  HandoverRoute: HandoverRoute,
   GuidesSlugRoute: GuidesSlugRoute,
 }
 export const routeTree = rootRouteImport

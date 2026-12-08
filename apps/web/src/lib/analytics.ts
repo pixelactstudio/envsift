@@ -12,9 +12,21 @@ export type ToolName =
   | "convert"
   | "score"
   | "why"
+  | "send"
+  | "open"
+  | "request"
+  | "handover"
+export type ToolErrorCode =
+  | "invalid_input"
+  | "file_read_failed"
+  | "copy_failed"
+  | "lookup_failed"
+  | "encrypt_failed"
+  | "decrypt_failed"
+  | "invalid_link"
+type CountBucket = "0" | "1" | "2" | "3+"
 /** Tools with analytics events: the text tools plus pages like /report. */
 export type TrackedTool = ToolName | "report"
-export type ToolErrorCode = "invalid_input" | "file_read_failed" | "copy_failed"
 export type InstallMethodId = "curl" | "powershell" | "npm" | "cargo"
 export type WebMcpToolName =
   | "compare_env_files"
@@ -46,6 +58,26 @@ type AnalyticsEvents = {
     result: "success" | "failure"
     input_size: "empty" | "small" | "medium" | "large"
   }
+  "recipient added": {
+    tool: ToolName
+    result: "found" | "no_keys" | "not_found" | "failure"
+    key_count: CountBucket
+  }
+  "payload encrypted": {
+    tool: ToolName
+    recipient_count: CountBucket
+    variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
+  }
+  "payload opened": {
+    tool: ToolName
+    result: "success" | "failure"
+    key_type: "ssh-ed25519" | "ssh-rsa" | "age"
+    signature: "valid" | "invalid" | "unsigned"
+  }
+  "request created": {
+    tool: ToolName
+    variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
+  }
   "install command copied": { method: InstallMethodId }
   "score computed": {
     grade: "A" | "B" | "C" | "D" | "F"
@@ -71,6 +103,10 @@ const EVENT_PROPERTIES: {
   "output downloaded": ["tool"],
   "tool error": ["tool", "error_code"],
   "webmcp tool called": ["tool", "result", "input_size"],
+  "recipient added": ["tool", "result", "key_count"],
+  "payload encrypted": ["tool", "recipient_count", "variable_count"],
+  "payload opened": ["tool", "result", "key_type", "signature"],
+  "request created": ["tool", "variable_count"],
   "install command copied": ["method"],
   "score computed": ["grade", "variable_count", "has_example"],
   "score shared": ["method"],
@@ -134,6 +170,10 @@ const TOOL_BY_PATH: Partial<Record<string, TrackedTool>> = {
   "/merge": "merge",
   "/format": "format",
   "/convert": "convert",
+  "/send": "send",
+  "/o": "open",
+  "/request": "request",
+  "/handover": "handover",
   "/report": "report",
   "/score": "score",
   "/why": "why",
@@ -295,6 +335,12 @@ export function useAnalytics() {
     },
     []
   )
+}
+
+export function countBucket(count: number): CountBucket {
+  if (count <= 0) return "0"
+  if (count === 1) return "1"
+  return count === 2 ? "2" : "3+"
 }
 
 export function fileCountBucket(count: number): "1" | "2" | "3+" {

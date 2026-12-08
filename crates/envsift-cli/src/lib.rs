@@ -9,6 +9,7 @@ pub mod config;
 pub mod error;
 pub mod output;
 pub mod report_page;
+pub mod share;
 pub mod telemetry;
 
 use std::path::PathBuf;

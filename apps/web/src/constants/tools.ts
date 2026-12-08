@@ -5,7 +5,11 @@ import {
   FileSearchIcon,
   GaugeIcon,
   GitCompareArrowsIcon,
+  HandshakeIcon,
+  InboxIcon,
+  LockKeyholeOpenIcon,
   RefreshCwIcon,
+  SendIcon,
   WandSparklesIcon,
 } from "lucide-react"
 
@@ -79,3 +83,43 @@ export const TOOLS = [
     icon: BugIcon,
   },
 ] as const
+
+export const SHARE_TOOLS = [
+  {
+    id: "send",
+    to: "/send",
+    nav: "Send",
+    title: "Send an Encrypted .env",
+    description:
+      "Encrypt an .env file to a GitHub user's SSH keys and share a link.",
+    icon: SendIcon,
+  },
+  {
+    id: "open",
+    to: "/o",
+    nav: "Open",
+    title: "Open an Encrypted .env",
+    description: "Decrypt an EnvSift link or file with your SSH key, locally.",
+    icon: LockKeyholeOpenIcon,
+  },
+  {
+    id: "request",
+    to: "/request",
+    nav: "Request",
+    title: "Request Keys",
+    description:
+      "Send a form link; the answers come back encrypted to your key.",
+    icon: InboxIcon,
+  },
+  {
+    id: "handover",
+    to: "/handover",
+    nav: "Handover",
+    title: "Project Handover",
+    description:
+      "Encrypt a project env to a client and generate a handover checklist.",
+    icon: HandshakeIcon,
+  },
+] as const
+
+export const ALL_TOOLS = [...TOOLS, ...SHARE_TOOLS] as const
