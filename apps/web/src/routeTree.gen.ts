@@ -10,9 +10,13 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as ValidatorRouteImport } from './routes/validator'
+import { Route as SendRouteImport } from './routes/send'
+import { Route as RequestRouteImport } from './routes/request'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as ORouteImport } from './routes/o'
 import { Route as MergeRouteImport } from './routes/merge'
 import { Route as InspectRouteImport } from './routes/inspect'
+import { Route as HandoverRouteImport } from './routes/handover'
 import { Route as GuidesRouteImport } from './routes/guides'
 import { Route as FormatRouteImport } from './routes/format'
 import { Route as ExampleRouteImport } from './routes/example'
@@ -25,6 +29,26 @@ import { Route as GuidesSlugRouteImport } from './routes/guides_.$slug'
 const ValidatorRoute = ValidatorRouteImport.update({
   id: '/validator',
   path: '/validator',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HandoverRoute = HandoverRouteImport.update({
+  id: '/handover',
+  path: '/handover',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ORoute = ORouteImport.update({
+  id: '/o',
+  path: '/o',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RequestRoute = RequestRouteImport.update({
+  id: '/request',
+  path: '/request',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SendRoute = SendRouteImport.update({
+  id: '/send',
+  path: '/send',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PrivacyRoute = PrivacyRouteImport.update({
@@ -95,6 +119,10 @@ export interface FileRoutesByFullPath {
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
   '/validator': typeof ValidatorRoute
+  '/send': typeof SendRoute
+  '/request': typeof RequestRoute
+  '/o': typeof ORoute
+  '/handover': typeof HandoverRoute
   '/guides/$slug': typeof GuidesSlugRoute
 }
 export interface FileRoutesByTo {
@@ -109,6 +137,10 @@ export interface FileRoutesByTo {
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
   '/validator': typeof ValidatorRoute
+  '/send': typeof SendRoute
+  '/request': typeof RequestRoute
+  '/o': typeof ORoute
+  '/handover': typeof HandoverRoute
   '/guides/$slug': typeof GuidesSlugRoute
 }
 export interface FileRoutesById {
@@ -124,6 +156,10 @@ export interface FileRoutesById {
   '/merge': typeof MergeRoute
   '/privacy': typeof PrivacyRoute
   '/validator': typeof ValidatorRoute
+  '/send': typeof SendRoute
+  '/request': typeof RequestRoute
+  '/o': typeof ORoute
+  '/handover': typeof HandoverRoute
   '/guides_/$slug': typeof GuidesSlugRoute
 }
 export interface FileRouteTypes {
@@ -140,6 +176,10 @@ export interface FileRouteTypes {
     | '/merge'
     | '/privacy'
     | '/validator'
+    | '/send'
+    | '/request'
+    | '/o'
+    | '/handover'
     | '/guides/$slug'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -154,6 +194,10 @@ export interface FileRouteTypes {
     | '/merge'
     | '/privacy'
     | '/validator'
+    | '/send'
+    | '/request'
+    | '/o'
+    | '/handover'
     | '/guides/$slug'
   id:
     | '__root__'
@@ -168,6 +212,10 @@ export interface FileRouteTypes {
     | '/merge'
     | '/privacy'
     | '/validator'
+    | '/send'
+    | '/request'
+    | '/o'
+    | '/handover'
     | '/guides_/$slug'
   fileRoutesById: FileRoutesById
 }
@@ -183,11 +231,43 @@ export interface RootRouteChildren {
   MergeRoute: typeof MergeRoute
   PrivacyRoute: typeof PrivacyRoute
   ValidatorRoute: typeof ValidatorRoute
+  SendRoute: typeof SendRoute
+  RequestRoute: typeof RequestRoute
+  ORoute: typeof ORoute
+  HandoverRoute: typeof HandoverRoute
   GuidesSlugRoute: typeof GuidesSlugRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/handover': {
+      id: '/handover'
+      path: '/handover'
+      fullPath: '/handover'
+      preLoaderRoute: typeof HandoverRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/o': {
+      id: '/o'
+      path: '/o'
+      fullPath: '/o'
+      preLoaderRoute: typeof ORouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/request': {
+      id: '/request'
+      path: '/request'
+      fullPath: '/request'
+      preLoaderRoute: typeof RequestRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/send': {
+      id: '/send'
+      path: '/send'
+      fullPath: '/send'
+      preLoaderRoute: typeof SendRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/validator': {
       id: '/validator'
       path: '/validator'
@@ -287,6 +367,10 @@ const rootRouteChildren: RootRouteChildren = {
   MergeRoute: MergeRoute,
   PrivacyRoute: PrivacyRoute,
   ValidatorRoute: ValidatorRoute,
+  SendRoute: SendRoute,
+  RequestRoute: RequestRoute,
+  ORoute: ORoute,
+  HandoverRoute: HandoverRoute,
   GuidesSlugRoute: GuidesSlugRoute,
 }
 export const routeTree = rootRouteImport

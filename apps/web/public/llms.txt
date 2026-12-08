@@ -13,6 +13,15 @@ EnvSift processes all pasted and local file content inside the user's browser. I
 - [ENV Formatter](https://envsift.damnlabs.com/format): Normalize quotes, ordering, comments, and duplicate assignments.
 - [Format Converter](https://envsift.damnlabs.com/convert): Convert ENV or flat JSON to ENV, JSON, shell exports, or Docker Compose syntax.
 
+## Share encrypted
+
+- [Send](https://envsift.damnlabs.com/send): Encrypt an .env file or a secret in the browser to a GitHub user's SSH keys (age format) and share a link.
+- [Open](https://envsift.damnlabs.com/o): Decrypt an EnvSift link, .envsift file, or .age file locally with an OpenSSH ed25519/RSA key or an age identity, then merge it into an existing .env.
+- [Request keys](https://envsift.damnlabs.com/request): Turn an .env.example into a form link; answers are encrypted in the filler's browser to the requester's key.
+- [Project handover](https://envsift.damnlabs.com/handover): Encrypt a project .env to a client and generate a markdown handover checklist.
+
+Encrypted payloads travel in the URL fragment (after #), which browsers never send to a server. Links use the format `/o#v1.<base64url header JSON>.<base64url age file>`; the age file also decrypts with `age -d -i ~/.ssh/id_ed25519`.
+
 ## Project
 
 - [EnvSift](https://envsift.damnlabs.com): Open the web application.

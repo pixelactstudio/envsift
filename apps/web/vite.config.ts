@@ -13,6 +13,10 @@ const config = defineConfig({
       prerender: { enabled: true, crawlLinks: true, failOnError: true },
       sitemap: { enabled: true, host: SITE_CONFIG.url },
       pages: [
+        { path: "/send" },
+        { path: "/request" },
+        { path: "/handover" },
+        { path: "/o", sitemap: { exclude: true } },
         {
           path: "/404",
           sitemap: { exclude: true },

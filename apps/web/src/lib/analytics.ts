@@ -8,7 +8,19 @@ export type ToolName =
   | "merge"
   | "format"
   | "convert"
-export type ToolErrorCode = "invalid_input" | "file_read_failed" | "copy_failed"
+  | "send"
+  | "open"
+  | "request"
+  | "handover"
+export type ToolErrorCode =
+  | "invalid_input"
+  | "file_read_failed"
+  | "copy_failed"
+  | "lookup_failed"
+  | "encrypt_failed"
+  | "decrypt_failed"
+  | "invalid_link"
+type CountBucket = "0" | "1" | "2" | "3+"
 export type WebMcpToolName =
   | "compare_env_files"
   | "validate_env_file"
@@ -37,6 +49,26 @@ type AnalyticsEvents = {
     result: "success" | "failure"
     input_size: "empty" | "small" | "medium" | "large"
   }
+  "recipient added": {
+    tool: ToolName
+    result: "found" | "no_keys" | "not_found" | "failure"
+    key_count: CountBucket
+  }
+  "payload encrypted": {
+    tool: ToolName
+    recipient_count: CountBucket
+    variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
+  }
+  "payload opened": {
+    tool: ToolName
+    result: "success" | "failure"
+    key_type: "ssh-ed25519" | "ssh-rsa" | "age"
+    signature: "valid" | "invalid" | "unsigned"
+  }
+  "request created": {
+    tool: ToolName
+    variable_count: "0" | "1" | "2-10" | "11-50" | "51-100" | "101+"
+  }
 }
 
 const EVENT_PROPERTIES: {
@@ -49,6 +81,10 @@ const EVENT_PROPERTIES: {
   "output downloaded": ["tool"],
   "tool error": ["tool", "error_code"],
   "webmcp tool called": ["tool", "result", "input_size"],
+  "recipient added": ["tool", "result", "key_count"],
+  "payload encrypted": ["tool", "recipient_count", "variable_count"],
+  "payload opened": ["tool", "result", "key_type", "signature"],
+  "request created": ["tool", "variable_count"],
 }
 const REQUIRED_POSTHOG_PROPERTIES = [
   "token",
@@ -101,6 +137,10 @@ const TOOL_BY_PATH: Partial<Record<string, ToolName>> = {
   "/merge": "merge",
   "/format": "format",
   "/convert": "convert",
+  "/send": "send",
+  "/o": "open",
+  "/request": "request",
+  "/handover": "handover",
 }
 const PAGE_KIND_BY_PATH: Partial<Record<string, PageKind>> = {
   "/": "home",
@@ -258,6 +298,12 @@ export function useAnalytics() {
     },
     []
   )
+}
+
+export function countBucket(count: number): CountBucket {
+  if (count <= 0) return "0"
+  if (count === 1) return "1"
+  return count === 2 ? "2" : "3+"
 }
 
 export function fileCountBucket(count: number): "1" | "2" | "3+" {
