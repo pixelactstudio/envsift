@@ -127,11 +127,13 @@ fn install(ctx: &Context) -> CommandResult {
         let existing = read_hook(&path)?;
         let text = match hooks::install(existing.as_deref(), hook) {
             Install::Create(text) => {
-                ctx.output.success(&format!("{hook}: created {shown} ({kind})"));
+                ctx.output
+                    .success(&format!("{hook}: created {shown} ({kind})"));
                 text
             }
             Install::Chain(text) => {
-                ctx.output.success(&format!("{hook}: added to the existing {shown}"));
+                ctx.output
+                    .success(&format!("{hook}: added to the existing {shown}"));
                 text
             }
             Install::Update(text) => {
@@ -139,7 +141,8 @@ fn install(ctx: &Context) -> CommandResult {
                 text
             }
             Install::Unchanged => {
-                ctx.output.success(&format!("{hook}: already installed in {shown}"));
+                ctx.output
+                    .success(&format!("{hook}: already installed in {shown}"));
                 continue;
             }
             Install::NotShell => {
@@ -181,7 +184,8 @@ fn uninstall(ctx: &Context) -> CommandResult {
             ctx.output.success(&format!("{hook}: removed {shown}"));
         } else {
             write_hook(&path, &rest)?;
-            ctx.output.success(&format!("{hook}: removed the envsift block from {shown}"));
+            ctx.output
+                .success(&format!("{hook}: removed the envsift block from {shown}"));
         }
     }
     Ok(ExitStatus::Success)
@@ -191,7 +195,10 @@ fn read_hook(path: &Path) -> Result<Option<String>, CliError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(CliError::io(format!("could not read {}", path.display()), error)),
+        Err(error) => Err(CliError::io(
+            format!("could not read {}", path.display()),
+            error,
+        )),
     }
 }
 
@@ -221,7 +228,9 @@ fn shown_path(top: &Path, path: &Path) -> String {
 }
 
 fn print_lefthook(output: Output, file: &str) {
-    output.warn(&format!("This repository uses lefthook. Add this to {file}:"));
+    output.warn(&format!(
+        "This repository uses lefthook. Add this to {file}:"
+    ));
     output.line("");
     for hook in HOOK_NAMES {
         let run = if hook == "pre-commit" {
@@ -229,7 +238,9 @@ fn print_lefthook(output: Output, file: &str) {
         } else {
             format!("envsift guard run {hook} {{0}}")
         };
-        output.line(&format!("{hook}:\n  commands:\n    envsift:\n      run: {run}"));
+        output.line(&format!(
+            "{hook}:\n  commands:\n    envsift:\n      run: {run}"
+        ));
     }
     output.line("");
     output.line("Then run `lefthook install`.");
@@ -276,7 +287,8 @@ fn post_update(ctx: &Context) -> CommandResult {
     ctx.output.warn(&format!(
         "envsift: {count} variable(s) from {sources} are not set locally: {names}"
     ));
-    ctx.output.warn("Run `envsift setup` or `envsift team pull` to fill them in.");
+    ctx.output
+        .warn("Run `envsift setup` or `envsift team pull` to fill them in.");
     // Informational only: never fail a pull or a checkout.
     Ok(ExitStatus::Success)
 }

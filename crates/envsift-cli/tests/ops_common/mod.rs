@@ -76,7 +76,11 @@ impl Sandbox {
             .args(args);
         isolate_git(&mut command, &self.home);
         let output = command.output().unwrap();
-        assert!(output.status.success(), "git {args:?}\n{}", describe(&output));
+        assert!(
+            output.status.success(),
+            "git {args:?}\n{}",
+            describe(&output)
+        );
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 

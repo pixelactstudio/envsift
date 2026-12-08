@@ -139,8 +139,7 @@ fn ensure_ignored(root: &Path) -> Result<(), CliError> {
     text.push_str("# envsift panic checklist\n/");
     text.push_str(STATE_PATH);
     text.push('\n');
-    fs::write(&path, text)
-        .map_err(|error| CliError::io("could not update .gitignore", error))
+    fs::write(&path, text).map_err(|error| CliError::io("could not update .gitignore", error))
 }
 
 fn lists_state(line: &str) -> bool {

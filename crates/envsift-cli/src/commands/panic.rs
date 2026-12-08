@@ -61,7 +61,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         return Ok(status(&files));
     }
     if files.is_empty() {
-        ctx.output.success("No env files with real values in the history of any branch.");
+        ctx.output
+            .success("No env files with real values in the history of any branch.");
         return Ok(ExitStatus::Success);
     }
     for file in &files {
@@ -144,7 +145,10 @@ fn print_file(output: Output, file: &CommittedFile) {
         output.line("    Secrets in the committed versions (masked):");
         for leak in &file.leaks {
             let masked = leak.masked.join(", ");
-            output.line(&format!("      {}  {}  {masked}", leak.variable, leak.label));
+            output.line(&format!(
+                "      {}  {}  {masked}",
+                leak.variable, leak.label
+            ));
         }
     }
     output.line("");
@@ -169,7 +173,9 @@ fn print_checklist(output: Output, checklist: &Checklist) {
         return;
     }
     let pending = checklist.pending();
-    output.line(&format!("Rotation checklist ({pending} left, saved in {STATE_PATH}):"));
+    output.line(&format!(
+        "Rotation checklist ({pending} left, saved in {STATE_PATH}):"
+    ));
     for item in &checklist.items {
         output.line(&format!("  {}", checklist_line(item)));
     }

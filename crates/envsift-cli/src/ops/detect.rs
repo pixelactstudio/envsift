@@ -157,13 +157,7 @@ fn scan_line(line: &str, number: usize, credentials: bool, found: &mut Vec<Found
 }
 
 /// Adds a finding unless the same value was already found on this line.
-fn push(
-    found: &mut Vec<Found>,
-    detection: Detection,
-    value: &str,
-    key: Option<&str>,
-    line: usize,
-) {
+fn push(found: &mut Vec<Found>, detection: Detection, value: &str, key: Option<&str>, line: usize) {
     let duplicate = found
         .iter()
         .rev()

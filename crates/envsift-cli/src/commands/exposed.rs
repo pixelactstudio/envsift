@@ -108,7 +108,9 @@ fn print(output: Output, result: &Exposed) {
     let grade = result.score.grade.as_str();
     let secrets = plural(result.exposures.len(), "secret");
     let where_found = places(result.places());
-    output.line(&format!("Exposure score {value} ({grade}): {secrets} in {where_found}."));
+    output.line(&format!(
+        "Exposure score {value} ({grade}): {secrets} in {where_found}."
+    ));
     for exposure in &result.exposures {
         output.line("");
         print_exposure(output, exposure);
@@ -130,7 +132,9 @@ fn print_exposure(output: Output, exposure: &Exposure) {
     let count = places(exposure.locations.len());
     let label = &exposure.label;
     let masked = &exposure.masked;
-    output.line(&format!("{marker} {severity:<8} {label}{provider}  {masked}  found in {count}"));
+    output.line(&format!(
+        "{marker} {severity:<8} {label}{provider}  {masked}  found in {count}"
+    ));
     for location in &exposure.locations {
         output.line(&format!("    {}", location.label()));
     }

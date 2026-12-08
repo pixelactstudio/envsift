@@ -8,13 +8,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use envsift_core::envfiles::{environment_of, is_env_file_name};
-use envsift_core::parser::parse;
 use super::detect::scan_text;
 use super::exposed::masked;
 use super::git::{Git, nul_fields};
 use super::sources::is_secret_env_file;
 use crate::error::CliError;
+use envsift_core::envfiles::{environment_of, is_env_file_name};
+use envsift_core::parser::parse;
 
 /// Staged files larger than this are not checked for secrets.
 const MAX_STAGED_BYTES: usize = 2 * 1024 * 1024;
@@ -74,7 +74,13 @@ pub fn secrets_in(path: &str, text: &str) -> Vec<Blocked> {
 
 /// Checks every staged file.
 pub fn check_staged(git: &Git) -> Result<Vec<Blocked>, CliError> {
-    let args = ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"];
+    let args = [
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--diff-filter=ACMR",
+    ];
     let paths = nul_fields(&git.bytes(&args)?);
     let mut blocked = Vec::new();
     for path in paths {

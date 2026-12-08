@@ -78,10 +78,7 @@ struct Commit {
 
 /// Finds env files in the history of every ref. With `file`, only that path is searched (and
 /// templates are not filtered out).
-pub fn committed_env_files(
-    git: &Git,
-    file: Option<&str>,
-) -> Result<Vec<CommittedFile>, CliError> {
+pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<CommittedFile>, CliError> {
     let pathspec = match file {
         Some(path) => format!(":(literal){path}"),
         None => ENV_PATHSPEC.to_owned(),
