@@ -14,9 +14,11 @@ use clap::Args;
 use envsift_core::report::{Report, ReportBuilder};
 use tiny_http::{Header, Request, Response, Server};
 
+use super::exposed::{new_fingerprinter, scan_options};
 use super::scan::{plural, report_error};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
+use crate::ops;
 use crate::report_page::REPORT_HTML;
 
 /// Opening tag of the element that carries the report JSON.
@@ -62,22 +64,25 @@ pub struct ReportArgs {
 
 /// Runs `envsift report`.
 pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
-    if args.machine {
-        ctx.output.warn(
-            "--machine is not available yet: it arrives with `envsift exposed`. \
-             The report is built without machine results.",
-        );
-    }
     if args.trace.is_some() {
         ctx.output.warn(
             "--trace is not available yet: it arrives with `envsift trace`. \
              The report is built without runtime data.",
         );
     }
-    let report = ReportBuilder::new(&ctx.root)
+    // One salt for the project and the machine scan, so equal values get equal fingerprints.
+    let fingerprinter = new_fingerprinter()?;
+    let mut builder = ReportBuilder::new(&ctx.root)
         .tool_version(env!("CARGO_PKG_VERSION"))
-        .build()
-        .map_err(report_error)?;
+        .fingerprinter(fingerprinter.clone());
+    if args.machine {
+        let options = scan_options(&ctx.root, &[], None, true)?;
+        let exposed = ops::exposed::scan(&options, &fingerprinter);
+        builder = builder
+            .machine(exposed.machine())
+            .findings(exposed.findings());
+    }
+    let report = builder.build().map_err(report_error)?;
     let json = serde_json::to_string_pretty(&report)?;
 
     let mut exported = false;

@@ -187,10 +187,13 @@ fn writes_a_self_contained_html_file() {
 }
 
 #[test]
-fn notes_sections_that_are_not_available_yet() {
+fn adds_the_machine_section_and_notes_the_missing_trace() {
     let project = fixture("node-express");
     let path = project.outside("report.json");
+    let home = project.outside("home");
+    fs::create_dir_all(&home).unwrap();
     let output = envsift(&project)
+        .env("ENVSIFT_HOME", &home)
         .args(["report", "--machine", "--trace", "trace.jsonl"])
         .arg("--json-file")
         .arg(&path)
@@ -198,12 +201,11 @@ fn notes_sections_that_are_not_available_yet() {
         .unwrap();
     assert!(output.status.success(), "{}", describe(&output));
     let stderr = String::from_utf8(output.stderr).unwrap();
-    for flag in ["--machine", "--trace"] {
-        let note = format!("{flag} is not available yet");
-        assert!(stderr.contains(&note), "{stderr}");
-    }
+    assert!(stderr.contains("--trace is not available yet"), "{stderr}");
+    assert!(!stderr.contains("--machine is not available yet"), "{stderr}");
     let text = fs::read_to_string(&path).unwrap();
+    assert_no_values(&text);
     let report: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(report.get("machine"), None);
+    assert!(report["machine"]["findings"].is_array(), "{text}");
     assert_eq!(report.get("trace"), None);
 }
