@@ -18,6 +18,8 @@ pub enum ExitStatus {
     Success,
     /// The command ran, but found problems the user should fix.
     Findings,
+    /// Exit with this code, for example the exit code of a child process (`envsift run`).
+    Code(u8),
 }
 
 impl ExitStatus {
@@ -26,6 +28,7 @@ impl ExitStatus {
         match self {
             Self::Success => EXIT_OK,
             Self::Findings => EXIT_FINDINGS,
+            Self::Code(code) => code,
         }
     }
 }
@@ -54,6 +57,14 @@ pub enum CliError {
     /// JSON could not be written or read.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    /// A command failed for a reason that is not usage or I/O.
+    #[error("{message}")]
+    Failed {
+        /// Stable error code for telemetry, never user data.
+        kind: &'static str,
+        /// Message for the user.
+        message: String,
+    },
 }
 
 impl CliError {
@@ -69,7 +80,9 @@ impl CliError {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => EXIT_USAGE,
-            Self::NotImplemented { .. } | Self::Io { .. } | Self::Json(_) => EXIT_RUNTIME,
+            Self::NotImplemented { .. } | Self::Io { .. } | Self::Json(_) | Self::Failed { .. } => {
+                EXIT_RUNTIME
+            }
         }
     }
 
@@ -80,6 +93,7 @@ impl CliError {
             Self::Usage(_) => "usage",
             Self::Io { .. } => "io",
             Self::Json(_) => "json",
+            Self::Failed { kind, .. } => *kind,
         }
     }
 }
@@ -95,5 +109,14 @@ mod tests {
         assert_eq!(stub.kind(), "not_implemented");
         assert_eq!(CliError::Usage("bad".into()).exit_code(), EXIT_USAGE);
         assert_eq!(ExitStatus::Findings.code(), EXIT_FINDINGS);
+        assert_eq!(ExitStatus::Code(42).code(), 42);
+        let failed = CliError::Failed {
+            kind: "decrypt",
+            message: "nope".into(),
+        };
+        assert_eq!(
+            (failed.exit_code(), failed.kind()),
+            (EXIT_RUNTIME, "decrypt")
+        );
     }
 }

@@ -58,10 +58,10 @@ fn unimplemented_commands_exit_with_3() {
         .code(3)
         .stderr(predicate::str::contains(message));
     envsift(&config)
-        .args(["team", "add", "octocat"])
+        .args(["agent", "init"])
         .assert()
         .code(3)
-        .stderr(predicate::str::contains("`envsift team add`"));
+        .stderr(predicate::str::contains("`envsift agent init`"));
 }
 
 #[test]
