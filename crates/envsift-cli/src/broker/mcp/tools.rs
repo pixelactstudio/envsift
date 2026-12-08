@@ -162,7 +162,10 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             "run_with_env" => self.run_with_env(arguments),
             "request_value" => self.request_value(arguments),
             _ => {
-                return Err(RpcError::new(INVALID_PARAMS, format!("Unknown tool: {name}")));
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    format!("Unknown tool: {name}"),
+                ));
             }
         };
         Ok(outcome.unwrap_or_else(|error| text_result(&error.to_string(), true)))
@@ -344,7 +347,10 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             Elicited::Accepted(content) => {
                 let value = content.get("value").and_then(Value::as_str).unwrap_or("");
                 if value.is_empty() {
-                    return Err(failed("no_value", format!("no value was entered for {name}")));
+                    return Err(failed(
+                        "no_value",
+                        format!("no value was entered for {name}"),
+                    ));
                 }
                 let value = Zeroizing::new(value.to_owned());
                 let saved = store_value(self.ctx, env, name, &value)?;

@@ -28,7 +28,10 @@ fn init_shows_a_diff_and_is_idempotent() {
     );
     let settings = project.read(".claude/settings.json");
     assert!(settings.contains("\"Read(./.env*)\""), "{settings}");
-    assert!(settings.contains("\"Bash(envsift agent grant*)\""), "{settings}");
+    assert!(
+        settings.contains("\"Bash(envsift agent grant*)\""),
+        "{settings}"
+    );
     let agents = project.read("AGENTS.md");
     assert_eq!(agents.matches("<!-- envsift:start -->").count(), 1);
     assert_eq!(agents.matches("<!-- envsift:end -->").count(), 1);
@@ -57,7 +60,10 @@ fn init_keeps_existing_content() {
         "# Rules\n\nUse tabs.\n\n<!-- envsift:start -->\nold text\n<!-- envsift:end -->\n\n## More\n",
     );
     let (stdout, _) = run_expecting(project.envsift().args(["agent", "init", "--yes"]), 0);
-    assert!(stdout.contains("--- a/.mcp.json\n+++ b/.mcp.json\n"), "{stdout}");
+    assert!(
+        stdout.contains("--- a/.mcp.json\n+++ b/.mcp.json\n"),
+        "{stdout}"
+    );
     assert!(stdout.contains("-old text"), "{stdout}");
 
     let mcp = project.read(".mcp.json");
@@ -68,13 +74,20 @@ fn init_keeps_existing_content() {
 
     let settings = project.read(".claude/settings.json");
     assert!(settings.starts_with("{\n  \"model\": \"x\""), "{settings}");
-    assert_eq!(settings.matches("\"Read(./.env*)\"").count(), 1, "{settings}");
+    assert_eq!(
+        settings.matches("\"Read(./.env*)\"").count(),
+        1,
+        "{settings}"
+    );
     assert!(settings.contains("\"Bash(rm -rf*)\""), "{settings}");
     assert!(settings.contains("\"Bash(printenv*)\""), "{settings}");
 
     let agents = project.read("AGENTS.md");
     assert!(agents.starts_with("# Rules\n\nUse tabs.\n\n<!-- envsift:start -->\n"));
-    assert!(agents.ends_with("<!-- envsift:end -->\n\n## More\n"), "{agents}");
+    assert!(
+        agents.ends_with("<!-- envsift:end -->\n\n## More\n"),
+        "{agents}"
+    );
     assert!(!agents.contains("old text"), "{agents}");
     assert!(agents.contains("envsift exec -- <command>"), "{agents}");
 }

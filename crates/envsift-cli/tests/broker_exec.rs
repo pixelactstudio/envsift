@@ -6,9 +6,9 @@ mod broker_common;
 
 use std::fs;
 
+use broker_common::{Project, run_expecting};
 #[cfg(unix)]
 use broker_common::{assert_hidden, secret};
-use broker_common::{Project, run_expecting};
 
 /// The last line of the audit log as JSON.
 #[cfg(unix)]
@@ -34,8 +34,10 @@ fn exec_scrubs_output_and_writes_an_audit_line() {
         "echo \"port=$PORT\"; ",
         "echo \"password=$DB_PASSWORD\" >&2",
     );
-    let (stdout, stderr) =
-        run_expecting(project.envsift().args(["exec", "--", "sh", "-c", script]), 0);
+    let (stdout, stderr) = run_expecting(
+        project.envsift().args(["exec", "--", "sh", "-c", script]),
+        0,
+    );
     assert_eq!(stdout, "token=[API_TOKEN]\n[DB_PASSWORD]\nport=3000\n");
     assert_eq!(stderr, "password=[DB_PASSWORD]\n");
 
@@ -71,24 +73,35 @@ fn production_needs_a_grant() {
     let project = Project::empty();
     let token = secret("live", 40);
     project.write(".env.production", &format!("API_TOKEN={token}\n"));
-    let exec = ["exec", "--env", "production", "--", "sh", "-c", "echo $API_TOKEN"];
+    let exec = [
+        "exec",
+        "--env",
+        "production",
+        "--",
+        "sh",
+        "-c",
+        "echo $API_TOKEN",
+    ];
 
     let (stdout, stderr) = run_expecting(project.envsift().args(exec), 3);
-    assert!(stderr.contains("envsift agent grant production"), "{stderr}");
+    assert!(
+        stderr.contains("envsift agent grant production"),
+        "{stderr}"
+    );
     assert_eq!(stdout, "");
     assert_eq!(last_audit_entry(&project)["outcome"], "not-granted");
 
     let grant = ["agent", "grant", "production", "--minutes", "5", "--yes"];
     let (granted, _) = run_expecting(project.envsift().args(grant), 0);
-    assert!(granted.contains("Agents can use production until"), "{granted}");
+    assert!(
+        granted.contains("Agents can use production until"),
+        "{granted}"
+    );
     let (stdout, stderr) = run_expecting(project.envsift().args(exec), 0);
     assert_eq!(stdout, "[API_TOKEN]\n");
     assert_hidden(&format!("{stdout}{stderr}"), &[&token]);
 
-    let (revoked, _) = run_expecting(
-        project.envsift().args(["agent", "revoke", "production"]),
-        0,
-    );
+    let (revoked, _) = run_expecting(project.envsift().args(["agent", "revoke", "production"]), 0);
     assert!(revoked.contains("Revoked: production."), "{revoked}");
     run_expecting(project.envsift().args(exec), 3);
 }
@@ -122,10 +135,7 @@ fn expired_and_broken_grants_do_not_count() {
 #[test]
 fn grants_need_confirmation_without_a_terminal() {
     let project = Project::empty();
-    let (_, stderr) = run_expecting(
-        project.envsift().args(["agent", "grant", "production"]),
-        2,
-    );
+    let (_, stderr) = run_expecting(project.envsift().args(["agent", "grant", "production"]), 2);
     assert!(stderr.contains("--yes"), "{stderr}");
     assert!(project.grant_file("production").is_none());
     run_expecting(
@@ -152,9 +162,15 @@ fn the_policy_file_overrides_the_defaults() {
     );
     assert_eq!(last_audit_entry(&project)["outcome"], "denied");
     let (stdout, _) = run_expecting(
-        project
-            .envsift()
-            .args(["exec", "--env", "production", "--", "sh", "-c", "echo $API_TOKEN"]),
+        project.envsift().args([
+            "exec",
+            "--env",
+            "production",
+            "--",
+            "sh",
+            "-c",
+            "echo $API_TOKEN",
+        ]),
         0,
     );
     assert_eq!(stdout, "[API_TOKEN]\n");

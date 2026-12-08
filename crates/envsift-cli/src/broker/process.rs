@@ -241,7 +241,10 @@ impl Capped {
             bytes.extend_from_slice(marker.as_bytes());
         }
         bytes.extend(self.tail.iter().copied());
-        (String::from_utf8_lossy(&bytes).into_owned(), self.dropped > 0)
+        (
+            String::from_utf8_lossy(&bytes).into_owned(),
+            self.dropped > 0,
+        )
     }
 }
 
@@ -305,8 +308,14 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", "echo started; sleep 30"]);
         let scrubber = Scrubber::empty();
-        let captured =
-            run_captured(&mut command, "sh", &scrubber, 1024, Duration::from_millis(300)).unwrap();
+        let captured = run_captured(
+            &mut command,
+            "sh",
+            &scrubber,
+            1024,
+            Duration::from_millis(300),
+        )
+        .unwrap();
         assert!(captured.timed_out);
         assert_eq!(captured.stdout, "started\n");
     }

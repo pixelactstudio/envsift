@@ -17,7 +17,9 @@ enum Op {
 /// A unified diff from `before` (`None` for a new file) to `after`, with `a/` and `b/` prefixes
 /// on `path`. Empty when nothing changed.
 pub fn unified(path: &str, before: Option<&str>, after: &str) -> String {
-    let old: Vec<&str> = before.map(|text| text.lines().collect()).unwrap_or_default();
+    let old: Vec<&str> = before
+        .map(|text| text.lines().collect())
+        .unwrap_or_default();
     let new: Vec<&str> = after.lines().collect();
     let ops = edit_script(&old, &new);
     if ops.iter().all(|(op, _)| *op == Op::Equal) {

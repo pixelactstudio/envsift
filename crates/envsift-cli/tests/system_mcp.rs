@@ -73,7 +73,10 @@ impl Session {
 
     /// The next message from the server.
     fn receive(&mut self) -> Value {
-        let line = self.lines.recv_timeout(WAIT).expect("no answer from envsift mcp");
+        let line = self
+            .lines
+            .recv_timeout(WAIT)
+            .expect("no answer from envsift mcp");
         self.transcript.push_str(&line);
         self.transcript.push('\n');
         serde_json::from_str(&line).unwrap()
@@ -165,12 +168,19 @@ fn an_mcp_session_never_reveals_values() {
         .collect();
     assert_eq!(
         names,
-        ["env_describe", "env_missing", "run_with_env", "request_value"]
+        [
+            "env_describe",
+            "env_missing",
+            "run_with_env",
+            "request_value"
+        ]
     );
 
     let described = session.call("env_describe", json!({}));
     assert_eq!(described["isError"], false, "{described}");
-    let variables = described["structuredContent"]["variables"].as_array().unwrap();
+    let variables = described["structuredContent"]["variables"]
+        .as_array()
+        .unwrap();
     let described_names: Vec<&str> = variables
         .iter()
         .map(|variable| variable["name"].as_str().unwrap())
@@ -199,12 +209,18 @@ fn an_mcp_session_never_reveals_values() {
     assert!(text(&ran).starts_with("exit code 4"), "{ran}");
 
     let line = session.call("run_with_env", json!({ "command": BASE64_LINE }));
-    assert_eq!(line["structuredContent"]["stdout"], "[API_TOKEN]\n", "{line}");
+    assert_eq!(
+        line["structuredContent"]["stdout"], "[API_TOKEN]\n",
+        "{line}"
+    );
 
     let production = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
     let refused = session.call("run_with_env", production);
     assert_eq!(refused["isError"], true, "{refused}");
-    assert!(text(&refused).contains("envsift agent grant production"), "{refused}");
+    assert!(
+        text(&refused).contains("envsift agent grant production"),
+        "{refused}"
+    );
 
     let asked = session.call("request_value", json!({ "name": "NEW_KEY" }));
     assert_eq!(asked["isError"], true, "{asked}");
@@ -255,7 +271,10 @@ fn elicitation_approves_runs_and_collects_values() {
     }));
     let approved = session.receive();
     assert_eq!(approved["id"], 10);
-    assert_eq!(approved["result"]["structuredContent"]["stdout"], "[API_TOKEN]\n");
+    assert_eq!(
+        approved["result"]["structuredContent"]["stdout"],
+        "[API_TOKEN]\n"
+    );
 
     session.send(&json!({
         "jsonrpc": "2.0",
@@ -285,7 +304,10 @@ fn elicitation_approves_runs_and_collects_values() {
     let question = session.receive();
     assert_eq!(question["method"], "elicitation/create", "{question}");
     let message = question["params"]["message"].as_str().unwrap();
-    assert!(message.contains("STRIPE_SECRET_KEY") && message.contains(".env"), "{message}");
+    assert!(
+        message.contains("STRIPE_SECRET_KEY") && message.contains(".env"),
+        "{message}"
+    );
     session.send(&json!({
         "jsonrpc": "2.0",
         "id": question["id"],
@@ -294,7 +316,10 @@ fn elicitation_approves_runs_and_collects_values() {
     let saved = session.receive();
     assert_eq!(saved["id"], 12);
     assert_eq!(saved["result"]["isError"], false, "{saved}");
-    assert!(text(&saved["result"]).contains("Saved STRIPE_SECRET_KEY to .env"), "{saved}");
+    assert!(
+        text(&saved["result"]).contains("Saved STRIPE_SECRET_KEY to .env"),
+        "{saved}"
+    );
 
     let described = session.call("env_describe", json!({}));
     let names: Vec<&str> = described["structuredContent"]["variables"]
@@ -307,6 +332,10 @@ fn elicitation_approves_runs_and_collects_values() {
 
     let transcript = session.finish();
     assert_hidden(&transcript, &[&live, &entered]);
-    assert!(project.read(".env").contains(&format!("STRIPE_SECRET_KEY={entered}")));
+    assert!(
+        project
+            .read(".env")
+            .contains(&format!("STRIPE_SECRET_KEY={entered}"))
+    );
     assert!(project.read(".gitignore").contains("/.env"));
 }

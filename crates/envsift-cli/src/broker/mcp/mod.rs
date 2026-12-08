@@ -161,7 +161,10 @@ impl<'a, R: BufRead, W: Write> Server<'a, R, W> {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools::definitions() })),
             "tools/call" => self.call_tool(params),
-            _ => Err(RpcError::new(METHOD_NOT_FOUND, format!("Method not found: {method}"))),
+            _ => Err(RpcError::new(
+                METHOD_NOT_FOUND,
+                format!("Method not found: {method}"),
+            )),
         }
     }
 

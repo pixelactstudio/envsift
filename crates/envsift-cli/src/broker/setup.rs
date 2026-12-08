@@ -92,7 +92,9 @@ pub fn plan(root: &Path) -> Result<Vec<FileChange>, CliError> {
 /// Adds the envsift server to `.mcp.json`. `None` when it is already there.
 pub fn merge_mcp_json(existing: Option<&str>) -> Result<Option<String>, CliError> {
     let mut root = parse_object(existing, MCP_JSON)?;
-    let fields = root.as_object_mut().ok_or_else(|| not_an_object(MCP_JSON))?;
+    let fields = root
+        .as_object_mut()
+        .ok_or_else(|| not_an_object(MCP_JSON))?;
     let servers = field_or_insert(fields, "mcpServers", Json::Object(Vec::new()));
     let servers = servers
         .as_object_mut()

@@ -92,7 +92,9 @@ impl Grants {
     pub fn list(&self, now: i64) -> Vec<Grant> {
         let mut envs = self.stored_envs();
         envs.sort();
-        envs.iter().filter_map(|env| self.active(env, now)).collect()
+        envs.iter()
+            .filter_map(|env| self.active(env, now))
+            .collect()
     }
 
     /// Removes the grant of `env`, or every grant of the project. Returns the environments
