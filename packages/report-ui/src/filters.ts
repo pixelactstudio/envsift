@@ -73,9 +73,7 @@ export function filterVariables(
 ): VariableSummary[] {
   return summaries
     .filter((summary) => matchesSearch(summary, query.search))
-    .filter((summary) =>
-      query.filters.every((filter) => summary.flags[filter])
-    )
+    .filter((summary) => query.filters.every((filter) => summary.flags[filter]))
     .sort(compare(query.sort))
 }
 

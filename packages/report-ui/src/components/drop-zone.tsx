@@ -91,11 +91,7 @@ export function DropZone({
             onChange={onChange}
           />
           {onLoadSample ? (
-            <button
-              type="button"
-              className="esr-button"
-              onClick={onLoadSample}
-            >
+            <button type="button" className="esr-button" onClick={onLoadSample}>
               Try a sample report
             </button>
           ) : null}

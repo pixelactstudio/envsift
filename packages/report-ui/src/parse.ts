@@ -97,7 +97,8 @@ function withOptional<T extends object>(
   base: T,
   optional: Record<string, unknown>
 ): T {
-  const result: Record<string, unknown> = { ...base }
+  const result: Record<string, unknown> = {}
+  Object.assign(result, base)
   for (const [key, value] of Object.entries(optional)) {
     if (value !== undefined) result[key] = value
   }
