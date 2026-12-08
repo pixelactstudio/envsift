@@ -2,7 +2,12 @@ import { useCallback, useEffect } from "react"
 import type { PostHog, PostHogConfig } from "posthog-js"
 
 export type ToolName =
-  "compare" | "example" | "inspect" | "merge" | "format" | "convert"
+  | "compare"
+  | "example"
+  | "inspect"
+  | "merge"
+  | "format"
+  | "convert"
 export type ToolErrorCode = "invalid_input" | "file_read_failed" | "copy_failed"
 export type WebMcpToolName =
   | "compare_env_files"

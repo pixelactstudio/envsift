@@ -139,7 +139,12 @@ jobs:
 
       - name: Format
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: vp fmt . --check
+        run: |
+          if ! vp fmt . --check; then
+            vp fmt . --write
+            git --no-pager diff
+            exit 1
+          fi
 
       - name: Lint
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -403,7 +408,16 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, lockfiles, js, e2e, rust-lint, rust-test, rust-system, security, commits]
+    needs:
+      - changes
+      - lockfiles
+      - js
+      - e2e
+      - rust-lint
+      - rust-test
+      - rust-system
+      - security
+      - commits
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

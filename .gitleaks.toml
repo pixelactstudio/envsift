@@ -4,11 +4,6 @@ title = "EnvSift gitleaks config"
 useDefault = true
 
 [allowlist]
-description = "Test fixtures with fake secrets and the public PostHog project token"
-paths = [
-  '''(^|/)fixtures/''',
-  '''(^|/)testdata/''',
-]
-regexes = [
-  '''phc_s7TYhXgTceKaeoojeBuw5cQSHzEouRjXeUTyMET3tqR9''',
-]
+description = "Fake test secrets and the public PostHog project token"
+paths = ['''(^|/)fixtures/''', '''(^|/)testdata/''']
+regexes = ['''phc_s7TYhXgTceKaeoojeBuw5cQSHzEouRjXeUTyMET3tqR9''']

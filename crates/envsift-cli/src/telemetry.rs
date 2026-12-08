@@ -356,7 +356,11 @@ where
     };
     let environment = Environment::detect(lookup);
     let payload = build_payload(endpoint.key, &state.install_id, event, &environment);
-    Some(send_in_background(transport, endpoint.batch_url(), payload.to_string()))
+    Some(send_in_background(
+        transport,
+        endpoint.batch_url(),
+        payload.to_string(),
+    ))
 }
 
 #[cfg(test)]

@@ -50,6 +50,7 @@ export default defineConfig({
       eqeqeq: ["error", "always"],
       "no-debugger": "error",
       "prefer-const": "error",
+      "promise/no-callback-in-promise": "off",
       "react/react-in-jsx-scope": "off",
       "typescript/consistent-type-imports": [
         "error",

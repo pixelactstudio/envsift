@@ -10,5 +10,7 @@
     "./known-vars.json": "./known-vars.json",
     "./report.schema.json": "./report.schema.json"
   },
-  "files": ["*.json"]
+  "files": [
+    "*.json"
+  ]
 }
