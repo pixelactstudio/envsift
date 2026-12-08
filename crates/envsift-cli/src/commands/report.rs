@@ -120,24 +120,21 @@ fn write_file(path: &Path, contents: &str) -> Result<(), CliError> {
     fs::write(path, contents).map_err(|error| CliError::io(context, error))
 }
 
-/// Puts the report JSON into the page, replacing an existing report element or adding one
-/// before `</head>`.
+/// Puts the report JSON into the page, just before `</body>` (or `</head>`).
+///
+/// The page is never searched for an existing report element: the bundled UI's inlined
+/// JavaScript contains the element's opening tag as text.
 pub fn inject(page: &str, json: &str) -> String {
     // `<` only appears inside JSON strings, where `\u003c` means the same. This keeps
     // `</script>` in a value from closing the element.
     let data = json.replace('<', "\\u003c");
-    let element = format!("{REPORT_ELEMENT}{data}{SCRIPT_END}");
-    let existing = page.find(REPORT_ELEMENT).and_then(|start| {
-        let end = start + page[start..].find(SCRIPT_END)? + SCRIPT_END.len();
-        Some((start, end))
-    });
-    if let Some((start, end)) = existing {
-        return format!("{}{element}{}", &page[..start], &page[end..]);
+    let element = format!("{REPORT_ELEMENT}{data}{SCRIPT_END}\n");
+    let body = page.rfind("</body>");
+    let at = body.or_else(|| page.rfind("</head>"));
+    if let Some(at) = at {
+        return format!("{}{element}{}", &page[..at], &page[at..]);
     }
-    match page.find("</head>") {
-        Some(head) => format!("{}{element}\n{}", &page[..head], &page[head..]),
-        None => format!("{element}\n{page}"),
-    }
+    format!("{page}\n{element}")
 }
 
 fn serve(ctx: &Context, args: &ReportArgs, json: &str) -> CommandResult {
@@ -147,7 +144,8 @@ fn serve(ctx: &Context, args: &ReportArgs, json: &str) -> CommandResult {
         return Err(start_error("the server has no IP address"));
     };
     let url = format!("http://{local}/");
-    ctx.output.success(&format!("Report at {url} (press Ctrl-C to stop)"));
+    ctx.output
+        .success(&format!("Report at {url} (press Ctrl-C to stop)"));
     if !args.no_open {
         open_browser(ctx, &url);
     }
@@ -207,7 +205,11 @@ fn respond(request: Request, page: &str, json: &str, port: u16) {
     };
     let mut response = Response::from_string(body).with_status_code(status);
     let content_type = format!("Content-Type: {content_type}");
-    for line in COMMON_HEADERS.iter().copied().chain([content_type.as_str()]) {
+    for line in COMMON_HEADERS
+        .iter()
+        .copied()
+        .chain([content_type.as_str()])
+    {
         if let Ok(header) = line.parse::<Header>() {
             response.add_header(header);
         }
@@ -233,22 +235,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn injects_into_a_placeholder() {
-        let page = format!("<html><head>{REPORT_ELEMENT}{{}}</script></head></html>");
+    fn injects_before_the_end_of_the_body() {
+        let script = format!("<script>const tag = '{REPORT_ELEMENT}';</script>");
+        let page = format!("<head>{script}</head><body><p>x</p></body>");
         let injected = inject(&page, r#"{"a":"</script>"}"#);
-        let expected = format!(
-            "<html><head>{REPORT_ELEMENT}{{\"a\":\"\\u003c/script>\"}}</script></head></html>"
-        );
+        let data = r#"{"a":"\u003c/script>"}"#;
+        let element = format!("{REPORT_ELEMENT}{data}</script>\n");
+        let expected = format!("<head>{script}</head><body><p>x</p>{element}</body>");
         assert_eq!(injected, expected);
     }
 
     #[test]
-    fn injects_before_head_or_at_the_start() {
-        let injected = inject("<head></head><body></body>", "{}");
-        let expected = format!("<head>{REPORT_ELEMENT}{{}}</script>\n</head><body></body>");
+    fn falls_back_to_the_head_or_the_end() {
+        let injected = inject("<head></head><p>x</p>", "{}");
+        let expected = format!("<head>{REPORT_ELEMENT}{{}}</script>\n</head><p>x</p>");
         assert_eq!(injected, expected);
         let bare = inject("<p>x</p>", "{}");
-        assert!(bare.starts_with(REPORT_ELEMENT));
+        assert_eq!(bare, format!("<p>x</p>\n{REPORT_ELEMENT}{{}}</script>\n"));
     }
 
     #[test]
@@ -261,8 +264,10 @@ mod tests {
     }
 
     #[test]
-    fn embedded_page_reads_the_report_element() {
+    fn embedded_page_gets_the_element_at_the_end() {
         let page = inject(REPORT_HTML, "{}");
-        assert!(page.contains(REPORT_ELEMENT));
+        let element = page.rfind(REPORT_ELEMENT);
+        assert!(element.is_some());
+        assert!(element < page.rfind("</body>"));
     }
 }

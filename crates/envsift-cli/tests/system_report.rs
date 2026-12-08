@@ -68,7 +68,7 @@ fn serves_the_report_locally() {
 
     let (status, page) = get(&address, "/", &address);
     assert!(status.contains(" 200"), "{status}");
-    let start = page.find(REPORT_ELEMENT).unwrap() + REPORT_ELEMENT.len();
+    let start = page.rfind(REPORT_ELEMENT).unwrap() + REPORT_ELEMENT.len();
     let end = start + page[start..].find("</script>").unwrap();
     assert_no_values(&page[start..end]);
     let embedded: Value = serde_json::from_str(&page[start..end]).unwrap();

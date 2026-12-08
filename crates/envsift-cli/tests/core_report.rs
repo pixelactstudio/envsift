@@ -177,13 +177,13 @@ fn writes_a_self_contained_html_file() {
         .unwrap();
     assert!(output.status.success(), "{}", describe(&output));
     let page = fs::read_to_string(&path).unwrap();
-    let start = page.find(REPORT_ELEMENT).unwrap() + REPORT_ELEMENT.len();
+    let start = page.rfind(REPORT_ELEMENT).unwrap() + REPORT_ELEMENT.len();
     let end = start + page[start..].find("</script>").unwrap();
     let data = &page[start..end];
     assert_no_values(data);
     let report: Value = serde_json::from_str(data).unwrap();
     assert_eq!(report["project"]["name"], "next-app");
-    assert_eq!(page.matches(REPORT_ELEMENT).count(), 1);
+    assert!(page[end..].starts_with("</script>\n</body>"));
 }
 
 #[test]
