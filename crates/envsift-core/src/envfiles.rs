@@ -151,8 +151,7 @@ fn collect(root: &Path, directory: &Path, depth: usize, paths: &mut Vec<String>)
 
 /// Whether `root` is inside a git work tree.
 pub fn in_git_repo(root: &Path) -> bool {
-    git(root, &["rev-parse", "--is-inside-work-tree"])
-        .is_some_and(|output| output.trim() == "true")
+    git(root, &["rev-parse", "--is-inside-work-tree"]).is_some_and(|output| output.trim() == "true")
 }
 
 /// Tracked and ignored paths among the env files.
@@ -169,7 +168,10 @@ impl GitStatus {
         }
         let mut tracked_args = vec!["ls-files", "-z", "--"];
         tracked_args.extend(paths.iter().map(String::as_str));
-        let mut ignored_args = vec!["check-ignore", "-z", "--no-index", "--"];
+        // `ls-files --others --ignored` handles paths like the call above. `check-ignore`
+        // missed ignored files on Windows when the root was an 8.3 short path.
+        let mut ignored_args = vec!["ls-files", "-z", "--others", "--ignored"];
+        ignored_args.extend(["--exclude-standard", "--"]);
         ignored_args.extend(paths.iter().map(String::as_str));
         Self {
             tracked: nul_separated(git(root, &tracked_args)),
@@ -187,8 +189,7 @@ fn nul_separated(output: Option<String>) -> HashSet<String> {
         .collect()
 }
 
-/// Runs git in `root` and returns its output. `check-ignore` exits with 1 when nothing is
-/// ignored, so the exit status is not checked; a git that cannot start gives `None`.
+/// Runs git in `root` and returns its output, or `None` when git cannot start or fails.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -197,8 +198,7 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .output()
         .ok()?;
-    let code = output.status.code();
-    if !matches!(code, Some(0 | 1)) {
+    if !output.status.success() {
         return None;
     }
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -221,6 +221,26 @@ mod tests {
             .args(args)
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    /// What git reports for ignored files, for assertion messages.
+    fn git_debug(root: &Path) -> String {
+        let args = ["ls-files", "-z", "--others", "--ignored"];
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .arg("--exclude-standard")
+            .output();
+        match output {
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let status = output.status;
+                format!("git ls-files {status}\nout: {stdout:?}\nerr: {stderr}")
+            }
+            Err(error) => format!("git did not start: {error}"),
+        }
     }
 
     #[test]
@@ -307,6 +327,6 @@ mod tests {
             (".env.example", true, false),
             (".env.local", false, true),
         ];
-        assert_eq!(status, expected);
+        assert_eq!(status, expected, "{}", git_debug(root));
     }
 }
