@@ -1,5 +1,6 @@
-//! Helpers shared by `send`, `open`, `init`, `team` and `run`: prompts, identities, merging into
-//! `.env` files, `.gitignore` upkeep, revoke hints and running child processes.
+//! Helpers shared by `send`, `open`, `init`, `team`, `run` and the secret broker: prompts,
+//! identities, merging into `.env` files, `.gitignore` upkeep, revoke hints, decrypting team
+//! environments and running child processes.
 
 pub mod child;
 pub mod files;
@@ -8,6 +9,7 @@ pub mod hints;
 pub mod identities;
 pub mod merge;
 pub mod prompt;
+pub mod team_env;
 
 use anstream::eprintln;
 use owo_colors::OwoColorize;
