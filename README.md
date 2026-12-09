@@ -34,12 +34,12 @@ irm https://envsift.damnlabs.com/install.ps1 | iex
 With npm (any OS with Node.js 18+):
 
 ```sh
-npm install --global envsift
+npm install --global @envsift/cli
 # or run it once without installing
-npx envsift --help
+npx @envsift/cli --help
 ```
 
-Pin a version with `ENVSIFT_VERSION=0.2.0` and choose the folder with `ENVSIFT_INSTALL_DIR`
+Pin a version with `ENVSIFT_VERSION=0.3.1` and choose the folder with `ENVSIFT_INSTALL_DIR`
 (default `~/.local/bin`, or `%LOCALAPPDATA%\envsift\bin` on Windows). The scripts verify the
 SHA-256 checksum of every download. Prebuilt binaries are on the
 [releases page](https://github.com/pixelactstudio/envsift/releases): Linux x64 (glibc and static

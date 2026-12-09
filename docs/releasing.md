@@ -52,8 +52,9 @@ telemetry. Neither is a secret. See [telemetry.md](./telemetry.md) for what is s
 
 `packages/npm` holds the npm distribution:
 
-- `envsift`: a small Node.js launcher (`bin/envsift.js`) that finds the platform package for the
-  current machine and runs its binary. `ENVSIFT_BINARY` overrides the binary path.
+- `@envsift/cli`: a small Node.js launcher (`bin/envsift.js`) that finds the platform package for
+  the current machine and runs its binary. `ENVSIFT_BINARY` overrides the binary path. The command
+  is still `envsift`. npm refuses the unscoped name `envsift` as too similar to `envify`.
 - `@envsift/cli-<os>-<arch>`: one package per platform with the binary in `bin/` (generated at
   release time from `PLATFORMS` in `envsift/lib/platform.js`): `linux-x64`, `linux-x64-musl`,
   `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win32-x64`.
@@ -65,8 +66,8 @@ failed job can be re-run.
 
 ## Secrets
 
-- `NPM_TOKEN` (optional): an npm automation token with publish rights to `envsift` and
-  `@envsift/*`. Without it the npm step logs that publishing was skipped and the rest of the
+- `NPM_TOKEN` (optional): an npm automation token with publish rights to the `@envsift`
+  scope. Without it the npm step logs that publishing was skipped and the rest of the
   release still runs.
 
 The GitHub release uses the workflow's own `GITHUB_TOKEN`; no other secret is needed.
@@ -95,7 +96,7 @@ the plan job refuses because `v1` is not the Cargo version. That failed run is e
 publishes nothing. Move the tag after the release is out:
 
 ```sh
-git tag -f v1 v0.2.0
+git tag -f v1 v0.3.1
 git push -f origin v1
 ```
 
@@ -103,4 +104,4 @@ git push -f origin v1
 
 - The release page lists 6 archives, 6 `.sha256` files and `checksums.txt`.
 - `curl -fsSL https://envsift.damnlabs.com/install.sh | sh` installs the new version.
-- `npx envsift@<version> --version` prints the new version (when npm publishing is enabled).
+- `npx @envsift/cli@<version> --version` prints the new version (when npm publishing is enabled).

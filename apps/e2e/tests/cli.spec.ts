@@ -13,7 +13,7 @@ test("CLI page lists install commands and the command reference", async ({
   await expect(
     page.getByText("irm https://envsift.damnlabs.com/install.ps1 | iex")
   ).toBeVisible()
-  await expect(page.getByText("npm i -g envsift")).toBeVisible()
+  await expect(page.getByText("npm i -g @envsift/cli")).toBeVisible()
 
   for (const anchor of ["cmd-scan", "cmd-report", "cmd-team-rotate-key"]) {
     await expect(page.locator(`#${anchor}`)).toBeAttached()

@@ -16,7 +16,7 @@ export function isValidVersion(version: string): boolean {
   return VERSION_PATTERN.test(version)
 }
 
-// Prereleases go to the "next" dist-tag so `npm install envsift` stays stable.
+// Prereleases go to the "next" dist-tag so `npm install @envsift/cli` stays stable.
 export function distTag(version: string): string {
   return version.includes("-") ? "next" : "latest"
 }

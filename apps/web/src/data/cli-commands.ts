@@ -34,7 +34,7 @@ export const INSTALL_METHODS: readonly InstallMethod[] = [
   {
     id: "npm",
     label: "npm",
-    command: "npm i -g envsift",
+    command: "npm i -g @envsift/cli",
   },
   {
     id: "cargo",
