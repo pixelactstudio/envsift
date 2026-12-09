@@ -35,7 +35,7 @@
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "@vitest/coverage-v8": "catalog:",
-    "ajv": "8.17.1",
+    "ajv": "8.20.0",
     "jsdom": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
