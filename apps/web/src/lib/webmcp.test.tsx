@@ -10,7 +10,7 @@ beforeEach(() => {
 })
 
 it("exposes every existing ENV operation without returning validator values", async () => {
-  const { WEBMCP_TOOLS } = await import("./webmcp")
+  const { WEBMCP_TOOLS } = await import("./webmcp-tools")
 
   expect(WEBMCP_TOOLS.map(({ name }) => name)).toEqual([
     "compare_env_files",
@@ -57,7 +57,10 @@ it("registers tools progressively and cleans them up with one abort signal", asy
 
   const { WebMcp } = await import("./webmcp")
   const view = render(createElement(WebMcp))
-  await waitFor(() => expect(registerTool).toHaveBeenCalledTimes(8))
+  // The tools load on demand, so registration waits for their chunk.
+  await waitFor(() => expect(registerTool).toHaveBeenCalledTimes(8), {
+    timeout: 5_000,
+  })
   expect(signals).toHaveLength(8)
   expect(signals.every((signal) => !signal.aborted)).toBe(true)
 
@@ -67,7 +70,7 @@ it("registers tools progressively and cleans them up with one abort signal", asy
 })
 
 it("scores ENV files without returning values", async () => {
-  const { WEBMCP_TOOLS } = await import("./webmcp")
+  const { WEBMCP_TOOLS } = await import("./webmcp-tools")
   const score = WEBMCP_TOOLS.find(({ name }) => name === "score_env_file")!
 
   const output = JSON.parse(
@@ -91,7 +94,7 @@ it("scores ENV files without returning values", async () => {
 })
 
 it("explains undefined variables with the why engine", async () => {
-  const { WEBMCP_TOOLS } = await import("./webmcp")
+  const { WEBMCP_TOOLS } = await import("./webmcp-tools")
   const explain = WEBMCP_TOOLS.find(({ name }) => name === "explain_env_var")!
 
   const output = JSON.parse(
@@ -113,4 +116,21 @@ it("explains undefined variables with the why engine", async () => {
   expect(rails).toThrow("stack must be one of")
   const invalid = () => explain.execute({ variable: "9LIVES", stack: "next" })
   expect(invalid).toThrow("portable ENV variable name")
+})
+
+it("does not load the tools when the browser has no model context", async () => {
+  Reflect.deleteProperty(document, "modelContext")
+  let loads = 0
+  vi.doMock("./webmcp-tools", () => {
+    loads += 1
+    return { WEBMCP_TOOLS: [], inputLength: () => 0 }
+  })
+
+  const { WebMcp } = await import("./webmcp")
+  const view = render(createElement(WebMcp))
+  await vi.dynamicImportSettled()
+  view.unmount()
+
+  expect(loads).toBe(0)
+  vi.doUnmock("./webmcp-tools")
 })

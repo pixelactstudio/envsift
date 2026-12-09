@@ -1,4 +1,4 @@
-//! Scanner and parser benchmarks over a synthetic project of 5,000 source files.
+//! Scanner, report and parser benchmarks over a synthetic project of 5,000 source files.
 //!
 //! Run with `cargo bench -p envsift-core --bench scan`.
 
@@ -10,7 +10,9 @@ use std::hint::black_box;
 use std::path::Path;
 
 use criterion::{Criterion, criterion_group, criterion_main};
+use envsift_core::fingerprint::Fingerprinter;
 use envsift_core::parser::parse;
+use envsift_core::report::ReportBuilder;
 use envsift_core::scanner::{ScanOptions, scan};
 
 const DIRECTORIES: usize = 50;
@@ -47,6 +49,17 @@ fn write_project(root: &Path) {
             fs::write(file_path, text).expect("write a file");
         }
     }
+    // Env files for the report: every scanned name documented, most of them set.
+    let mut example = String::new();
+    let mut local = String::new();
+    for index in 0..300 {
+        let _ = writeln!(example, "VARIABLE_{index}=");
+        if index % 10 != 0 {
+            let _ = writeln!(local, "VARIABLE_{index}=placeholder-{index}");
+        }
+    }
+    fs::write(root.join(".env.example"), example).expect("write .env.example");
+    fs::write(root.join(".env"), local).expect("write .env");
 }
 
 fn env_file(lines: usize) -> String {
@@ -65,6 +78,15 @@ fn benchmarks(c: &mut Criterion) {
     group.sample_size(10);
     group.bench_function("scan 5k files", |b| {
         b.iter(|| scan(black_box(dir.path()), &options).expect("scan"));
+    });
+    group.bench_function("report 5k files", |b| {
+        b.iter(|| {
+            ReportBuilder::new(black_box(dir.path()))
+                .fingerprinter(Fingerprinter::with_salt(&[7; 32]))
+                .now(0)
+                .build()
+                .expect("build a report")
+        });
     });
     group.finish();
 

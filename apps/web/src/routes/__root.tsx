@@ -8,6 +8,7 @@ import { SITE_CONFIG } from "@/constants/site"
 import { Analytics } from "@/lib/analytics"
 import { WebMcp } from "@/lib/webmcp"
 import appCss from "../styles.css?url"
+import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url"
 
 export const Route = createRootRoute({
   head: () => ({
@@ -82,6 +83,15 @@ export const Route = createRootRoute({
       {
         rel: "stylesheet",
         href: appCss,
+      },
+      {
+        // Fetch the Latin face with the stylesheet instead of after it, so text
+        // renders in Inter on first paint more often.
+        rel: "preload",
+        href: interLatin,
+        as: "font",
+        type: "font/woff2",
+        crossOrigin: "anonymous",
       },
       {
         rel: "icon",

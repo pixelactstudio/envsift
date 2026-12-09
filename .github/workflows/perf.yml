@@ -157,6 +157,14 @@ jobs:
         if: steps.build.outcome == 'success'
         run: bash scripts/perf/cli-bench.sh target/release/envsift perf-results
 
+      - name: Criterion benchmarks (scanner, report, parser, scrubber)
+        id: criterion
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          mkdir -p perf-results
+          cargo bench -p envsift-core --bench scan --bench scrub -- --noplot 2>&1 | tee perf-results/criterion.txt
+          bash scripts/perf/criterion-summary.sh target/criterion >> "$GITHUB_STEP_SUMMARY"
+
       - name: Write the summary on failure
         if: always() && steps.bench.outcome != 'success'
         run: |

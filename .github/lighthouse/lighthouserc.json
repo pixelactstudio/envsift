@@ -12,7 +12,12 @@
         "http://127.0.0.1:4173/validator",
         "http://127.0.0.1:4173/merge",
         "http://127.0.0.1:4173/format",
-        "http://127.0.0.1:4173/convert"
+        "http://127.0.0.1:4173/convert",
+        "http://127.0.0.1:4173/score",
+        "http://127.0.0.1:4173/why",
+        "http://127.0.0.1:4173/send",
+        "http://127.0.0.1:4173/report",
+        "http://127.0.0.1:4173/cli"
       ],
       "settings": {
         "chromeFlags": "--no-sandbox --headless=new"

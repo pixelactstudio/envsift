@@ -145,7 +145,7 @@ const PRIVATE_KEY_PATTERN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/
 const UPPER_SNAKE_CASE = /^[A-Z][A-Z0-9_]*$/
 const MIN_SECRET_LENGTH = 8
 
-const EMPTY_RULES = loadSecretRules({})
+const EMPTY_RULES = /* @__PURE__ */ loadSecretRules({})
 
 export function scoreGrade(score: number): ScoreGrade {
   if (score >= 90) return "A"

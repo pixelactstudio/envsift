@@ -108,7 +108,12 @@ opt-level = 3
 [profile.dev.package.rsa]
 opt-level = 3
 
+# Release builds ship one binary per target, so build time matters less than size and speed.
+# Fat LTO with one codegen unit optimizes across every crate. Panics keep unwinding: a panic on
+# a background thread (telemetry, output pumps) must not abort the command. See
+# docs/performance.md.
 [profile.release]
 codegen-units = 1
-lto = "thin"
+lto = "fat"
+opt-level = 3
 strip = true
