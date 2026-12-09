@@ -1,0 +1,121 @@
+name: EnvSift check
+description: >-
+  Comments on pull requests that use new environment variables without documenting them.
+  Reads variable names only, never values.
+author: pixelactstudio
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  version:
+    description: EnvSift version to install, such as 1.2.0, or latest.
+    required: false
+    default: latest
+  args:
+    description: Extra arguments for envsift check, such as --base origin/main.
+    required: false
+    default: ""
+  github-token:
+    description: Token used to post the pull request comment.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install envsift
+      shell: bash
+      env:
+        ENVSIFT_VERSION: ${{ inputs.version }}
+        RUNNER_OS_NAME: ${{ runner.os }}
+        RUNNER_ARCH_NAME: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        repository="pixelactstudio/envsift"
+
+        case "$RUNNER_OS_NAME/$RUNNER_ARCH_NAME" in
+          Linux/X64) target="x86_64-unknown-linux-gnu" ;;
+          Linux/ARM64) target="aarch64-unknown-linux-gnu" ;;
+          macOS/ARM64) target="aarch64-apple-darwin" ;;
+          macOS/X64) target="x86_64-apple-darwin" ;;
+          Windows/X64) target="x86_64-pc-windows-msvc" ;;
+          *)
+            echo "::error::EnvSift has no release for $RUNNER_OS_NAME on $RUNNER_ARCH_NAME"
+            exit 1
+            ;;
+        esac
+        if [ "$RUNNER_OS_NAME" = "Windows" ]; then
+          extension="zip"
+          exe=".exe"
+        else
+          extension="tar.gz"
+          exe=""
+        fi
+
+        work="$RUNNER_TEMP/envsift-install"
+        rm -rf "$work"
+        mkdir -p "$work"
+
+        version="${ENVSIFT_VERSION#v}"
+        if [ "$version" = "latest" ] || [ -z "$version" ]; then
+          base_url="https://github.com/$repository/releases/latest/download"
+        else
+          base_url="https://github.com/$repository/releases/download/v$version"
+        fi
+
+        curl -fsSL --retry 3 -o "$work/checksums.txt" "$base_url/checksums.txt"
+        line="$(grep -E "  envsift-[^ ]+-${target}\.${extension//./\\.}\$" "$work/checksums.txt" || true)"
+        if [ -z "$line" ]; then
+          echo "::error::No $target archive in the EnvSift release ($base_url)"
+          exit 1
+        fi
+        archive="${line##* }"
+        name="${archive%."$extension"}"
+
+        curl -fsSL --retry 3 -o "$work/$archive" "$base_url/$archive"
+        printf '%s\n' "$line" > "$work/expected.txt"
+        if command -v sha256sum > /dev/null; then
+          (cd "$work" && sha256sum --check --strict expected.txt)
+        else
+          (cd "$work" && shasum -a 256 --check expected.txt)
+        fi
+
+        if [ "$extension" = "zip" ]; then
+          if command -v unzip > /dev/null; then
+            unzip -q "$work/$archive" -d "$work"
+          else
+            7z x -y "-o$work" "$work/$archive" > /dev/null
+          fi
+        else
+          tar -xzf "$work/$archive" -C "$work"
+        fi
+
+        binary_dir="$work/$name"
+        if [ ! -f "$binary_dir/envsift$exe" ]; then
+          echo "::error::The archive $archive has no envsift$exe"
+          exit 1
+        fi
+        chmod +x "$binary_dir/envsift$exe"
+        echo "$binary_dir" >> "$GITHUB_PATH"
+        "$binary_dir/envsift$exe" --version
+
+    - name: Fetch the base branch
+      if: github.base_ref != ''
+      shell: bash
+      env:
+        BASE_REF: ${{ github.base_ref }}
+      run: |
+        # Best effort: envsift check falls back to the branch tip when there is no merge base.
+        git fetch --no-tags origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF" || true
+
+    - name: Run envsift check
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        ENVSIFT_ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        # Word splitting of the extra arguments is intended.
+        # shellcheck disable=SC2086
+        envsift check --github-comment $ENVSIFT_ARGS

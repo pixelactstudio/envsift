@@ -1,0 +1,655 @@
+# envsift command reference
+
+`envsift` is a local CLI for env files. It reads your project and your machine, and sends
+nothing anywhere unless a command says so below. Install it with the snippet in the
+[README](../README.md#install). `envsift <command> --help` prints the same flags as this page.
+
+- [Global flags and exit codes](#global-flags-and-exit-codes)
+- [Understand](#understand): `scan`, `why`, `report`
+- [Share](#share): `send`, `open`, `init`
+- [Team](#team): `team`, `run`
+- [AI agents](#ai-agents): `agent`, `exec`, `mcp`, `mask`
+- [Runtime](#runtime): `trace`
+- [Protect this machine and repository](#protect-this-machine-and-repository): `exposed`,
+  `guard`, `panic`
+- [Set up and check](#set-up-and-check): `setup`, `drift`, `check`, `chaos`
+- [Utilities](#utilities): `telemetry`, `completions`
+- [Environment variables](#environment-variables)
+
+## Global flags and exit codes
+
+These flags work with every command, before or after the command name:
+
+| Flag              | Effect                                                       |
+| ----------------- | ------------------------------------------------------------ |
+| `--json`          | Print one JSON document on stdout instead of text.           |
+| `--no-color`      | Disable colors. `NO_COLOR` is respected too.                 |
+| `-q`, `--quiet`   | Only print errors.                                           |
+| `--verbose`       | Print extra detail to stderr. Cannot be used with `--quiet`. |
+| `-C <DIR>`        | Run as if envsift was started in `DIR` (the project root).   |
+| `-h`, `--help`    | Print help.                                                  |
+| `-V`, `--version` | Print the version.                                           |
+
+Data goes to stdout and messages (warnings, hints, errors) go to stderr, so `--json` output can
+be piped safely.
+
+| Code  | Meaning                                                                         |
+| ----- | ------------------------------------------------------------------------------- |
+| 0     | Success.                                                                        |
+| 1     | The command ran and found problems (a failed check, drift, a blocked commit).   |
+| 2     | Usage error: bad flags or arguments, or a project the command cannot work with. |
+| 3     | Runtime error: I/O, network, decryption, a refused agent run.                   |
+| other | `run`, `exec`, `mask` and `trace` exit with the code of the command they ran.   |
+
+Apart from `envsift open`, which prints what you decrypt, commands never print values in full.
+Where one shows a value it is masked, for example `sk_t••••abc`.
+
+## Understand
+
+### `envsift scan`
+
+```text
+envsift scan [--details]
+```
+
+Lists every env var mention in code and config: JS/TS (`process.env`, `import.meta.env`,
+`Bun.env`, `Deno.env`, t3-env), Python, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell,
+Dockerfiles, Compose files, GitHub Actions workflows, `wrangler.toml`, `fly.toml`, Kubernetes
+manifests, `netlify.toml` and `vercel.json`. The walk respects `.gitignore` and skips
+dependency and build folders. Each variable is shown with its number of uses, where it runs
+(client, server, build, config) and where it is first seen.
+
+| Flag        | Effect                               |
+| ----------- | ------------------------------------ |
+| `--details` | List every usage under its variable. |
+
+Exit codes: 0, or 2 when the root is not a directory.
+
+`--json`: `{ filesScanned, variables: [{ name, contexts, usages: [{ file, line, language,
+context, ... }] }] }`.
+
+```sh
+envsift scan --details
+```
+
+### `envsift why`
+
+```text
+envsift why <VAR> [--mode <MODE>]
+```
+
+Explains where a variable's value comes from, or why it is undefined. It detects the framework
+(Next.js, Vite and its relatives, Node with dotenv, Docker Compose, Laravel, Rails, Django or
+generic), walks its env file load order and shows which file wins, which files are overridden,
+skipped or missing, whether the shell overrides them, where the code reads the variable (client
+or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or rebuild hints,
+and spelling suggestions for names that do not exist. Values are only shown masked.
+
+| Flag            | Effect                                                                                                    |
+| --------------- | --------------------------------------------------------------------------------------------------------- |
+| `--mode <MODE>` | Mode that picks the env files, such as `production` or `test`. Default: the framework's development mode. |
+
+Exit codes: 0 when the variable is defined, 1 when it is not.
+
+`--json`: `{ variable, framework, mode, defined, source, shell, files: [{ file, status, reason,
+line, masked, shape }], usages, publicPrefix, secretLike, hints, suggestions, known }`. `status`
+is one of `wins`, `overridden`, `unset`, `missing`, `skipped`, `not-loaded`.
+
+```sh
+envsift why NEXT_PUBLIC_API_URL --mode production
+```
+
+### `envsift report`
+
+```text
+envsift report [--html <FILE>] [--json-file <FILE>] [--no-open] [--port <N>] [--machine]
+               [--trace <FILE>]
+```
+
+Builds a report of the project's env setup and opens it in your browser: env files, variables
+per file, usages, findings (missing from `.env.example`, unused, secrets with a public prefix,
+the same secret in several environments, weak values, expiring keys, committed env files, live
+keys in development and more) and a score from 0 to 100 with a grade. The report holds names,
+value shapes and salted fingerprints, never values.
+
+By default it serves the report on `127.0.0.1` (random port) until you press Ctrl-C. With
+`--html` or `--json-file` it writes the file instead and does not start a server.
+
+| Flag                 | Effect                                                   |
+| -------------------- | -------------------------------------------------------- |
+| `--html <FILE>`      | Write a self-contained HTML report.                      |
+| `--json-file <FILE>` | Write the report JSON.                                   |
+| `--no-open`          | Serve without opening a browser.                         |
+| `--port <N>`         | Port for the local server.                               |
+| `--machine`          | Include secrets exposed on this machine (see `exposed`). |
+| `--trace <FILE>`     | Merge a runtime trace recorded with `envsift trace`.     |
+
+Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written or the server cannot
+start.
+
+`--json`: prints the full report (schema in `packages/rules/report.schema.json`) and exits
+without serving. A JSON file you write with `--json-file` can be opened on
+[envsift.damnlabs.com/report](https://envsift.damnlabs.com/report).
+
+```sh
+envsift report --html envsift-report.html
+```
+
+## Share
+
+### `envsift send`
+
+```text
+envsift send [FILE|-] --to <USER>... [--sign] [-i <FILE>] [--out <FILE>] [--print-link]
+             [--from <USER>]
+```
+
+Encrypts an env file (default `.env`, or stdin with `-`) to GitHub users. Recipient keys are
+the `ssh-ed25519` and `ssh-rsa` keys on their GitHub profile, plus an age key from a public gist
+file named `envsift.pub` (see `init`). envsift shows each recipient's key fingerprints before it
+encrypts. The output is a link whose payload sits after the `#`, which browsers never send to a
+server; `--out` writes a `.envsift` file instead, or a raw age file when the name ends in `.age`
+(`age -d -i ~/.ssh/id_ed25519` can open it).
+
+This command talks to the GitHub API to fetch public keys. The plaintext never leaves your
+machine.
+
+| Flag                      | Effect                                                                                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients.                                                    |
+| `--sign`                  | Sign the payload with your SSH key so recipients can check it came from you.                                                |
+| `-i`, `--identity <FILE>` | SSH key used for `--sign`. Default: `~/.ssh/id_ed25519`.                                                                    |
+| `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                     |
+| `--print-link`            | Print the link even when writing a file.                                                                                    |
+| `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER` or `git config github.user`. Needed for `--sign`. |
+
+Exit codes: 0, 2 for bad input (such as `--sign` without a username), 3 for lookup or
+encryption errors.
+
+`--json`: `{ to, recipients, kind, vars, signed, link, out }`.
+
+```sh
+envsift send .env.production --to octocat --to hubot --sign
+```
+
+### `envsift open`
+
+```text
+envsift open <LINK|FILE> [-i <FILE>] [--print | --write <FILE> | --merge <FILE>] [-y]
+```
+
+Decrypts a link, a `.envsift` file or a raw `.age` file. Signed payloads are checked against the
+sender's GitHub keys before anything is decrypted. By default the text is printed to stdout.
+`--merge` shows a preview (`+` new, `~` changed, `=` same) and asks before writing.
+
+| Flag                      | Effect                                              |
+| ------------------------- | --------------------------------------------------- |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with.        |
+| `--print`                 | Print the decrypted text to stdout (the default).   |
+| `--write <FILE>`          | Write the decrypted text to a file.                 |
+| `--merge <FILE>`          | Preview and merge the decrypted values into a file. |
+| `-y`, `--yes`             | Do not ask before writing or merging.               |
+
+Without `-i`, envsift tries `ENVSIFT_IDENTITY`, your envsift identity, `~/.ssh/id_ed25519` and
+`~/.ssh/id_rsa`. Passphrase-protected keys are prompted for.
+
+Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or decrypted.
+
+`--json`: `{ from, to, kind, signature, text, written, merge }`. `signature` is `verified`,
+`unsigned` or `unchecked`; `text` is included only when nothing is written.
+
+```sh
+envsift open ./from-octocat.envsift --merge .env
+```
+
+### `envsift init`
+
+```text
+envsift init [--force]
+```
+
+Creates an envsift age identity in the config directory (`identity.txt`) for keys that cannot
+decrypt age files (hardware keys, ECDSA keys) or if you want a separate key for secrets. It
+prints the public key and the `gh gist create` command that publishes it as `envsift.pub`, where
+`envsift send --to <you>` finds it. Running it again shows the existing key.
+
+| Flag      | Effect                                                               |
+| --------- | -------------------------------------------------------------------- |
+| `--force` | Replace an existing identity. Payloads sent to the old key are lost. |
+
+Exit codes: 0, 3 on errors.
+
+`--json`: `{ path, publicKey, created }`.
+
+```sh
+envsift init
+```
+
+## Team
+
+### `envsift team`
+
+```text
+envsift team [-i <FILE>] <init|add|remove|list|status|pull|set|unset|edit|rotate-key>
+```
+
+Team mode keeps encrypted env files in the repository under `.envsift/`: `team.toml` (members
+and their environments), `keys.lock` (pinned keys) and one `<environment>.env` per environment.
+Each environment has its own data key, wrapped for every member's pinned keys. Variable names
+stay readable in diffs; values are encrypted (XChaCha20-Poly1305).
+
+`-i`, `--identity <FILE>` works with every subcommand and picks the key used to decrypt.
+
+| Subcommand                                                            | What it does                                                                                                      |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `init [--env <NAME>] [--user <USER>]`                                 | Start team mode and import the existing `.env`. `--env` defaults to `development`.                                |
+| `add <USER> [--env <NAME>]... [--age <RECIPIENT>] [--no-github] [-y]` | Add a member by GitHub username, show and pin their keys. `--no-github` uses only `--age` (CI machines, servers). |
+| `remove <USER> [-y]`                                                  | Remove a member, rotate the data keys, re-encrypt and print the offboarding list.                                 |
+| `list`                                                                | List members and their environments.                                                                              |
+| `status`                                                              | Show pinned keys and warn when they changed on GitHub.                                                            |
+| `pull [--env <NAME>] [-y]`                                            | Write `.env` (or `.env.<environment>`) from the team files and keep it gitignored.                                |
+| `set <VAR> [--env <NAME>]`                                            | Set a value from a hidden prompt or stdin.                                                                        |
+| `unset <VAR> [--env <NAME>]`                                          | Remove a variable.                                                                                                |
+| `edit [--env <NAME>]`                                                 | Decrypt to a private temp file, open `$EDITOR`, re-encrypt, delete the temp file.                                 |
+| `rotate-key [--env <NAME>]`                                           | New data key and re-encryption for one environment, or all of them.                                               |
+
+`--env` defaults to `development`, or to the only environment there is. `--user` defaults to
+`ENVSIFT_GITHUB_USER` or `git config github.user`; without one, your local public keys are used.
+
+Exit codes: 0; `team status` exits 1 when a pinned key changed or a member has no key for an
+environment; 2 for bad input; 3 for decryption and I/O errors.
+
+`--json`: every subcommand prints what it did; `team status` prints `{ members, environments }`.
+
+```sh
+envsift team add octocat --env development --env staging
+```
+
+### `envsift run`
+
+```text
+envsift run [--env <NAME>] [-i <FILE>] -- <COMMAND>...
+```
+
+Runs a command with the decrypted team values in its environment. Nothing is written to disk.
+
+| Flag                      | Effect                                       |
+| ------------------------- | -------------------------------------------- |
+| `--env <NAME>`            | Team environment to load.                    |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with. |
+
+Exit codes: the command's exit code; 2 or 3 when envsift cannot start it.
+
+```sh
+envsift run --env staging -- npm run migrate
+```
+
+## AI agents
+
+These commands let coding agents use secrets without reading them. The workflow and the threat
+model are in [agents.md](./agents.md).
+
+### `envsift agent`
+
+```text
+envsift agent init [-y]
+envsift agent grant <ENV> [--minutes <MINUTES>] [-y]
+envsift agent revoke [ENV]
+envsift agent log [--limit <N>]
+```
+
+| Subcommand | What it does                                                                                                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init`     | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
+| `grant`    | Let agents use a protected environment for a limited time (default 15 minutes, at most 1440). Run it in your own terminal.                                                                              |
+| `revoke`   | Revoke the grant for one environment, or all grants.                                                                                                                                                    |
+| `log`      | Print the audit log of agent runs; `--limit` shows the last N entries.                                                                                                                                  |
+
+Exit codes: 0; 2 for an invalid environment name, out-of-range `--minutes`, or a grant for an
+environment that `.envsift/agent.toml` denies.
+
+`--json`: `init` prints `{ changed }`, `grant` the grant (`env`, `project`, `grantedAt`,
+`expiresAt`), `revoke` `{ revoked }`, `log` the list of entries.
+
+```sh
+envsift agent grant production --minutes 10
+```
+
+### `envsift exec`
+
+```text
+envsift exec [--env <NAME>] [-i <FILE>] -- <COMMAND>...
+```
+
+Runs a command with the values of an environment (team mode first, else the project's `.env*`
+files in the framework's load order). The policy in `.envsift/agent.toml` decides whether the
+environment may be used. Secret values in the command's output are replaced with `[NAME]`. Every
+run, allowed or refused, is written to the audit log (names only).
+
+| Flag                      | Effect                                              |
+| ------------------------- | --------------------------------------------------- |
+| `--env <NAME>`            | Environment to load. Default: `development`.        |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values. |
+
+Exit codes: the command's exit code; 3 when the policy denies the environment or it needs a
+grant that is not active.
+
+```sh
+envsift exec -- npm test
+```
+
+### `envsift mcp`
+
+```text
+envsift mcp
+```
+
+Serves the secret broker over MCP (JSON-RPC 2.0 on stdio, protocol revision 2025-06-18) until the
+client closes stdin. Tools: `env_describe`, `env_missing`, `run_with_env` and `request_value`.
+Add it with `envsift agent init`, or by hand: command `envsift`, args `["mcp"]`.
+
+Exit codes: 0 when the client disconnects.
+
+### `envsift mask`
+
+```text
+envsift mask [-i <FILE>] -- <COMMAND>...
+```
+
+Runs a command and replaces secret values in its output with `[NAME]`. Hidden values: every
+value in the project's env files, every team environment you can decrypt, and variables of the
+current environment whose name or value looks secret. The command gets the environment it would
+get anyway; only its output changes. Values shorter than 6 characters are not hidden.
+
+| Flag                      | Effect                                              |
+| ------------------------- | --------------------------------------------------- |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values. |
+
+Exit codes: the command's exit code.
+
+```sh
+envsift mask -- docker compose config
+```
+
+## Runtime
+
+### `envsift trace`
+
+```text
+envsift trace [--out <FILE>] -- <COMMAND>...
+```
+
+Runs a command and records which env files load and which variables are read, and by whom (your
+app or a named npm package, Python module or native program). It injects hooks through
+`NODE_OPTIONS`, `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so` (found next
+to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing off). The
+trace holds names, callers and file paths, never values. Afterwards it prints a summary to
+stderr: loads, reads by your app and by packages, unexpected secret reads by packages, and
+variables defined in `.env` that nothing read.
+
+| Flag           | Effect                                                                 |
+| -------------- | ---------------------------------------------------------------------- |
+| `--out <FILE>` | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`. |
+
+Exit codes: the command's exit code.
+
+`--json`: `{ traceFile, exitCode, ...summary }`. Feed the trace file to
+`envsift report --trace <FILE>`.
+
+```sh
+envsift trace -- npm run dev
+```
+
+## Protect this machine and repository
+
+### `envsift exposed`
+
+```text
+envsift exposed [--roots <DIR>...] [--no-history]
+```
+
+Read-only, offline scan of this machine for exposed secrets: cloud and package manager
+credentials (`~/.aws/credentials`, `~/.npmrc`, `~/.docker/config.json`, `~/.netrc`,
+`~/.git-credentials`, `gh` and kube config and more), unencrypted SSH private keys, shell
+histories, `.env*` files under your code folders, service account JSON in Downloads and git
+remotes with embedded tokens. Findings are masked, de-duplicated by fingerprint, scored, and
+come with fix hints.
+
+| Flag               | Effect                                                                                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--roots <DIR>...` | Folders to search for `.env` files. Default: the project folder plus `~/code`, `~/projects`, `~/dev`, `~/src`, `~/Developer` and `~/work` when they exist. |
+| `--no-history`     | Skip shell history files.                                                                                                                                  |
+
+Exit codes: 0 when nothing is found, 1 when something is.
+
+```sh
+envsift exposed --no-history
+```
+
+### `envsift guard`
+
+```text
+envsift guard install
+envsift guard uninstall
+envsift guard run <pre-commit|post-merge|post-checkout>
+```
+
+Git hooks that keep secrets out of commits. `install` writes `pre-commit`, `post-merge` and
+`post-checkout` hooks that call `envsift guard run <hook>`. It chains existing hooks, writes into
+`.husky/` or `core.hooksPath` when you use them, and prints config to paste when Lefthook manages
+your hooks. `uninstall` removes only what envsift installed.
+
+- `pre-commit` blocks staged `.env*` files (except `.example`, `.sample`, `.template` and
+  `.envsift/*`) and staged lines that match a live secret rule. Add `envsift:allow` to a line
+  for a false positive, or skip the check once with `git commit --no-verify`.
+- `post-merge` and `post-checkout` print variables that `.env.example` or the team files gained
+  and your local `.env` lacks.
+
+Exit codes: 0; `guard run pre-commit` exits 1 when it blocks the commit.
+
+```sh
+envsift guard install
+```
+
+### `envsift panic`
+
+```text
+envsift panic [--file <PATH>] [-y]
+```
+
+For when an `.env` file was committed. Finds every `.env*` file ever committed on any ref, lists
+the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
+(`git filter-repo`, force-push, what collaborators must do), then walks you through a rotation
+checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored).
+
+| Flag            | Effect                                                         |
+| --------------- | -------------------------------------------------------------- |
+| `--file <PATH>` | Look for one committed file. Default: every `.env*` file.      |
+| `-y`, `--yes`   | Do not ask about each secret; print the checklist and save it. |
+
+Exit codes: 0 when no env file with real values is in history, 1 when one is.
+
+`--json`: `{ files, commands, checklist }`.
+
+```sh
+envsift panic --file .env.production
+```
+
+## Set up and check
+
+### `envsift setup`
+
+```text
+envsift setup [-y] [--env <NAME>] [-i <FILE>]
+```
+
+Fills in `.env` from `.env.example` (and `.env.schema`). For every variable `.env` does not have
+yet it proposes a value from, in order: team mode, a Compose service (Postgres, MySQL, Redis,
+Mongo, RabbitMQ, MinIO, Mailpit and others, using their ports and credentials), a generator, or
+the example's default. It asks for the rest, with hidden input for secrets. Existing lines are
+never changed, and `.env` is kept out of git. Values are never printed.
+
+`.env.example` comments can carry decorators: `@required`, `@optional`, `@sensitive`,
+`@type=<type>` (such as `url`, `port`, `email`), `@docs <url>`, `@pattern <regex>`,
+`@generate hex:N|base64:N|uuid` and `@from compose:<service>`.
+
+```sh
+# @required @sensitive @from compose:db
+DATABASE_URL=
+SESSION_SECRET= # @generate hex:32
+```
+
+| Flag                      | Effect                                                                     |
+| ------------------------- | -------------------------------------------------------------------------- |
+| `-y`, `--yes`             | Accept suggestions without prompting; fail when a required value has none. |
+| `--env <NAME>`            | Team environment to take values from. Default: `development`.              |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity that opens team values.                        |
+
+Exit codes: 0; 2 for bad input; 3 when `--yes` leaves a required value empty.
+
+`--json`: `{ file, filled: [{ name, source }], skipped, kept, written }`.
+
+```sh
+envsift setup --yes
+```
+
+### `envsift drift`
+
+```text
+envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <NAME>]
+```
+
+Compares variable names on hosting platforms with your project. A variable is _missing_ when
+`.env.example` needs it (not `@optional`) and the platform lacks it, and _extra_ when the
+platform has it but neither `.env.example` nor the code mentions it. GitHub is compared with the
+`secrets.X` and `vars.X` references in `.github/workflows`. Only names are requested; Railway's
+API returns values, which envsift drops right away.
+
+Without flags, every platform whose token is set is checked.
+
+| Flag           | Platform                    | Token                           | Project from                               |
+| -------------- | --------------------------- | ------------------------------- | ------------------------------------------ |
+| `--vercel`     | Vercel                      | `VERCEL_TOKEN`                  | `.vercel/project.json`                     |
+| `--netlify`    | Netlify                     | `NETLIFY_AUTH_TOKEN`            | `.netlify/state.json` or `NETLIFY_SITE_ID` |
+| `--cloudflare` | Cloudflare Pages or Workers | `CLOUDFLARE_API_TOKEN`          | wrangler config                            |
+| `--railway`    | Railway                     | `RAILWAY_TOKEN` (project token) | the token's project and environment        |
+| `--fly`        | Fly.io                      | `FLY_API_TOKEN`                 | `fly.toml` `app` or `FLY_APP`              |
+| `--github`     | GitHub Actions              | `GITHUB_TOKEN` or `GH_TOKEN`    | `GITHUB_REPOSITORY` or the `origin` remote |
+
+`--env <NAME>` picks the platform environment to compare, such as `production`.
+
+Exit codes: 0 when nothing drifted, 1 when something did, 2 when no platform token is set.
+
+`--json`: `{ drift, providers }`.
+
+```sh
+VERCEL_TOKEN=<your-token> envsift drift --vercel --env production
+```
+
+### `envsift check`
+
+```text
+envsift check [--base <REF>] [--github-comment]
+```
+
+The pull request check. It compares the working tree with the merge base of `--base` (default:
+the pull request's base branch, or `origin`'s default branch), scans the changed files for
+variables they start reading, and reports those that neither `.env.example`, `.env.schema` nor
+the team files list. When platform tokens are set, platform drift is included. It prints
+GitHub-flavored markdown and, in GitHub Actions, writes it to the job summary.
+
+| Flag               | Effect                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `--base <REF>`     | Git ref to compare with.                                                                                           |
+| `--github-comment` | Create or update one sticky pull request comment (needs `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`). |
+
+Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a platform drifted.
+
+`--json`: the outcome (`base`, `example`, `changedFiles`, `variables`, `drift`) plus `passed`.
+
+The [GitHub Action](./github-action.md) runs this command on pull requests.
+
+```sh
+envsift check --base origin/main
+```
+
+### `envsift chaos`
+
+```text
+envsift chaos --check <URL|CMD> [--timeout <DURATION>] [--jobs <N>] [--break]
+              [--port-env <VAR>] [--schema <zod|json>] -- <COMMAND>...
+```
+
+Learns which variables your app really needs. It starts the app once with every value (the
+baseline), then once per variable with that variable removed, and waits for the health check:
+an HTTP URL that must answer 2xx, or a command that must exit 0. Each variable is classified as
+`required`, `optional` or `unknown`, with the first error line the app printed (values
+redacted). The whole process tree is stopped after each run.
+
+| Flag                   | Effect                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------- |
+| `--check <CHECK>`      | Health check: a URL or a command. Required.                                            |
+| `--timeout <DURATION>` | How long to wait for the health check, such as `500ms`, `20s` or `2m`. Default: `20s`. |
+| `--jobs <N>`           | Runs in parallel. Default: 1. Without `--port-env`, runs stay one at a time.           |
+| `--break`              | Also try an invalid value for each variable.                                           |
+| `--port-env <VAR>`     | Variable that holds the port, offset for parallel runs.                                |
+| `--schema <FORMAT>`    | Print a schema of the required variables: `zod` or `json`.                             |
+
+Exit codes: 0; 2 for bad flags; 3 when the baseline run fails the health check.
+
+`--json`: `{ baseline, variables, required, schema }`. With `--schema` in text mode only the
+schema goes to stdout, so you can redirect it to a file.
+
+```sh
+envsift chaos --check http://localhost:3000/health --port-env PORT --jobs 4 -- npm start
+```
+
+## Utilities
+
+### `envsift telemetry`
+
+```text
+envsift telemetry <enable|disable|status>
+```
+
+Shows or changes anonymous usage telemetry. `status` explains why telemetry is on or off. See
+[telemetry.md](./telemetry.md) for exactly what is sent.
+
+`--json`: `enable` and `disable` print `{ preference }`; `status` prints `{ enabled, preference,
+reason, installId, configFile }`.
+
+```sh
+envsift telemetry disable
+```
+
+### `envsift completions`
+
+```text
+envsift completions <bash|elvish|fish|powershell|zsh>
+```
+
+Prints shell completions to stdout.
+
+```sh
+envsift completions zsh > "${fpath[1]}/_envsift"
+```
+
+## Environment variables
+
+| Variable                                                                                       | Effect                                                                                               |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `ENVSIFT_TELEMETRY`                                                                            | `0`, `false`, `off` or `no` turns telemetry off.                                                     |
+| `DO_NOT_TRACK`                                                                                 | Any non-empty value other than `0`/`false`/`off`/`no` turns telemetry off.                           |
+| `NO_COLOR`                                                                                     | Disables colors.                                                                                     |
+| `ENVSIFT_CONFIG_DIR`                                                                           | Config directory (telemetry settings, envsift identity).                                             |
+| `ENVSIFT_STATE_DIR`                                                                            | State directory (agent audit log, grants).                                                           |
+| `ENVSIFT_IDENTITY`                                                                             | Default key for decryption (`open`, `team`, `run`, `exec`, `mask`, `setup`).                         |
+| `ENVSIFT_GITHUB_USER`                                                                          | Your GitHub username for `send --from` and `team init --user`.                                       |
+| `GITHUB_TOKEN`, `GH_TOKEN`                                                                     | Raise GitHub API rate limits for key lookups; used by `drift --github` and `check --github-comment`. |
+| `ENVSIFT_GITHUB_API`                                                                           | GitHub API base URL for key lookups (tests, GitHub Enterprise).                                      |
+| `ENVSIFT_TRACE_LIB`                                                                            | Path of `libenvsift_trace.so` for `trace`; empty turns native tracing off.                           |
+| `VERCEL_TOKEN`, `NETLIFY_AUTH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `RAILWAY_TOKEN`, `FLY_API_TOKEN` | Platform tokens for `drift` and `check`.                                                             |
+| `EDITOR`                                                                                       | Editor for `team edit`.                                                                              |
+
+Defaults for the config and state directories follow each platform's conventions, for example
+`~/.config/envsift` on Linux.

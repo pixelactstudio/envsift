@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EnvSift report</title>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 60rem; padding: 0 1rem; }
+      h1 { font-size: 1.5rem; }
+      li { margin: 0.25rem 0; }
+      code { background: #f2f2f2; padding: 0 0.25rem; }
+      .muted { color: #666; }
+    </style>
+  </head>
+  <body>
+    <h1>EnvSift report</h1>
+    <p class="muted">
+      This build of envsift ships a basic report page. Build the full report UI with
+      <code>pnpm --filter @envsift/report-ui build</code> before compiling the CLI.
+    </p>
+    <div id="app"></div>
+    <script>
+      // The report element is added at the end of the body, after this script.
+      document.addEventListener("DOMContentLoaded", function () {
+        var app = document.getElementById("app");
+        var data = document.getElementById("envsift-report");
+        if (!data) {
+          app.textContent = "No report data found in this page.";
+          return;
+        }
+        var report = JSON.parse(data.textContent || "{}");
+        function section(title, items) {
+          var heading = document.createElement("h2");
+          heading.textContent = title + " (" + items.length + ")";
+          var list = document.createElement("ul");
+          items.forEach(function (text) {
+            var item = document.createElement("li");
+            item.textContent = text;
+            list.appendChild(item);
+          });
+          app.appendChild(heading);
+          app.appendChild(list);
+        }
+        if (report.score) {
+          section("Score", [report.score.value + " (" + report.score.grade + ")"]);
+        }
+        section(
+          "Findings",
+          (report.findings || []).map(function (finding) {
+            return "[" + finding.severity + "] " + finding.title + ": " + finding.detail;
+          })
+        );
+        section(
+          "Variables",
+          (report.variables || []).map(function (variable) {
+            return variable.name + (variable.secretLike ? " (secret-like)" : "");
+          })
+        );
+        section(
+          "Env files",
+          (report.envFiles || []).map(function (file) {
+            return file.path + " (" + file.variables + " variables)";
+          })
+        );
+      });
+    </script>
+  </body>
+</html>

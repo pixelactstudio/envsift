@@ -1,0 +1,14 @@
+{
+  "name": "basic assignments",
+  "input": "# app\nPORT=3000\nHOST=localhost\nSPACED = value\nEQUALS=a=b",
+  "expected": {
+    "entries": [
+      { "key": "PORT", "value": "3000", "line": 2 },
+      { "key": "HOST", "value": "localhost", "line": 3 },
+      { "key": "SPACED", "value": "value", "line": 4 },
+      { "key": "EQUALS", "value": "a=b", "line": 5 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@envsift/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "playwright test",
+    "check-types": "tsc --noEmit",
+    "clean": "git clean -xdf .cache .turbo node_modules playwright-report test-results"
+  },
+  "devDependencies": {
+    "@envsift/typescript-config": "workspace:*",
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

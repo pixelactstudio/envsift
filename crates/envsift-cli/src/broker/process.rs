@@ -1,0 +1,324 @@
+//! Running a child process with its stdout and stderr piped through a [`Scrubber`].
+//!
+//! [`run_streaming`] (exec, mask) copies scrubbed output to envsift's own stdout and stderr as
+//! it arrives and forwards signals like `envsift run`. [`run_captured`] (MCP) collects scrubbed
+//! output up to a limit, gives the child no stdin and stops it after a timeout.
+//!
+//! The scrubber holds back fewer bytes than its longest pattern, so a prompt without a line
+//! break may show up a little late.
+
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use envsift_core::scrub::Scrubber;
+
+use crate::error::CliError;
+use crate::share::child;
+
+/// Pipe reads return at most what the kernel buffered, 64 KiB by default on Linux. A buffer
+/// that size keeps high-volume output to one read and one write per pipe refill.
+const READ_BUFFER: usize = 64 * 1024;
+/// How long to wait for output after the child exited (a background process may keep the
+/// pipes open).
+const DRAIN_GRACE: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(20);
+
+/// Runs `command` with stdin inherited and stdout/stderr scrubbed into envsift's own. Returns
+/// the child's exit code.
+pub fn run_streaming(
+    command: &mut Command,
+    program: &str,
+    scrubber: &Scrubber,
+) -> Result<u8, CliError> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = child::spawn(command, program)?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    thread::scope(|scope| {
+        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, io::stdout(), scrubber)));
+        let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, io::stderr(), scrubber)));
+        let code = child::wait_for(&mut child, program);
+        for handle in [out, err].into_iter().flatten() {
+            let _joined = handle.join();
+        }
+        code
+    })
+}
+
+/// Output of a captured run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Captured {
+    /// Exit code (128 + signal when a signal stopped it on Unix).
+    pub exit_code: u8,
+    /// Scrubbed stdout, shortened to the limit.
+    pub stdout: String,
+    /// Scrubbed stderr, shortened to the limit.
+    pub stderr: String,
+    /// Whether stdout or stderr was shortened.
+    pub truncated: bool,
+    /// Whether the child was stopped because it ran too long.
+    pub timed_out: bool,
+}
+
+/// Runs `command` without stdin, collects scrubbed output (at most `limit` bytes per stream,
+/// keeping the start and the end) and stops the child after `timeout`.
+pub fn run_captured(
+    command: &mut Command,
+    program: &str,
+    scrubber: &Scrubber,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Captured, CliError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    own_process_group(command);
+    let mut child = child::spawn(command, program)?;
+    let scrubber = Arc::new(scrubber.clone());
+    let stdout = Arc::new(Mutex::new(Capped::new(limit)));
+    let stderr = Arc::new(Mutex::new(Capped::new(limit)));
+    let mut pumps = Vec::new();
+    if let Some(pipe) = child.stdout.take() {
+        pumps.push(spawn_capture(pipe, &stdout, &scrubber));
+    }
+    if let Some(pipe) = child.stderr.take() {
+        pumps.push(spawn_capture(pipe, &stderr, &scrubber));
+    }
+
+    let waited = wait_until(&mut child, Instant::now() + timeout)
+        .map_err(|error| CliError::io(format!("waiting for {program}"), error))?;
+    let timed_out = waited.is_none();
+    let status = if let Some(status) = waited {
+        status
+    } else {
+        stop(&mut child);
+        child
+            .wait()
+            .map_err(|error| CliError::io(format!("stopping {program}"), error))?
+    };
+    let deadline = Instant::now() + DRAIN_GRACE;
+    while pumps.iter().any(|pump| !pump.is_finished()) && Instant::now() < deadline {
+        thread::sleep(POLL);
+    }
+    if pumps.iter().any(|pump| !pump.is_finished()) {
+        // Something the command started still holds the pipes: stop it and keep what we have.
+        stop(&mut child);
+    }
+
+    let (stdout, stdout_cut) = take_text(&stdout);
+    let (stderr, stderr_cut) = take_text(&stderr);
+    Ok(Captured {
+        exit_code: child::exit_code(status),
+        stdout,
+        stderr,
+        truncated: stdout_cut || stderr_cut,
+        timed_out,
+    })
+}
+
+fn spawn_capture<R>(
+    pipe: R,
+    sink: &Arc<Mutex<Capped>>,
+    scrubber: &Arc<Scrubber>,
+) -> thread::JoinHandle<()>
+where
+    R: Read + Send + 'static,
+{
+    let sink = SharedCapped(Arc::clone(sink));
+    let scrubber = Arc::clone(scrubber);
+    thread::spawn(move || pump(pipe, sink, &scrubber))
+}
+
+fn take_text(capped: &Arc<Mutex<Capped>>) -> (String, bool) {
+    let capped = capped.lock().unwrap_or_else(PoisonError::into_inner);
+    capped.text()
+}
+
+/// Copies `reader` to `writer` through the scrubber until end of file. Write errors (a closed
+/// stdout, for example) stop the copying but not the reading, so the child never blocks on a
+/// full pipe.
+fn pump<R: Read, W: Write>(mut reader: R, mut writer: W, scrubber: &Scrubber) {
+    let mut stream = scrubber.stream();
+    let mut buffer = vec![0u8; READ_BUFFER];
+    let mut output = Vec::with_capacity(READ_BUFFER);
+    let mut writable = true;
+    loop {
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        stream.push(&buffer[..read], &mut output);
+        if writable && !output.is_empty() {
+            writable = writer
+                .write_all(&output)
+                .and_then(|()| writer.flush())
+                .is_ok();
+        }
+        output.clear();
+    }
+    stream.finish(&mut output);
+    if writable && !output.is_empty() {
+        let _written = writer.write_all(&output).and_then(|()| writer.flush());
+    }
+}
+
+fn wait_until(
+    child: &mut Child,
+    deadline: Instant,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(POLL);
+    }
+}
+
+/// Starts the child in its own process group so [`stop`] reaches everything it started.
+#[cfg(unix)]
+fn own_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn own_process_group(_command: &mut Command) {}
+
+/// Kills the child and, on Unix, its whole process group.
+fn stop(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        if let Ok(pid) = i32::try_from(child.id()) {
+            // The group may be gone already; nothing to do then.
+            let _killed = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+    }
+    let _killed = child.kill();
+}
+
+/// Keeps the first and the last `limit / 2` bytes of a stream.
+#[derive(Debug, Default)]
+struct Capped {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    half: usize,
+    dropped: usize,
+}
+
+impl Capped {
+    fn new(limit: usize) -> Self {
+        Self {
+            half: limit / 2,
+            ..Self::default()
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        let room = self.half.saturating_sub(self.head.len()).min(bytes.len());
+        let (head, rest) = bytes.split_at(room);
+        self.head.extend_from_slice(head);
+        self.tail.extend(rest.iter().copied());
+        let excess = self.tail.len().saturating_sub(self.half);
+        self.tail.drain(..excess);
+        self.dropped += excess;
+    }
+
+    /// The kept text and whether anything was dropped.
+    fn text(&self) -> (String, bool) {
+        let mut bytes = self.head.clone();
+        if self.dropped > 0 {
+            let marker = format!("\n[... {} bytes omitted ...]\n", self.dropped);
+            bytes.extend_from_slice(marker.as_bytes());
+        }
+        bytes.extend(self.tail.iter().copied());
+        (
+            String::from_utf8_lossy(&bytes).into_owned(),
+            self.dropped > 0,
+        )
+    }
+}
+
+/// A [`Capped`] buffer shared with the thread that fills it.
+struct SharedCapped(Arc<Mutex<Capped>>);
+
+impl Write for SharedCapped {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut capped = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        capped.push(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_start_and_the_end() {
+        let mut capped = Capped::new(8);
+        capped.push(b"abcdefghij");
+        capped.push(b"klmn");
+        let (text, cut) = capped.text();
+        assert!(cut);
+        assert_eq!(text, "abcd\n[... 6 bytes omitted ...]\nklmn");
+        let mut small = Capped::new(100);
+        small.push(b"short");
+        assert_eq!(small.text(), ("short".to_owned(), false));
+    }
+
+    #[test]
+    fn pumps_through_the_scrubber() {
+        let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
+        let mut output = Vec::new();
+        pump(&b"a value-that-is-secret b"[..], &mut output, &scrubber);
+        assert_eq!(output, b"a [TOKEN] b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn captures_scrubbed_output_and_exit_codes() {
+        let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo value-that-is-secret; echo oops >&2; exit 3"]);
+        let captured =
+            run_captured(&mut command, "sh", &scrubber, 1024, Duration::from_secs(30)).unwrap();
+        assert_eq!(captured.exit_code, 3);
+        assert_eq!(captured.stdout, "[TOKEN]\n");
+        assert_eq!(captured.stderr, "oops\n");
+        assert!(!captured.truncated && !captured.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stops_commands_that_run_too_long() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo started; sleep 30"]);
+        let scrubber = Scrubber::empty();
+        let captured = run_captured(
+            &mut command,
+            "sh",
+            &scrubber,
+            1024,
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert!(captured.timed_out);
+        assert_eq!(captured.stdout, "started\n");
+    }
+}

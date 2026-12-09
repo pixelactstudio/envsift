@@ -1,0 +1,60 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "ui": "stream",
+  "globalDependencies": [".node-version", "vite.config.ts"],
+  "globalEnv": ["NODE_ENV"],
+  "tasks": {
+    "build": {
+      "description": "Build a workspace for production.",
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*"],
+      "outputs": ["dist/**", ".output/**"],
+      "env": [
+        "VITE_POSTHOG_KEY",
+        "VITE_POSTHOG_HOST",
+        "CF_PAGES",
+        "CF_PAGES_BRANCH",
+        "CF_PAGES_COMMIT_SHA",
+        "CF_PAGES_URL"
+      ]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "preview": {
+      "dependsOn": ["build"],
+      "cache": false,
+      "persistent": true
+    },
+    "check-types": {
+      "description": "Type-check one workspace with tsc.",
+      "dependsOn": ["^check-types"],
+      "outputs": [".cache/tsbuildinfo"]
+    },
+    "test:unit": {
+      "description": "Run one workspace's unit tests.",
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/fixtures/**"],
+      "outputs": []
+    },
+    "test:integration": {
+      "description": "Run one workspace's integration tests.",
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/fixtures/**"],
+      "outputs": []
+    },
+    "test:coverage": {
+      "description": "Run one workspace's tests with coverage.",
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/fixtures/**"],
+      "outputs": ["coverage/**"]
+    },
+    "test:e2e": {
+      "description": "Run the Playwright suite against the built website.",
+      "dependsOn": ["@envsift/web#build"],
+      "cache": false,
+      "passThroughEnv": ["CI", "PLAYWRIGHT_*"]
+    },
+    "clean": {
+      "cache": false
+    }
+  }
+}

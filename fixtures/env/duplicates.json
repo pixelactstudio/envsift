@@ -1,0 +1,12 @@
+{
+  "name": "duplicate keys",
+  "input": "PORT=3000\nPORT=4000",
+  "expected": {
+    "entries": [
+      { "key": "PORT", "value": "3000", "line": 1 },
+      { "key": "PORT", "value": "4000", "line": 2 }
+    ],
+    "issues": [{ "severity": "warning", "line": 2, "key": "PORT" }],
+    "duplicateKeys": ["PORT"]
+  }
+}

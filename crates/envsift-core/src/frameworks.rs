@@ -1,0 +1,549 @@
+//! Framework detection and env file load order (`packages/rules/frameworks.json`).
+//!
+//! [`detect`] finds the frameworks of a project from its manifests and config files.
+//! [`resolve`] walks the load order of the primary framework and says which file wins for a
+//! variable, which files were skipped and why.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+
+use crate::envfiles::{EnvFile, EnvFilesError, discover};
+use crate::parser::Entry;
+
+/// Raw `packages/rules/frameworks.json`.
+pub const FRAMEWORKS_JSON: &str = include_str!("../../../packages/rules/frameworks.json");
+
+/// Placeholder for the mode in load order entries.
+const MODE_PLACEHOLDER: &str = "{mode}";
+
+/// Dependency sections of `package.json`.
+const NPM_SECTIONS: &[&str] = &[
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+];
+
+/// Files that list Python dependencies.
+const PYTHON_MANIFESTS: &[&str] = &[
+    "requirements.txt",
+    "requirements-dev.txt",
+    "requirements/base.txt",
+    "pyproject.toml",
+    "Pipfile",
+    "setup.py",
+    "setup.cfg",
+];
+
+/// How a framework is recognised. Any match is enough.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detect {
+    /// npm packages in `package.json` dependencies.
+    #[serde(default)]
+    pub npm: Vec<String>,
+    /// Composer packages in `composer.json`.
+    #[serde(default)]
+    pub composer: Vec<String>,
+    /// Gems in the `Gemfile`.
+    #[serde(default)]
+    pub gem: Vec<String>,
+    /// Python packages in requirements files or `pyproject.toml`.
+    #[serde(default)]
+    pub pypi: Vec<String>,
+    /// Go modules in `go.mod`.
+    #[serde(default)]
+    pub go: Vec<String>,
+    /// Files whose presence at the root is enough.
+    #[serde(default)]
+    pub files: Vec<String>,
+}
+
+/// One framework and the way it loads env files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Framework {
+    /// Stable id, for example `next`.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// How to recognise it.
+    #[serde(default)]
+    pub detect: Detect,
+    /// Name prefixes exposed to client code.
+    #[serde(default)]
+    pub public_prefixes: Vec<String>,
+    /// Variable or flag that selects the mode, for example `NODE_ENV`.
+    #[serde(default)]
+    pub mode_variable: Option<String>,
+    /// Mode used when none is given.
+    pub default_mode: String,
+    /// Env files from highest to lowest precedence; `{mode}` is the mode.
+    #[serde(default)]
+    pub load_order: Vec<String>,
+    /// Files skipped in the `test` mode.
+    #[serde(default)]
+    pub skip_in_test: Vec<String>,
+    /// Whether only the first existing file is loaded.
+    #[serde(default)]
+    pub exclusive: bool,
+    /// Whether variables already set in the shell win over env files.
+    #[serde(default)]
+    pub shell_wins: bool,
+    /// What to do after changing an env file.
+    pub restart_hint: String,
+    /// What to do after changing a value inlined at build time.
+    #[serde(default)]
+    pub rebuild_hint: Option<String>,
+    /// Documentation about env files.
+    #[serde(default)]
+    pub docs_url: Option<String>,
+    /// Extra facts worth knowing.
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+impl Framework {
+    /// Load order for a mode, highest precedence first.
+    pub fn files_for(&self, mode: &str) -> Vec<String> {
+        self.load_order
+            .iter()
+            .map(|file| file.replace(MODE_PLACEHOLDER, mode))
+            .collect()
+    }
+
+    /// The public prefix of `name` in this framework, if any.
+    pub fn public_prefix(&self, name: &str) -> Option<&str> {
+        self.public_prefixes
+            .iter()
+            .map(String::as_str)
+            .find(|prefix| name.starts_with(prefix))
+    }
+}
+
+#[derive(Deserialize)]
+struct FrameworksFile {
+    frameworks: Vec<Framework>,
+}
+
+static FRAMEWORKS: LazyLock<Vec<Framework>> = LazyLock::new(|| {
+    let file: Result<FrameworksFile, _> = serde_json::from_str(FRAMEWORKS_JSON);
+    file.map(|file| file.frameworks).unwrap_or_default()
+});
+
+/// Every known framework, in detection order.
+pub fn frameworks() -> &'static [Framework] {
+    &FRAMEWORKS
+}
+
+/// The framework with this id.
+pub fn framework(id: &str) -> Option<&'static Framework> {
+    frameworks().iter().find(|framework| framework.id == id)
+}
+
+/// Frameworks of the project at `root`, in detection order. `generic` when nothing matched.
+pub fn detect(root: &Path) -> Vec<&'static Framework> {
+    let manifests = Manifests::read(root);
+    let mut found: Vec<&'static Framework> = frameworks()
+        .iter()
+        .filter(|framework| manifests.matches(root, framework))
+        .collect();
+    if found.is_empty() {
+        found.extend(framework("generic"));
+    }
+    found
+}
+
+/// The framework that decides the load order: the first detected one that loads env files.
+pub fn primary<'a>(detected: &[&'a Framework]) -> Option<&'a Framework> {
+    detected
+        .iter()
+        .copied()
+        .find(|framework| !framework.load_order.is_empty())
+        .or_else(|| framework("generic"))
+}
+
+/// Dependency names and manifest texts of a project.
+#[derive(Debug, Default)]
+struct Manifests {
+    npm: BTreeSet<String>,
+    composer: BTreeSet<String>,
+    gemfile: String,
+    python: BTreeSet<String>,
+    go_mod: BTreeSet<String>,
+}
+
+impl Manifests {
+    fn read(root: &Path) -> Self {
+        let read = |name: &str| fs::read_to_string(root.join(name)).unwrap_or_default();
+        let npm = json_keys(&read("package.json"), NPM_SECTIONS);
+        let composer = json_keys(&read("composer.json"), &["require", "require-dev"]);
+        let mut python = String::new();
+        for name in PYTHON_MANIFESTS {
+            python.push_str(&read(name));
+            python.push('\n');
+        }
+        let go_mod = read("go.mod");
+        Self {
+            npm,
+            composer,
+            gemfile: read("Gemfile"),
+            python: python_tokens(&python),
+            go_mod: go_mod.split_whitespace().map(str::to_owned).collect(),
+        }
+    }
+
+    fn matches(&self, root: &Path, framework: &Framework) -> bool {
+        let detect = &framework.detect;
+        any_in(&detect.npm, &self.npm)
+            || any_in(&detect.composer, &self.composer)
+            || any_in(&detect.pypi, &self.python)
+            || any_in(&detect.go, &self.go_mod)
+            || detect.gem.iter().any(|name| has_gem(&self.gemfile, name))
+            || detect.files.iter().any(|file| root.join(file).is_file())
+    }
+}
+
+fn any_in(names: &[String], found: &BTreeSet<String>) -> bool {
+    names.iter().any(|name| found.contains(name))
+}
+
+/// Keys of the given objects in a JSON document.
+fn json_keys(text: &str, objects: &[&str]) -> BTreeSet<String> {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return BTreeSet::new();
+    };
+    objects
+        .iter()
+        .filter_map(|object| json.get(object)?.as_object())
+        .flat_map(|object| object.keys().cloned())
+        .collect()
+}
+
+/// Lower-case package-like words of Python manifests.
+fn python_tokens(text: &str) -> BTreeSet<String> {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    text.to_ascii_lowercase()
+        .split(|c: char| !is_word(c))
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn has_gem(gemfile: &str, name: &str) -> bool {
+    gemfile.lines().any(|line| {
+        let line = line.trim_start();
+        let Some(rest) = line.strip_prefix("gem ") else {
+            return false;
+        };
+        let rest = rest.trim_start().trim_start_matches(['"', '\'']);
+        rest.strip_prefix(name)
+            .is_some_and(|after| after.starts_with(['"', '\'']))
+    })
+}
+
+/// What happened to one file of the load order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "status", content = "reason")]
+pub enum CandidateStatus {
+    /// The file is loaded.
+    Loaded,
+    /// The file does not exist.
+    Missing,
+    /// The framework skips the file in this mode.
+    Skipped(String),
+    /// The file exists but is not loaded, because an earlier file already was (exclusive
+    /// loaders such as Laravel) or because it is not in the load order at all.
+    NotLoaded(String),
+}
+
+/// One env file considered for a variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// Path relative to the root.
+    pub file: String,
+    /// Whether and why the file is loaded.
+    pub status: CandidateStatus,
+    /// The assignment of the variable in this file, if any. Holds the value: never put it
+    /// into a report.
+    pub entry: Option<Entry>,
+}
+
+impl Candidate {
+    /// Whether this file is loaded and defines the variable.
+    pub fn defines(&self) -> bool {
+        self.status == CandidateStatus::Loaded && self.entry.is_some()
+    }
+}
+
+/// How a variable is resolved by the primary framework.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    /// The variable.
+    pub variable: String,
+    /// Framework whose load order was used.
+    pub framework: &'static Framework,
+    /// Mode used for `{mode}`.
+    pub mode: String,
+    /// Load order files, highest precedence first.
+    pub candidates: Vec<Candidate>,
+    /// Other env files at the root that define the variable but are not loaded in this mode.
+    pub others: Vec<Candidate>,
+}
+
+impl Resolution {
+    /// The file whose value is used, unless the shell sets the variable.
+    pub fn winner(&self) -> Option<&Candidate> {
+        self.candidates.iter().find(|candidate| candidate.defines())
+    }
+
+    /// Loaded files that define the variable but lose to the winner.
+    pub fn overridden(&self) -> Vec<&Candidate> {
+        self.candidates
+            .iter()
+            .filter(|candidate| candidate.defines())
+            .skip(1)
+            .collect()
+    }
+}
+
+/// Errors from [`resolve`].
+#[derive(Debug, thiserror::Error)]
+pub enum ResolveError {
+    /// Env files could not be read.
+    #[error(transparent)]
+    EnvFiles(#[from] EnvFilesError),
+    /// The embedded framework rules are empty.
+    #[error("the framework rules are missing")]
+    NoFrameworks,
+}
+
+/// Resolves `variable` for the project at `root` with its primary framework. `mode` defaults to
+/// the framework's default mode.
+pub fn resolve(
+    root: &Path,
+    variable: &str,
+    mode: Option<&str>,
+) -> Result<Resolution, ResolveError> {
+    let files = discover(root)?;
+    let detected = detect(root);
+    let framework = primary(&detected).ok_or(ResolveError::NoFrameworks)?;
+    Ok(resolve_with(framework, &files, variable, mode))
+}
+
+/// Resolves `variable` against already discovered env files. Only files at the root take part.
+pub fn resolve_with(
+    framework: &'static Framework,
+    files: &[EnvFile],
+    variable: &str,
+    mode: Option<&str>,
+) -> Resolution {
+    let mode = mode.unwrap_or(&framework.default_mode).to_owned();
+    let at_root = |path: &str| files.iter().find(|file| file.path == path);
+    let mut candidates = Vec::new();
+    let mut loaded_one = false;
+    let paths = framework.files_for(&mode);
+    for (template, path) in framework.load_order.iter().zip(paths) {
+        let file = at_root(&path);
+        let status = if mode == "test" && framework.skip_in_test.contains(template) {
+            CandidateStatus::Skipped(format!("{path} is not loaded in the test mode"))
+        } else if file.is_none() {
+            CandidateStatus::Missing
+        } else if framework.exclusive && loaded_one {
+            CandidateStatus::NotLoaded(format!("{} loads only one env file", framework.name))
+        } else {
+            loaded_one = true;
+            CandidateStatus::Loaded
+        };
+        let entry = file.and_then(|file| file.document.get(variable)).cloned();
+        candidates.push(Candidate {
+            file: path,
+            status,
+            entry,
+        });
+    }
+
+    let in_order = |path: &str| candidates.iter().any(|candidate| candidate.file == path);
+    let others = files
+        .iter()
+        .filter(|file| file.directory().is_empty() && !file.is_example())
+        .filter(|file| !in_order(&file.path))
+        .filter_map(|file| {
+            let entry = file.document.get(variable)?.clone();
+            let reason = format!("not in the {} load order for mode {mode}", framework.name);
+            Some(Candidate {
+                file: file.path.clone(),
+                status: CandidateStatus::NotLoaded(reason),
+                entry: Some(entry),
+            })
+        })
+        .collect();
+
+    Resolution {
+        variable: variable.to_owned(),
+        framework,
+        mode,
+        candidates,
+        others,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, path: &str, text: &str) {
+        fs::write(root.join(path), text).unwrap();
+    }
+
+    fn ids(root: &Path) -> Vec<&'static str> {
+        detect(root)
+            .into_iter()
+            .map(|framework| framework.id.as_str())
+            .collect()
+    }
+
+    fn winner(resolution: &Resolution) -> Option<&str> {
+        resolution.winner().map(|candidate| candidate.file.as_str())
+    }
+
+    #[test]
+    fn embedded_frameworks_are_valid() {
+        let raw: serde_json::Value = serde_json::from_str(FRAMEWORKS_JSON).unwrap();
+        let count = raw["frameworks"].as_array().unwrap().len();
+        assert_eq!(frameworks().len(), count);
+        for framework in frameworks() {
+            for file in &framework.skip_in_test {
+                assert!(framework.load_order.contains(file), "{}", framework.id);
+            }
+        }
+        assert_eq!(frameworks().last().unwrap().id, "generic");
+    }
+
+    #[test]
+    fn detects_frameworks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(ids(root), ["generic"]);
+
+        let package = r#"{"dependencies":{"next":"15.0.0","@t3-oss/env-nextjs":"0.11"}}"#;
+        write(root, "package.json", package);
+        assert_eq!(ids(root), ["next", "t3-env"]);
+    }
+
+    #[test]
+    fn detects_other_ecosystems() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let composer = r#"{"require":{"laravel/framework":"^11"}}"#;
+        let gemfile = "source 'https://rubygems.org'\ngem \"rails\", \"~> 8.0\"\n";
+        let requirements = "Django>=5.0\ndjango-environ==0.11\n";
+        let go_mod = "module x\n\nrequire github.com/joho/godotenv v1.5.1\n";
+        write(root, "composer.json", composer);
+        write(root, "package.json", r#"{"devDependencies":{"vite":"6"}}"#);
+        write(root, "Gemfile", gemfile);
+        write(root, "requirements.txt", requirements);
+        write(root, "go.mod", go_mod);
+        write(root, "compose.yaml", "services: {}\n");
+        let found = ids(root);
+        let expected = [
+            "laravel",
+            "rails",
+            "django",
+            "vite",
+            "go-godotenv",
+            "docker-compose",
+        ];
+        assert_eq!(found, expected);
+        assert_eq!(primary(&detect(root)).unwrap().id, "laravel");
+    }
+
+    #[test]
+    fn gem_detection_needs_the_exact_name() {
+        assert!(has_gem("gem 'rails'", "rails"));
+        assert!(!has_gem("gem 'rails-html-sanitizer'", "rails"));
+        assert!(!has_gem("# gem 'rails'", "rails"));
+    }
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            write(dir.path(), path, text);
+        }
+        dir
+    }
+
+    const SAMPLE: &[(&str, &str)] = &[
+        (".env", "API=from-env\nONLY_BASE=1\n"),
+        (".env.local", "API=from-local\n"),
+        (".env.development", "API=from-development\n"),
+        (".env.staging", "API=from-staging\n"),
+    ];
+
+    #[test]
+    fn resolves_next_load_order() {
+        let dir = project(SAMPLE);
+        let files = discover(dir.path()).unwrap();
+        let next = framework("next").unwrap();
+
+        let development = resolve_with(next, &files, "API", None);
+        assert_eq!(development.mode, "development");
+        assert_eq!(winner(&development), Some(".env.local"));
+        assert_eq!(development.candidates[0].status, CandidateStatus::Missing);
+        assert_eq!(development.overridden().len(), 2);
+        assert_eq!(development.others[0].file, ".env.staging");
+
+        let test = resolve_with(next, &files, "API", Some("test"));
+        assert!(matches!(
+            test.candidates[1].status,
+            CandidateStatus::Skipped(_)
+        ));
+        assert_eq!(winner(&test), Some(".env"));
+
+        let base = resolve_with(next, &files, "ONLY_BASE", None);
+        assert_eq!(winner(&base), Some(".env"));
+        let missing = resolve_with(next, &files, "NOPE", None);
+        assert_eq!(winner(&missing), None);
+    }
+
+    #[test]
+    fn resolves_vite_load_order() {
+        let dir = project(SAMPLE);
+        let files = discover(dir.path()).unwrap();
+        let vite = framework("vite").unwrap();
+        let resolution = resolve_with(vite, &files, "API", None);
+        assert_eq!(winner(&resolution), Some(".env.development"));
+        let staging = resolve_with(vite, &files, "API", Some("staging"));
+        assert_eq!(winner(&staging), Some(".env.staging"));
+    }
+
+    #[test]
+    fn exclusive_loaders_stop_at_the_first_file() {
+        let dir = project(&[(".env", "A=base\n"), (".env.local", "B=local\n")]);
+        let files = discover(dir.path()).unwrap();
+        let laravel = framework("laravel").unwrap();
+        let resolution = resolve_with(laravel, &files, "A", None);
+        assert_eq!(resolution.mode, "local");
+        assert_eq!(winner(&resolution), None);
+        assert!(matches!(
+            resolution.candidates[1].status,
+            CandidateStatus::NotLoaded(_)
+        ));
+    }
+
+    #[test]
+    fn resolves_from_disk() {
+        let dir = project(&[
+            (".env", "A=1\n"),
+            ("package.json", r#"{"dependencies":{"vite":"6"}}"#),
+        ]);
+        let resolution = resolve(dir.path(), "A", Some("production")).unwrap();
+        assert_eq!(resolution.framework.id, "vite");
+        assert_eq!(resolution.candidates[0].file, ".env.production.local");
+        assert_eq!(winner(&resolution), Some(".env"));
+    }
+}

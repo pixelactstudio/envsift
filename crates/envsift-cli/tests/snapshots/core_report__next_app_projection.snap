@@ -1,0 +1,21 @@
+---
+source: crates/envsift-cli/tests/core_report.rs
+expression: projection(&report).trim_end()
+---
+project: next-app
+frameworks: next
+packageManagers: npm
+envFiles:
+  .env default 4
+  .env.example example 5
+  .env.local local 3
+  .env.production production 3
+variables:
+  BUILD_ID uses=1 files=-
+  DATABASE_URL uses=1 files=.env,.env.example
+  JWT_SIGNING_KEY uses=1 files=.env.local,.env.production
+  NEXT_PUBLIC_ADMIN_SECRET uses=0 files=.env.production public
+  NEXT_PUBLIC_API_URL uses=1 files=.env,.env.example public
+  NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY uses=1 files=.env.example,.env.local public
+  SESSION_SECRET uses=1 files=.env,.env.example
+  STRIPE_SECRET_KEY uses=2 files=.env,.env.example,.env.local,.env.production

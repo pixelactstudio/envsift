@@ -1,0 +1,13 @@
+# Fixtures
+
+Cross-language test data. Every value here is fake and exists only for tests.
+`.gitleaks.toml` allowlists this directory.
+
+| Directory   | Contents                                                       |
+| ----------- | -------------------------------------------------------------- |
+| `env/`      | `.env` parser cases shared by `@envsift/core` and Rust         |
+| `projects/` | Small sample projects for the scanner and framework detection  |
+| `crypto/`   | Interop vectors for send/open and team mode (test-only keys)   |
+
+Add a case once and run it from both languages. Never copy a real key or token
+into this directory.
