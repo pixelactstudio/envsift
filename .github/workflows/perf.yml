@@ -1,0 +1,187 @@
+name: Performance
+
+on:
+  pull_request:
+    paths:
+      - "apps/web/**"
+      - "packages/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "scripts/perf/**"
+      - ".github/lighthouse/**"
+      - ".github/workflows/perf.yml"
+  push:
+    branches: [dev, main]
+    paths:
+      - "apps/web/**"
+      - "packages/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "scripts/perf/**"
+      - ".github/lighthouse/**"
+      - ".github/workflows/perf.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ENVSIFT_TELEMETRY: "0"
+  CARGO_TERM_COLOR: always
+  TURBO_TELEMETRY_DISABLED: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      web: ${{ steps.filter.outputs.web == 'true' || steps.filter.outputs.perf == 'true' }}
+      cli: ${{ steps.filter.outputs.cli == 'true' || steps.filter.outputs.perf == 'true' }}
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Find changed areas
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            web:
+              - "apps/web/**"
+              - "packages/**"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - ".github/lighthouse/**"
+            cli:
+              - "crates/**"
+              - "packages/rules/**"
+              - "Cargo.toml"
+              - "Cargo.lock"
+            perf:
+              - "scripts/perf/**"
+              - ".github/workflows/perf.yml"
+
+  lighthouse:
+    name: Lighthouse
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Report only for now; the budgets are not enforced yet.
+    continue-on-error: true
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up the workspace
+        uses: ./.github/actions/setup
+        with:
+          frozen-lockfile: "false"
+
+      - name: Build the website
+        env:
+          # No analytics requests while measuring.
+          VITE_POSTHOG_KEY: ""
+        run: vp exec turbo run build --filter=@envsift/web
+
+      - name: Run Lighthouse CI
+        working-directory: apps/web
+        env:
+          LHCI_CONFIG: ../../.github/lighthouse/lighthouserc.json
+        run: |
+          if command -v npx > /dev/null; then
+            npx --yes @lhci/cli@0.16.1 autorun --config="$LHCI_CONFIG"
+          else
+            vp dlx @lhci/cli@0.16.1 autorun --config="$LHCI_CONFIG"
+          fi
+
+      - name: Write the summary
+        if: always()
+        run: bash scripts/perf/lighthouse-summary.sh apps/web/lighthouse-reports >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the Lighthouse reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lighthouse-reports
+          path: apps/web/lighthouse-reports/
+          retention-days: 14
+          if-no-files-found: warn
+
+  cli-bench:
+    name: CLI benchmarks
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Report only for now; there is no baseline to compare against yet.
+    continue-on-error: true
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Rust
+        uses: ./.github/actions/rust-setup
+        with:
+          cache-key: perf
+
+      - name: Install hyperfine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y hyperfine
+          hyperfine --version
+
+      - name: Build the release binary
+        id: build
+        run: cargo build --release -p envsift-cli
+
+      - name: Benchmark
+        id: bench
+        if: steps.build.outcome == 'success'
+        run: bash scripts/perf/cli-bench.sh target/release/envsift perf-results
+
+      - name: Criterion benchmarks (scanner, report, parser, scrubber)
+        id: criterion
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          mkdir -p perf-results
+          cargo bench -p envsift-core --bench scan --bench scrub -- --noplot 2>&1 | tee perf-results/criterion.txt
+          bash scripts/perf/criterion-summary.sh target/criterion >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write the summary on failure
+        if: always() && steps.bench.outcome != 'success'
+        run: |
+          {
+            echo "## CLI performance"
+            echo ""
+            echo "No results: the release build or the benchmark failed. Check the job log."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the benchmark results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-benchmarks
+          path: |
+            perf-results/*.md
+            perf-results/*.json
+            perf-results/*.txt
+          retention-days: 14
+          if-no-files-found: warn

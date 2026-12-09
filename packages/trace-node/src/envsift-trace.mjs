@@ -1,0 +1,427 @@
+// EnvSift trace hook for Node.js.
+//
+// `envsift trace` loads this file with NODE_OPTIONS="--import <file URL>".
+// When ENVSIFT_TRACE_FILE is set, it replaces `process.env` with a Proxy that
+// records which variables are read, listed, set or deleted, and by whom (the
+// app or an npm package). It also records `.env*` files read through
+// `fs.readFileSync` or `fs.promises.readFile` (dotenv, @next/env, Vite).
+// Events are JSON lines appended to ENVSIFT_TRACE_FILE. Values are never
+// recorded. Without ENVSIFT_TRACE_FILE the module does nothing.
+
+import { Buffer } from "node:buffer"
+import fs from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
+import path from "node:path"
+import process from "node:process"
+import { setInterval } from "node:timers"
+import { URL, fileURLToPath } from "node:url"
+
+export const TRACE_FILE_ENV = "ENVSIFT_TRACE_FILE"
+
+const FLUSH_INTERVAL_MS = 1000
+const STACK_LIMIT = 20
+const INSTALLED = Symbol.for("envsift.trace.installed")
+const HOOK_URL = import.meta.url
+const HOOK_FILE = fileURLToPath(HOOK_URL)
+const { openSync, writeSync } = fs
+
+// Property names that runtimes and libraries probe on any object. They only
+// count as env reads when the variable really exists.
+const PROBED_KEYS = new Set([
+  "$$typeof",
+  "@@__IMMUTABLE_ITERABLE__@@",
+  "@@__IMMUTABLE_RECORD__@@",
+  "__proto__",
+  "asymmetricMatch",
+  "constructor",
+  "hasOwnProperty",
+  "inspect",
+  "isPrototypeOf",
+  "nodeType",
+  "propertyIsEnumerable",
+  "then",
+  "toJSON",
+  "toLocaleString",
+  "toString",
+  "valueOf",
+])
+
+const ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=(.*)$/
+
+let busy = false
+
+// Runs `action` unless the hook is already running on this thread, so lookups
+// made by the hook itself (paths, stacks) are never traced. Errors are
+// swallowed: tracing must never break the host program.
+function guarded(action, fallback) {
+  if (busy) {
+    return fallback
+  }
+  busy = true
+  try {
+    return action()
+  } catch {
+    return fallback
+  } finally {
+    busy = false
+  }
+}
+
+function toPath(file) {
+  if (!file.startsWith("file:")) {
+    return file
+  }
+  try {
+    return fileURLToPath(file)
+  } catch {
+    return file
+  }
+}
+
+function relativeFile(file) {
+  try {
+    const relative = path.relative(process.cwd(), toPath(file))
+    return relative.split(path.sep).join("/")
+  } catch {
+    return file
+  }
+}
+
+/**
+ * Maps a stack frame file to the code that owns it: `app`, an npm package
+ * name, or `null` for Node.js internals.
+ */
+export function packageFromPath(file) {
+  if (!file || file.startsWith("node:") || file.startsWith("internal/")) {
+    return null
+  }
+  const normalized = toPath(file).replaceAll("\\", "/")
+  const marker = "/node_modules/"
+  const index = normalized.lastIndexOf(marker)
+  if (index === -1) {
+    return "app"
+  }
+  const rest = normalized.slice(index + marker.length)
+  const [first = "", second = ""] = rest.split("/")
+  if (first.startsWith("@") && second) {
+    return `${first}/${second}`
+  }
+  return first || "app"
+}
+
+/**
+ * The caller described by V8 call sites: the first frame outside this file
+ * and outside Node.js internals. App callers keep their file and line.
+ */
+export function callerFromSites(sites) {
+  for (const site of sites) {
+    const file = site.getFileName?.()
+    if (!file || file === HOOK_URL || file === HOOK_FILE) {
+      continue
+    }
+    const by = packageFromPath(file)
+    if (by === null) {
+      continue
+    }
+    if (by !== "app") {
+      return { by }
+    }
+    const line = site.getLineNumber?.() ?? undefined
+    return { by, file: relativeFile(file), line }
+  }
+  return { by: "node" }
+}
+
+/** Finds who called into `process.env` or `fs` from a cheap stack capture. */
+export function captureCaller() {
+  const previousLimit = Error.stackTraceLimit
+  const previousPrepare = Error.prepareStackTrace
+  const holder = {}
+  let sites = []
+  try {
+    Error.stackTraceLimit = STACK_LIMIT
+    Error.prepareStackTrace = (_error, callSites) => callSites
+    Error.captureStackTrace(holder, captureCaller)
+    sites = holder.stack
+  } catch {
+    // A broken stack leaves the caller unknown.
+  } finally {
+    Error.stackTraceLimit = previousLimit
+    Error.prepareStackTrace = previousPrepare
+  }
+  return callerFromSites(Array.isArray(sites) ? sites : [])
+}
+
+function unclosedQuote(value) {
+  const trimmed = value.trimStart()
+  const quote = trimmed[0]
+  if (quote !== '"' && quote !== "'" && quote !== "`") {
+    return null
+  }
+  return trimmed.slice(1).includes(quote) ? null : quote
+}
+
+/** Names assigned in an env file, without duplicates. Values are not kept. */
+export function envFileKeys(text) {
+  const keys = []
+  let openQuote = null
+  for (const line of text.split(/\r?\n/)) {
+    if (openQuote) {
+      if (line.includes(openQuote)) {
+        openQuote = null
+      }
+      continue
+    }
+    const match = ASSIGNMENT.exec(line)
+    if (!match) {
+      continue
+    }
+    if (!keys.includes(match[1])) {
+      keys.push(match[1])
+    }
+    openQuote = unclosedQuote(match[2])
+  }
+  return keys
+}
+
+function appender(traceFile) {
+  let fd = null
+  return (text) => {
+    if (fd === null) {
+      fd = openSync(traceFile, "a")
+    }
+    writeSync(fd, text)
+  }
+}
+
+/**
+ * Writes events as JSON lines. The first event per (kind, variable, caller)
+ * is written right away; repeats are counted and written by `flush` as `n`.
+ */
+export function createRecorder(traceFile, options = {}) {
+  const now = options.now ?? Date.now
+  const pid = options.pid ?? process.pid
+  const append = options.append ?? appender(traceFile)
+  const seen = new Map()
+
+  function write(events) {
+    if (events.length === 0) {
+      return
+    }
+    const text = events.map((item) => `${JSON.stringify(item)}\n`).join("")
+    try {
+      append(text)
+    } catch {
+      // Tracing must never break the host program.
+    }
+  }
+
+  function event(kind, name, caller, count) {
+    return {
+      t: kind,
+      var: name,
+      by: caller.by,
+      file: caller.file,
+      line: caller.line,
+      runtime: "node",
+      pid,
+      ts: now(),
+      n: count > 1 ? count : undefined,
+    }
+  }
+
+  function record(kind, name, caller) {
+    const key = `${kind}\u0000${name ?? ""}\u0000${caller.by}`
+    const entry = seen.get(key)
+    if (entry) {
+      entry.pending += 1
+      return
+    }
+    seen.set(key, { kind, name, by: caller.by, pending: 0 })
+    write([event(kind, name, caller, 1)])
+  }
+
+  function load(file, caller, keys) {
+    const base = event("load", undefined, caller, 1)
+    write([{ ...base, file, line: undefined, keys }])
+  }
+
+  function flush() {
+    const events = []
+    for (const entry of seen.values()) {
+      if (entry.pending > 0) {
+        const caller = { by: entry.by }
+        events.push(event(entry.kind, entry.name, caller, entry.pending))
+        entry.pending = 0
+      }
+    }
+    write(events)
+  }
+
+  return { record, load, flush }
+}
+
+/**
+ * Wraps an env object (normally `process.env`) in a Proxy that reports reads,
+ * listings, writes and deletes to `recorder`. Every operation is forwarded to
+ * the original object, so Node.js semantics (string coercion, `delete`, `in`,
+ * `Object.keys`, spreading, JSON) stay the same. Reads made by a caller while
+ * it lists the variables (spreading, `Object.keys` loops) in the same tick
+ * count as part of the listing.
+ */
+export function createEnvProxy(target, recorder, findCaller = captureCaller) {
+  let listing = null
+
+  function track(kind, key) {
+    if (typeof key !== "string") {
+      return
+    }
+    guarded(() => {
+      if (PROBED_KEYS.has(key) && !Object.hasOwn(target, key)) {
+        return
+      }
+      const caller = findCaller()
+      if (kind !== "read" || listing !== caller.by) {
+        recorder.record(kind, key, caller)
+      }
+    })
+  }
+
+  function trackListing() {
+    guarded(() => {
+      const caller = findCaller()
+      recorder.record("enumerate", undefined, caller)
+      if (listing === null) {
+        Promise.resolve().then(() => {
+          listing = null
+        })
+      }
+      listing = caller.by
+    })
+  }
+
+  return new Proxy(target, {
+    get(env, key) {
+      track("read", key)
+      return Reflect.get(env, key)
+    },
+    has(env, key) {
+      track("read", key)
+      return Reflect.has(env, key)
+    },
+    getOwnPropertyDescriptor(env, key) {
+      track("read", key)
+      return Reflect.getOwnPropertyDescriptor(env, key)
+    },
+    ownKeys(env) {
+      trackListing()
+      return Reflect.ownKeys(env)
+    },
+    set(env, key, value) {
+      track("set", key)
+      return Reflect.set(env, key, value)
+    },
+    defineProperty(env, key, descriptor) {
+      track("set", key)
+      return Reflect.defineProperty(env, key, descriptor)
+    },
+    deleteProperty(env, key) {
+      track("delete", key)
+      return Reflect.deleteProperty(env, key)
+    },
+  })
+}
+
+function pathOf(file) {
+  if (typeof file === "string") {
+    return file
+  }
+  if (file instanceof URL) {
+    return fileURLToPath(file)
+  }
+  if (Buffer.isBuffer(file)) {
+    return file.toString()
+  }
+  return null
+}
+
+function isEnvPath(file) {
+  const filePath = pathOf(file)
+  return filePath !== null && path.basename(filePath).startsWith(".env")
+}
+
+function envFileCaller(file) {
+  return guarded(() => (isEnvPath(file) ? captureCaller() : null), null)
+}
+
+function noteLoad(recorder, file, content, caller) {
+  guarded(() => {
+    const text = Buffer.isBuffer(content) ? content.toString("utf8") : content
+    const loaded = relativeFile(pathOf(file))
+    recorder.load(loaded, caller, envFileKeys(String(text)))
+  })
+}
+
+function patchFs(recorder) {
+  const readFileSync = fs.readFileSync
+  fs.readFileSync = function envsiftReadFileSync(...args) {
+    const content = Reflect.apply(readFileSync, this, args)
+    const caller = envFileCaller(args[0])
+    if (caller !== null) {
+      noteLoad(recorder, args[0], content, caller)
+    }
+    return content
+  }
+
+  const promises = fs.promises
+  const readFile = promises.readFile
+  promises.readFile = async function envsiftReadFile(...args) {
+    const caller = envFileCaller(args[0])
+    const content = await Reflect.apply(readFile, this, args)
+    if (caller !== null) {
+      noteLoad(recorder, args[0], content, caller)
+    }
+    return content
+  }
+
+  // ESM named imports of node:fs only see the patched functions after this.
+  syncBuiltinESMExports()
+}
+
+function replaceProcessEnv(proxy) {
+  try {
+    Object.defineProperty(process, "env", {
+      configurable: true,
+      enumerable: true,
+      value: proxy,
+      writable: true,
+    })
+  } catch {
+    // Leave `process.env` alone when this Node.js version does not allow it.
+  }
+}
+
+/** Starts tracing into `traceFile`. Calling it again does nothing. */
+export function install(traceFile) {
+  if (globalThis[INSTALLED]) {
+    return globalThis[INSTALLED]
+  }
+  const recorder = createRecorder(traceFile)
+  const proxy = createEnvProxy(process.env, recorder)
+  replaceProcessEnv(proxy)
+  patchFs(recorder)
+  setInterval(recorder.flush, FLUSH_INTERVAL_MS).unref()
+  process.on("exit", recorder.flush)
+  const state = { recorder, proxy }
+  globalThis[INSTALLED] = state
+  return state
+}
+
+const traceFile = process.env[TRACE_FILE_ENV]
+if (traceFile) {
+  try {
+    install(traceFile)
+  } catch {
+    // Tracing must never break the host program.
+  }
+}

@@ -1,0 +1,410 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and package everything, but skip the GitHub release and npm publish.
+        type: boolean
+        default: true
+      version:
+        description: Version to build (defaults to the workspace version in Cargo.toml).
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  ENVSIFT_TELEMETRY: "0"
+  TURBO_TELEMETRY_DISABLED: "1"
+  # Public PostHog project token and host compiled into release binaries (not a secret).
+  ENVSIFT_POSTHOG_KEY: phc_s7TYhXgTceKaeoojeBuw5cQSHzEouRjXeUTyMET3tqR9
+  ENVSIFT_POSTHOG_HOST: https://e.damnlabs.com
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      dry_run: ${{ steps.version.outputs.dry_run }}
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Resolve the version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          cargo_version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          if [ -z "$cargo_version" ]; then
+            echo "::error::Could not read the workspace version from Cargo.toml"
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            dry_run=false
+          else
+            version="${INPUT_VERSION:-$cargo_version}"
+            version="${version#v}"
+            dry_run="${INPUT_DRY_RUN:-true}"
+          fi
+
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::\"$version\" is not a semver version"
+            exit 1
+          fi
+          if [ "$version" != "$cargo_version" ]; then
+            message="Release version $version does not match the Cargo.toml workspace version $cargo_version"
+            if [ "$dry_run" = "true" ]; then
+              echo "::warning::$message"
+            else
+              echo "::error::$message. Bump [workspace.package].version first."
+              exit 1
+            fi
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Release plan"
+            echo ""
+            echo "- Version: \`$version\`"
+            echo "- Dry run: \`$dry_run\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  report-ui:
+    name: Report UI
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      built: ${{ steps.check.outputs.exists }}
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Check for the report UI package
+        id: check
+        run: |
+          if [ -f packages/report-ui/package.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "packages/report-ui does not exist yet; the CLI embeds its fallback page."
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up the workspace
+        if: steps.check.outputs.exists == 'true'
+        uses: ./.github/actions/setup
+        with:
+          frozen-lockfile: ${{ needs.plan.outputs.dry_run == 'true' && 'false' || 'true' }}
+
+      - name: Build @envsift/report-ui
+        if: steps.check.outputs.exists == 'true'
+        run: |
+          vp exec turbo run build --filter=@envsift/report-ui
+          test -f packages/report-ui/dist/report.html
+
+      - name: Upload the report UI
+        if: steps.check.outputs.exists == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-ui
+          path: packages/report-ui/dist/report.html
+          retention-days: 7
+          if-no-files-found: error
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [plan, report-ui]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            run: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            run: true
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            run: true
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            run: true
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            run: false
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            run: true
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      # Keep macOS metadata files (._*) out of the tarballs.
+      COPYFILE_DISABLE: "1"
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Download the report UI
+        if: needs.report-ui.outputs.built == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-ui
+          path: packages/report-ui/dist
+
+      - name: Install the stable Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Restore the cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build the envsift binary
+        run: |
+          locked=""
+          if [ -f Cargo.lock ]; then locked="--locked"; fi
+          cargo build --release ${locked:+"$locked"} --target "$TARGET" -p envsift-cli
+
+      - name: Build the trace preload library
+        if: runner.os == 'Linux' && hashFiles('crates/envsift-trace-preload/Cargo.toml') != ''
+        run: |
+          locked=""
+          if [ -f Cargo.lock ]; then locked="--locked"; fi
+          case "$TARGET" in
+            *-musl)
+              # musl links statically by default, which rules out a cdylib.
+              if ! RUSTFLAGS="-C target-feature=-crt-static" \
+                cargo build --release ${locked:+"$locked"} --target "$TARGET" -p envsift-trace-preload; then
+                echo "::warning::Could not build libenvsift_trace.so for $TARGET; the archive ships without it."
+              fi
+              ;;
+            *)
+              cargo build --release ${locked:+"$locked"} --target "$TARGET" -p envsift-trace-preload
+              ;;
+          esac
+
+      - name: Package
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          name="envsift-${VERSION}-${TARGET}"
+          release_dir="target/$TARGET/release"
+
+          mkdir -p "stage/$name" dist "bin/$TARGET"
+          cp "$release_dir/envsift$exe" "stage/$name/"
+          cp LICENSE README.md "stage/$name/"
+          if [ -f "$release_dir/libenvsift_trace_preload.so" ]; then
+            cp "$release_dir/libenvsift_trace_preload.so" "stage/$name/libenvsift_trace.so"
+            cp "stage/$name/libenvsift_trace.so" "bin/$TARGET/"
+          fi
+          cp "stage/$name/envsift$exe" "bin/$TARGET/"
+
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            archive="$name.zip"
+            (cd stage && 7z a -tzip "../dist/$archive" "$name" > /dev/null)
+          else
+            archive="$name.tar.gz"
+            tar -C stage -czf "dist/$archive" "$name"
+          fi
+
+          if command -v sha256sum > /dev/null; then
+            hash="$(sha256sum "dist/$archive" | cut -d ' ' -f 1)"
+          else
+            hash="$(shasum -a 256 "dist/$archive" | cut -d ' ' -f 1)"
+          fi
+          printf '%s  %s\n' "$hash" "$archive" > "dist/$archive.sha256"
+          cat "dist/$archive.sha256"
+          ls -l "stage/$name"
+
+      - name: Smoke test the binary
+        if: matrix.run
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          output="$("stage/envsift-${VERSION}-${TARGET}/envsift$exe" --version)"
+          echo "$output"
+          case "$output" in
+            *"$VERSION"*) ;;
+            *)
+              echo "::warning::envsift --version printed \"$output\", expected $VERSION"
+              ;;
+          esac
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload the binaries for npm
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bin-${{ matrix.target }}
+          path: bin/
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+    steps:
+      - name: Download the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write checksums.txt
+        working-directory: dist
+        run: |
+          cat ./*.sha256 | sort -k 2 > checksums.txt
+          sha256sum --check --strict checksums.txt
+          {
+            echo "## Release assets for v$VERSION"
+            echo ""
+            echo '```'
+            cat checksums.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the release assets
+        if: needs.plan.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Create the GitHub release
+        if: needs.plan.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY" --title "v$VERSION" --generate-notes)
+          if [ "$EVENT_NAME" = "push" ]; then
+            args+=(--verify-tag)
+          else
+            args+=(--target "$GITHUB_SHA")
+          fi
+          case "$VERSION" in
+            *-*) args+=(--prerelease) ;;
+          esac
+          gh release create "v$VERSION" "${args[@]}" dist/*
+
+  npm:
+    name: npm packages
+    needs: [plan, build, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+    steps:
+      - name: Check out repository with actions/checkout v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Node.js with actions/setup-node v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          registry-url: https://registry.npmjs.org
+
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bin-*
+          path: binaries
+          merge-multiple: true
+
+      - name: Stage the packages
+        run: node packages/npm/scripts/stage.ts --version "$VERSION" --binaries binaries --out npm-dist
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          tag=latest
+          case "$VERSION" in
+            *-*) tag=next ;;
+          esac
+
+          publish=true
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: packing the npm packages without publishing."
+            publish=false
+          elif [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice::NPM_TOKEN is not set; skipped publishing to npm."
+            publish=false
+          fi
+
+          while IFS= read -r dir; do
+            [ -n "$dir" ] || continue
+            name="$(node -p "require('./npm-dist/$dir/package.json').name")"
+            if [ "$publish" != "true" ]; then
+              (cd "npm-dist/$dir" && npm pack --dry-run)
+              continue
+            fi
+            if npm view "$name@$VERSION" version > /dev/null 2>&1; then
+              echo "$name@$VERSION is already published; skipping."
+              continue
+            fi
+            (cd "npm-dist/$dir" && npm publish --provenance --access public --tag "$tag")
+          done < npm-dist/publish-order.txt
+
+          {
+            echo "## npm"
+            echo ""
+            if [ "$publish" = "true" ]; then
+              echo "Published \`envsift@$VERSION\` and its platform packages with the \`$tag\` tag."
+            else
+              echo "Skipped publishing \`envsift@$VERSION\` (dry run or no \`NPM_TOKEN\`)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

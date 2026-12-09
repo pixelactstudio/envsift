@@ -1,0 +1,129 @@
+//! `envsift exposed` against a fake home directory.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod ops_common;
+
+use envsift_core::redact::mask;
+use ops_common::{Sandbox, github_token, run, stripe_live, unencrypted_ssh_key};
+use serde_json::Value;
+
+fn exposed(sandbox: &Sandbox, args: &[&str], code: i32) -> (String, String) {
+    let mut command = sandbox.envsift(&sandbox.work);
+    command.arg("exposed").args(args);
+    run(&mut command, code)
+}
+
+fn sources(exposure: &Value) -> Vec<String> {
+    exposure["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|location| location["source"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn dedupes_the_same_secret_and_masks_it() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    let line = format!("STRIPE_SECRET_KEY={key}\n");
+    sandbox.home_file("code/shop/.env", &line);
+    let local = format!("PORT=3000\nSTRIPE_KEY=\"{key}\"\n");
+    sandbox.home_file("projects/admin/.env.local", &local);
+    sandbox.home_file("code/shop/.env.example", &line);
+
+    let (stdout, stderr) = exposed(&sandbox, &["--json"], 1);
+    assert!(!stdout.contains(&key) && !stderr.contains(&key));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let exposures = result["exposures"].as_array().unwrap();
+    assert_eq!(exposures.len(), 1, "{stdout}");
+    let exposure = &exposures[0];
+    assert_eq!(exposure["masked"], mask(&key));
+    assert_eq!(exposure["provider"], "Stripe");
+    assert_eq!(exposure["severity"], "critical");
+    let paths: Vec<&str> = exposure["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|location| location["path"].as_str().unwrap())
+        .collect();
+    let expected = vec!["~/code/shop/.env", "~/projects/admin/.env.local"];
+    assert_eq!(paths, expected);
+    assert!(result["score"]["value"].as_u64().unwrap() < 100);
+
+    let (text, _) = exposed(&sandbox, &[], 1);
+    assert!(text.contains("found in 2 places"), "{text}");
+    assert!(text.contains(&mask(&key)), "{text}");
+    assert!(!text.contains(&key));
+}
+
+#[test]
+fn checks_every_kind_of_source() {
+    let sandbox = Sandbox::new();
+    let token = github_token();
+    let key = stripe_live();
+    sandbox.home_file(".ssh/id_ed25519", &unencrypted_ssh_key());
+    sandbox.home_file(".ssh/id_ed25519.pub", "ssh-ed25519 AAAA test\n");
+    let history = format!(": 1:0;export STRIPE_KEY={key}\n");
+    sandbox.home_file(".zsh_history", &history);
+    let npmrc = format!("//npm.pkg.github.com/:_authToken={token}\n");
+    sandbox.home_file(".npmrc", &npmrc);
+    let remote = format!("[remote \"origin\"]\n\turl = https://{token}@github.com/a/b.git\n");
+    sandbox.home_file("code/app/.git/config", &remote);
+    let material = ["fake", "material", "123"].join("-");
+    let service = format!(r#"{{"type": "service_account", "private_key": "{material}"}}"#);
+    sandbox.home_file("Downloads/project-123.json", &service);
+
+    let (stdout, _) = exposed(&sandbox, &["--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let exposures = result["exposures"].as_array().unwrap();
+    let mut found: Vec<String> = exposures.iter().flat_map(sources).collect();
+    found.sort();
+    let expected = [
+        "config-file",
+        "git-remote",
+        "service-account",
+        "shell-history",
+        "ssh-key",
+    ];
+    assert_eq!(found, expected, "{stdout}");
+    assert!(!stdout.contains(&token) && !stdout.contains(&key));
+    assert!(!stdout.contains(&material));
+    let ssh = exposures
+        .iter()
+        .find(|exposure| sources(exposure) == ["ssh-key"])
+        .unwrap();
+    assert_eq!(ssh["masked"], "(private key)");
+    let token_places = exposures
+        .iter()
+        .find(|exposure| sources(exposure).len() == 2)
+        .unwrap();
+    assert_eq!(token_places["provider"], "GitHub");
+}
+
+#[test]
+fn skips_history_when_asked_and_reports_a_clean_home() {
+    let sandbox = Sandbox::new();
+    let history = format!("export STRIPE_KEY={}\n", stripe_live());
+    sandbox.home_file(".bash_history", &history);
+    let (stdout, _) = exposed(&sandbox, &["--no-history"], 0);
+    assert!(stdout.contains("No exposed secrets found"), "{stdout}");
+
+    let (stdout, _) = exposed(&sandbox, &[], 1);
+    assert!(stdout.contains("~/.bash_history:1"), "{stdout}");
+}
+
+#[test]
+fn searches_only_the_given_roots() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    sandbox.home_file("code/app/.env", &format!("STRIPE_SECRET_KEY={key}\n"));
+    let elsewhere = sandbox.work.join("other");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let mut command = sandbox.envsift(&sandbox.work);
+    command.args(["exposed", "--no-history", "--roots"]);
+    command.arg(&elsewhere);
+    let (stdout, _) = run(&mut command, 0);
+    assert!(stdout.contains("No exposed secrets found"), "{stdout}");
+}

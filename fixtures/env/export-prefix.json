@@ -1,0 +1,12 @@
+{
+  "name": "export prefix",
+  "input": "export API_URL=https://example.test\nexport  DEBUG=true",
+  "expected": {
+    "entries": [
+      { "key": "API_URL", "value": "https://example.test", "line": 1 },
+      { "key": "DEBUG", "value": "true", "line": 2 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

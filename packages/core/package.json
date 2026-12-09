@@ -1,0 +1,28 @@
+{
+  "name": "@envsift/core",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@envsift/rules": "workspace:*"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test:unit": "vp test",
+    "test:coverage": "vp test --coverage",
+    "clean": "git clean -xdf .cache .turbo coverage node_modules"
+  },
+  "devDependencies": {
+    "@envsift/typescript-config": "workspace:*",
+    "@types/node": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

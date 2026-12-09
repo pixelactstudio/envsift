@@ -1,0 +1,194 @@
+import { describe, expect, it } from "vite-plus/test"
+
+import {
+  countBySeverity,
+  groupBySeverity,
+  readsByPackage,
+  reportStats,
+  sortFindings,
+  summarizeVariables,
+} from "./derive"
+import type { VariableSummary } from "./derive"
+import { countByFilter, DEFAULT_QUERY, filterVariables } from "./filters"
+import type { VariableQuery } from "./filters"
+import { loadSampleReport } from "./sample"
+
+const report = loadSampleReport()
+const summaries = summarizeVariables(report)
+
+function summary(name: string): VariableSummary {
+  const found = summaries.find((entry) => entry.variable.name === name)
+  if (!found) throw new Error(`No variable ${name}`)
+  return found
+}
+
+function names(query: Partial<VariableQuery>) {
+  const rows = filterVariables(summaries, { ...DEFAULT_QUERY, ...query })
+  return rows.map((entry) => entry.variable.name)
+}
+
+describe("summarizeVariables", () => {
+  it("flags a secret that reaches client code as exposed", () => {
+    const { flags } = summary("NEXT_PUBLIC_STRIPE_SECRET_KEY")
+    expect(flags.exposed).toBe(true)
+    expect(flags.client).toBe(true)
+    expect(flags.secret).toBe(true)
+  })
+
+  it("flags variables read in code but defined nowhere as missing", () => {
+    expect(summary("ANALYTICS_WRITE_KEY").flags.missing).toBe(true)
+    expect(summary("ANALYTICS_WRITE_KEY").definedIn).toEqual([])
+  })
+
+  it("flags variables missing from the example file", () => {
+    expect(summary("STRIPE_WEBHOOK_SECRET").flags.missing).toBe(true)
+    expect(summary("DATABASE_URL").flags.missing).toBe(false)
+  })
+
+  it("flags defined but never read variables as unused", () => {
+    expect(summary("LEGACY_MAILGUN_KEY").flags.unused).toBe(true)
+    expect(summary("DATABASE_URL").flags.unused).toBe(false)
+  })
+
+  it("lists defining files in load order", () => {
+    expect(summary("DATABASE_URL").definedIn).toEqual([
+      ".env.local",
+      ".env.production",
+      ".env",
+      ".env.example",
+    ])
+  })
+
+  it("derives providers, modes and shapes", () => {
+    const stripe = summary("STRIPE_SECRET_KEY")
+    expect(stripe.providers).toEqual(["Stripe"])
+    expect(stripe.mode).toBe("live")
+    expect(stripe.shape).toBe("secret")
+    expect(summary("DATABASE_URL").shape).toBe("postgres-url")
+  })
+
+  it("counts distinct values outside the example file", () => {
+    expect(summary("JWT_SECRET").distinctValues).toBe(1)
+    expect(summary("DATABASE_URL").distinctValues).toBe(3)
+  })
+
+  it("attaches findings and the worst severity", () => {
+    const jwt = summary("JWT_SECRET")
+    expect(jwt.findings.map((finding) => finding.kind)).toEqual([
+      "weak-value",
+      "same-secret-across-envs",
+    ])
+    expect(jwt.worstSeverity).toBe("high")
+    expect(summary("REDIS_URL").worstSeverity).toBe("info")
+    expect(summary("NODE_ENV").worstSeverity).toBeUndefined()
+  })
+})
+
+describe("reportStats", () => {
+  it("counts the sample report", () => {
+    expect(reportStats(report, summaries)).toEqual({
+      variables: 12,
+      envFiles: 4,
+      usages: 17,
+      usageFiles: 16,
+      secrets: 8,
+      publicVariables: 3,
+      missing: 3,
+      unused: 1,
+      exposed: 1,
+      findings: { critical: 2, high: 3, medium: 3, low: 1, info: 1 },
+      providers: ["Mailgun", "Stripe", "Supabase"],
+    })
+  })
+})
+
+describe("findings helpers", () => {
+  it("groups by severity, most severe first, skipping empty groups", () => {
+    const groups = groupBySeverity(report.findings)
+    expect(groups.map((group) => group.severity)).toEqual([
+      "critical",
+      "high",
+      "medium",
+      "low",
+      "info",
+    ])
+    expect(groupBySeverity([])).toEqual([])
+  })
+
+  it("sorts findings without mutating the input", () => {
+    const reversed = [...report.findings].reverse()
+    const sorted = sortFindings(reversed)
+    expect(sorted[0]?.severity).toBe("critical")
+    expect(sorted.at(-1)?.severity).toBe("info")
+    expect(reversed[0]?.severity).toBe("info")
+  })
+
+  it("counts by severity", () => {
+    expect(countBySeverity([])).toEqual({
+      critical: 0,
+      high: 0,
+      medium: 0,
+      low: 0,
+      info: 0,
+    })
+  })
+})
+
+describe("readsByPackage", () => {
+  it("puts the app first and flags packages that read secrets", () => {
+    const readers = readsByPackage(report)
+    expect(readers.map((reader) => reader.by)).toEqual([
+      "app",
+      "react-dom",
+      "@prisma/client",
+      "analytics-sdk",
+    ])
+    expect(readers[0]?.reads).toBe(12)
+    expect(readers.at(-1)?.secrets).toEqual(["STRIPE_SECRET_KEY"])
+  })
+})
+
+describe("filterVariables", () => {
+  it("sorts by severity by default", () => {
+    expect(names({}).slice(0, 2)).toEqual([
+      "NEXT_PUBLIC_STRIPE_SECRET_KEY",
+      "JWT_SECRET",
+    ])
+  })
+
+  it("combines filters with AND", () => {
+    expect(names({ filters: ["missing"], sort: "name" })).toEqual([
+      "ANALYTICS_WRITE_KEY",
+      "NEXT_PUBLIC_STRIPE_SECRET_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+    ])
+    expect(names({ filters: ["missing", "exposed"] })).toEqual([
+      "NEXT_PUBLIC_STRIPE_SECRET_KEY",
+    ])
+    expect(names({ filters: ["unused"] })).toEqual(["LEGACY_MAILGUN_KEY"])
+  })
+
+  it("searches names, files and providers case-insensitively", () => {
+    expect(names({ search: "redis" })).toEqual(["REDIS_URL"])
+    expect(names({ search: "supabase-admin.ts" })).toEqual([
+      "SUPABASE_SERVICE_ROLE_KEY",
+    ])
+    expect(names({ search: "mailgun" })).toEqual(["LEGACY_MAILGUN_KEY"])
+    expect(names({ search: "  " })).toHaveLength(12)
+  })
+
+  it("sorts by usages and by file count", () => {
+    expect(names({ sort: "usages" })[0]).toBe("DATABASE_URL")
+    expect(names({ sort: "files" })[0]).toBe("DATABASE_URL")
+  })
+
+  it("counts every filter", () => {
+    expect(countByFilter(summaries)).toEqual({
+      missing: 3,
+      unused: 1,
+      secret: 8,
+      exposed: 1,
+      client: 3,
+    })
+  })
+})

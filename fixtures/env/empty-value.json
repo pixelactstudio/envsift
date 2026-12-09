@@ -1,0 +1,12 @@
+{
+  "name": "empty value",
+  "input": "EMPTY=\nNAME=ok",
+  "expected": {
+    "entries": [
+      { "key": "EMPTY", "value": "", "line": 1 },
+      { "key": "NAME", "value": "ok", "line": 2 }
+    ],
+    "issues": [{ "severity": "warning", "line": 1, "key": "EMPTY" }],
+    "duplicateKeys": []
+  }
+}

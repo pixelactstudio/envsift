@@ -1,0 +1,119 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/pixelactstudio/envsift"
+homepage = "https://envsift.damnlabs.com"
+authors = ["Pixelact Studio"]
+
+[workspace.dependencies]
+envsift-core = { path = "crates/envsift-core", version = "0.3.0" }
+envsift-crypto = { path = "crates/envsift-crypto", version = "0.3.0" }
+
+aho-corasick = "1.1"
+anstream = "0.6"
+clap = { version = "4.5", features = ["derive", "wrap_help"] }
+clap_complete = "4.5"
+ctrlc = "3.4"
+directories = "6"
+getrandom = "0.3"
+hmac = "0.12"
+ignore = "0.4"
+inquire = { version = "0.9", default-features = false, features = [
+  "crossterm",
+] }
+libc = "0.2"
+nix = { version = "0.30", default-features = false, features = [
+  "process",
+  "signal",
+] }
+owo-colors = "4"
+regex = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = "0.3"
+thiserror = "2"
+tiny_http = "0.12"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+uuid = { version = "1", features = ["v4"] }
+yaml-rust2 = { version = "0.11", default-features = false }
+
+# Crypto (send/open, team mode)
+age = { version = "0.11.1", features = ["armor", "ssh"] }
+age-core = "0.11"
+base64 = "0.22"
+chacha20poly1305 = "0.10.1"
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+rpassword = "7.3"
+sha2 = "0.10"
+ssh-key = { version = "0.6.7", default-features = false, features = [
+  "ed25519",
+  "encryption",
+  "rand_core",
+  "rsa",
+  "std",
+] }
+toml = "1"
+zeroize = "1.8"
+
+# Test-only
+assert_cmd = "2"
+criterion = { version = "0.5", default-features = false, features = [
+  "cargo_bench_support",
+] }
+insta = "1"
+predicates = "3"
+tempfile = "3"
+mockito = "1.7"
+proptest = "1.5"
+rand_chacha = "0.3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+# Pedantic lints that add noise without catching bugs in this codebase.
+doc_markdown = "allow"
+fn_params_excessive_bools = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"
+unnecessary_wraps = "allow"
+
+# Key derivation (bcrypt-pbkdf) and RSA key generation are very slow unoptimized; tests use both.
+[profile.dev.package.bcrypt-pbkdf]
+opt-level = 3
+
+[profile.dev.package.blowfish]
+opt-level = 3
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
+# Release builds ship one binary per target, so build time matters less than size and speed.
+# Fat LTO with one codegen unit optimizes across every crate. Panics keep unwinding: a panic on
+# a background thread (telemetry, output pumps) must not abort the command. See
+# docs/performance.md.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+strip = true

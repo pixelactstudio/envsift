@@ -1,0 +1,46 @@
+# EnvSift
+
+> Private, browser-only tools for comparing, inspecting, formatting, merging, redacting, and converting environment variable files.
+
+EnvSift processes all pasted and local file content inside the user's browser. It does not upload, store, or include ENV contents, keys, values, or filenames in analytics.
+
+## Tools
+
+- [ENV Compare](https://envsift.damnlabs.com/compare): Find missing and changed variables across two or more environments.
+- [.env.example Generator](https://envsift.damnlabs.com/example): Remove values and create a safe template.
+- [ENV Validator](https://envsift.damnlabs.com/validator): Detect invalid lines, duplicate keys, empty values, missing references, and risky whitespace.
+- [Merge and Clean](https://envsift.damnlabs.com/merge): Combine ENV files with explicit conflict resolution and stable ordering.
+- [ENV Formatter](https://envsift.damnlabs.com/format): Normalize quotes, ordering, comments, and duplicate assignments.
+- [Format Converter](https://envsift.damnlabs.com/convert): Convert ENV or flat JSON to ENV, JSON, shell exports, or Docker Compose syntax.
+- [Report viewer](https://envsift.damnlabs.com/report): Open a report from envsift report. The file stays in the browser tab.
+- [ENV Hygiene Score](https://envsift.damnlabs.com/score): Score a .env file from 0 to 100 for plain-text secrets, public-prefix exposure, weak values, duplicates, naming, and drift from .env.example, with a fix per finding and a shareable card that contains names and counts only.
+- [Why is my env var undefined?](https://envsift.damnlabs.com/why): Interactive troubleshooter for Next.js, Vite, Node.js and dotenv, Docker Compose, and Vercel that returns the likely cause, the load order, and the fix.
+
+## Share encrypted
+
+- [Send](https://envsift.damnlabs.com/send): Encrypt an .env file or a secret in the browser to a GitHub user's SSH keys (age format) and share a link.
+- [Open](https://envsift.damnlabs.com/o): Decrypt an EnvSift link, .envsift file, or .age file locally with an OpenSSH ed25519/RSA key or an age identity, then merge it into an existing .env.
+- [Request keys](https://envsift.damnlabs.com/request): Turn an .env.example into a form link; answers are encrypted in the filler's browser to the requester's key.
+- [Project handover](https://envsift.damnlabs.com/handover): Encrypt a project .env to a client and generate a markdown handover checklist.
+
+Encrypted payloads travel in the URL fragment (after #), which browsers never send to a server. Links use the format `/o#v1.<base64url header JSON>.<base64url age file>`; the age file also decrypts with `age -d -i ~/.ssh/id_ed25519`.
+
+## Project
+
+- [EnvSift](https://envsift.damnlabs.com): Open the web application.
+- [EnvSift CLI](https://envsift.damnlabs.com/cli): Install the envsift command line tool and browse every command.
+- [Source code](https://github.com/pixelactstudio/envsift): Review the implementation, documentation, and license.
+- [ENV guides](https://envsift.damnlabs.com/guides): Practical guidance for comparing, validating, formatting, and managing environment configuration.
+- [Privacy and methodology](https://envsift.damnlabs.com/privacy): How browser-only file processing and privacy-filtered analytics work.
+
+## Browser agent tools
+
+In WebMCP-compatible browsers, EnvSift exposes compare, validate, format, generate-example, merge, convert, score (score_env_file), and explain (explain_env_var) tools from the open page. The score and explain tools return variable names, never values. Tool execution remains client-side. Users should only provide ENV content they are willing to share with their browser agent provider.
+
+## Guides
+
+- [Compare .env and .env.example](https://envsift.damnlabs.com/guides/compare-env-and-env-example)
+- [Validate ENV before deployment](https://envsift.damnlabs.com/guides/validate-env-before-deployment)
+- [Format dotenv for Node, Docker, and shell](https://envsift.damnlabs.com/guides/format-dotenv-node-docker-shell)
+- [Prevent environment configuration drift](https://envsift.damnlabs.com/guides/prevent-environment-configuration-drift)
+- [Why is my environment variable undefined?](https://envsift.damnlabs.com/guides/why-is-my-env-var-undefined)

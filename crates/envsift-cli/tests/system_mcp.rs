@@ -1,0 +1,344 @@
+//! `envsift mcp` as an agent sees it: a stdio JSON-RPC session against a temporary project.
+//! No response may contain an env value. Commands run through `sh`, so this is Unix only.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod broker_common;
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use broker_common::{Project, assert_hidden, secret};
+use serde_json::{Value, json};
+
+/// How long to wait for one message from the server.
+const WAIT: Duration = Duration::from_secs(60);
+
+/// A shell line that prints the base64 form of a value.
+const BASE64_LINE: &str = "echo \"$(printf %s \"$API_TOKEN\" | base64)\"";
+
+/// A running `envsift mcp` with everything it wrote so far.
+struct Session {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+    transcript: String,
+    next_id: u64,
+}
+
+impl Session {
+    fn start(project: &Project) -> Self {
+        let mut child = project
+            .envsift()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin,
+            lines,
+            transcript: String::new(),
+            next_id: 0,
+        }
+    }
+
+    fn send_line(&mut self, line: &str) {
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn send(&mut self, message: &Value) {
+        self.send_line(&message.to_string());
+    }
+
+    /// The next message from the server.
+    fn receive(&mut self) -> Value {
+        let line = self
+            .lines
+            .recv_timeout(WAIT)
+            .expect("no answer from envsift mcp");
+        self.transcript.push_str(&line);
+        self.transcript.push('\n');
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Sends a request and returns the response to it.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut message = json!({ "jsonrpc": "2.0", "id": id, "method": method });
+        message["params"] = params;
+        self.send(&message);
+        let response = self.receive();
+        assert_eq!(response["id"], id, "{response}");
+        response
+    }
+
+    /// Calls a tool and returns its result.
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        let mut params = json!({ "name": tool });
+        params["arguments"] = arguments;
+        let response = self.request("tools/call", params);
+        response["result"].clone()
+    }
+
+    /// Initializes the session, with or without the elicitation capability.
+    fn initialize(&mut self, elicitation: bool) -> Value {
+        let capabilities = if elicitation {
+            json!({ "elicitation": {} })
+        } else {
+            json!({})
+        };
+        let response = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": capabilities,
+                "clientInfo": { "name": "test-client", "version": "1.0.0" },
+            }),
+        );
+        self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        response["result"].clone()
+    }
+
+    /// Closes stdin and waits for the server to exit. Returns everything it wrote.
+    fn finish(mut self) -> String {
+        drop(self.stdin.take());
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "envsift mcp exited with {status}");
+        while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(200)) {
+            self.transcript.push_str(&line);
+            self.transcript.push('\n');
+        }
+        self.transcript
+    }
+}
+
+/// Text of the first content item of a tool result.
+fn text(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap()
+}
+
+#[test]
+fn an_mcp_session_never_reveals_values() {
+    let project = Project::empty();
+    let token = secret("token", 32);
+    let password = secret("password", 24);
+    let live = secret("live", 40);
+    project.write(
+        ".env",
+        &format!("API_TOKEN={token}\nDB_PASSWORD={password}\nPORT=3000\n"),
+    );
+    project.write(".env.production", &format!("API_TOKEN={live}\n"));
+    project.write(
+        "src/server.js",
+        "const token = process.env.API_TOKEN;\nconst key = process.env.MISSING_KEY;\n",
+    );
+    let mut session = Session::start(&project);
+
+    let init = session.initialize(false);
+    assert_eq!(init["protocolVersion"], "2025-06-18");
+    assert_eq!(init["serverInfo"]["name"], "envsift");
+    assert!(init["capabilities"]["tools"].is_object(), "{init}");
+    assert_eq!(session.request("ping", json!({}))["result"], json!({}));
+
+    let tools = session.request("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "env_describe",
+            "env_missing",
+            "run_with_env",
+            "request_value"
+        ]
+    );
+
+    let described = session.call("env_describe", json!({}));
+    assert_eq!(described["isError"], false, "{described}");
+    let variables = described["structuredContent"]["variables"]
+        .as_array()
+        .unwrap();
+    let described_names: Vec<&str> = variables
+        .iter()
+        .map(|variable| variable["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(described_names, ["API_TOKEN", "DB_PASSWORD", "PORT"]);
+    assert_eq!(variables[0]["secretLike"], true);
+    assert_eq!(variables[0]["definedIn"], json!([".env"]));
+
+    let missing = session.call("env_missing", json!({}));
+    let missing_names: Vec<&str> = missing["structuredContent"]["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variable| variable["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(missing_names, ["MISSING_KEY"], "{missing}");
+
+    let script = "echo \"$API_TOKEN\"; echo \"$DB_PASSWORD\" >&2; echo \"$PORT\"; exit 4";
+    let ran = session.call("run_with_env", json!({ "command": ["sh", "-c", script] }));
+    assert_eq!(ran["isError"], false, "{ran}");
+    let output = &ran["structuredContent"];
+    assert_eq!(output["exitCode"], 4);
+    assert_eq!(output["stdout"], "[API_TOKEN]\n3000\n");
+    assert_eq!(output["stderr"], "[DB_PASSWORD]\n");
+    assert_eq!(output["truncated"], false);
+    assert!(text(&ran).starts_with("exit code 4"), "{ran}");
+
+    let encoded = session.call("run_with_env", json!({ "command": BASE64_LINE }));
+    assert_eq!(
+        encoded["structuredContent"]["stdout"], "[API_TOKEN]\n",
+        "{encoded}"
+    );
+
+    let production = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
+    let refused = session.call("run_with_env", production);
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        text(&refused).contains("envsift agent grant production"),
+        "{refused}"
+    );
+
+    let asked = session.call("request_value", json!({ "name": "NEW_KEY" }));
+    assert_eq!(asked["isError"], true, "{asked}");
+    let unknown = json!({ "name": "no_such_tool", "arguments": {} });
+    let unknown = session.request("tools/call", unknown);
+    assert_eq!(unknown["error"]["code"], -32_602, "{unknown}");
+
+    let not_found = session.request("resources/list", json!({}));
+    assert_eq!(not_found["error"]["code"], -32_601, "{not_found}");
+    session.send_line("{ this is not json");
+    let parse_error = session.receive();
+    assert_eq!(parse_error["error"]["code"], -32_700, "{parse_error}");
+    assert_eq!(parse_error["id"], Value::Null);
+    assert_eq!(session.request("ping", json!({}))["result"], json!({}));
+
+    let transcript = session.finish();
+    assert_hidden(&transcript, &[&token, &password, &live]);
+    let log = project.audit_log();
+    assert_hidden(&log, &[&token, &password, &live]);
+    assert!(log.contains("\"via\":\"mcp\""), "{log}");
+    assert!(log.contains("\"outcome\":\"not-granted\""), "{log}");
+}
+
+#[test]
+fn elicitation_approves_runs_and_collects_values() {
+    let project = Project::empty();
+    let live = secret("live", 40);
+    let entered = secret("entered", 36);
+    project.write(".env.production", &format!("API_TOKEN={live}\n"));
+    let mut session = Session::start(&project);
+    session.initialize(true);
+
+    let arguments = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
+    session.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": { "name": "run_with_env", "arguments": arguments.clone() },
+    }));
+    let question = session.receive();
+    assert_eq!(question["method"], "elicitation/create", "{question}");
+    let schema = &question["params"]["requestedSchema"];
+    assert_eq!(schema["properties"]["approve"]["type"], "boolean");
+    session.send(&json!({
+        "jsonrpc": "2.0",
+        "id": question["id"],
+        "result": { "action": "accept", "content": { "approve": true } },
+    }));
+    let approved = session.receive();
+    assert_eq!(approved["id"], 10);
+    assert_eq!(
+        approved["result"]["structuredContent"]["stdout"],
+        "[API_TOKEN]\n"
+    );
+
+    session.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": { "name": "run_with_env", "arguments": arguments },
+    }));
+    let question = session.receive();
+    session.send(&json!({
+        "jsonrpc": "2.0",
+        "id": question["id"],
+        "result": { "action": "decline" },
+    }));
+    let declined = session.receive();
+    assert_eq!(declined["id"], 11);
+    assert_eq!(declined["result"]["isError"], true, "{declined}");
+
+    session.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
+            "name": "request_value",
+            "arguments": { "name": "STRIPE_SECRET_KEY", "reason": "payments" },
+        },
+    }));
+    let question = session.receive();
+    assert_eq!(question["method"], "elicitation/create", "{question}");
+    let message = question["params"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("STRIPE_SECRET_KEY") && message.contains(".env"),
+        "{message}"
+    );
+    session.send(&json!({
+        "jsonrpc": "2.0",
+        "id": question["id"],
+        "result": { "action": "accept", "content": { "value": entered } },
+    }));
+    let saved = session.receive();
+    assert_eq!(saved["id"], 12);
+    assert_eq!(saved["result"]["isError"], false, "{saved}");
+    assert!(
+        text(&saved["result"]).contains("Saved STRIPE_SECRET_KEY to .env"),
+        "{saved}"
+    );
+
+    let described = session.call("env_describe", json!({}));
+    let names: Vec<&str> = described["structuredContent"]["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|variable| variable["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["STRIPE_SECRET_KEY"]);
+
+    let transcript = session.finish();
+    assert_hidden(&transcript, &[&live, &entered]);
+    assert!(
+        project
+            .read(".env")
+            .contains(&format!("STRIPE_SECRET_KEY={entered}"))
+    );
+    assert!(project.read(".gitignore").contains("/.env"));
+}

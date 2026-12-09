@@ -1,0 +1,3 @@
+{
+  "extends": "@envsift/typescript-config/library.json"
+}

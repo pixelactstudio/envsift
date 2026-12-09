@@ -1,0 +1,235 @@
+// @vitest-environment jsdom
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vite-plus/test"
+
+import { loadSampleReport } from "../sample"
+import { DropZone } from "./drop-zone"
+import { groupMachineFindings } from "./machine-section"
+import { ReportView } from "./report-view"
+
+const report = loadSampleReport()
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+function openTab(name: RegExp) {
+  fireEvent.click(screen.getByRole("tab", { name }))
+}
+
+function selectedTab() {
+  return screen.getByRole("tab", { selected: true }).textContent
+}
+
+describe("ReportView", () => {
+  it("shows the overview with score, counts and env files", () => {
+    render(<ReportView report={report} theme="dark" />)
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "acme-shop" })
+    ).toBeTruthy()
+    expect(screen.getByLabelText("Score 58 out of 100, grade D")).toBeTruthy()
+    expect(screen.getByText("Risky")).toBeTruthy()
+    expect(screen.getByText(".env.production")).toBeTruthy()
+    expect(screen.getByText("tracked")).toBeTruthy()
+    const root = document.querySelector(".esr")
+    expect(root?.getAttribute("data-theme")).toBe("dark")
+  })
+
+  it("only shows trace and machine tabs when the report has them", () => {
+    const { rerender } = render(<ReportView report={report} />)
+    expect(screen.getByRole("tab", { name: /Trace/ })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: /Machine/ })).toBeTruthy()
+
+    const bare = { ...report, trace: undefined, machine: undefined }
+    rerender(<ReportView report={bare} />)
+    expect(screen.queryByRole("tab", { name: /Trace/ })).toBeNull()
+    expect(screen.queryByRole("tab", { name: /Machine/ })).toBeNull()
+  })
+
+  it("filters and searches variables", () => {
+    render(<ReportView report={report} />)
+    openTab(/Variables/)
+
+    const table = screen.getByRole("table")
+    expect(within(table).getAllByRole("row")).toHaveLength(13)
+
+    fireEvent.click(screen.getByRole("button", { name: /Missing/ }))
+    expect(screen.getByText("Showing 3 of 12 variables")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: /Exposed/ }))
+    expect(screen.getByText("Showing 1 of 12 variables")).toBeTruthy()
+    expect(screen.getByText("NEXT_PUBLIC_STRIPE_SECRET_KEY")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: /Missing/ }))
+    fireEvent.click(screen.getByRole("button", { name: /Exposed/ }))
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "redis" },
+    })
+    expect(screen.getByText("Showing 1 of 12 variables")).toBeTruthy()
+  })
+
+  it("expands a variable to show where it is defined and read", () => {
+    render(<ReportView report={report} initialTab="variables" />)
+
+    const toggle = screen.getByRole("button", { name: "DATABASE_URL" })
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getAllByText("src/lib/db.ts:4")).toHaveLength(2)
+    expect(screen.getByText("prisma/schema.prisma:8")).toBeTruthy()
+    expect(
+      screen.getByText("3 different values across env files.")
+    ).toBeTruthy()
+  })
+
+  it("groups findings by severity and jumps to a variable", () => {
+    render(<ReportView report={report} initialTab="findings" />)
+
+    const headings = screen.getAllByRole("heading", { level: 3 })
+    expect(headings.map((heading) => heading.textContent)).toEqual([
+      "Critical2",
+      "High3",
+      "Medium3",
+      "Low1",
+      "Info1",
+    ])
+    expect(screen.getByText("git rm --cached .env.production")).toBeTruthy()
+
+    fireEvent.click(screen.getByRole("button", { name: "LEGACY_MAILGUN_KEY" }))
+    expect(selectedTab()).toContain("Variables")
+    expect(screen.getByRole("searchbox")).toHaveProperty(
+      "value",
+      "LEGACY_MAILGUN_KEY"
+    )
+  })
+
+  it("switches sections and focuses search from the keyboard", async () => {
+    render(<ReportView report={report} />)
+
+    fireEvent.keyDown(window, { key: "3" })
+    expect(selectedTab()).toContain("Findings")
+
+    fireEvent.keyDown(window, { key: "/" })
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("searchbox"))
+    )
+
+    fireEvent.keyDown(window, { key: "?" })
+    expect(screen.getByText("Keyboard shortcuts")).toBeTruthy()
+  })
+
+  it("moves between tabs with arrow keys", () => {
+    render(<ReportView report={report} />)
+    const overview = screen.getByRole("tab", { name: /Overview/ })
+    fireEvent.keyDown(overview, { key: "ArrowRight" })
+    expect(selectedTab()).toContain("Variables")
+    fireEvent.keyDown(overview, { key: "End" })
+    expect(selectedTab()).toContain("Machine")
+  })
+
+  it("toggles its own theme when uncontrolled", () => {
+    render(<ReportView report={report} />)
+    const root = document.querySelector(".esr")
+    const before = root?.getAttribute("data-theme")
+    fireEvent.keyDown(window, { key: "t" })
+    expect(root?.getAttribute("data-theme")).not.toBe(before)
+  })
+
+  it("copies the markdown summary", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve())
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    })
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    })
+    const onCopied = vi.fn()
+    render(<ReportView report={report} onMarkdownCopied={onCopied} />)
+
+    fireEvent.click(screen.getByRole("button", { name: /Copy as markdown/ }))
+    await waitFor(() => expect(onCopied).toHaveBeenCalled())
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining("# EnvSift report: acme-shop")
+    )
+  })
+
+  it("renders the file matrix with value groups", () => {
+    render(<ReportView report={report} initialTab="matrix" />)
+    const count = (label: string) => screen.queryAllByLabelText(label).length
+    expect(count("Defined in .env.production:5, value A")).toBe(1)
+    expect(count("Defined in .env:6, value A")).toBe(1)
+    expect(count("Not in .env.example")).toBeGreaterThan(0)
+  })
+
+  it("shows trace readers and machine locations", () => {
+    render(<ReportView report={report} initialTab="trace" />)
+    expect(screen.getByText("analytics-sdk")).toBeTruthy()
+    expect(screen.getAllByText("reads secrets")).toHaveLength(2)
+
+    openTab(/Machine/)
+    expect(screen.getByText("~/.zsh_history:1043")).toBeTruthy()
+    expect(screen.getByText("2 places")).toBeTruthy()
+  })
+})
+
+describe("groupMachineFindings", () => {
+  it("merges locations that share a fingerprint", () => {
+    const secrets = groupMachineFindings(report.machine?.findings ?? [])
+    expect(secrets).toHaveLength(2)
+    expect(secrets[0]?.locations).toEqual([
+      "~/.zsh_history:1043",
+      "~/code/old-shop/.env:3",
+    ])
+    expect(secrets[0]?.provider).toBe("Stripe")
+  })
+})
+
+describe("DropZone", () => {
+  it("loads a report file chosen with the file input", async () => {
+    const onReport = vi.fn()
+    const { container } = render(<DropZone onReport={onReport} />)
+    const input = container.querySelector("input[type=file]")
+    if (!input) throw new Error("missing file input")
+
+    const file = new File([JSON.stringify(report)], "report.json", {
+      type: "application/json",
+    })
+    fireEvent.change(input, { target: { files: [file] } })
+
+    await waitFor(() => expect(onReport).toHaveBeenCalledWith(report, "file"))
+  })
+
+  it("shows an error for files that are not reports", async () => {
+    render(<DropZone onReport={vi.fn()} />)
+    const drop = document.querySelector(".esr-drop")
+    if (!drop) throw new Error("missing drop zone")
+
+    fireEvent.drop(drop, {
+      dataTransfer: {
+        files: [new File(["{}"], "other.json", { type: "application/json" })],
+        types: ["Files"],
+      },
+    })
+
+    expect(await screen.findByRole("alert")).toBeTruthy()
+  })
+
+  it("offers the sample report when asked", () => {
+    const onLoadSample = vi.fn()
+    render(<DropZone onReport={vi.fn()} onLoadSample={onLoadSample} />)
+    fireEvent.click(screen.getByRole("button", { name: "Try a sample report" }))
+    expect(onLoadSample).toHaveBeenCalled()
+  })
+})
