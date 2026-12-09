@@ -107,20 +107,20 @@ values are the median of three mobile runs per page.
 
 ### Website
 
-| Page        | Perf | LCP    | TBT   | CLS   | JS transfer | Total  |
-| ----------- | ---: | -----: | ----: | ----: | ----------: | -----: |
-| `/`         |  100 | 1.06 s | 14 ms | 0     |      171 KB | 294 KB |
-| `/compare`  |  100 | 1.06 s | 18 ms | 0     |      190 KB | 298 KB |
-| `/example`  |  100 | 1.06 s |  6 ms | 0     |      188 KB | 294 KB |
-| `/validator`|  100 | 0.91 s |  3 ms | 0     |      187 KB | 289 KB |
-| `/merge`    |  100 | 1.06 s |  8 ms | 0     |      188 KB | 300 KB |
-| `/format`   |  100 | 1.06 s | 12 ms | 0     |      188 KB | 297 KB |
-| `/convert`  |  100 | 1.06 s |  4 ms | 0     |      188 KB | 295 KB |
-| `/score`    |  100 | 1.06 s |  7 ms | 0     |      199 KB | 305 KB |
-| `/why`      |  100 | 0.91 s |  2 ms | 0     |      191 KB | 291 KB |
-| `/send`     |  100 | 1.06 s |  4 ms | 0     |      192 KB | 299 KB |
-| `/report`   |  100 | 1.06 s | 20 ms | 0     |      179 KB | 272 KB |
-| `/cli`      |  100 | 1.06 s | 25 ms | 0     |      172 KB | 288 KB |
+| Page         | Perf |    LCP |   TBT | CLS | JS transfer |  Total |
+| ------------ | ---: | -----: | ----: | --: | ----------: | -----: |
+| `/`          |  100 | 1.06 s | 14 ms |   0 |      171 KB | 294 KB |
+| `/compare`   |  100 | 1.06 s | 18 ms |   0 |      190 KB | 298 KB |
+| `/example`   |  100 | 1.06 s |  6 ms |   0 |      188 KB | 294 KB |
+| `/validator` |  100 | 0.91 s |  3 ms |   0 |      187 KB | 289 KB |
+| `/merge`     |  100 | 1.06 s |  8 ms |   0 |      188 KB | 300 KB |
+| `/format`    |  100 | 1.06 s | 12 ms |   0 |      188 KB | 297 KB |
+| `/convert`   |  100 | 1.06 s |  4 ms |   0 |      188 KB | 295 KB |
+| `/score`     |  100 | 1.06 s |  7 ms |   0 |      199 KB | 305 KB |
+| `/why`       |  100 | 0.91 s |  2 ms |   0 |      191 KB | 291 KB |
+| `/send`      |  100 | 1.06 s |  4 ms |   0 |      192 KB | 299 KB |
+| `/report`    |  100 | 1.06 s | 20 ms |   0 |      179 KB | 272 KB |
+| `/cli`       |  100 | 1.06 s | 25 ms |   0 |      172 KB | 288 KB |
 
 - `/merge` went from 92 to 100: its layout shift dropped from 0.185 to 0 with the font
   preload and the metric-matched fallback.
@@ -137,8 +137,8 @@ values are the median of three mobile runs per page.
 | `envsift why SERVICE_VAR_1`   | not measured    | 40.2 ms ± 0.9   |
 
 The before and after CLI numbers come from two separate runs on shared GitHub runners,
-so differences of a few milliseconds are within run-to-run variation and are not claimed
-as a change either way. The criterion benches below are the baseline for future runs:
+whose hardware can differ, so they are not directly comparable. This audit claims no CLI
+speed-up from them. The criterion benches below are the baseline for future runs:
 
 | Bench                                   |     Time | Throughput |
 | --------------------------------------- | -------: | ---------: |
