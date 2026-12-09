@@ -403,8 +403,8 @@ jobs:
             echo "## npm"
             echo ""
             if [ "$publish" = "true" ]; then
-              echo "Published \`envsift@$VERSION\` and its platform packages with the \`$tag\` tag."
+              echo "Published \`@envsift/cli@$VERSION\` and its platform packages with the \`$tag\` tag."
             else
-              echo "Skipped publishing \`envsift@$VERSION\` (dry run or no \`NPM_TOKEN\`)."
+              echo "Skipped publishing \`@envsift/cli@$VERSION\` (dry run or no \`NPM_TOKEN\`)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

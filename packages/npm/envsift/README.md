@@ -3,7 +3,7 @@
 Understand, share and protect your env, without trusting a server.
 
 ```sh
-npm install --global envsift
+npm install --global @envsift/cli
 envsift --help
 ```
 

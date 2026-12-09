@@ -1,5 +1,5 @@
 {
-  "name": "envsift",
+  "name": "@envsift/cli",
   "version": "0.0.0",
   "description": "Understand, share and protect your env, without trusting a server.",
   "keywords": [
