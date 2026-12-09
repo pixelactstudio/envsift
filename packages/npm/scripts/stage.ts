@@ -82,7 +82,7 @@ for (const platform of PLATFORMS) {
   writeFileSync(
     path.join(target, "README.md"),
     `# ${manifest.name}\n\nThe envsift binary for ${platform.target}. ` +
-      "Install the `envsift` package instead of this one.\n"
+      "Install the `@envsift/cli` package instead of this one.\n"
   )
   copyFileSync(license, path.join(target, "LICENSE"))
   order.push(platform.id)

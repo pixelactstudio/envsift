@@ -138,6 +138,6 @@ export function resolveBinary({ platform, arch, libc, env, resolvePackage }) {
     "missing",
     `the package ${packageName(candidates[0])} is not installed.\n` +
       "npm skips optional dependencies with --omit=optional or --no-optional.\n" +
-      "Reinstall with optional dependencies, for example: npm install envsift --include=optional"
+      "Reinstall with optional dependencies, for example: npm install @envsift/cli --include=optional"
   )
 }
