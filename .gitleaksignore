@@ -1,0 +1,5 @@
+# Findings that gitleaks reports when it scans the full history on pushes to dev and main.
+# Each line is a finding fingerprint (commit:file:rule:line) for a test placeholder, not a secret.
+
+# Placeholder "private-key-data" in a multiline parsing test, before the move to packages/core.
+c14f4c41748da030db66adddfd5f8dbdcbccedec:src/lib/env.test.ts:private-key:85
