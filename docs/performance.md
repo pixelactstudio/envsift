@@ -102,6 +102,49 @@ Not changed, on purpose:
 
 ## Results
 
-<!-- Filled in from the PR's Performance run. -->
+From Performance run `48190313085` on this pull request (head `ee61206`). Lighthouse
+values are the median of three mobile runs per page.
 
-_Pending: numbers from the Performance workflow run on this pull request._
+### Website
+
+| Page        | Perf | LCP    | TBT   | CLS   | JS transfer | Total  |
+| ----------- | ---: | -----: | ----: | ----: | ----------: | -----: |
+| `/`         |  100 | 1.06 s | 14 ms | 0     |      171 KB | 294 KB |
+| `/compare`  |  100 | 1.06 s | 18 ms | 0     |      190 KB | 298 KB |
+| `/example`  |  100 | 1.06 s |  6 ms | 0     |      188 KB | 294 KB |
+| `/validator`|  100 | 0.91 s |  3 ms | 0     |      187 KB | 289 KB |
+| `/merge`    |  100 | 1.06 s |  8 ms | 0     |      188 KB | 300 KB |
+| `/format`   |  100 | 1.06 s | 12 ms | 0     |      188 KB | 297 KB |
+| `/convert`  |  100 | 1.06 s |  4 ms | 0     |      188 KB | 295 KB |
+| `/score`    |  100 | 1.06 s |  7 ms | 0     |      199 KB | 305 KB |
+| `/why`      |  100 | 0.91 s |  2 ms | 0     |      191 KB | 291 KB |
+| `/send`     |  100 | 1.06 s |  4 ms | 0     |      192 KB | 299 KB |
+| `/report`   |  100 | 1.06 s | 20 ms | 0     |      179 KB | 272 KB |
+| `/cli`      |  100 | 1.06 s | 25 ms | 0     |      172 KB | 288 KB |
+
+- `/merge` went from 92 to 100: its layout shift dropped from 0.185 to 0 with the font
+  preload and the metric-matched fallback.
+- Every page now transfers about 13–16 KB less JavaScript (for example `/` 187 KB to
+  171 KB), because the WebMCP tools no longer ship in the entry chunk.
+
+### CLI
+
+| Command                       | Before          | After           |
+| ----------------------------- | --------------: | --------------: |
+| `envsift --version`           | 1.2 ms ± 0.1    | 1.4 ms ± 0.0    |
+| `envsift scan` (3,000 files)  | 27.5 ms ± 0.5   | 31.3 ms ± 0.7   |
+| `envsift report --json-file`  | not measured    | 45.8 ms ± 0.7   |
+| `envsift why SERVICE_VAR_1`   | not measured    | 40.2 ms ± 0.9   |
+
+The before and after CLI numbers come from two separate runs on shared GitHub runners,
+so differences of a few milliseconds are within run-to-run variation and are not claimed
+as a change either way. The criterion benches below are the baseline for future runs:
+
+| Bench                                   |     Time | Throughput |
+| --------------------------------------- | -------: | ---------: |
+| `scanner/scan 5k files`                 | 30.07 ms |            |
+| `scanner/report 5k files`               | 39.23 ms |            |
+| `parse 1k entries`                      | 430.5 µs |            |
+| `scrubber/scrub 4 MiB at once`          | 13.71 ms |  292 MiB/s |
+| `scrubber/scrub 4 MiB in 64 KiB chunks` | 11.50 ms |  348 MiB/s |
+| `build a scrubber for 50 variables`     | 617.7 µs |            |
