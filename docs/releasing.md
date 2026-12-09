@@ -39,13 +39,14 @@ runs `npm pack --dry-run` instead of publishing. Use it to check a release befor
 
 Each archive is named `envsift-<version>-<target>.<ext>` and contains a top-level
 `envsift-<version>-<target>/` directory with the binary, `LICENSE` and `README.md`. Linux archives
-also contain `libenvsift_trace.so` (the `envsift trace` LD_PRELOAD shim) once the
-`envsift-trace-preload` crate exists. Every archive has a `<archive>.sha256` file, and
-`checksums.txt` lists them all.
+also contain `libenvsift_trace.so`, the `LD_PRELOAD` shim that `envsift trace` uses for native
+programs, built from `crates/envsift-trace-preload`. Every archive has a `<archive>.sha256` file,
+and `checksums.txt` lists them all.
 
-When `packages/report-ui` exists, the workflow builds `@envsift/report-ui` first so the binaries
-embed the full report UI. Release binaries also embed the public PostHog project token and host
-(`ENVSIFT_POSTHOG_KEY`, `ENVSIFT_POSTHOG_HOST`) for anonymous CLI telemetry. Neither is a secret.
+The workflow builds `@envsift/report-ui` first so the binaries embed the full report UI (a plain
+`cargo build` without it embeds a minimal fallback page). Release binaries also embed the public
+PostHog project token and host (`ENVSIFT_POSTHOG_KEY`, `ENVSIFT_POSTHOG_HOST`) for anonymous CLI
+telemetry. Neither is a secret. See [telemetry.md](./telemetry.md) for what is sent.
 
 ## npm
 
@@ -81,6 +82,22 @@ Both download the release archive for the machine, verify its SHA-256 checksum a
 binary. They read `ENVSIFT_VERSION` (default: latest release), `ENVSIFT_INSTALL_DIR` and
 `ENVSIFT_DOWNLOAD_BASE` (a mirror or a test server). The Distribution workflow tests them against
 fake releases served from a local directory.
+
+## GitHub Action
+
+`action.yml` at the repository root is the [EnvSift check action](./github-action.md). Workflows
+reference it by a git ref of this repository, and by default it installs the latest CLI release,
+so every new release reaches its users without changing the action.
+
+[github-action.md](./github-action.md) uses `pixelactstudio/envsift@v1`. A moving major tag such
+as `v1` matches the `v*` filter of the Release workflow, so pushing it starts a release run that
+the plan job refuses because `v1` is not the Cargo version. That failed run is expected and
+publishes nothing. Move the tag after the release is out:
+
+```sh
+git tag -f v1 v0.2.0
+git push -f origin v1
+```
 
 ## Checks after a release
 
