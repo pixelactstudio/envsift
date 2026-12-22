@@ -102,6 +102,11 @@ pub enum Reason {
     NeedsHttp2,
     /// The answer is compressed although that was declined, so it cannot be checked for keys.
     CompressedAnswer,
+    /// A WebSocket message is compressed although that was declined, or breaks the rules, so it
+    /// cannot be checked for keys.
+    UnreadableMessage,
+    /// The company proxy could not be reached or did not let the connection through.
+    CompanyProxy,
 }
 
 impl Reason {
@@ -121,6 +126,10 @@ impl Reason {
             Self::ProxyNotTrusted => "the program does not trust the proxy's certificate",
             Self::NeedsHttp2 => "the program insists on HTTP/2, which the proxy does not speak",
             Self::CompressedAnswer => "the answer is compressed and cannot be checked for keys",
+            Self::UnreadableMessage => {
+                "a WebSocket message is compressed or broken and cannot be checked for keys"
+            }
+            Self::CompanyProxy => "the company proxy did not let the connection through",
         }
     }
 }

@@ -110,8 +110,9 @@ pub struct SecretRule {
     /// say it themselves. Whoever can change those variables chooses the host, so a person has
     /// to confirm it.
     pub host_vars: Vec<String>,
-    /// Where in a request the key belongs: `header:<name>`, `query:<name>`, `path` or `body`.
-    /// Empty means the `Authorization` header.
+    /// Where in a request the key belongs: `header:<name>`, `query:<name>`, `path`, `body`, or
+    /// `message:<field>` for a field of a JSON message on a WebSocket. Empty means the
+    /// `Authorization` header.
     pub sent_in: Vec<String>,
     /// Why the key cannot be swapped into a request.
     pub unswappable: Option<Unswappable>,
@@ -658,17 +659,18 @@ mod tests {
             let swappable = !rule.hosts.is_empty() || !rule.host_vars.is_empty();
             let id = rule.id.as_str();
             assert!(!(swappable && rule.unswappable.is_some()), "{id}");
-            assert!(
-                swappable || rule.unswappable.is_some() || id == "jwt",
-                "{id}"
-            );
+            // Nobody knows where a JWT belongs, and Google has switched off the servers that took
+            // the old messaging keys.
+            let homeless = matches!(id, "jwt" | "firebase-cloud-messaging-key");
+            assert!(swappable || rule.unswappable.is_some() || homeless, "{id}");
             for host in &rule.hosts {
                 assert!(!host.contains('*'), "{id}: {host}");
             }
             for place in &rule.sent_in {
                 let known = matches!(place.as_str(), "path" | "body")
                     || place.starts_with("header:")
-                    || place.starts_with("query:");
+                    || place.starts_with("query:")
+                    || place.starts_with("message:");
                 assert!(known, "{id}: {place}");
                 assert_eq!(place, &place.to_ascii_lowercase(), "{id}");
             }

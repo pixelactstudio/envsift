@@ -101,9 +101,12 @@ envsift scan [--details]
 ```
 
 Lists every env var mention in code and config: JS/TS (`process.env`, `import.meta.env`,
-`Bun.env`, `Deno.env`, t3-env), Python, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell,
-Dockerfiles, Compose files, GitHub Actions workflows, `wrangler.toml`, `fly.toml`, Kubernetes
-manifests, `netlify.toml` and `vercel.json`. The walk respects `.gitignore` and skips
+`Bun.env`, `Deno.env`, t3-env and schemas such as `z.object({ ... }).parse(process.env)`), Python
+with pydantic settings, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell, Dockerfiles, Compose
+files, GitHub Actions workflows and actions, `wrangler.toml`, `wrangler.jsonc`, `fly.toml`,
+Kubernetes manifests, `netlify.toml` and `vercel.json`. Names in comments do not count, nor do
+variables that a shell script sets itself. In JS/TS a name with a public prefix such as
+`NEXT_PUBLIC_` always runs on the client. The walk respects `.gitignore` and skips
 dependency and build folders. Each variable is shown with where it runs (client, server, build,
 config), its number of uses and where it is first seen. In terminals with link support a click on
 a location opens the file.
@@ -128,8 +131,8 @@ envsift why <VAR> [--mode <MODE>]
 ```
 
 Explains where a variable's value comes from, or why it is undefined. It detects the framework
-(Next.js, Vite and its relatives, NestJS, Node with dotenv, Cloudflare Workers, Docker Compose,
-Laravel, Rails, Django or generic), walks its env file load order and shows which file wins, which
+(Next.js, Nuxt, Vite and its relatives, Expo, NestJS, Node with dotenv, Bun, Cloudflare Workers,
+Docker Compose, Laravel, Symfony, Rails, Django, Flask, FastAPI and more, or generic), walks its env file load order and shows which file wins, which
 files are overridden, skipped or missing, whether the shell overrides them, where the code reads
 the variable (client or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or
 rebuild hints, and spelling suggestions for names that do not exist. Values are only shown masked.
