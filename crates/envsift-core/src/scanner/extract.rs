@@ -893,7 +893,10 @@ mod tests {
         for text in marked {
             assert!(group_matches(Group::Marker, text), "{text}");
         }
-        assert!(!group_matches(Group::Marker, "the environment of an envelope"));
+        assert!(!group_matches(
+            Group::Marker,
+            "the environment of an envelope"
+        ));
     }
 
     #[test]

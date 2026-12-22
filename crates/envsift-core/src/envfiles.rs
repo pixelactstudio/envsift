@@ -191,7 +191,9 @@ pub fn main_example<'a>(files: impl IntoIterator<Item = &'a EnvFile>) -> Option<
             let word = word.and_then(|rest| rest.strip_prefix(SEPARATORS));
             let word = word.unwrap_or(name);
             let rank = TEMPLATE_WORDS.iter().position(|known| *known == word);
-            let label = word.rsplit_once(SEPARATORS).map_or(word, |(label, _)| label);
+            let label = word
+                .rsplit_once(SEPARATORS)
+                .map_or(word, |(label, _)| label);
             let fallback = if matches!(label, "dev" | "development" | "local") {
                 TEMPLATE_WORDS.len()
             } else if label.contains("test") || label.contains("e2e") {
