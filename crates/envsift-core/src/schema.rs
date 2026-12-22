@@ -193,6 +193,11 @@ impl Generate {
         }
     }
 
+    /// How a comment says to make a value, for example `openssl rand -base64 32`.
+    pub fn in_comment(text: &str) -> Option<Self> {
+        comments::generator(text)
+    }
+
     /// Number of random bytes needed.
     pub fn byte_len(self) -> usize {
         match self {

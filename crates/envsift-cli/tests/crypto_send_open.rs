@@ -6,77 +6,13 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::process::Output;
 
-use common::{TestKey, ed25519_key, envsift, git_repo, mock_user, stdout_of};
+use common::{Setup, TestKey, ed25519_key, envsift, mock_user, stderr, stdout, stdout_of};
 use serde_json::{Value, json};
 use ssh_key::LineEnding;
 use ssh_key::private::Ed25519Keypair;
 
 const ENV_TEXT: &str = "API_URL=https://api.example.test\nTOKEN=not-a-real-token\n";
-
-/// Bob, his key on a mock GitHub, and a git repository to send from and to open in.
-struct Setup {
-    config: tempfile::TempDir,
-    work: tempfile::TempDir,
-    server: mockito::ServerGuard,
-    bob: TestKey,
-    _mocks: Vec<mockito::Mock>,
-}
-
-impl Setup {
-    fn new() -> Self {
-        let config = tempfile::tempdir().unwrap();
-        let mut server = mockito::Server::new();
-        let bob = ed25519_key(2, config.path(), "bob");
-        Self {
-            _mocks: mock_user(&mut server, "bob", &[&bob.public]),
-            work: git_repo(),
-            config,
-            server,
-            bob,
-        }
-    }
-
-    fn write(&self, name: &str, text: &str) {
-        let path = self.work.path().join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.work.path().join(name)).unwrap()
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        envsift(self.config.path(), &self.server.url())
-            .args(args)
-            .current_dir(self.work.path())
-            .output()
-            .unwrap()
-    }
-
-    /// `envsift send --to bob` with more arguments. Returns the JSON report.
-    fn send(&self, args: &[&str]) -> Value {
-        let output = self.run(&[&["send", "--to", "bob", "--json"][..], args].concat());
-        assert!(output.status.success(), "{}", stderr(&output));
-        serde_json::from_slice(&output.stdout).unwrap()
-    }
-
-    /// `envsift open` with the key of bob.
-    fn open(&self, args: &[&str]) -> Output {
-        let key = self.bob.private.to_str().unwrap();
-        self.run(&[&["open", "-i", key][..], args].concat())
-    }
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
 
 /// The links that both the command line and the website open, and the key for them.
 fn shared_links(dir: &Path) -> (Value, TestKey) {
@@ -202,6 +138,65 @@ fn several_people_can_open_one_link() {
 }
 
 #[test]
+fn a_signed_link_for_two_people_keeps_everything_together() {
+    let mut setup = Setup::new();
+    let alice = ed25519_key(1, setup.config.path(), "alice");
+    let carol = ed25519_key(8, setup.config.path(), "carol");
+    let _alice = mock_user(&mut setup.server, "alice", &[&alice.public]);
+    let _carol = mock_user(&mut setup.server, "carol", &[&carol.public]);
+    let live = ["sk", "live", &"0123456789abcdef".repeat(2)].join("_");
+    let text = format!(
+        "# Shop\nDB_URL=\"postgres://app@db/app\" # local\nSTRIPE_SECRET_KEY={live}\n\
+         PRIVATE=\"one\ntwo\"\nEMPTY=\n"
+    );
+    setup.write(".env", &text);
+    let key = alice.private.to_str().unwrap();
+    let flags = ["--expires", "2h", "--note", "Only for staging", "--sign"];
+    let sender = ["--from", "alice", "-i", key];
+    let sent = setup.run(&[&["send", "--to", "bob,carol"][..], &flags, &sender].concat());
+    let shown = stderr(&sent);
+    assert!(sent.status.success(), "{shown}");
+    assert!(
+        shown.contains("STRIPE_SECRET_KEY works on live data"),
+        "{shown}"
+    );
+    assert!(!shown.contains(&live), "{shown}");
+    let sent = stdout(&sent);
+    for private in [carol.private, setup.bob.private.clone()] {
+        setup.bob.private = private;
+        let opened = setup.open(&[sent.trim(), "--print"]);
+        assert_eq!(stdout(&opened), text);
+        let shown = stderr(&opened);
+        for expected in ["Signed by alice", "Only for staging", "Expires"] {
+            assert!(shown.contains(expected), "{expected}: {shown}");
+        }
+    }
+
+    let part = setup.send(&["--only", "DB_*,PRIVATE"]);
+    let merged = setup.open(&[part["link"].as_str().unwrap(), "--write", "part.env"]);
+    assert_eq!(merged.status.code(), Some(0), "{}", stderr(&merged));
+    let expected = "DB_URL=\"postgres://app@db/app\"\nPRIVATE=\"one\ntwo\"\n";
+    assert_eq!(setup.read("part.env"), expected);
+    assert!(setup.read(".gitignore").contains("/part.env\n"));
+}
+
+#[test]
+fn an_unknown_user_gets_no_link() {
+    let mut setup = Setup::new();
+    setup.write(".env", ENV_TEXT);
+    let _nobody = setup
+        .server
+        .mock("GET", "/users/nobody/keys")
+        .with_status(404)
+        .create();
+    let refused = setup.run(&["send", "--to", "bob,nobody"]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert_eq!(stdout(&refused), "");
+    let shown = stderr(&refused);
+    assert!(shown.contains("`nobody` was not found"), "{shown}");
+}
+
+#[test]
 fn helps_to_find_the_file_to_send() {
     let setup = Setup::new();
     setup.write(".env.local", ENV_TEXT);
@@ -255,6 +250,23 @@ fn merges_around_a_key_without_quotes() {
     assert_eq!(merge("A=new\nC=3\n"), kept);
     let replaced = format!("A=new\nKEY=\"{begin}\\nZm9v\\n{end}\"\nB=1\nC=3\n");
     assert_eq!(merge(&format!("KEY=\"{begin}\nZm9v\n{end}\"\n")), replaced);
+}
+
+#[test]
+fn merging_keeps_comments_and_line_endings() {
+    let setup = Setup::new();
+    setup.write("incoming.env", "TOKEN=\"new one\"\nADDED=1\n");
+    setup.write(
+        ".env",
+        "# Shop\r\nTOKEN='old' # rotate in May\r\n\r\nexport OTHER=\"a\r\nb\"\r\n",
+    );
+    let sent = setup.send(&["incoming.env"]);
+    let merged = setup.open(&[sent["link"].as_str().unwrap(), "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert_eq!(
+        setup.read(".env"),
+        "# Shop\r\nTOKEN='new one' # rotate in May\r\n\r\nexport OTHER=\"a\r\nb\"\r\nADDED=1\r\n"
+    );
 }
 
 #[test]
@@ -492,6 +504,15 @@ fn init_creates_an_age_identity_that_opens_payloads() {
             .current_dir(work.path()),
     );
     // No -i: the envsift identity in the config dir is a default identity.
+    let opened = stdout_of(
+        envsift(config.path(), &server.url())
+            .args(["open", link.trim()])
+            .current_dir(work.path()),
+    );
+    assert!(opened.contains("TOKEN=not-a-real-token"), "{opened}");
+
+    // A new key does not lock out what was sent to the old one.
+    stdout_of(envsift(config.path(), &server.url()).args(["key", "--force"]));
     let opened = stdout_of(
         envsift(config.path(), &server.url())
             .args(["open", link.trim()])

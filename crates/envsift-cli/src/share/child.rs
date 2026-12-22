@@ -6,13 +6,15 @@
 
 use std::process::{Child, Command, ExitStatus};
 
+#[cfg(unix)]
+use crate::broker::lock;
 use crate::error::CliError;
 
 /// Spawns `command`, waits for it and returns its exit code (128 + signal when it was killed by
 /// a signal on Unix).
 pub fn run(command: &mut Command, program: &str) -> Result<u8, CliError> {
     let mut child = spawn(command, program)?;
-    wait_for(&mut child, program)
+    wait_for(&mut child, program, false)
 }
 
 /// Spawns `command` with a clear error when the program does not exist.
@@ -26,15 +28,30 @@ pub fn spawn(command: &mut Command, program: &str) -> Result<Child, CliError> {
     })
 }
 
-/// Waits for a spawned child while forwarding signals and returns its exit code.
-pub fn wait_for(child: &mut Child, program: &str) -> Result<u8, CliError> {
-    let status =
-        wait(child).map_err(|error| CliError::io(format!("waiting for {program}"), error))?;
+/// Waits for a spawned child while forwarding signals and returns its exit code. `is_locked` says
+/// that the child is a lock with the program inside: no terminal delivers a signal there.
+pub fn wait_for(child: &mut Child, program: &str, is_locked: bool) -> Result<u8, CliError> {
+    let status = wait(child, is_locked)
+        .map_err(|error| CliError::io(format!("waiting for {program}"), error))?;
     Ok(exit_code(status))
 }
 
+/// Sends a signal to the program in a lock and to what it runs in the foreground.
 #[cfg(unix)]
-fn wait(child: &mut std::process::Child) -> std::io::Result<ExitStatus> {
+pub fn signal_locked(child: &Child, signal: nix::sys::signal::Signal) {
+    use nix::sys::signal::{kill, killpg};
+    use nix::unistd::Pid;
+
+    let id = |pid: u32| i32::try_from(pid).ok().map(Pid::from_raw);
+    // The program may have exited in the meantime; nothing to do then.
+    let _sent = match lock::command_in(child.id()).and_then(id) {
+        Some(program) => killpg(program, signal),
+        None => id(child.id()).map_or(Ok(()), |pid| kill(pid, signal)),
+    };
+}
+
+#[cfg(unix)]
+fn wait(child: &mut Child, is_locked: bool) -> std::io::Result<ExitStatus> {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -43,7 +60,7 @@ fn wait(child: &mut std::process::Child) -> std::io::Result<ExitStatus> {
     use nix::unistd::Pid;
     use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-    let on_terminal = super::prompt::interactive();
+    let on_terminal = !is_locked && super::prompt::interactive();
     let signals = [
         (SIGINT, Signal::SIGINT, !on_terminal),
         (SIGQUIT, Signal::SIGQUIT, !on_terminal),
@@ -63,7 +80,9 @@ fn wait(child: &mut std::process::Child) -> std::io::Result<ExitStatus> {
         }
         for (flag, signal, forward) in &flags {
             if flag.swap(false, Ordering::SeqCst) && *forward {
-                if let Some(pid) = pid {
+                if is_locked {
+                    signal_locked(child, *signal);
+                } else if let Some(pid) = pid {
                     // The child may have exited in the meantime; nothing to do then.
                     let _sent = kill(pid, *signal);
                 }
@@ -74,14 +93,14 @@ fn wait(child: &mut std::process::Child) -> std::io::Result<ExitStatus> {
 }
 
 #[cfg(windows)]
-fn wait(child: &mut std::process::Child) -> std::io::Result<ExitStatus> {
+fn wait(child: &mut Child, _is_locked: bool) -> std::io::Result<ExitStatus> {
     // Ctrl-C reaches every process on the console; envsift only has to survive it.
     let _handler = ctrlc::set_handler(|| {});
     child.wait()
 }
 
 #[cfg(not(any(unix, windows)))]
-fn wait(child: &mut std::process::Child) -> std::io::Result<ExitStatus> {
+fn wait(child: &mut Child, _is_locked: bool) -> std::io::Result<ExitStatus> {
     child.wait()
 }
 
