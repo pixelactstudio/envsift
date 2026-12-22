@@ -453,7 +453,7 @@ impl App {
         } else {
             project.here.filter(|_| project.apps.len() > 1)
         };
-        self.agents.root.clone_from(&project.root);
+        self.agents.look_at(&project.root);
         self.project = project;
         self.has_project = true;
         self.refresh_list();

@@ -18,10 +18,12 @@ use super::agreed::{Agreed, Destination};
 use super::approvals::{Approvals, Request};
 use super::audit::{self, Entry, Outcome};
 use super::caller::is_agent;
+use super::display::names;
 use super::fakes::Fakes;
+use super::gate::Needs;
 use super::grants::Grants;
 use super::policy::{self, Allow, FolderPolicy, Policy, canonical_env};
-use super::values::{self, DEFAULT_ENV};
+use super::values::{self, DEFAULT_ENV, EnvValues};
 use super::{lock, pause, project_base, setup, unattended};
 use crate::commands::Context;
 use crate::error::CliError;
@@ -115,8 +117,42 @@ pub struct Gap {
 pub struct Environment {
     pub name: String,
     pub allow: Allow,
+    /// What is in its files that makes this stricter than the policy says, for example
+    /// `a live key: STRIPE_SECRET_KEY`.
+    pub because: Vec<String>,
     /// Until when agents need not ask (RFC 3339, UTC).
     pub granted_until: Option<String>,
+}
+
+impl Environment {
+    /// Applies what the gate would find in the values of a command.
+    fn look_at(&mut self, policy: &Policy, loaded: &EnvValues, grants: &Grants) {
+        let needs = Needs::new(policy, &self.name, loaded);
+        if policy.allow(&self.name) == Allow::Auto {
+            let mut linked = values::linked_envs(loaded);
+            linked.retain(|env| policy.allow(env) != Allow::Auto);
+            let linked = linked.iter().map(|env| format!("a link to {env}"));
+            self.because = linked.collect();
+            let keys = names(&needs.live_keys);
+            match needs.live_keys.len() {
+                0 => {}
+                1 => self.because.push(format!("a live key: {keys}")),
+                _ => self.because.push(format!("live keys: {keys}")),
+            }
+        }
+        self.allow = if needs.denied.is_some() {
+            Allow::Deny
+        } else if needs.grants.is_empty() {
+            Allow::Auto
+        } else {
+            Allow::Grant
+        };
+        // Without asking only while every one of them is open.
+        let now = now_unix();
+        let end = |env: &String| Some(grants.active(env, now)?.expires_at);
+        let ends: Option<Vec<String>> = needs.grants.iter().map(end).collect();
+        self.granted_until = ends.and_then(|ends| ends.into_iter().min());
+    }
 }
 
 /// Commands with values that agents ran.
@@ -153,7 +189,7 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
             outside_project: true,
             paused: pause::since(state),
             lock: look_at_lock(),
-            waiting: Approvals::new(state).list_pending(),
+            waiting: waiting(state, &base),
             ..Status::default()
         };
         status.gaps = gaps(&status, 0, unattended::is_on(state));
@@ -173,25 +209,28 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
         agents: agents(&setup::plan(&base)),
         environments: environments(ctx, &workspace, &policy, &project),
         runs: runs(&audit::read(state)?, &base, &since),
-        waiting: Approvals::new(state).list_pending(),
+        waiting: waiting(state, &base),
         project,
         ..Status::default()
     };
     // Team values need the person's key, and reading a page must not ask for it.
     if !Team::exists(&ctx.root) && policy.allow(DEFAULT_ENV) != Allow::Deny {
-        let loaded = values::from_files(&ctx.root, DEFAULT_ENV)?;
+        let mut loaded = values::from_files(&ctx.root, DEFAULT_ENV)?;
         // As for a command: a file of another folder brings the rules of that folder.
         let others = policy::folders_beside(state, &folders, &loaded.real_files)?;
         let policy = FolderPolicy::combine([folders, others].concat());
-        let allow = policy.allow(DEFAULT_ENV);
-        let mut environments = status.environments.iter_mut();
-        if let Some(environment) = environments.find(|it| it.name == DEFAULT_ENV) {
-            environment.allow = allow;
-        }
-        if allow != Allow::Deny {
+        if policy.allow(DEFAULT_ENV) != Allow::Deny {
             let fakes = Fakes::plan(&loaded.variables, &policy, &hosts);
             status.fake = fakes.names();
             status.real = fakes.real;
+        }
+        let mut environments = status.environments.iter_mut();
+        if let Some(environment) = environments.find(|it| it.name == DEFAULT_ENV) {
+            // What only some commands get does not make the others ask.
+            let all = &mut loaded.variables;
+            all.retain(|variable| policy.rule_for(variable).commands.is_empty());
+            let grants = Grants::for_base(state, &status.project);
+            environment.look_at(&policy, &loaded, &grants);
         }
     }
     status.hosts = hosts;
@@ -209,6 +248,13 @@ fn is_project(folder: &Path) -> bool {
         files.any(|file| file.file_name().to_str().is_some_and(is_env_file_name))
     };
     has_project(folder) || (has_env_file() && !is_home())
+}
+
+/// Commands that wait for a person, those of this project first.
+fn waiting(state: &Path, base: &Path) -> Vec<Request> {
+    let mut waiting = Approvals::new(state).list_pending();
+    Request::sort(&mut waiting, base);
+    waiting
 }
 
 fn look_at_lock() -> Lock {
@@ -311,6 +357,7 @@ fn environments(
         .into_iter()
         .map(|name| Environment {
             allow: policy.allow(&name),
+            because: Vec::new(),
             granted_until: grants.active(&name, now).map(|grant| grant.expires_at),
             name,
         })
@@ -379,6 +426,7 @@ fn gaps(status: &Status, loose_rules: usize, is_unattended: bool) -> Vec<Gap> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::caller::Person;
 
     fn agent(program: &str, gaps: usize) -> Agent {
         let gap = Gap {
@@ -425,6 +473,38 @@ mod tests {
         let all = gaps(&status, 2, true);
         assert_eq!(all.len(), 3);
         assert!(all[1].what.starts_with("2 rules in"), "{all:?}");
+    }
+
+    #[test]
+    fn says_what_the_files_make_of_an_environment() {
+        let state = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let live = ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        fs::write(project.path().join(".env"), format!("STRIPE_KEY={live}\n")).unwrap();
+        let loaded = values::from_files(project.path(), DEFAULT_ENV).unwrap();
+        let grants = Grants::for_base(state.path(), "/no/shop");
+        let look = |policy: &str| {
+            let mut environment = Environment {
+                name: DEFAULT_ENV.into(),
+                allow: Allow::Auto,
+                because: Vec::new(),
+                granted_until: None,
+            };
+            let policy = Policy::parse(policy).unwrap();
+            environment.look_at(&policy, &loaded, &grants);
+            environment
+        };
+        let asks = look("");
+        assert_eq!(asks.allow, Allow::Grant);
+        assert_eq!(asks.because, ["a live key: STRIPE_KEY"]);
+        assert_eq!(asks.granted_until, None);
+        assert_eq!(look("live_keys = \"deny\"").allow, Allow::Deny);
+        let auto = look("live_keys = \"auto\"");
+        assert_eq!((auto.allow, auto.because.len()), (Allow::Auto, 0));
+
+        let person = Person::for_tests();
+        grants.grant(&person, DEFAULT_ENV, 5, now_unix()).unwrap();
+        assert!(look("").granted_until.is_some());
     }
 
     #[test]

@@ -15,6 +15,7 @@ use crate::broker::process::Finished;
 use crate::broker::{gate, lock, process, values};
 use crate::error::{CliError, ExitStatus};
 use crate::share::child;
+use crate::ui::Page;
 
 /// Arguments for `envsift exec`.
 #[derive(Debug, Clone, Args)]
@@ -77,9 +78,11 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
         release.values.variables.len(),
         release.values.source.as_str()
     ));
-    for note in release.notes() {
-        ctx.output.note(&note);
+    let mut notes = Page::new();
+    for note in release.notes(ctx.output.is_verbose()) {
+        notes.line(note);
     }
+    ctx.output.aside(&notes);
     let mut launch = lock::launch(program, rest, &ctx.root)?;
     release.apply(ctx, &mut launch)?;
     let finished = if args.raw {

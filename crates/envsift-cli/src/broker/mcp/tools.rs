@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use super::answers::{self, Filter, NEEDS, SORTS};
 use super::{Elicited, INVALID_PARAMS, RpcError, Server};
-use crate::broker::approvals::Question;
+use crate::broker::approvals::{Question, capitalized};
 use crate::broker::caller::client_can_answer;
 use crate::broker::display::{printable, shorten};
 use crate::broker::gate::{self, refuse_if_denied};
@@ -185,7 +185,7 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         // The gate says the same for `run_with_env`, and writes it to the log.
         if name != "run_with_env" {
             if let Err(error) = gate::refuse_when_paused(self.ctx) {
-                return Ok(text_result(&error.to_string(), true));
+                return Ok(text_result(&error_text(&error), true));
             }
         }
         let outcome = match name {
@@ -200,7 +200,7 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                 ));
             }
         };
-        Ok(outcome.unwrap_or_else(|error| text_result(&error.to_string(), true)))
+        Ok(outcome.unwrap_or_else(|error| text_result(&error_text(&error), true)))
     }
 
     /// Where a call works: in the folder of the app that it names, else where the server runs.
@@ -257,7 +257,7 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         };
         let mut ask = |question: &Question| self.approve(question);
         let mut release = gate::release(ctx, &request, Some(&mut ask))?;
-        let mut notes = release.notes();
+        let mut notes = release.notes(false);
 
         let program = &argv[0];
         let mut launch = lock::launch(program, &argv[1..], &ctx.root)?;
@@ -551,6 +551,16 @@ fn refuse_strange_link(path: &Path) -> Result<(), CliError> {
     ))
 }
 
+/// What went wrong, why, and what to do. An agent sees nothing but this.
+fn error_text(error: &CliError) -> String {
+    let advice = error.advice();
+    let mut text = error.message();
+    for more in [advice.why, advice.next].into_iter().flatten() {
+        text = text + ". " + &capitalized(&more);
+    }
+    text
+}
+
 fn text_result(text: &str, is_error: bool) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
@@ -561,6 +571,15 @@ fn text_result(text: &str, is_error: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_say_what_to_do() {
+        let plain = CliError::Usage("there is no app `nope`".into());
+        assert_eq!(error_text(&plain), "there is no app `nope`");
+        let error = plain.why("the apps here are api, web");
+        let expected = "there is no app `nope`. The apps here are api, web";
+        assert_eq!(error_text(&error), expected);
+    }
 
     #[test]
     fn parses_commands() {

@@ -13,19 +13,21 @@ use super::{CommandResult, Context};
 use crate::broker::agreed::Agreed;
 use crate::broker::approvals::{Approvals, CHANGED, Decision, Request};
 use crate::broker::caller::Person;
-use crate::broker::display::{printable, shorten};
+use crate::broker::display::{ago, exact, printable, shorten, wrap};
 use crate::broker::grants::{Grants, MAX_MINUTES};
 use crate::broker::policy::{self, Allow, Change, FolderPolicy, Policy};
 use crate::broker::{audit, diff, lock, pause, project_base, setup, unattended};
 use crate::error::{CliError, ExitStatus};
 use crate::share::prompt::confirm;
 use crate::share::{failed, hint, note};
-use crate::ui::plural;
+use crate::ui::{plural, stderr_width, stdout_width};
 
 /// How long "for some minutes" is, unless `--minutes` says otherwise.
 const DEFAULT_MINUTES: u32 = 15;
 /// Longest command line in `agent log`.
 const MAX_LOGGED: usize = 60;
+/// Longest line with details in `agent log`, also in a pipe.
+const MAX_DETAIL: usize = 100;
 
 /// Arguments for `envsift agent`.
 #[derive(Debug, Clone, Args)]
@@ -165,7 +167,7 @@ fn init(ctx: &Context, yes: bool) -> CommandResult {
     if !ctx.output.is_json() {
         for change in &changes {
             let preview = diff::unified(change.path, change.before.as_deref(), &change.after);
-            ctx.output.line(preview.trim_end());
+            ctx.output.line(&wrap(preview.trim_end(), stdout_width()));
         }
     }
     if !confirm("Apply these changes?", yes)? {
@@ -197,16 +199,18 @@ fn init(ctx: &Context, yes: bool) -> CommandResult {
 
 fn approve(ctx: &Context, id: Option<&str>) -> CommandResult {
     let queue = Approvals::new(&ctx.paths.state);
-    let mut waiting = queue.list_pending();
-    if let Some(id) = id {
-        waiting.retain(|request| request.id == id);
-        if waiting.is_empty() {
-            return Err(CliError::Usage(format!("no request `{id}` is waiting")));
+    let waiting = if let Some(id) = id {
+        let found = queue.find(id);
+        vec![found.ok_or_else(|| CliError::Usage(format!("no request `{id}` is waiting")))?]
+    } else {
+        let mut waiting = queue.list_pending();
+        Request::sort(&mut waiting, &project_base(&ctx.root));
+        if ctx.output.is_json() {
+            ctx.output.json(&waiting)?;
+            return Ok(ExitStatus::Success);
         }
-    } else if ctx.output.is_json() {
-        ctx.output.json(&waiting)?;
-        return Ok(ExitStatus::Success);
-    }
+        waiting
+    };
     if waiting.is_empty() {
         ctx.output.line("Nothing is waiting for approval.");
         return Ok(ExitStatus::Success);
@@ -214,8 +218,7 @@ fn approve(ctx: &Context, id: Option<&str>) -> CommandResult {
     let person = Person::at_terminal()?;
     for mut request in waiting {
         while let Err(error) = answer(ctx, &queue, &person, &request) {
-            let mut waiting = queue.list_pending().into_iter();
-            let changed = waiting.find(|other| other.id == request.id);
+            let changed = queue.find(&request.id);
             match changed.filter(|_| error.kind() == CHANGED) {
                 Some(changed) => request = changed,
                 None => return Err(error),
@@ -328,9 +331,12 @@ fn trust(ctx: &Context) -> CommandResult {
         for (folder, changes) in &waiting {
             let path = Policy::path(&folder.folder).display().to_string();
             let changes: Vec<String> = changes.iter().map(Change::text).collect();
+            let mut parts = folder.file.doubts();
+            parts.push("Trust it? [y/N]".to_owned());
             let answer = person.ask(&format!(
-                "{path} gives agents more access:\n\n  {}\n\nTrust it? [y/N]",
-                changes.join("\n  ")
+                "{path} gives agents more access:\n\n  {}\n\n{}",
+                changes.join("\n  "),
+                parts.join("\n\n")
             ))?;
             if is_yes(&answer) {
                 folder.trust(&person, &ctx.paths.state)?;
@@ -471,12 +477,18 @@ fn log(ctx: &Context, limit: Option<usize>) -> CommandResult {
         ctx.output.line("No agent runs yet.");
         return Ok(ExitStatus::Success);
     }
+    let now = now_unix();
+    let detail = |text: &str| {
+        let width = stderr_width().min(MAX_DETAIL);
+        for line in wrap(text, width).lines() {
+            ctx.output.detail(line);
+        }
+    };
     for entry in &entries {
         let result = entry.exit_code.map_or_else(
             || entry.outcome.as_str().to_owned(),
             |code| format!("exit {code}"),
         );
-        let time = entry.time.get(..16).unwrap_or(&entry.time);
         let command = if entry.command_line.is_empty() {
             &entry.command
         } else {
@@ -499,19 +511,23 @@ fn log(ctx: &Context, limit: Option<usize>) -> CommandResult {
             format!("  ({})", notes.join(", "))
         };
         ctx.output.line(&format!(
-            "{}  {result:<11}  {:<12}  {}{notes}",
-            time.replace('T', " "),
+            "{:<10}  {result:<11}  {:<12}  {}{notes}",
+            ago(&entry.time, now),
             entry.env,
             printable(&shorten(command, MAX_LOGGED)),
         ));
-        ctx.output.detail(&format!(
-            "    {} in {}: {}",
+        detail(&format!(
+            "    {}, {} in {}, {}",
+            exact(&entry.time),
             entry.via,
             entry.project,
-            entry.variables.join(" ")
+            plural(entry.variables.len(), "variable"),
         ));
+        if !entry.variables.is_empty() {
+            detail(&format!("    {}", entry.variables.join(" ")));
+        }
         for used in &entry.uses {
-            ctx.output.detail(&format!(
+            detail(&format!(
                 "    {} {} at {}{}",
                 printable(&used.keys.join(", ")),
                 used.action,

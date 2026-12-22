@@ -23,7 +23,7 @@ use super::agreed::{Agreed, Destination};
 use super::approvals::{Answer, Approvals, Question, capitalized};
 use super::audit::{self, Approval, Entry, Outcome};
 use super::caller::{BROKER_ENV, Caller, Person, refuse_agents};
-use super::display::{command_line, names, printable, shorten};
+use super::display::{FEW_NAMES, command_line, first_names, printable, shorten};
 use super::fakes::Fakes;
 use super::grants::Grants;
 use super::lock::{self, Launch};
@@ -42,6 +42,8 @@ use crate::share::failed;
 /// How many seconds a command waits for an answer from the approval queue.
 pub const WAIT_ENV: &str = "ENVSIFT_APPROVAL_WAIT";
 const DEFAULT_WAIT: Duration = Duration::from_secs(60);
+/// The same over MCP. Many clients give up after 60 seconds, and then nobody hears what to do.
+const MAX_MCP_WAIT: Duration = Duration::from_secs(45);
 /// How long "for 15 minutes" is.
 const GRANT_MINUTES: u32 = 15;
 /// Added when a command says that nobody is there, but nothing confirms it.
@@ -88,21 +90,30 @@ pub struct Release {
 }
 
 impl Release {
-    /// What the person and the agent should know before the command runs.
-    pub fn notes(&self) -> Vec<String> {
+    /// What the person and the agent should know before the command runs. The first few names,
+    /// or all of them when `has_all`.
+    pub fn notes(&self, has_all: bool) -> Vec<String> {
+        let Question { fake, real, .. } = &self.question;
+        let limit = if has_all { usize::MAX } else { FEW_NAMES };
         let mut notes = Vec::new();
-        if !self.question.fake.is_empty() {
-            let real = if self.question.real.is_empty() {
-                String::new()
-            } else {
-                format!(" Real values: {}.", names(&self.question.real))
-            };
-            notes.push(format!("Fake keys: {}.{real}", names(&self.question.fake)));
+        if !fake.is_empty() {
+            let mut note = format!("Fake keys: {}.", first_names(fake, limit));
+            if !real.is_empty() {
+                note = format!("{note} Real values: {}.", first_names(real, limit));
+            }
+            if fake.len().max(real.len()) > limit {
+                note += if self.question.via == "mcp" {
+                    " `env_describe` names all secrets."
+                } else {
+                    " `--verbose` names all of them."
+                };
+            }
+            notes.push(note);
         }
         if !self.left_out.is_empty() {
             notes.push(format!(
                 "Left out: {}. The policy gives them to other commands only.",
-                names(&self.left_out)
+                first_names(&self.left_out, limit)
             ));
         }
         notes.extend(
@@ -335,17 +346,17 @@ fn denied(what: &str) -> CliError {
 
 /// What stands between a command and the values.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Needs {
+pub(super) struct Needs {
     /// Environments that need an active grant. Empty when nobody has to approve.
-    grants: Vec<String>,
+    pub(super) grants: Vec<String>,
     /// Names of the live keys that need approval.
-    live_keys: Vec<String>,
+    pub(super) live_keys: Vec<String>,
     /// What the policy forbids, for example `staging`.
-    denied: Option<String>,
+    pub(super) denied: Option<String>,
 }
 
 impl Needs {
-    fn new(policy: &Policy, env: &str, loaded: &EnvValues) -> Self {
+    pub(super) fn new(policy: &Policy, env: &str, loaded: &EnvValues) -> Self {
         let mut needs = Self::default();
         let mut envs = vec![env.to_owned()];
         envs.extend(values::linked_envs(loaded));
@@ -480,9 +491,7 @@ fn ask_in_queue(
     };
     let queue = Approvals::new(&ctx.paths.state);
     let asked = queue.ask(question, &fingerprint(ctx, request))?;
-    let patience = process_env(WAIT_ENV)
-        .and_then(|seconds| seconds.trim().parse().ok())
-        .map_or(DEFAULT_WAIT, Duration::from_secs);
+    let patience = patience(request.via, process_env(WAIT_ENV).as_deref());
     if !patience.is_zero() && !ctx.output.is_quiet() {
         eprintln!(
             "Waiting for a person to run `envsift agent approve {}` in their own terminal \
@@ -507,6 +516,17 @@ fn ask_in_queue(
                 ),
             ))
         }
+    }
+}
+
+/// How long a command waits for an answer. `wish` is what [`WAIT_ENV`] says.
+fn patience(via: &str, wish: Option<&str>) -> Duration {
+    let wish = wish.and_then(|seconds| seconds.trim().parse().ok());
+    let patience = wish.map_or(DEFAULT_WAIT, Duration::from_secs);
+    if via == "mcp" {
+        patience.min(MAX_MCP_WAIT)
+    } else {
+        patience
     }
 }
 
@@ -645,6 +665,64 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_fake_while_its_hosts_wait_for_a_person() {
+        let key = ["acme", "AbCdEfGhIjKlMnOpQrStUvWx12345678"].join("-");
+        let env = format!("ACME_API_KEY={key}\n");
+        for (name, more) in [
+            ("ACME_API_KEY", ""),
+            ("ACME_API_KEY", "fake = false\n"),
+            ("ACME_*", ""),
+            ("ACME_*", "fake = false\n"),
+        ] {
+            let rule = format!("[variables.\"{name}\"]\nhosts = [\"api.acme.example\"]\n{more}");
+            let files = [
+                (".env", env.as_str()),
+                (".envsift/agent.toml", rule.as_str()),
+            ];
+            let (_dir, ctx, mut release) = released(&files, &["true"]);
+            assert_eq!(release.question.fake, ["ACME_API_KEY"], "{rule}");
+            assert_eq!(release.question.real, Vec::<String>::new(), "{rule}");
+            let mut launch = Launch::from(Command::new("true"));
+            release.apply(&ctx, &mut launch).unwrap();
+            let given = launch.variables();
+            assert!(given.values().all(|value| !value.contains(&key)), "{rule}");
+            assert!(envsift_proxy::is_fake(&given["ACME_API_KEY"]), "{rule}");
+            let finished = Finished {
+                exit_code: 0,
+                hidden: 0,
+                looks_refused: false,
+            };
+            release.finish(&ctx, &finished);
+        }
+    }
+
+    #[test]
+    fn a_note_names_a_few_values_and_the_log_all() {
+        let password = |name: &str| format!("{name}_PASSWORD=hunter2hunter2\n");
+        let names = ["A", "B", "C", "D", "E"];
+        let key = ["sk", "test", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        let env = names.map(password).concat() + &format!("STRIPE_SECRET_KEY={key}\n");
+        let (_dir, _, release) = released(&[(".env", &env)], &["true"]);
+        let few = "Fake keys: STRIPE_SECRET_KEY. Real values: A_PASSWORD, B_PASSWORD, C_PASSWORD \
+                   and 2 more. `env_describe` names all secrets.";
+        assert_eq!(release.notes(false), [few]);
+        let all = "Fake keys: STRIPE_SECRET_KEY. Real values: A_PASSWORD, B_PASSWORD, C_PASSWORD, \
+                   D_PASSWORD, E_PASSWORD.";
+        assert_eq!(release.notes(true), [all]);
+        assert_eq!(release.entry.variables.len(), 6);
+    }
+
+    #[test]
+    fn an_mcp_client_hears_what_to_do_before_it_gives_up() {
+        let seconds = |via: &str, wish: Option<&str>| patience(via, wish).as_secs();
+        assert_eq!((seconds("exec", None), seconds("mcp", None)), (60, 45));
+        for (wish, exec, mcp) in [("90", 90, 45), ("10", 10, 10), ("0", 0, 0)] {
+            assert_eq!(seconds("exec", Some(wish)), exec);
+            assert_eq!(seconds("mcp", Some(wish)), mcp);
+        }
+    }
+
+    #[test]
     fn a_secret_under_another_name_is_still_that_secret() {
         let env = "DB_PASSWORD=hunter2hunter2\nNOTE=<${DB_PASSWORD}>\nPORT=3000\n";
         let names = ["DB_PASSWORD", "NOTE (from DB_PASSWORD)"];
@@ -656,7 +734,7 @@ mod tests {
         let files = [NEXT, (".env", env), (".envsift/agent.toml", rule)];
         let (_dir, _, release) = released(&files, &["true"]);
         assert_eq!(release.values.names(), ["PORT"]);
-        let notes = release.notes();
+        let notes = release.notes(false);
         let left_out = format!("Left out: {}.", names.join(", "));
         assert!(notes[0].starts_with(&left_out), "{notes:?}");
         let (_dir, _, release) = released(&files, &["npm", "test"]);
@@ -667,10 +745,10 @@ mod tests {
     fn says_which_values_are_not_clear() {
         let env = "PHRASE=abc#def\nPORT=3000\n";
         let (_dir, _, release) = released(&[(".env", env)], &["true"]);
-        let notes = release.notes();
+        let notes = release.notes(false);
         assert!(notes[0].starts_with("Tools do not agree on the value of PHRASE,"));
         let (_dir, _, release) = released(&[NEXT, (".env", env)], &["true"]);
-        assert_eq!(release.notes(), Vec::<String>::new());
+        assert_eq!(release.notes(false), Vec::<String>::new());
     }
 
     #[test]

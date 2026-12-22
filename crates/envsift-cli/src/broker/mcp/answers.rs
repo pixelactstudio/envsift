@@ -7,8 +7,9 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
-use envsift_core::rules::rules;
+use envsift_core::scrub::{is_secret_name, is_sensitive};
 use envsift_core::shape::ShapeKind;
 use envsift_core::workspace::Workspace;
 
@@ -188,11 +189,11 @@ fn describe(variable: &Variable, files: usize, filter: &Filter) -> (usize, Strin
     let shape = variable.shape();
     let held = variable.secrets_from().into_iter();
     let held: Vec<&str> = held.filter(|it| it != name).collect();
-    let rules = rules();
+    // What `agent status` counts as a secret is one here too.
     let is_secret = !held.is_empty()
         || shape.kind == ShapeKind::Secret
-        || rules.is_secret_name(name)
-        || rules.is_secret_value(name, value);
+        || is_secret_name(name)
+        || is_sensitive(name, value);
     let part = match shape.kind {
         ShapeKind::Empty => 2,
         _ if is_secret => 0,
@@ -258,18 +259,30 @@ pub fn missing(
     let mut parts = missing_parts(project, defined, filter);
     let place = project.app().filter(|_| project.has_many());
     let place = place.map_or_else(String::new, |app| format!(" for {}", label(app)));
-    let count = parts[0].items.len() + parts[1].items.len();
+    let counts = parts.each_ref().map(|part| part.items.len());
+    let count = filter.only.map_or(counts[0] + counts[1], |only| counts[only]);
     let heading = if count > 0 {
         let count = plural(count, "variable");
         format!("{env}{place}: {count} without a value.")
+    } else if let Some(only) = filter.only {
+        let sort = NEEDS[only].0;
+        format!("{env}{place}: no variable without a value is `{sort}`.")
     } else if filter.names.is_empty() {
         format!("{env}{place}: everything that the code needs has a value.")
     } else {
         format!("{env}{place}: no variable with such a name needs a value.")
     };
     let mut note = String::new();
-    let optional = parts[OPTIONAL].items.len();
-    if filter.only.is_none() && optional > 0 {
+    let optional = counts[OPTIONAL];
+    if let Some(only) = filter.only {
+        let others = NEEDS.iter().zip(counts).enumerate();
+        let others = others.filter(|(position, (_, count))| *position != only && *count > 0);
+        let others = others.map(|(_, ((sort, _), count))| format!("{count} `{sort}`"));
+        let others: Vec<String> = others.collect();
+        if !others.is_empty() {
+            note = format!("Others without a value: {}.", others.join(", "));
+        }
+    } else if optional > 0 {
         parts[OPTIONAL].items.clear();
         let optional = plural(optional, "optional variable");
         note = format!("Left out: {optional} without a value. `only`: \"optional\" lists them.");
@@ -293,7 +306,10 @@ fn missing_parts(
         ..ScanArgs::default()
     };
     let read = scan::collect(project, &args, &values::in_process_env).variables;
+    // Nobody has to set `NODE_ENV`, although an app may have a value of its own for it.
+    let is_yours = |variable: &ScannedVariable| automatic::set_by(&variable.name).is_none();
     let is_missing = |variable: &&ScannedVariable| match defined {
+        _ if !is_yours(variable) => false,
         None => variable.status.lacks_a_value(),
         Some(defined) => {
             let is_wanted = variable.status.lacks_a_value() || !variable.set_in.is_empty();
@@ -325,6 +341,7 @@ fn missing_parts(
     };
     let unused = scan::collect(project, &args, &|_| false).variables;
     let only_listed = unused.into_iter().filter(|variable| match defined {
+        _ if !is_yours(variable) => false,
         None => variable.set_in.is_empty(),
         Some(defined) => variable.documented && !defined.contains(&variable.name),
     });
@@ -383,6 +400,8 @@ mod tests {
     use envsift_core::inventory::Inventory;
 
     use super::*;
+    use crate::broker::fakes::Fakes;
+    use crate::broker::policy::Policy;
 
     /// A secret, in two parts.
     const SESSION: [&str; 2] = ["v8Kq2Lm9", "Xw4Rt7Yp"];
@@ -498,6 +517,39 @@ mod tests {
     }
 
     #[test]
+    fn counts_the_same_secrets_as_the_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = SESSION.concat();
+        let names = ["ACME_CREDENTIAL_ENCRYPTION_KEY", "ACME_ENCRYPTION_KEY"];
+        let lines = names.map(|name| format!("{name}={key}\n")).concat();
+        fs::write(dir.path().join(".env"), lines + "PORT=3000\n").unwrap();
+        let loaded = values::from_files(dir.path(), "development").unwrap();
+        let fakes = Fakes::plan(&loaded.variables, &Policy::default(), &[]);
+        assert_eq!(fakes.real, names);
+        let text = described(&loaded, &Filter::default());
+        assert!(text.contains("Secrets (2)\n  ACME_CREDENTIAL_"), "{text}");
+        assert!(text.contains("Configuration (1)\n  PORT: "), "{text}");
+    }
+
+    #[test]
+    fn variables_that_tools_set_are_not_missing() {
+        let dir = repository();
+        for app in ["api", "web"] {
+            let code = dir.path().join("apps").join(app).join("mode.js");
+            fs::write(code, "console.log(process.env.NODE_ENV);\n").unwrap();
+        }
+        // Only one of the two has it.
+        fs::write(dir.path().join("apps/api/.env"), "NODE_ENV=test\n").unwrap();
+        let project = Project::whole(Inventory::read(dir.path()).unwrap());
+        let production = BTreeSet::new();
+        for defined in [None, Some(&production)] {
+            let text = missing(&project, "development", defined, &Filter::default());
+            assert!(text.contains("TENANT_ID"), "{text}");
+            assert!(!text.contains("NODE_ENV"), "{text}");
+        }
+    }
+
+    #[test]
     fn says_whose_secret_a_value_has() {
         let dir = tempfile::tempdir().unwrap();
         let session = SESSION.concat();
@@ -544,6 +596,24 @@ mod tests {
             text.contains("PAGE_SIZE") && !text.contains("TOKEN_KEY"),
             "{text}"
         );
+
+        // Nothing of that sort, but something else.
+        let filter = Filter {
+            names: vec!["TENANT".into()],
+            only: Some(0),
+            ..Filter::default()
+        };
+        let text = ask(&filter);
+        let expected = "development: no variable without a value is `required`.\n\n\
+                        Others without a value: 1 `unclear`.";
+        assert_eq!(text, expected);
+        let required = Filter {
+            only: Some(0),
+            ..Filter::default()
+        };
+        let text = ask(&required);
+        assert!(text.starts_with("development: 1 variable "), "{text}");
+        assert!(text.contains("  TOKEN_KEY: "), "{text}");
 
         // An environment that is the same for every app.
         let defined = BTreeSet::from(["TOKEN_KEY".to_owned(), "TENANT_ID".to_owned()]);

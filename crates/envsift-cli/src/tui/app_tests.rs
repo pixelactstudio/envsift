@@ -328,6 +328,7 @@ fn status() -> Box<Status> {
     let environment = |name: &str, allow| Environment {
         name: name.into(),
         allow,
+        because: Vec::new(),
         granted_until: None,
     };
     Box::new(Status {
@@ -1053,6 +1054,32 @@ fn pausing_takes_one_key_and_resuming_two() {
     driver.event(Event::FocusGained);
     assert_eq!(driver.keys("p"), None);
     assert_eq!(driver.keys("p"), Some(Effect::Resume));
+}
+
+#[test]
+fn questions_of_this_project_come_first() {
+    let question = |id: &str, folder: &str, seconds: i64| {
+        let mut request = request(id, &format!("node {id}.js"));
+        request.question.folder = folder.into();
+        request.asked_at = seconds_ago(seconds);
+        happened(approvals::Event::Asked(request))
+    };
+    let mut driver = driver();
+    driver.receive(question("other", "/work/other", 5));
+    driver.receive(question("older", "/work/shop", 60));
+    driver.receive(question("newer", "/work/shop/apps/web", 30));
+    driver.keys("3");
+    let screen = driver.screen();
+    assert!(screen.contains("node newer.js"), "{screen}");
+    assert!(screen.contains("1 of 3"), "{screen}");
+    // The one that somebody reads stays, so that a key is not an answer to another one.
+    driver.receive(question("newest", "/work/shop", 0));
+    let screen = driver.screen();
+    assert!(screen.contains("node newer.js"), "{screen}");
+    driver.wait(Duration::from_secs(1));
+    driver.keys("n");
+    let screen = driver.screen();
+    assert!(screen.contains("node newest.js"), "{screen}");
 }
 
 #[test]

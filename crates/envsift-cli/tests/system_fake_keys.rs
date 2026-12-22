@@ -58,8 +58,8 @@ fn answer(mut stream: TcpStream) -> String {
     sent
 }
 
-/// A project with a key for `provider`, after a person has trusted that.
-fn project_with_key(provider: &Provider) -> (Project, String) {
+/// A project with a key for `provider`. Nobody has trusted that yet.
+fn untrusted_project(provider: &Provider) -> (Project, String) {
     let project = Project::empty();
     let key = secret("acme", 40);
     project.write(".env", &format!("ACME_API_KEY={key}\n"));
@@ -68,6 +68,13 @@ fn project_with_key(provider: &Provider) -> (Project, String) {
         ".envsift/agent.toml",
         &format!("[variables.ACME_API_KEY]\nhosts = [\"{host}\"]\n"),
     );
+    (project, key)
+}
+
+/// The same, after a person has trusted it.
+fn project_with_key(provider: &Provider) -> (Project, String) {
+    let (project, key) = untrusted_project(provider);
+    let host = format!("http://127.0.0.1:{}", provider.port);
     let (code, shown) = project.in_terminal(&["agent", "trust"], "y\n");
     assert_eq!(code, Some(0), "{shown}");
     assert!(shown.contains(&format!("real for {host}")), "{shown}");
@@ -126,6 +133,47 @@ fn only_the_provider_sees_the_key() {
     assert_eq!(sent.len(), 1, "{entry:#}");
     assert_eq!(sent[0]["host"], host);
     assert_hidden(&project.audit_log(), &[&key]);
+}
+
+#[test]
+fn a_key_is_fake_everywhere_until_a_person_trusts_its_host() {
+    let provider = Provider::start();
+    let (project, key) = untrusted_project(&provider);
+    let script = send_to(provider.port) + "; env > seen";
+    let send = ["exec", "--", "sh", "-c", &script];
+    let (stdout, stderr) = run_expecting(project.agent().args(send), 0);
+    let received = provider.received();
+    assert!(received.starts_with("Bearer acme-"), "{received}");
+    let shown = format!("{received}{stdout}{stderr}{}", project.read("seen"));
+    assert_hidden(&shown, &[&key]);
+    for part in [
+        "ACME_API_KEY: fake → real for http://127.0.0.1:",
+        "Until then commands get a fake for ACME_API_KEY,",
+        "Fake keys: ACME_API_KEY.",
+    ] {
+        assert!(stderr.contains(part), "{part}: {stderr}");
+    }
+
+    let (code, shown) = project.in_terminal(&["agent", "trust"], "y\n");
+    assert_eq!(code, Some(0), "{shown}");
+    run_expecting(project.agent().args(send), 0);
+    assert_eq!(provider.received(), format!("Bearer {key}"));
+}
+
+#[test]
+fn a_local_service_without_https_gets_a_next_step() {
+    let provider = Provider::start();
+    let (project, key) = untrusted_project(&provider);
+    let rule = project.read(".envsift/agent.toml").replace("http://", "");
+    project.write(".envsift/agent.toml", &rule);
+    let (code, shown) = project.in_terminal(&["agent", "trust"], "y\n");
+    assert_eq!(code, Some(0), "{shown}");
+    let script = send_to(provider.port);
+    let send = ["exec", "--", "sh", "-c", &script];
+    let (_, stderr) = run_expecting(project.agent().args(send), 0);
+    assert_ne!(provider.received(), format!("Bearer {key}"));
+    let next = format!("can write `http://127.0.0.1:{}` in `hosts`", provider.port);
+    assert!(stderr.contains(&next), "{stderr}");
 }
 
 #[test]

@@ -617,14 +617,14 @@ envsift agent log [--limit <N>]
 | `status`     | What is protected from agents in this project, what is not, and the command that changes it. Names only.                                                                                                |
 | `init`       | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
 | `run`        | Run an agent, or any command, that cannot open your env files, see [Lock the agent in](./agents.md#lock-the-agent-in). Linux only.                                                                      |
-| `approve`    | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request.                                                                          |
+| `approve`    | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request, this project first, then the newest.                                     |
 | `grant`      | Let agents use a protected environment, and live keys in it, for a limited time (default 15 minutes, at most 1440).                                                                                     |
 | `trust`      | Review rules in `.envsift/agent.toml` that give agents more access, and let them count.                                                                                                                 |
 | `revoke`     | Revoke the grant for one environment, or all grants. Without a name it also forgets the hosts you agreed to for [fake keys](./agents.md#fake-keys).                                                     |
 | `pause`      | Keep every agent on this machine from your values. Commands that run already go on.                                                                                                                     |
 | `resume`     | Let agents work again after `pause`.                                                                                                                                                                    |
 | `unattended` | Let commands that set `ENVSIFT_UNATTENDED=1` run without asking on this machine. Only needed on servers that envsift does not recognize, see [CI and servers](./agents.md#ci-and-servers).              |
-| `log`        | Print the audit log of agent runs; `--limit` shows the last N entries, `--verbose` adds the variable names.                                                                                             |
+| `log`        | Print the audit log of agent runs; `--limit` shows the last N entries, `--verbose` adds the exact time and the variable names.                                                                          |
 
 `approve`, `grant`, `trust`, `pause`, `resume` and `unattended on` only work for a person: in a
 terminal, and not when an agent or a command run by envsift started them.
@@ -676,7 +676,7 @@ EnvSift knows. The real key is only put into requests to that service.
 
 | Variable                | Effect                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `ENVSIFT_APPROVAL_WAIT` | Seconds to wait for an approval from another terminal. Default: 60.                                                                      |
+| `ENVSIFT_APPROVAL_WAIT` | Seconds to wait for an approval from another terminal. Default: 60, over MCP 45 at most.                                                 |
 | `ENVSIFT_UNATTENDED`    | Set it to `1` where nobody can approve. It counts in CI jobs, containers and services, see [CI and servers](./agents.md#ci-and-servers). |
 
 Exit codes: the command's exit code; 2 when the environment does not exist; 3 when the policy

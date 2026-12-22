@@ -2,7 +2,6 @@
 
 use envsift_core::time::now_unix;
 
-use crate::broker::display::names;
 use crate::broker::grants::minutes_left;
 use crate::broker::pause;
 use crate::broker::policy::Allow;
@@ -64,12 +63,12 @@ pub fn page(status: &Status) -> Page {
         } else {
             " only go into requests to their service, commands get fakes"
         };
-        values.row("keys", names(&status.fake) + text);
+        values.row("keys", status.fake.join(", ") + text);
     }
     if !status.real.is_empty() {
         let verb = if status.real.len() == 1 { "is" } else { "are" };
         let text = format!(" {verb} real for every command an agent may run");
-        values.row("secrets", names(&status.real) + &text);
+        values.row("secrets", status.real.join(", ") + &text);
     }
     for host in &status.hosts {
         values.row("agreed", format!("commands may {}", host.text()));
@@ -156,14 +155,19 @@ fn locked(status: &Status) -> Text {
 }
 
 fn allowed(environment: &Environment) -> Text {
+    let because = if environment.because.is_empty() {
+        String::new()
+    } else {
+        format!(", because of {}", environment.because.join(" and "))
+    };
     match (environment.allow, &environment.granted_until) {
-        (Allow::Deny, _) => good("never for agents"),
+        (Allow::Deny, _) => good(format!("never for agents{because}")),
         (Allow::Auto, _) => Text::from("commands of agents use it without asking"),
         (Allow::Grant, Some(until)) => {
             let minutes = minutes_left(until, now_unix());
             warn(format!("open for agents, {minutes} min left"))
         }
-        (Allow::Grant, None) => good("you are asked before every command"),
+        (Allow::Grant, None) => good(format!("you are asked before every command{because}")),
     }
 }
 
@@ -189,6 +193,7 @@ mod tests {
         let environment = |name: &str, allow: Allow| Environment {
             name: name.into(),
             allow,
+            because: Vec::new(),
             granted_until: None,
         };
         Status {
@@ -255,6 +260,25 @@ mod tests {
             shown.lines().all(|line| line.chars().count() <= 80),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn says_why_an_open_environment_asks() {
+        let mut status = status();
+        status.environments[0].allow = Allow::Grant;
+        status.environments[0].because = vec!["a live key: STRIPE_PRIVATE_KEY".into()];
+        let shown = page(&status).to_plain(120);
+        let line = "before every command, because of a live key: STRIPE_PRIVATE_KEY";
+        assert!(shown.contains(line), "{shown}");
+        assert!(!shown.contains("without asking"), "{shown}");
+    }
+
+    #[test]
+    fn names_every_secret() {
+        let mut status = status();
+        status.real = (0..30).map(|n| format!("SECRET_{n:02}")).collect();
+        let shown = page(&status).to_plain(80);
+        assert!(shown.contains("SECRET_29"), "{shown}");
     }
 
     #[test]

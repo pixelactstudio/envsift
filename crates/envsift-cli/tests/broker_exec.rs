@@ -5,6 +5,8 @@
 
 mod broker_common;
 
+#[cfg(target_os = "linux")]
+use broker_common::shell_line;
 use broker_common::{Project, run_expecting};
 #[cfg(unix)]
 use broker_common::{assert_hidden, secret};
@@ -135,6 +137,44 @@ fn production_needs_approval() {
     let waiting: serde_json::Value = serde_json::from_str(&waiting).unwrap();
     assert_eq!(waiting[0]["command"], "sh -c 'echo $API_TOKEN'");
     assert_eq!(waiting[0]["env"], "production");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nobody_is_asked_for_a_program_that_has_ended() {
+    let project = Project::empty();
+    let token = secret("live", 40);
+    project.write(".env.production", &format!("API_TOKEN={token}\n"));
+    let line = [&[env!("CARGO_BIN_EXE_envsift")][..], &PRODUCTION].concat();
+    let script = shell_line(&line) + "; exit $?";
+    let mut shell = project.command("sh");
+    let (_, stderr) = run_expecting(shell.args(["-c", &script]), 3);
+    let (waiting, _) = run_expecting(project.envsift().args(["agent", "approve"]), 0);
+    assert!(waiting.contains("Nothing is waiting"), "{waiting}");
+
+    // A question of a program that is still there.
+    run_expecting(project.envsift().args(PRODUCTION), 3);
+    let (waiting, _) = run_expecting(project.envsift().args(["agent", "approve", "--json"]), 0);
+    let waiting: serde_json::Value = serde_json::from_str(&waiting).unwrap();
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{waiting}");
+
+    // What the first one was told to say still works.
+    let id = stderr.split("envsift agent approve ").nth(1).unwrap();
+    let (code, shown) = project.in_terminal(&["agent", "approve", &id[..5]], "y\n");
+    assert_eq!(code, Some(0), "{shown}");
+    let (stdout, _) = run_expecting(project.envsift().args(PRODUCTION), 0);
+    assert_eq!(stdout, "[API_TOKEN]\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn trusting_a_local_host_warns_about_https() {
+    let project = Project::empty();
+    let rule = "[variables.ACME_API_KEY]\nhosts = [\"127.0.0.1:48400\"]\n";
+    project.write(".envsift/agent.toml", rule);
+    let (code, shown) = project.in_terminal(&["agent", "trust"], "n\n");
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(shown.contains("`http://127.0.0.1:48400`"), "{shown}");
 }
 
 #[cfg(target_os = "linux")]
@@ -422,6 +462,23 @@ fn agent_log_lists_runs() {
     assert!(text.contains("exit 1") && text.contains("false"), "{text}");
     assert!(!text.contains("API_TOKEN"), "{text}");
     assert_hidden(&text, &["log-test-token-value"]);
+
+    let first = text.split("  ").next().unwrap();
+    assert!(first == "just now" || first.ends_with(" ago"), "{text}");
+    // Details say the exact time, and no line is longer than people can read.
+    let line = |n: i32| format!("LONG_VARIABLE_NAME_{n}=x\n");
+    let lines: Vec<String> = (10..50).map(line).collect();
+    project.write(".env", &lines.concat());
+    run_expecting(project.envsift().args(["exec", "--", "true"]), 0);
+    let verbose = ["agent", "log", "--limit", "1", "--verbose"];
+    let (_, details) = run_expecting(project.envsift().args(verbose), 0);
+    let words: Vec<&str> = details.split_whitespace().collect();
+    let words = words.join(" ");
+    for part in [" UTC, exec in ", ", 40 variables LONG_", "_NAME_49"] {
+        assert!(words.contains(part), "{part}: {details}");
+    }
+    let mut lines = details.lines();
+    assert!(lines.all(|line| line.len() <= 100), "{details}");
 
     let command = ["login", "--password", "typed-into-the-command"];
     let line = [&["exec", "--", "echo"][..], &command].concat();

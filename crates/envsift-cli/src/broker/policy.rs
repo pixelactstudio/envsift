@@ -28,7 +28,8 @@
 //!
 //! An agent can edit the file, so the file alone cannot give more access. [`in_force`] compares
 //! it with the policy a person last trusted (kept in the state directory). Stricter rules count
-//! at once and are remembered; looser rules count after `envsift agent trust`.
+//! at once and are remembered; looser rules count after `envsift agent trust`. A list of `hosts`
+//! is both: the key is a fake at once, and goes to those hosts after a person trusted them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -36,6 +37,7 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::environment_of;
 use envsift_crypto::team;
+use envsift_proxy::without_tls;
 use serde::{Deserialize, Serialize};
 
 use super::caller::Person;
@@ -160,9 +162,19 @@ pub struct Rule {
     /// Lists of command lines, with `*` for any text. Only a command that is on every list gets
     /// the variable.
     pub commands: BTreeSet<Patterns>,
+    /// Whether it named hosts that nobody trusts. Then the command gets a fake, also of a key
+    /// that envsift does not know, and `hosts` is empty.
+    #[serde(default)]
+    pub waits: bool,
 }
 
 impl Rule {
+    /// Whether the command gets a fake, also of a key that envsift does not know. Naming a host
+    /// for a key says that it must not go anywhere else.
+    pub fn is_faked(&self) -> bool {
+        self.waits || !self.hosts.is_empty()
+    }
+
     /// Whether a command gets the variable at all.
     pub fn allows_command(&self, argv: &[String]) -> bool {
         let line = argv.join(" ");
@@ -180,11 +192,15 @@ impl Rule {
             // Without any place the usual header would count, which nobody has asked for.
             sent_in.clone_from(&other.sent_in);
         }
+        let hosts = both(&self.hosts, &other.hosts);
+        // Without the hosts it would be the real key again, for every host.
+        let waits = hosts.is_empty() && (self.is_faked() || other.is_faked());
         Self {
-            real: self.real && other.real,
-            hosts: both(&self.hosts, &other.hosts),
+            real: self.real && other.real && !waits,
+            hosts,
             sent_in,
             commands: on_every_list(&self.commands, &other.commands),
+            waits,
         }
     }
 
@@ -194,6 +210,7 @@ impl Rule {
         self.hosts.extend(other.hosts.iter().cloned());
         self.sent_in.extend(other.sent_in.iter().cloned());
         self.commands = on_every_list(&self.commands, &other.commands);
+        self.waits |= other.waits;
     }
 
     fn text(&self) -> String {
@@ -202,6 +219,9 @@ impl Rule {
             items.join(", ")
         };
         let mut parts = Vec::new();
+        if self.waits {
+            parts.push("fake".to_owned());
+        }
         if self.real {
             parts.push("real value".to_owned());
         }
@@ -288,6 +308,7 @@ impl Policy {
                 hosts: policy.hosts,
                 sent_in: policy.sent_in,
                 commands: policy.commands.into_iter().collect(),
+                waits: false,
             };
             (name, rule)
         });
@@ -327,6 +348,8 @@ impl Policy {
                 rule.add(found);
             }
         }
+        // A wider rule that a person trusted does not make up for the one that waits.
+        rule.real &= !rule.waits;
         rule
     }
 
@@ -358,6 +381,21 @@ impl Policy {
                 ..own.stricter(&held)
             },
         }
+    }
+
+    /// Hosts that probably do not do what they should, one sentence each: a service on this
+    /// computer seldom has a certificate, and the rule does not say that it needs none.
+    pub fn doubts(&self) -> Vec<String> {
+        let hosts = self.variables.values().flat_map(|rule| &rule.hosts);
+        let hosts: BTreeSet<&String> = hosts.collect();
+        let doubts = hosts.into_iter().filter_map(|host| {
+            let plain = without_tls(host)?;
+            Some(format!(
+                "{host} gets the real key over HTTPS only. For a program on this computer without \
+                 HTTPS, write `{plain}` in `hosts`."
+            ))
+        });
+        doubts.collect()
     }
 
     /// The rule that is written for exactly this pattern.
@@ -482,6 +520,33 @@ impl FolderPolicy {
     /// Looser rules in the file that nobody trusted yet.
     pub fn untrusted(&self) -> Vec<Change> {
         self.file.looser_than(&self.in_force)
+    }
+
+    /// What to say about [`untrusted`](Self::untrusted) rules. `None` when there are none.
+    fn waiting_text(&self) -> Option<String> {
+        let untrusted = self.untrusted();
+        if untrusted.is_empty() {
+            return None;
+        }
+        let changes: Vec<String> = untrusted.iter().map(Change::text).collect();
+        let rules = self.in_force.variables.iter();
+        let fake = rules.filter(|(_, rule)| rule.waits);
+        let fake: Vec<&str> = fake.map(|(pattern, _)| pattern.as_str()).collect();
+        let until_then = if fake.is_empty() {
+            String::new()
+        } else {
+            let fake = fake.join(", ");
+            format!(
+                ". Until then commands get a fake for {fake}, and none of these rules lets the \
+                 real key out"
+            )
+        };
+        Some(format!(
+            "{} allows agents more than you trusted, so these rules do not count yet: {}. Review \
+             them with `envsift agent trust`{until_then}",
+            Policy::path(&self.folder).display(),
+            changes.join(", ")
+        ))
     }
 
     /// What counts in a folder with all of these policies. The strictest rule wins.
@@ -615,17 +680,9 @@ pub fn folders_beside(
 }
 
 fn warn_about_untrusted(ctx: &Context, folder: &FolderPolicy) {
-    let untrusted = folder.untrusted();
-    if untrusted.is_empty() {
-        return;
+    if let Some(text) = folder.waiting_text() {
+        ctx.output.warn(&text);
     }
-    let changes: Vec<String> = untrusted.iter().map(Change::text).collect();
-    ctx.output.warn(&format!(
-        "{} allows agents more than you trusted, so these rules do not count yet: {}. Review them \
-         with `envsift agent trust`",
-        Policy::path(&folder.folder).display(),
-        changes.join(", ")
-    ));
 }
 
 #[cfg(test)]
@@ -778,7 +835,7 @@ mod tests {
         assert_eq!(first.hosts, BTreeSet::new());
         assert_eq!(first.commands, only_for("npm test"));
         let after = "real value, real for a.example, only for `npm test`";
-        let change = format!("KEY: only for `npm test` → {after}");
+        let change = format!("KEY: fake, only for `npm test` → {after}");
         assert_eq!(untrusted(&ctx), [change]);
 
         trust(&ctx);
@@ -795,6 +852,86 @@ mod tests {
         assert!(!changed.real);
         write_policy(&ctx.root, "[variables.KEY]\nfake = false\n");
         assert!(!rule(&ctx).real);
+    }
+
+    #[test]
+    fn hosts_that_nobody_trusted_make_the_key_fake() {
+        let hosts = "hosts = [\"a.example\"]\n";
+        let real = "fake = false\n";
+        for (name, rules) in [
+            ("KEY", hosts.to_owned()),
+            ("KEY", format!("{real}{hosts}")),
+            ("K*", hosts.to_owned()),
+            ("K*", format!("{real}{hosts}")),
+            ("*", hosts.to_owned()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = context(dir.path());
+            let write = |rules: &str| {
+                write_policy(&ctx.root, &format!("[variables.\"{name}\"]\n{rules}"));
+            };
+            let rule = || in_force(&ctx).unwrap().rule("KEY");
+            let is_fake_everywhere = |step: &str| {
+                let rule = rule();
+                let is_fake = rule.is_faked() && !rule.real && rule.hosts.is_empty();
+                assert!(is_fake, "{name}, {step}: {rule:?}");
+            };
+            write(&rules);
+            is_fake_everywhere("new");
+            // It stays that way: whoever added the rule cannot take it back.
+            write("");
+            is_fake_everywhere("taken back");
+
+            write(&rules);
+            trust(&ctx);
+            let trusted = Policy::parse(&format!("[variables.KEY]\n{rules}")).unwrap();
+            assert_eq!(rule(), trusted.rule("KEY"));
+            // Another host, or none, is a new rule. The key does not get real because of it.
+            write("hosts = [\"b.example\"]\n");
+            is_fake_everywhere("other host");
+            write(&rules);
+            trust(&ctx);
+            write("commands = [\"npm test\"]\n");
+            is_fake_everywhere("no host");
+            trust(&ctx);
+            assert!(!rule().is_faked(), "{name}");
+        }
+    }
+
+    #[test]
+    fn hosts_that_wait_count_more_than_a_wider_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let wide = "[variables.\"*\"]\nfake = false\n";
+        write_policy(&ctx.root, wide);
+        trust(&ctx);
+        assert!(in_force(&ctx).unwrap().rule("KEY").real);
+        let narrow = "[variables.KEY]\nhosts = [\"a.example\"]\n";
+        write_policy(&ctx.root, &format!("{wide}{narrow}"));
+        let policy = in_force(&ctx).unwrap();
+        assert!(policy.rule("KEY").is_faked() && !policy.rule("KEY").real);
+        assert!(policy.rule("OTHER").real);
+
+        let folder = &folders(&ctx.paths.state, &ctx.root).unwrap()[0];
+        let note = folder.waiting_text().unwrap();
+        for part in [
+            "KEY: fake → real for a.example",
+            "Until then commands get a fake for KEY,",
+        ] {
+            assert!(note.contains(part), "{note}");
+        }
+        trust(&ctx);
+        let folder = &folders(&ctx.paths.state, &ctx.root).unwrap()[0];
+        assert_eq!(folder.waiting_text(), None);
+    }
+
+    #[test]
+    fn doubts_hosts_on_this_computer_without_http() {
+        let hosts = "hosts = [\"127.0.0.1:48400\", \"http://localhost:3000\", \"a.example\"]\n";
+        let policy = Policy::parse(&format!("[variables.KEY]\n{hosts}")).unwrap();
+        let doubts = policy.doubts();
+        assert_eq!(doubts.len(), 1, "{doubts:?}");
+        assert!(doubts[0].contains("`http://127.0.0.1:48400`"), "{doubts:?}");
     }
 
     #[test]
