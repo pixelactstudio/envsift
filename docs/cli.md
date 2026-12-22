@@ -1067,6 +1067,10 @@ have a `.env` with harmless values in git on purpose. When your framework loads 
 it, such as `.env.local`, the values go there, and `setup` says so. Otherwise it asks first; with
 `--yes` it writes nothing and exits with 1, unless `--out` names the file.
 
+**`--out` copies no values that nobody asked for.** What the app takes from another file already,
+such as `.env.local`, can be a secret. So `setup --out new.env` does not write it, and says which
+file has it. `envsift setup --out new.env --from .env.local` writes a full copy.
+
 **In a repository with several apps**, `envsift setup` fills in the example file of the folder you
 are in. At the root of a repository where each app has its own, it asks which ones to set up.
 `--app web` picks one from anywhere, by name or folder, and `--all` takes every folder with an
@@ -1137,13 +1141,14 @@ SESSION_SECRET= # @generate hex:32
 Exit codes: 0; 1 when a value the app needs is still missing, when the file is in git and nobody can
 be asked, or when `--check` finds a service that does not answer; 2 for bad input; 3 for errors.
 
-`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
-reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks }`. `source` is
-`file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`. `example` is `null`
-without an example file, `standIns` are values that are no real keys, and `unlisted` are names that
-the code needs and no example file has. When the file is in git and nothing was written, `error` has
-`{ kind: "in_git", message, why, next }`. With `--all` or several `--app`, there is one such object
-per env file in `{ files: [...] }`.
+`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, keptIn,
+missing: [{ name, reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks
+}`. `source` is `file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`.
+`example` is `null` without an example file, `keptIn` are the files that have the values in `kept`,
+`standIns` are values that are no real keys, and `unlisted` are names that the code needs and no
+example file has. When the file is in git and nothing was written, `error` has `{ kind: "in_git",
+message, why, next }`. With `--all` or several `--app`, there is one such object per env file in `{
+files: [...] }`.
 
 ```sh
 envsift setup --app web
