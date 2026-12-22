@@ -14,7 +14,25 @@ pub const END_MARKER: &str = "# <<< envsift guard <<<";
 pub const SHEBANG: &str = "#!/bin/sh";
 
 /// The hooks envsift installs, by git's names.
-pub const HOOK_NAMES: [&str; 3] = ["pre-commit", "post-merge", "post-checkout"];
+pub const HOOK_NAMES: [&str; 5] = [
+    "pre-commit",
+    "commit-msg",
+    "pre-push",
+    "post-merge",
+    "post-checkout",
+];
+
+/// What `pre-push` runs. Git gives the refs on stdin, so they are read once and put back for
+/// what follows in the hook, such as git-lfs.
+const PRE_PUSH: &str = concat!(
+    "envsift_refs=$(cat)\n",
+    "  printf '%s\\n' \"$envsift_refs\" | envsift guard run pre-push \"$@\" || exit $?\n",
+    "  if [ -n \"$envsift_refs\" ]; then\n",
+    "    exec <<ENVSIFT_REFS\n",
+    "$envsift_refs\n",
+    "ENVSIFT_REFS\n",
+    "  fi",
+);
 
 /// What installing into one hook file does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,13 +49,14 @@ pub enum Install {
     NotShell,
 }
 
-/// The block for one hook. `pre-commit` stops the commit when the check fails; the others only
+/// The block for one hook. The ones that check stop git when the check fails; the others only
 /// print.
 pub fn block(hook: &str) -> String {
-    let run = if hook == "pre-commit" {
-        format!("envsift guard run {hook} || exit $?")
-    } else {
-        format!("envsift guard run {hook} \"$@\"")
+    let run = match hook {
+        "pre-commit" => format!("envsift guard run {hook} || exit $?"),
+        "commit-msg" => format!("envsift guard run {hook} \"$1\" || exit $?"),
+        "pre-push" => PRE_PUSH.to_owned(),
+        _ => format!("envsift guard run {hook} \"$@\""),
     };
     let skip = format!("echo \"envsift guard: envsift is not on PATH; skipped {hook}\" >&2");
     format!(
@@ -136,6 +155,17 @@ mod tests {
         assert_eq!(install(Some(&text), "post-merge"), Install::Unchanged);
         assert_eq!(remove(&text).as_deref(), Some(existing));
         assert_eq!(remove(existing), None);
+    }
+
+    #[test]
+    fn gives_the_pushed_refs_back_to_the_rest_of_the_hook() {
+        let existing = "#!/bin/sh\ngit lfs pre-push \"$@\"\n";
+        let Install::Chain(text) = install(Some(existing), "pre-push") else {
+            panic!("expected a chained hook");
+        };
+        assert!(text.contains("envsift_refs=$(cat)"), "{text}");
+        assert!(text.contains("\n$envsift_refs\nENVSIFT_REFS\n"), "{text}");
+        assert_eq!(remove(&text).as_deref(), Some(existing));
     }
 
     #[test]
