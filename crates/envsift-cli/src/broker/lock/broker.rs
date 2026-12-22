@@ -174,7 +174,9 @@ impl Shared {
             all.clone()
         });
         // The usual view first: it is the one that counts most, and it is quick.
-        let usual = running.iter().map(|entered| (entered, entered.cover(&covers)));
+        let usual = running
+            .iter()
+            .map(|entered| (entered, entered.cover(&covers)));
         let usual: Vec<_> = usual.collect();
         let nested = running
             .iter()
@@ -372,9 +374,8 @@ impl Watch {
                 Err(_) => return (files, search),
             };
             let kinds = event.events();
-            search |= kinds.intersects(
-                ReadFlags::ISDIR | ReadFlags::MOVE_SELF | ReadFlags::QUEUE_OVERFLOW,
-            );
+            search |= kinds
+                .intersects(ReadFlags::ISDIR | ReadFlags::MOVE_SELF | ReadFlags::QUEUE_OVERFLOW);
             let name = event
                 .file_name()
                 .map(|name| OsStr::from_bytes(name.to_bytes()));

@@ -525,7 +525,7 @@ mod tests {
             (
                 "envsift -C scan agent grnt",
                 "`envsift agent` has no command `grnt`",
-                "did you mean `envsift agent grant`?",
+                "did you mean `envsift agent grant` or `envsift agent run`?",
             ),
             (
                 "envsift scan --detials",

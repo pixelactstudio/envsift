@@ -4,11 +4,12 @@
 //! envsift's own files. The checks in [`super::caller`] and the rules of an agent only stop
 //! programs that do not try hard; this also holds for the ones that do.
 //!
-//! - bubblewrap makes the lock ([`bubblewrap`]). It needs no rights and no setup of its own, it
-//!   covers detached processes, and an agent can still start its own sandbox inside. Landlock,
-//!   the other choice, can only allow folders: it cannot leave out a file or a new file in one.
-//! - `envsift agent run` stays outside as the [`broker`]. It covers env files that appear or get
-//!   replaced while the lock runs ([`namespace`]).
+//! - bubblewrap makes the lock ([`bubblewrap`]). It needs no rights and no setup of its own, and
+//!   it covers detached processes. Landlock, the other choice, can only allow folders: it cannot
+//!   leave out a file or a new file in one.
+//! - `envsift agent run` stays outside as the [`broker`]. It covers the env files, also the ones
+//!   that appear or get replaced while the lock runs ([`namespace`]). This works from outside
+//!   only: some systems (Ubuntu) take every right from what bubblewrap starts.
 //! - Inside, `envsift exec` and `envsift mcp` ask the broker over a socket to run outside
 //!   ([`inside`], [`protocol`]). The commands that those start get a lock of their own, because
 //!   the agent chose them. So values never enter the agent's lock.
@@ -33,6 +34,8 @@ mod inside;
 mod linux;
 #[cfg(target_os = "linux")]
 mod namespace;
+#[cfg(target_os = "linux")]
+mod owner;
 #[cfg(target_os = "linux")]
 mod protocol;
 #[cfg(target_os = "linux")]

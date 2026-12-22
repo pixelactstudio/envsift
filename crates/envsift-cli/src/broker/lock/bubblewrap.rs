@@ -6,8 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rustix::process::{getgid, getuid};
-
 use super::folder::Folder;
 use super::{HELPER, Launch, Spec, own_program};
 use crate::error::CliError;
@@ -30,12 +28,19 @@ pub fn find() -> Result<PathBuf, CliError> {
     let usual = USUAL_PLACES.iter().map(PathBuf::from);
     let path = env::var_os("PATH").unwrap_or_default();
     let in_path = env::split_paths(&path).map(|folder| folder.join("bwrap"));
-    usual.chain(in_path).find(|bwrap| bwrap.is_file()).ok_or_else(|| {
-        failed("lock_unavailable", "the lock needs bubblewrap, which is not installed").next_step(
-            "install `bubblewrap` with your package manager, for example \
+    usual
+        .chain(in_path)
+        .find(|bwrap| bwrap.is_file())
+        .ok_or_else(|| {
+            failed(
+                "lock_unavailable",
+                "the lock needs bubblewrap, which is not installed",
+            )
+            .next_step(
+                "install `bubblewrap` with your package manager, for example \
              `sudo apt install bubblewrap`",
-        )
-    })
+            )
+        })
 }
 
 /// `program` in a new lock. The spec says what is hidden; the env files are covered when the
@@ -52,9 +57,9 @@ pub fn launch(
     let mut bwrap = Command::new(find()?);
     bwrap
         .env_clear()
-        // Root of its own small world. The first program inside makes another one below it.
-        .args(["--unshare-user", "--uid", "0", "--gid", "0"])
-        .args(["--cap-drop", "ALL", "--cap-add", "CAP_SETFCAP"])
+        // What is mounted belongs to a user namespace that nothing in the lock is in.
+        // bubblewrap makes two for that when it also makes `/dev`.
+        .args(["--unshare-user", "--cap-drop", "ALL"])
         // Its own process list: no other process can be looked into, and nothing stays behind.
         .args(["--unshare-pid", "--die-with-parent"])
         .args(["--dev-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
@@ -68,11 +73,7 @@ pub fn launch(
         on("--ro-bind", "/dev/null".as_ref(), path.as_ref());
     }
     if spec.has_ssh_settings {
-        on(
-            "--ro-bind",
-            folder.ssh().as_ref(),
-            SSH_SETTINGS.as_ref(),
-        );
+        on("--ro-bind", folder.ssh().as_ref(), SSH_SETTINGS.as_ref());
     }
     for emptied in spec.emptied.iter().chain([&Folder::parent()]) {
         // tmux and others refuse a folder that is open to everybody.
@@ -87,9 +88,7 @@ pub fn launch(
         .arg("--")
         .arg(own)
         .args([HELPER, "enter"])
-        .arg(folder.path())
-        .arg(getuid().as_raw().to_string())
-        .arg(getgid().as_raw().to_string());
+        .arg(folder.path());
     if let Some((program, arguments)) = command {
         bwrap.arg("--").arg(program).args(arguments);
     }
@@ -118,15 +117,13 @@ pub fn copy_ssh_settings(folder: &Path) -> bool {
 pub fn explain(stderr: &str) -> CliError {
     let line = stderr.lines().rfind(|line| !line.trim().is_empty());
     let line = line.unwrap_or("bubblewrap failed without a message").trim();
-    let error = failed("lock_unavailable", "this system does not let envsift lock programs in")
-        .why(line.to_owned());
-    if !line.starts_with("bwrap:") {
-        return error;
-    }
-    error.next_step(
-        "allow bubblewrap to make user namespaces, see \"When the lock cannot start\" in \
-         `docs/agents.md`",
+    let line = line.trim_start_matches("envsift: ");
+    failed(
+        "lock_unavailable",
+        "this system does not let envsift lock programs in",
     )
+    .why(line.to_owned())
+    .next_step("see \"When the lock cannot start\" in `docs/agents.md`")
 }
 
 #[cfg(test)]
@@ -134,16 +131,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn says_what_to_do_when_the_system_refuses() {
-        let error = explain("bwrap: setting up uid map: Permission denied\n");
-        assert_eq!(error.kind(), "lock_unavailable");
-        let advice = error.advice();
-        let why = advice.why.unwrap_or_default();
-        assert_eq!(why, "bwrap: setting up uid map: Permission denied");
-        assert!(advice.next.unwrap_or_default().contains("docs/agents.md"));
-
-        // The lock starts, but does not hold.
-        let error = explain("envsift: /repo/.env would still be readable\n");
-        assert_eq!(error.advice().next, None);
+    fn says_what_failed_and_where_to_read_on() {
+        let cases = [
+            (
+                "bwrap: setting up uid map: Permission denied\n",
+                "bwrap: setting up uid map: Permission denied",
+            ),
+            (
+                "noise\nenvsift: hiding the env files: entering the mount namespace: no\n\n",
+                "hiding the env files: entering the mount namespace: no",
+            ),
+            ("", "bubblewrap failed without a message"),
+        ];
+        for (stderr, why) in cases {
+            let error = explain(stderr);
+            assert_eq!(error.kind(), "lock_unavailable");
+            let advice = error.advice();
+            assert_eq!(advice.why.as_deref(), Some(why));
+            assert!(advice.next.unwrap_or_default().contains("docs/agents.md"));
+        }
     }
 }

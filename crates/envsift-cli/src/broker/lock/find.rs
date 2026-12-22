@@ -328,7 +328,10 @@ mod tests {
         write("repo/.next/standalone/.env", "A=1\n");
         write("repo/apps/web/.vercel/.env.development.local", "A=1\n");
         write("repo/node_modules/pkg/.env", "A=1\n");
-        write("repo/compose.yml", "services:\n  a:\n    env_file: ./a.vars\n");
+        write(
+            "repo/compose.yml",
+            "services:\n  a:\n    env_file: ./a.vars\n",
+        );
         write("repo/a.vars", "A=1\n");
         write("shared/secrets", "A=1\n");
         std::os::unix::fs::symlink("../shared/secrets", root.join("repo/.env")).unwrap();

@@ -12,12 +12,14 @@ use crate::share::files::write_private;
 
 /// Refuses: this system has no lock yet.
 pub fn run(_ctx: &Context, _command: &[String]) -> CommandResult {
-    Err(
-        failed("lock_unavailable", "envsift cannot lock programs in on this system yet").next_step(
-            "run the agent in a Linux container or virtual machine, or see `docs/agents.md` for \
-             what protects your values without the lock",
-        ),
+    Err(failed(
+        "lock_unavailable",
+        "envsift cannot lock programs in on this system yet",
     )
+    .next_step(
+        "run the agent in a Linux container or virtual machine, or see `docs/agents.md` for \
+             what protects your values without the lock",
+    ))
 }
 
 /// There are no helper processes without a lock.

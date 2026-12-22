@@ -41,7 +41,7 @@ impl Folder {
         }
         // Everybody may write to /tmp, so somebody else could have made it first.
         let found = fs::symlink_metadata(&parent)?;
-        let private = found.uid() == getuid().as_raw() && found.mode() & 0o077 == 0;
+        let private = found.uid() == getuid().as_raw() && found.mode().trailing_zeros() >= 6;
         if !found.is_dir() || !private {
             let message = format!("{} belongs to somebody else", parent.display());
             return Err(io::Error::other(message));

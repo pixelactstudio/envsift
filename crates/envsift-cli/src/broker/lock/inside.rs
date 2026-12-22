@@ -1,12 +1,14 @@
 //! What runs inside a lock: the first program of every lock, which checks that the lock holds
 //! before the command starts, and how `envsift exec` and `envsift mcp` reach the broker.
+//!
+//! Nothing in here has any right that the command does not have.
 
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::AsFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -15,13 +17,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use nix::sched::{CloneFlags, unshare};
 use rustix::process::{ioctl_tiocsctty, setsid};
+use rustix::thread::capabilities;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
 use super::INSIDE_VARIABLE;
 use super::find::{Identity, identity};
 use super::folder::Folder;
+use super::namespace::during;
 use super::protocol::{Flag, Reply, Request, Run, Work, read_reply, send};
 use crate::commands::Context;
 use crate::error::{CliError, ExitStatus};
@@ -94,34 +97,16 @@ fn ask(ctx: &Context, folder: &Folder, work: Work) -> Result<ExitStatus, CliErro
     }
 }
 
-/// The first program in a lock. Asks the broker to hide the files, checks that they are hidden,
-/// gives up every right to change that, and becomes the command. Without a command it stops
-/// after the checks.
-pub fn enter(
-    folder: &Folder,
-    [user, group]: [&OsStr; 2],
-    command: &[OsString],
-) -> io::Result<()> {
-    let mut stream = UnixStream::connect(folder.socket())?;
-    send(&mut stream, &Request::Enter, &[])?;
-    let real = match read_reply(&stream, || Ok(()))? {
-        Reply::Hidden { real } => real,
-        Reply::Refused { reason } => return Err(io::Error::other(reason)),
-        Reply::Done | Reply::Exit { .. } => return Err(io::ErrorKind::InvalidData.into()),
-    };
-    drop(stream);
+/// The first program in a lock. Asks the broker to hide the files, checks that they are hidden
+/// and stay so, and becomes the command. Without a command it stops after the checks.
+pub fn enter(folder: &Folder, command: &[OsString]) -> io::Result<()> {
+    let real = hidden_files(folder).map_err(during("hiding the env files"))?;
     if let Some(open) = still_open(&real) {
         let message = format!("{} would still be readable", open.display());
         return Err(io::Error::other(message));
     }
-
-    // A user namespace below the one that made the lock: root's rights in here change nothing
-    // out there.
-    unshare(CloneFlags::CLONE_NEWUSER)?;
-    fs::write("/proc/self/setgroups", "deny")?;
-    for (file, id) in [("uid_map", user), ("gid_map", group)] {
-        let map = [id.as_bytes(), b" 0 1\n"].concat();
-        fs::write(format!("/proc/self/{file}"), map)?;
+    if !capabilities(None)?.permitted.is_empty() {
+        return Err(io::Error::other("the lock could be opened from inside"));
     }
 
     let Some((program, arguments)) = command.split_first() else {
@@ -139,11 +124,26 @@ pub fn enter(
         .env_clear()
         .envs(variables())
         .exec();
-    if error.kind() == io::ErrorKind::NotFound {
-        let message = format!("command not found: {}", program.to_string_lossy());
-        return Err(io::Error::new(error.kind(), message));
+    let program = program.to_string_lossy();
+    let message = if error.kind() == io::ErrorKind::NotFound {
+        format!("command not found: {program}")
+    } else {
+        format!("starting {program}: {error}")
+    };
+    Err(io::Error::new(error.kind(), message))
+}
+
+/// Waits until the broker has hidden everything. Returns every hidden path, and what must not be
+/// found there.
+fn hidden_files(folder: &Folder) -> io::Result<Vec<(PathBuf, Identity)>> {
+    let mut stream =
+        UnixStream::connect(folder.socket()).map_err(during("reaching envsift outside"))?;
+    send(&mut stream, &Request::Enter, &[]).map_err(during("asking envsift outside"))?;
+    match read_reply(&stream, || Ok(())).map_err(during("waiting for envsift outside"))? {
+        Reply::Hidden { real } => Ok(real),
+        Reply::Refused { reason } => Err(io::Error::other(reason)),
+        Reply::Done | Reply::Exit { .. } => Err(io::ErrorKind::InvalidData.into()),
     }
-    Err(error)
 }
 
 /// The first path that leads to the real file or folder and can be opened.

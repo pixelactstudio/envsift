@@ -115,9 +115,7 @@ pub fn write_line<T: Serialize>(stream: &mut UnixStream, message: &T) -> io::Res
 }
 
 /// Receives a request, the files attached to it, and what reads the bytes that follow.
-pub fn receive(
-    stream: UnixStream,
-) -> io::Result<(Request, Vec<OwnedFd>, BufReader<UnixStream>)> {
+pub fn receive(stream: UnixStream) -> io::Result<(Request, Vec<OwnedFd>, BufReader<UnixStream>)> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut attached = RecvAncillaryBuffer::new(&mut space);
     let mut byte = [0];

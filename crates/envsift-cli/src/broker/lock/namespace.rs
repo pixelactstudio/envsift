@@ -16,10 +16,16 @@ use rustix::io::Errno;
 use rustix::mount::mount_bind;
 use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
 
+use super::owner::owner_of;
 use super::{HELPER, own_program};
 
 /// A copy, and the path inside that it covers.
 pub type Cover = (PathBuf, PathBuf);
+
+/// Puts the step that failed in front of an error: "Permission denied" alone helps nobody.
+pub fn during<E: Into<io::Error>>(step: &'static str) -> impl FnOnce(E) -> io::Error {
+    move |error| io::Error::other(format!("{step}: {}", error.into()))
+}
 
 /// A lock with something running in it.
 #[derive(Debug)]
@@ -28,19 +34,22 @@ pub struct Entered {
     top: u32,
     /// Its first command.
     first: u32,
-    user: File,
+    /// What its view of the files belongs to. The programs inside are in a user namespace below
+    /// this one, so that they have no rights over the view.
+    owner: File,
     mount: File,
 }
 
 impl Entered {
     /// The lock that `pid` runs in, before it starts the command.
     pub fn of(pid: u32) -> io::Result<Self> {
-        let open = |kind: &str| File::open(format!("/proc/{pid}/ns/{kind}"));
+        let mount = File::open(format!("/proc/{pid}/ns/mnt"))
+            .map_err(during("opening the mount namespace from outside"))?;
         Ok(Self {
             top: parent_of(pid).ok_or(io::ErrorKind::NotFound)?,
             first: pid,
-            user: open("user")?,
-            mount: open("mnt")?,
+            owner: owner_of(&mount).map_err(during("finding the owner of the mount namespace"))?,
+            mount,
         })
     }
 
@@ -51,7 +60,7 @@ impl Entered {
 
     /// Covers files for the command and what shares its view.
     pub fn cover(&self, covers: &[Cover]) -> io::Result<()> {
-        cover_in(&self.user, &self.mount, covers)
+        cover_in(&self.owner, &self.mount, covers)
     }
 
     /// Covers files for programs that made a view of their own meanwhile, for example a sandbox
@@ -67,7 +76,7 @@ impl Entered {
         for pid in nested.into_values() {
             // It can be gone by now.
             if let Ok(mount) = File::open(format!("/proc/{pid}/ns/mnt")) {
-                cover_in(&self.user, &mount, covers)?;
+                cover_in(&self.owner, &mount, covers)?;
             }
         }
         Ok(())
@@ -80,36 +89,44 @@ fn namespace_of(pid: u32) -> Option<u64> {
     Some(namespace.ino())
 }
 
-fn cover_in(user: &File, mount: &File, covers: &[Cover]) -> io::Result<()> {
+fn cover_in(owner: &File, mount: &File, covers: &[Cover]) -> io::Result<()> {
     if covers.is_empty() {
         return Ok(());
     }
     let open_here = |file: &File| format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
     let mut child = Command::new(own_program()?)
         .args([HELPER, "cover"])
-        .args([open_here(user), open_here(mount)])
+        .args([open_here(owner), open_here(mount)])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()?;
-    if let Some(input) = child.stdin.take() {
-        serde_json::to_writer(input, covers)?;
-    }
+        .spawn()
+        .map_err(during("starting envsift"))?;
+    // When the helper stops before it has read everything, its own error says more.
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |input| serde_json::to_writer(input, covers));
     let output = child.wait_with_output()?;
     if output.status.success() {
+        written?;
         return Ok(());
     }
     let reason = String::from_utf8_lossy(&output.stderr);
-    Err(io::Error::other(reason.trim().to_owned()))
+    let reason = reason.trim().trim_start_matches("envsift: ");
+    Err(io::Error::other(reason.to_owned()))
 }
 
 /// The helper process of [`cover_in`]: enters the namespaces and covers the files listed on
 /// stdin.
-pub fn cover(user: &Path, mount: &Path) -> io::Result<()> {
+pub fn cover(owner: &Path, mount: &Path) -> io::Result<()> {
     let covers: Vec<Cover> = serde_json::from_reader(io::stdin().lock())?;
-    let (user, mount) = (File::open(user)?, File::open(mount)?);
-    move_into_link_name_space(user.as_fd(), Some(LinkNameSpaceType::User))?;
-    move_into_link_name_space(mount.as_fd(), Some(LinkNameSpaceType::Mount))?;
+    let open = |path: &Path| File::open(path).map_err(during("opening the namespaces"));
+    let (owner, mount) = (open(owner)?, open(mount)?);
+    move_into_link_name_space(owner.as_fd(), Some(LinkNameSpaceType::User))
+        .map_err(during("entering the user namespace"))?;
+    move_into_link_name_space(mount.as_fd(), Some(LinkNameSpaceType::Mount))
+        .map_err(during("entering the mount namespace"))?;
     for (copy, path) in &covers {
         match mount_bind(copy, path) {
             // Deleted meanwhile, or not there in this view.

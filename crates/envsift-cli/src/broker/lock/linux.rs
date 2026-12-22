@@ -169,12 +169,7 @@ fn prepare_in(folder: Folder, ctx: &Context, program: &str) -> Result<Prepared, 
     })
 }
 
-fn spec(
-    ctx: &Context,
-    project: &Path,
-    program: &str,
-    folder: &Folder,
-) -> Result<Spec, CliError> {
+fn spec(ctx: &Context, project: &Path, program: &str, folder: &Folder) -> Result<Spec, CliError> {
     let home = BaseDirs::new().map(|base| base.home_dir().to_path_buf());
     let home = home.unwrap_or_default();
     // A folder that is made later would not be hidden.
@@ -410,11 +405,7 @@ pub fn is_inside() -> bool {
 }
 
 /// Runs `envsift exec` outside, when this is inside a lock.
-pub fn exec_outside(
-    ctx: &Context,
-    env: Option<&str>,
-    command: &[String],
-) -> Option<CommandResult> {
+pub fn exec_outside(ctx: &Context, env: Option<&str>, command: &[String]) -> Option<CommandResult> {
     let work = Work::Exec {
         env: env.map(str::to_owned),
         command: command.to_vec(),
@@ -439,11 +430,10 @@ pub fn helper(arguments: &[OsString]) -> Option<ExitCode> {
     }
     let (kind, arguments) = arguments.split_first()?;
     let result = match (kind.to_str(), arguments) {
-        (Some("cover"), [user, mount]) => namespace::cover(Path::new(user), Path::new(mount)),
-        (Some("enter"), [folder, user, group, command @ ..]) => {
+        (Some("cover"), [owner, mount]) => namespace::cover(Path::new(owner), Path::new(mount)),
+        (Some("enter"), [folder, command @ ..]) => {
             let command = command.strip_prefix(&[OsString::from("--")]);
-            let ids = [user.as_os_str(), group.as_os_str()];
-            inside::enter(&Folder::at(folder), ids, command.unwrap_or_default())
+            inside::enter(&Folder::at(folder), command.unwrap_or_default())
         }
         _ => return None,
     };

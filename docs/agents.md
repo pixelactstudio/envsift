@@ -67,7 +67,9 @@ What the inside looks like:
   their login in the desktop's keyring need a token (`GH_TOKEN` for `gh`).
 - **Variables of your terminal** that hold a value of the project's env files are left out.
 - Everything else works as usual: the network, your other files, Git with an SSH agent, and the
-  sandbox that an agent makes for its own commands.
+  sandbox that an agent makes for its own commands. Ubuntu is the exception for the sandbox: its
+  rules for bubblewrap do not let programs inside make another one, so turn the agent's own sandbox
+  off there.
 
 Values are used the same way as without a lock, with `envsift exec -- <command>` and the MCP server.
 Both ask the part of envsift that stays outside. It applies the policy, asks you when it has to, and
@@ -92,10 +94,13 @@ When the agent ends, everything it left running ends too.
 
 ### When the lock cannot start
 
+The message names the step that failed. The command was not started then.
+
 - _The lock needs bubblewrap_: install the package `bubblewrap`.
-- _setting up uid map: Permission denied_: the system does not let programs make user namespaces.
-  Ubuntu 24.04 and later only allow it for programs with a profile. Save this as
-  `/etc/apparmor.d/bwrap` and run `sudo systemctl reload apparmor`:
+- _bwrap: setting up uid map: Permission denied_: the system does not let bubblewrap make user
+  namespaces. Ubuntu 24.04 and later only allow it for programs with a profile, and not every
+  version comes with one for bubblewrap. Save this as `/etc/apparmor.d/bwrap` and run
+  `sudo systemctl reload apparmor`:
 
   ```text
   abi <abi/4.0>,
@@ -107,6 +112,13 @@ When the agent ends, everything it left running ends too.
   }
   ```
 
+- _Opening the mount namespace_, or _entering_ one, is not permitted: either bubblewrap runs as root
+  on this machine (`ls -l /usr/bin/bwrap` starts with `-rws`), and envsift has no rights over what
+  root made. Install the usual package then, for example `bubblewrap` instead of `bubblewrap-suid`
+  on Arch. Or a security module such as AppArmor or SELinux has a rule against it. Its log says
+  which: `sudo dmesg | grep -i denied`.
+- _… would still be readable_: a file has a path that envsift could not cover. Please report it
+  with the kind of file system it is on.
 - In a container, bubblewrap needs a container that may make namespaces. A container without your
   env files in it needs no lock.
 

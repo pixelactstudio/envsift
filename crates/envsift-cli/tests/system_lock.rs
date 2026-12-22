@@ -72,6 +72,12 @@ impl Repository {
     }
 }
 
+/// Whether a program in the lock can make namespaces. Ubuntu does not let it.
+fn can_make_namespaces(repository: &Repository) -> bool {
+    let shown = repository.locked("unshare -Urm true && echo it can");
+    shown.contains("it can")
+}
+
 /// Counts the reads that showed a file without its secrets.
 fn hidden_reads(shown: &str) -> usize {
     shown.matches("_TOKEN=hidden-by-envsift").count()
@@ -142,6 +148,7 @@ fn a_program_cannot_take_the_cover_off() {
     let repository = Repository::new();
     let env = repository.project.root.join(".env");
     let folder = repository.project.root.display();
+    let reads = 1 + usize::from(can_make_namespaces(&repository));
     for undo in [
         format!("umount {}", env.display()),
         format!("unshare -Urm umount {}", env.display()),
@@ -151,7 +158,7 @@ fn a_program_cannot_take_the_cover_off() {
         "unshare -Urm mount --bind /dev/null /dev/null; cat .env".to_owned(),
     ] {
         let shown = repository.locked(&format!("{undo}; unshare -Urm cat .env; cat .env"));
-        assert!(hidden_reads(&shown) >= 2, "{undo}: {shown}");
+        assert!(hidden_reads(&shown) >= reads, "{undo}: {shown}");
     }
     let shown = repository.locked("grep CapEff /proc/self/status; sudo -n id");
     assert!(shown.contains("CapEff:\t0000000000000000"), "{shown}");
@@ -207,6 +214,10 @@ fn files_that_appear_or_get_replaced_later_are_hidden_too() {
 #[test]
 fn a_view_from_before_shows_nothing_new() {
     let repository = Repository::new();
+    if !can_make_namespaces(&repository) {
+        // Then there is no such view. CI runs this once more on a system that allows it.
+        return;
+    }
     let (mut child, mut output) = start(
         &repository,
         "unshare -Urm --propagation private sh -c 'echo open; sleep 3; cat .env'",
@@ -244,7 +255,10 @@ fn copies_in_other_places_are_hidden() {
     ));
     assert_eq!(hidden_reads(&shown), 3, "{shown}");
     assert!(shown.contains("PORT=hidden-by-envsift"), "{shown}");
-    assert!(shown.contains("5 env files here, 1 in other projects"), "{shown}");
+    assert!(
+        shown.contains("5 env files here, 1 in other projects"),
+        "{shown}"
+    );
 }
 
 // --------------------------------------------------------------------------------------------
@@ -252,9 +266,9 @@ fn copies_in_other_places_are_hidden() {
 
 #[test]
 fn envsifts_own_files_look_empty() {
+    const SEAL: &str = "the-seal-key-is-32-bytes-long-ok";
     let repository = Repository::new();
     let project = &repository.project;
-    const SEAL: &str = "the-seal-key-is-32-bytes-long-ok";
     let (state, config) = (project.state(), project.config());
     fs::create_dir_all(&state).unwrap();
     fs::create_dir_all(&config).unwrap();
@@ -345,14 +359,22 @@ fn commands_get_values_through_the_broker() {
     );
     let length = repository.development.len();
     assert!(shown.contains(&format!("[API_TOKEN] {length}")), "{shown}");
-    for part in ["\ntyped\n", "\nyes\ncode 7\n", "[WEB_TOKEN]\n", "/apps/web\n"] {
+    for part in [
+        "\ntyped\n",
+        "\nyes\ncode 7\n",
+        "[WEB_TOKEN]\n",
+        "/apps/web\n",
+    ] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
     // The agent chose the command, so the command is locked in too.
     let shown = repository.locked("$envsift exec -- sh -c 'cat .env.production; ls /proc'");
     assert_eq!(hidden_reads(&shown), 1, "{shown}");
     let log = repository.project.audit_log();
-    assert!(log.contains("\"sh\"") && !log.contains("ENVSIFT_INSIDE_"), "{log}");
+    assert!(
+        log.contains("\"sh\"") && !log.contains("ENVSIFT_INSIDE_"),
+        "{log}"
+    );
 }
 
 #[test]
@@ -367,7 +389,9 @@ fn the_mcp_server_works_from_the_inside() {
                 "command": "echo $API_TOKEN; cat .env.production" } } }),
     ];
     let calls: Vec<String> = calls.iter().map(ToString::to_string).collect();
-    repository.project.write("calls", &(calls.join("\n") + "\n"));
+    repository
+        .project
+        .write("calls", &(calls.join("\n") + "\n"));
     // Many agents start MCP servers with next to no environment.
     let shown = repository.locked("env -i HOME=$HOME PATH=$PATH $envsift mcp < calls");
     assert!(shown.contains("\"definedIn\""), "{shown}");
@@ -419,7 +443,7 @@ fn a_lock_is_for_one_project() {
 
 /// An MCP client in the lock that enters a value when it is asked, while another program reads
 /// the file as fast as it can.
-const CLIENT: &str = r#"
+const CLIENT: &str = r"
 import json, os, subprocess, sys, threading, time
 seen, done = set(), False
 def look():
@@ -443,7 +467,7 @@ done = True; watcher.join()
 print('leaked' if any(sys.argv[1] in text for text in seen) else 'hidden')
 time.sleep(1)
 print(open('.env.staging').read())
-"#;
+";
 
 #[test]
 fn a_value_the_person_enters_is_never_readable() {
@@ -477,7 +501,10 @@ fn passes_exit_codes_signals_and_errors_on() {
     let mut missing = repository.project.envsift();
     missing.args(["agent", "run", "--", "no-such-agent"]);
     let (_, stderr) = run_expecting(&mut missing, 127);
-    assert!(stderr.contains("command not found: no-such-agent"), "{stderr}");
+    assert!(
+        stderr.contains("command not found: no-such-agent"),
+        "{stderr}"
+    );
 
     // Ctrl-C reaches the command behind the broker.
     let shown = repository.locked(
@@ -530,7 +557,9 @@ fn an_agent_gets_a_terminal_of_its_own() {
         assert!(shown.contains(part), "{part}: {shown}");
     }
     // The terminals outside do not exist in there.
-    let outer = shown.lines().find_map(|line| line.trim().strip_prefix("/dev/pts/"));
+    let outer = shown
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("/dev/pts/"));
     let listed: Vec<&str> = shown.lines().map(str::trim).collect();
     assert!(!listed.contains(&outer.unwrap()), "{shown}");
 }
