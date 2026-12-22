@@ -1388,6 +1388,9 @@ fn not_in(files: &[&FileLine]) -> Text {
 
 /// What a value looks like: `Stripe live key`, `Postgres URL on localhost`, `text, 12 long`.
 fn describe(shape: &Shape) -> Text {
+    if shape.hidden {
+        return dim("hidden in this lock");
+    }
     let on_host = |what: &str| match &shape.host {
         Some(host) => format!("{what} on {host}"),
         None => what.to_owned(),
@@ -1426,6 +1429,8 @@ fn describe(shape: &Shape) -> Text {
 
 #[cfg(test)]
 mod tests {
+    use envsift_core::shape::HIDDEN_VALUE;
+
     use super::*;
 
     #[test]
@@ -1447,6 +1452,7 @@ mod tests {
         };
         assert_eq!(looks("PORT", ""), "empty");
         assert_eq!(looks("PORT", "3000"), "number");
+        assert_eq!(looks("API_TOKEN", HIDDEN_VALUE), "hidden in this lock");
         assert_eq!(looks("DEBUG", "true"), "true or false");
         let url = "postgres://app:hunter2@localhost:5432/app";
         assert_eq!(looks("DATABASE_URL", url), "Postgres URL on localhost");

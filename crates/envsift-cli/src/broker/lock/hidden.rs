@@ -41,12 +41,7 @@ pub struct Hidden {
 }
 
 impl Hidden {
-    pub fn new(
-        project: &Path,
-        linked: BTreeSet<PathBuf>,
-        copies: PathBuf,
-        policy: Policy,
-    ) -> Self {
+    pub fn new(project: &Path, linked: BTreeSet<PathBuf>, copies: PathBuf, policy: Policy) -> Self {
         Self {
             project: project.to_path_buf(),
             linked,
@@ -182,12 +177,7 @@ mod tests {
         let project = fs::canonicalize(dir.path()).unwrap();
         let copies = project.join("copies");
         fs::create_dir(&copies).unwrap();
-        let hidden = Hidden::new(
-            &project,
-            BTreeSet::new(),
-            copies.clone(),
-            Policy::default(),
-        );
+        let hidden = Hidden::new(&project, BTreeSet::new(), copies.clone(), Policy::default());
         let env = project.join(".env");
         assert_eq!(hidden.add(&env).unwrap(), Vec::<Cover>::new());
 
@@ -195,17 +185,17 @@ mod tests {
         let covers = hidden.add(&env).unwrap();
         assert_eq!(covers[0], (copies.join("0"), env.clone()));
         let copy = || fs::read_to_string(copies.join("0")).unwrap();
-        assert!(copy().ends_with("PORT=3000\nAPI_TOKEN=hidden-by-envsift\n"));
+        assert!(copy().starts_with("PORT=3000\nAPI_TOKEN=hidden-by-envsift\n"));
 
         // An edit in place only changes the copy.
         fs::write(&env, "PORT=4000\n").unwrap();
         assert_eq!(hidden.add(&env).unwrap(), Vec::<Cover>::new());
-        assert!(copy().ends_with("PORT=4000\n"));
+        assert!(copy().starts_with("PORT=4000\n"));
         // Most editors write another file and move it over the old one.
         fs::write(project.join("new"), "PORT=5000\n").unwrap();
         fs::rename(project.join("new"), &env).unwrap();
         assert_eq!(hidden.add(&env).unwrap(), covers);
-        assert!(copy().ends_with("PORT=5000\n"));
+        assert!(copy().starts_with("PORT=5000\n"));
         assert_eq!(hidden.count(), (1, 0));
     }
 
@@ -261,12 +251,7 @@ mod tests {
         fs::create_dir(&copies).unwrap();
         let project = dir.path().join("project");
         fs::create_dir(&project).unwrap();
-        let hidden = Hidden::new(
-            &project,
-            BTreeSet::new(),
-            copies.clone(),
-            Policy::default(),
-        );
+        let hidden = Hidden::new(&project, BTreeSet::new(), copies.clone(), Policy::default());
         for path in [
             project.join(".env.production"),
             dir.path().join(".env"),
