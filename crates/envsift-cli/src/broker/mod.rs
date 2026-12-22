@@ -10,6 +10,7 @@
 //! - [`grants`] and [`approvals`]: permissions a person gives, for some minutes or for one run.
 //! - [`seal`]: the format of those records.
 //! - [`process`]: child processes whose output goes through the scrubber.
+//! - [`lock`]: keeps an agent away from every value at the level of the operating system.
 //! - [`audit`]: the JSONL log of agent runs (names only), and [`display`] for command lines.
 //! - [`mcp`]: the MCP server behind `envsift mcp`.
 //! - [`setup`], [`json`] and [`diff`]: the files `envsift agent init` writes, and their preview.
@@ -22,6 +23,7 @@ pub mod display;
 pub mod gate;
 pub mod grants;
 pub mod json;
+pub mod lock;
 pub mod mcp;
 pub mod policy;
 pub mod process;

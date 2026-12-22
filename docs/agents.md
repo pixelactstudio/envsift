@@ -35,8 +35,80 @@ Running `envsift agent init` again changes nothing when everything is already se
 your agent so it loads the MCP server. Agents that do not read `.mcp.json` can add the server by
 hand: command `envsift`, arguments `["mcp"]`.
 
+These rules and texts ask the agent to behave. To make sure of it, start the agent
+[in a lock](#lock-the-agent-in).
+
 With the sandbox of Claude Code turned on, its shell commands cannot read `.env` files at all, and
 that includes `envsift exec`. The MCP tools run outside the sandbox and keep working.
+
+## Lock the agent in
+
+```sh
+envsift agent run -- claude      # or codex, opencode, npm test, any command
+```
+
+The command, and everything it starts, cannot open your env files. The operating system makes sure
+of it, so it also holds for scripts, for detached processes and for a program that tries to get
+around it. Linux only for now, with [bubblewrap](https://github.com/containers/bubblewrap). On
+macOS and Windows the command refuses to start instead of pretending.
+
+What the inside looks like:
+
+- **Env files** of this project, of other projects in your home folder, in build output and in the
+  backups and histories of editors show their variable names. Secrets read `hidden-by-envsift`.
+  Configuration stays readable where agents may use the environment without asking. Files that
+  appear or change later are hidden too.
+- **EnvSift's own files** (keys, approvals, the log) do not exist, whatever `HOME` or
+  `XDG_STATE_HOME` say. The SSH keys that open your team's env files cannot be read either.
+- **Other processes** do not exist, so nobody can read their environment or memory. The terminals
+  you have open cannot be written to.
+- **Docker, D-Bus, tmux, X11 and Wayland** cannot be reached, because what they start runs outside.
+  Start containers yourself. Agents cannot read images from your clipboard, and tools that keep
+  their login in the desktop's keyring need a token (`GH_TOKEN` for `gh`).
+- **Variables of your terminal** that hold a value of the project's env files are left out.
+- Everything else works as usual: the network, your other files, Git with an SSH agent, and the
+  sandbox that an agent makes for its own commands.
+
+Values are used the same way as without a lock, with `envsift exec -- <command>` and the MCP server.
+Both ask the part of envsift that stays outside. It applies the policy, asks you when it has to, and
+runs the command in another lock with the values in its environment. Approvals only count from a
+terminal outside: nothing inside can give one.
+
+When the agent ends, everything it left running ends too.
+
+**What the lock does not do.**
+
+- It hides files. It does not stop the agent from changing files that you or your tools run later:
+  scripts in `package.json`, Git hooks, `~/.bashrc`, editor extensions. Look at the changes as you
+  would without a lock.
+- Programs that run outside and answer anybody on this machine are not part of it, for example a
+  database or a dev server you started. A command that gets values can also still write them
+  somewhere.
+- Most editors save a file by putting a new one in its place. When you do that with an env file,
+  envsift hides the new file a few milliseconds later. A program that reads the file at exactly that
+  moment sees it.
+- X11 also listens on a socket that a lock cannot close (Wayland does not). On an X11 desktop, a
+  program that is written for it could press keys in another window.
+
+### When the lock cannot start
+
+- _The lock needs bubblewrap_: install the package `bubblewrap`.
+- _setting up uid map: Permission denied_: the system does not let programs make user namespaces.
+  Ubuntu 24.04 and later only allow it for programs with a profile. Save this as
+  `/etc/apparmor.d/bwrap` and run `sudo systemctl reload apparmor`:
+
+  ```text
+  abi <abi/4.0>,
+  include <tunables/global>
+
+  profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+    include if exists <local/bwrap>
+  }
+  ```
+
+- In a container, bubblewrap needs a container that may make namespaces. A container without your
+  env files in it needs no lock.
 
 ## Where values come from
 
@@ -96,8 +168,10 @@ When a command needs approval, envsift asks the person who can give it:
   command and asks `[y] once  [t] yes, for 15 minutes  [N] no`.
 - **An agent over MCP**: the client shows the question, when it supports elicitation. Its answer
   only counts when a known agent started `envsift mcp` itself. For everything else that speaks MCP,
-  and when Claude Code has a hook that answers such questions (`Elicitation`), envsift asks as for
-  an agent in a shell.
+  in a lock, and when Claude Code has a hook that answers such questions (`Elicitation`), envsift
+  asks as for an agent in a shell. It looks for that hook in your settings and in the project's. A
+  plugin of Claude Code can bring such a hook too, and envsift cannot see those: only install
+  plugins you trust, or start the agent in a lock.
 - **An agent in a shell**: the command waits for up to 60 seconds. Answer in another terminal:
 
   ```sh
@@ -251,14 +325,15 @@ time-limited human decision.
 - **A program that runs as you.** The agent, envsift and your files all belong to the same user.
   The checks above stop shortcuts. They do not stop a program that is written to hide where it
   comes from or to change envsift's own files. For that, the operating system has to separate the
-  two: use the sandbox of your agent, a container or a virtual machine without your secrets.
+  two: [lock the agent in](#lock-the-agent-in), or use a container or a virtual machine without
+  your secrets.
 - **A command written to exfiltrate.** `run_with_env` and `exec` give real values to the
   command. A command that sends them over the network, writes them to a file the agent then
   reads, or transforms them in a way the scrubber does not know (encrypted, compressed, one
   character at a time) gets past the scrubber. Review what agents run, especially with production
   values.
-- **Agents with full shell access.** An agent that can run arbitrary shell commands can read
-  files by other means, such as a script. Deny rules are only written for Claude Code.
+- **Agents with full shell access, without a lock.** An agent that can run arbitrary shell commands
+  can read files by other means, such as a script. Deny rules are only written for Claude Code.
 - **Your own approvals.** An approval is only as good as the look you take at the command.
 - **Values already exposed.** If a secret was pasted into a chat, committed or printed before
   the broker was set up, rotate it (`envsift exposed` and `envsift panic` help find them).

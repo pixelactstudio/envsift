@@ -17,6 +17,7 @@ use envsift_crypto::team::{self, Team};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
+use super::lock::name_inside;
 use super::policy::canonical_env;
 use super::project_base;
 use crate::commands::Context;
@@ -335,7 +336,8 @@ pub fn scrub_set(
         pairs.extend(team_pairs(ctx, folder, identity, identities)?);
     }
     let process = std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .map(|(name, value)| (name_inside(&name).to_owned(), value));
     pairs.extend(secret_process_env(process));
     let pairs = pairs
         .iter()

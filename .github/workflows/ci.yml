@@ -299,11 +299,14 @@ jobs:
         with:
           frozen-lockfile: ${{ env.LOCKFILE_STRICT }}
 
-      - name: Install age
+      - name: Install age and bubblewrap
         run: |
           sudo apt-get update
-          sudo apt-get install -y age
+          sudo apt-get install -y age bubblewrap
+          # Ubuntu only lets listed programs make user namespaces.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           age --version
+          bwrap --version
           git --version
           node --version
           python3 --version

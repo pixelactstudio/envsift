@@ -8,7 +8,6 @@
 //! question the MCP client shows, or from the approval queue.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use anstream::eprintln;
@@ -23,6 +22,7 @@ use super::audit::{self, Approval, Entry, Outcome};
 use super::caller::{BROKER_ENV, Caller, Person, refuse_agents};
 use super::display::{command_line, printable, shorten};
 use super::grants::Grants;
+use super::lock::Launch;
 use super::policy::{self, Allow, Policy};
 use super::unattended;
 use super::values::{self, EnvValues, Variable};
@@ -74,12 +74,12 @@ pub struct Release {
 }
 
 impl Release {
-    /// Puts the values into the environment of `command`.
-    pub fn apply(&self, command: &mut Command) {
+    /// Puts the values into the environment of the command.
+    pub fn apply(&self, launch: &mut Launch) {
         for variable in &self.values.variables {
-            command.env(&variable.name, variable.value.as_str());
+            launch.env(&variable.name, variable.value.as_str());
         }
-        command.env(BROKER_ENV, "1");
+        launch.env(BROKER_ENV, "1");
     }
 
     /// Writes the log entry of the finished command.

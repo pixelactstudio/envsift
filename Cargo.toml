@@ -33,11 +33,22 @@ libc = "0.2"
 memchr = "2.7"
 nix = { version = "0.30", default-features = false, features = [
   "process",
+  "sched",
   "signal",
 ] }
 regex = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rustix = { version = "1.1", features = [
+  "event",
+  "fs",
+  "mount",
+  "net",
+  "process",
+  "pty",
+  "termios",
+  "thread",
+] }
 signal-hook = "0.3"
 terminal_size = "0.4"
 thiserror = "2"

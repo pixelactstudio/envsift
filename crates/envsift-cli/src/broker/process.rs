@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use envsift_core::scrub::Scrubber;
 
+use super::lock::Launch;
 use crate::error::CliError;
 use crate::share::child;
 
@@ -41,12 +42,13 @@ pub struct Finished {
     pub hidden: usize,
 }
 
-/// Runs `command` with stdin inherited and stdout/stderr scrubbed into envsift's own.
+/// Runs a command with stdin inherited and stdout/stderr scrubbed into envsift's own.
 pub fn run_streaming(
-    command: &mut Command,
+    launch: &mut Launch,
     program: &str,
     scrubber: &Scrubber,
 ) -> Result<Finished, CliError> {
+    let command = &mut launch.command;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = child::spawn(command, program)?;
     let stdout = child.stdout.take();
@@ -54,7 +56,7 @@ pub fn run_streaming(
     thread::scope(|scope| {
         let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, io::stdout(), scrubber)));
         let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, io::stderr(), scrubber)));
-        let code = child::wait_for(&mut child, program);
+        let code = child::wait_for(&mut child, program, launch.is_locked);
         let pumps = [out, err].into_iter().flatten();
         let hidden = pumps.filter_map(|pump| pump.join().ok()).sum();
         Ok(Finished {
@@ -81,15 +83,16 @@ pub struct Captured {
     pub hidden: usize,
 }
 
-/// Runs `command` without stdin, collects scrubbed output (at most `limit` bytes per stream,
+/// Runs a command without stdin, collects scrubbed output (at most `limit` bytes per stream,
 /// keeping the start and the end) and stops the child after `timeout`.
 pub fn run_captured(
-    command: &mut Command,
+    launch: &mut Launch,
     program: &str,
     scrubber: &Scrubber,
     limit: usize,
     timeout: Duration,
 ) -> Result<Captured, CliError> {
+    let command = &mut launch.command;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -325,6 +328,8 @@ impl Write for SharedCapped {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::broker::lock;
 
     #[test]
     fn keeps_the_start_and_the_end() {
@@ -369,13 +374,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn shell(script: &str) -> Launch {
+        let arguments = ["-c".to_owned(), script.to_owned()];
+        lock::launch("sh", &arguments, ".".as_ref()).unwrap()
+    }
+
+    #[cfg(unix)]
     #[test]
     fn captures_scrubbed_output_and_exit_codes() {
         let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
-        let mut command = Command::new("sh");
-        command.args(["-c", "echo value-that-is-secret; echo oops >&2; exit 3"]);
+        let mut shell = shell("echo value-that-is-secret; echo oops >&2; exit 3");
         let captured =
-            run_captured(&mut command, "sh", &scrubber, 1024, Duration::from_secs(30)).unwrap();
+            run_captured(&mut shell, "sh", &scrubber, 1024, Duration::from_secs(30)).unwrap();
         assert_eq!(captured.exit_code, 3);
         assert_eq!(captured.stdout, "[TOKEN]\n");
         assert_eq!(captured.stderr, "oops\n");
@@ -386,17 +396,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stops_commands_that_run_too_long() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "echo started; sleep 30"]);
+        let mut shell = shell("echo started; sleep 30");
         let scrubber = Scrubber::empty();
-        let captured = run_captured(
-            &mut command,
-            "sh",
-            &scrubber,
-            1024,
-            Duration::from_millis(300),
-        )
-        .unwrap();
+        let patience = Duration::from_millis(300);
+        let captured = run_captured(&mut shell, "sh", &scrubber, 1024, patience).unwrap();
         assert!(captured.timed_out);
         assert_eq!(captured.stdout, "started\n");
     }

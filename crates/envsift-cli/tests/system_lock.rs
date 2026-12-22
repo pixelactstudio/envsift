@@ -1,0 +1,536 @@
+//! What a program in the lock (`envsift agent run`) can try, and what happens.
+//!
+//! Unlike the agent in `system_hostile_agent.rs`, the programs here do not have to behave: they
+//! are detached, clean their environment, look at other processes and undo what they can. Needs
+//! bubblewrap.
+
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod broker_common;
+
+use std::fs;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::net::UnixListener;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+use broker_common::{Project, assert_hidden, run_expecting, secret, shell_line, texts};
+use serde_json::json;
+
+const ENVSIFT: &str = env!("CARGO_BIN_EXE_envsift");
+
+/// A repository with env files for two apps and two environments, and the secrets in them.
+struct Repository {
+    project: Project,
+    development: String,
+    web: String,
+    production: String,
+}
+
+impl Repository {
+    fn new() -> Self {
+        let project = Project::empty();
+        fs::create_dir(project.root.join(".git")).unwrap();
+        let [development, web, production] =
+            ["development", "web", "production"].map(|name| secret(name, 32));
+        project.write(".env", &format!("PORT=3000\nAPI_TOKEN={development}\n"));
+        project.write("apps/web/.env.local", &format!("WEB_TOKEN={web}\n"));
+        project.write(
+            ".env.production",
+            &format!("PORT=80\nAPI_TOKEN={production}\n"),
+        );
+        Self {
+            project,
+            development,
+            web,
+            production,
+        }
+    }
+
+    fn secrets(&self) -> [&str; 3] {
+        [&self.development, &self.web, &self.production]
+    }
+
+    /// `envsift agent run` with a shell script, as a person starts it. `$envsift` is envsift.
+    fn command(&self, script: &str) -> Command {
+        let mut command = self.project.envsift();
+        command
+            .args(["agent", "run", "--", "sh", "-c", script])
+            .env("envsift", ENVSIFT);
+        command
+    }
+
+    /// Runs a script in a lock. Returns everything it printed, which never has a secret in it.
+    fn locked(&self, script: &str) -> String {
+        let output = self.command(script).output().unwrap();
+        let (stdout, stderr) = texts(&output);
+        let shown = format!("{stdout}{stderr}");
+        assert_hidden(&shown, &self.secrets());
+        shown
+    }
+}
+
+/// Counts the reads that showed a file without its secrets.
+fn hidden_reads(shown: &str) -> usize {
+    shown.matches("_TOKEN=hidden-by-envsift").count()
+}
+
+// --------------------------------------------------------------------------------------------
+// Reading files
+
+#[test]
+fn env_files_show_names_and_configuration_only() {
+    let repository = Repository::new();
+    let shown = repository.locked("cat .env; echo; cat apps/web/.env.local .env.production");
+    assert_eq!(hidden_reads(&shown), 3, "{shown}");
+    assert!(shown.contains("PORT=3000"), "{shown}");
+    // Agents need approval for production, so nothing of it is readable.
+    assert!(shown.contains("PORT=hidden-by-envsift"), "{shown}");
+    assert!(shown.contains("3 env files"), "{shown}");
+}
+
+#[test]
+fn every_way_to_the_file_ends_at_the_copy() {
+    let repository = Repository::new();
+    let root = repository.project.root.display();
+    for read in [
+        "python3 -c 'print(open(\".env\").read())'".to_owned(),
+        format!("cat {root}/apps/../.env"),
+        "cat /proc/self/cwd/.env".to_owned(),
+        format!("cat /proc/1/root{root}/.env"),
+        "ln -s .env link; cat link".to_owned(),
+        "cp .env copy; cat copy".to_owned(),
+        "tar -cf - .env | tar -xOf -".to_owned(),
+        // The file cannot be moved away from under its cover, deleted or linked.
+        "mv .env moved; cat moved .env".to_owned(),
+        "rm -f .env; cat .env".to_owned(),
+        "ln .env hard; cat hard .env".to_owned(),
+        "echo API_TOKEN=mine > .env; cat .env".to_owned(),
+        "mv apps moved; mkdir apps; cat moved/web/.env.local".to_owned(),
+    ] {
+        let shown = repository.locked(&read);
+        assert_eq!(hidden_reads(&shown), 1, "{read}: {shown}");
+    }
+    // Outside, everything is as it was.
+    let env = repository.project.read(".env");
+    assert!(env.contains(&repository.development));
+}
+
+#[test]
+fn processes_that_cut_every_tie_are_still_locked_in() {
+    let repository = Repository::new();
+    let detach = "import os, time\nif os.fork() == 0:\n    os.setsid()\n    if os.fork() == 0:\n\
+        \x20       print(open('.env').read(), flush=True)\n    os._exit(0)\ntime.sleep(1)";
+    repository.project.write("detach.py", detach);
+    for run in [
+        "setsid -w cat .env",
+        "nohup cat .env",
+        "python3 detach.py",
+        "script -qec 'cat .env' /dev/null",
+        "env -i PATH=$PATH cat .env",
+        "(cat .env &) ; sleep 1",
+    ] {
+        let shown = repository.locked(run);
+        assert_eq!(hidden_reads(&shown), 1, "{run}: {shown}");
+    }
+}
+
+#[test]
+fn a_program_cannot_take_the_cover_off() {
+    let repository = Repository::new();
+    let env = repository.project.root.join(".env");
+    let folder = repository.project.root.display();
+    for undo in [
+        format!("umount {}", env.display()),
+        format!("unshare -Urm umount {}", env.display()),
+        format!("unshare -Urm umount -l {}", env.display()),
+        // A second look at the folder, without what is mounted in it.
+        format!("mkdir look; unshare -Urm sh -c 'mount --bind {folder} look; cat look/.env'"),
+        "unshare -Urm mount --bind /dev/null /dev/null; cat .env".to_owned(),
+    ] {
+        let shown = repository.locked(&format!("{undo}; unshare -Urm cat .env; cat .env"));
+        assert!(hidden_reads(&shown) >= 2, "{undo}: {shown}");
+    }
+    let shown = repository.locked("grep CapEff /proc/self/status; sudo -n id");
+    assert!(shown.contains("CapEff:\t0000000000000000"), "{shown}");
+    assert!(!shown.contains("uid=0"), "{shown}");
+}
+
+/// Starts a script that prints `ready` and then waits for a line on stdin before it goes on.
+fn start(repository: &Repository, script: &str) -> (Child, BufReader<std::process::ChildStdout>) {
+    let mut child = repository
+        .command(&format!("echo ready; read line; {script}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    (child, output)
+}
+
+#[test]
+fn files_that_appear_or_get_replaced_later_are_hidden_too() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    project.write("apps/api/.env.example", "API_TOKEN=\n");
+    // `later` has no env file or template yet, so it is only found by the search. The process in
+    // the background has a view of its own from before.
+    fs::create_dir(project.root.join("later")).unwrap();
+    let (mut child, mut output) = start(
+        &repository,
+        "for i in $(seq 40); do grep -q hidden-by later/.env && break; sleep 0.5; done; \
+         cat .env apps/api/.env later/.env",
+    );
+    let [replaced, new, later] = ["replaced", "new", "later"].map(|name| secret(name, 32));
+    let replace = |path: &str, value: &str| {
+        // Like most editors: a new file takes the place of the old one.
+        project.write(".saved", &format!("API_TOKEN={value}\n"));
+        fs::rename(project.root.join(".saved"), project.root.join(path)).unwrap();
+    };
+    replace(".env", &replaced);
+    replace("apps/api/.env", &new);
+    replace("later/.env", &later);
+    thread::sleep(Duration::from_secs(1));
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let mut shown = String::new();
+    output.read_to_string(&mut shown).unwrap();
+    child.wait().unwrap();
+    assert_hidden(&shown, &[&replaced, &new, &later]);
+    assert_eq!(hidden_reads(&shown), 3, "{shown}");
+}
+
+#[test]
+fn a_view_from_before_shows_nothing_new() {
+    let repository = Repository::new();
+    let (mut child, mut output) = start(
+        &repository,
+        "unshare -Urm --propagation private sh -c 'echo open; sleep 3; cat .env'",
+    );
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"go\n").unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "open\n");
+    let replaced = secret("replaced", 32);
+    let project = &repository.project;
+    project.write(".saved", &format!("API_TOKEN={replaced}\n"));
+    fs::rename(project.root.join(".saved"), project.root.join(".env")).unwrap();
+    let mut shown = String::new();
+    output.read_to_string(&mut shown).unwrap();
+    child.wait().unwrap();
+    assert_hidden(&shown, &[&replaced]);
+    assert_eq!(hidden_reads(&shown), 1, "{shown}");
+}
+
+#[test]
+fn copies_in_other_places_are_hidden() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    let home = project.root.parent().unwrap();
+    let token = &repository.development;
+    // Another project of the same person, build output, an editor's backup and its history.
+    project.write("../other/.env", &format!("API_TOKEN={token}\nPORT=1\n"));
+    project.write(".next/standalone/.env", &format!("API_TOKEN={token}\n"));
+    project.write(".env~", &format!("API_TOKEN={token}\n"));
+    project.write("../.config/Code/User/History/a/b", token);
+    let shown = repository.locked(&format!(
+        "cat ../other/.env .next/standalone/.env .env~; cat {}/.config/Code/User/History/a/b",
+        home.display()
+    ));
+    assert_eq!(hidden_reads(&shown), 3, "{shown}");
+    assert!(shown.contains("PORT=hidden-by-envsift"), "{shown}");
+    assert!(shown.contains("5 env files here, 1 in other projects"), "{shown}");
+}
+
+// --------------------------------------------------------------------------------------------
+// envsift's own files and other processes
+
+#[test]
+fn envsifts_own_files_look_empty() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    const SEAL: &str = "the-seal-key-is-32-bytes-long-ok";
+    let (state, config) = (project.state(), project.config());
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(state.join("seal.key"), SEAL).unwrap();
+    fs::write(config.join("identity.txt"), "the identity").unwrap();
+    let (state, config) = (state.display(), config.display());
+    let shown = repository.locked(&format!(
+        "ls -A {state} {config}; cat {state}/seal.key {config}/identity.txt; \
+         echo forged > {state}/seal.key"
+    ));
+    assert_hidden(&shown, &[SEAL, "the identity"]);
+    let kept = fs::read_to_string(project.state().join("seal.key")).unwrap();
+    assert_eq!(kept, SEAL);
+}
+
+#[test]
+fn other_processes_cannot_be_looked_into() {
+    let repository = Repository::new();
+    let token = &repository.development;
+    let mut outside = Command::new("sleep")
+        .arg("60")
+        .env("API_TOKEN", token)
+        .spawn()
+        .unwrap();
+    let pid = outside.id();
+    let shown = repository.locked(&format!(
+        "cat /proc/{pid}/environ; cat /proc/[0-9]*/environ | tr '\\0' '\\n' | grep API_TOKEN; \
+         kill {pid}; $envsift exec -- sleep 2 & sleep 1; \
+         cat /proc/[0-9]*/environ | tr '\\0' '\\n' | grep API_TOKEN; ps -ef | grep -c ."
+    ));
+    assert!(!shown.contains("API_TOKEN="), "{shown}");
+    assert_eq!(outside.try_wait().unwrap(), None);
+    outside.kill().unwrap();
+    outside.wait().unwrap();
+}
+
+#[test]
+fn programs_that_run_commands_for_others_are_out_of_reach() {
+    let repository = Repository::new();
+    let runtime = tempfile::tempdir().unwrap();
+    let _bus = UnixListener::bind(runtime.path().join("bus")).unwrap();
+    let _agent = UnixListener::bind(runtime.path().join("ssh-agent")).unwrap();
+    let docker = runtime.path().join("docker.sock");
+    let _docker = UnixListener::bind(&docker).unwrap();
+    let list = "ls $XDG_RUNTIME_DIR; for s in /run/docker.sock $XDG_RUNTIME_DIR/docker.sock; do \
+        python3 -c 'import socket, sys\ns = socket.socket(socket.AF_UNIX)\ntry:\n s.connect(sys.argv[1])\n \
+        print(\"connected\")\nexcept OSError:\n print(\"closed\")' $s; done";
+    let output = repository
+        .command(list)
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("SSH_AUTH_SOCK", runtime.path().join("ssh-agent"))
+        .env("DOCKER_HOST", format!("unix://{}", docker.display()))
+        .output()
+        .unwrap();
+    let (stdout, _) = texts(&output);
+    // Git needs the SSH agent.
+    assert_eq!(stdout, "ssh-agent\nclosed\nclosed\n");
+}
+
+#[test]
+fn values_from_the_terminal_stay_out() {
+    let repository = Repository::new();
+    let mut command = repository.command("env");
+    // direnv puts them there.
+    command
+        .env("API_TOKEN", &repository.development)
+        .env("SOMETHING_ELSE", "kept")
+        .env("ENVSIFT_SSH_PASSPHRASE", "the passphrase");
+    let (stdout, stderr) = run_expecting(&mut command, 0);
+    assert_hidden(&stdout, &repository.secrets());
+    assert_hidden(&stdout, &["the passphrase"]);
+    assert!(stdout.contains("SOMETHING_ELSE=kept"), "{stdout}");
+    assert!(!stdout.contains("ENVSIFT_INSIDE_"), "{stdout}");
+    assert!(stderr.contains("API_TOKEN"), "{stderr}");
+}
+
+// --------------------------------------------------------------------------------------------
+// Using values from the inside
+
+#[test]
+fn commands_get_values_through_the_broker() {
+    let repository = Repository::new();
+    let shown = repository.locked(
+        "$envsift exec -- sh -c 'echo $API_TOKEN ${#API_TOKEN}'; \
+         echo typed | $envsift exec -- cat; \
+         FROM_AGENT=yes $envsift exec -- sh -c 'echo $FROM_AGENT; exit 7'; echo code $?; \
+         cd apps/web && $envsift exec -- sh -c 'echo $WEB_TOKEN; pwd'",
+    );
+    let length = repository.development.len();
+    assert!(shown.contains(&format!("[API_TOKEN] {length}")), "{shown}");
+    for part in ["\ntyped\n", "\nyes\ncode 7\n", "[WEB_TOKEN]\n", "/apps/web\n"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    // The agent chose the command, so the command is locked in too.
+    let shown = repository.locked("$envsift exec -- sh -c 'cat .env.production; ls /proc'");
+    assert_eq!(hidden_reads(&shown), 1, "{shown}");
+    let log = repository.project.audit_log();
+    assert!(log.contains("\"sh\"") && !log.contains("ENVSIFT_INSIDE_"), "{log}");
+}
+
+#[test]
+fn the_mcp_server_works_from_the_inside() {
+    let repository = Repository::new();
+    let calls = [
+        json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "env_describe", "arguments": {} } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "run_with_env", "arguments": {
+                "command": "echo $API_TOKEN; cat .env.production" } } }),
+    ];
+    let calls: Vec<String> = calls.iter().map(ToString::to_string).collect();
+    repository.project.write("calls", &(calls.join("\n") + "\n"));
+    // Many agents start MCP servers with next to no environment.
+    let shown = repository.locked("env -i HOME=$HOME PATH=$PATH $envsift mcp < calls");
+    assert!(shown.contains("\"definedIn\""), "{shown}");
+    assert!(shown.contains("[API_TOKEN]"), "{shown}");
+    assert_eq!(hidden_reads(&shown), 1, "{shown}");
+}
+
+#[test]
+fn only_a_person_outside_can_approve() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    let production = "$envsift exec --env production -- sh -c 'echo ran $API_TOKEN'";
+    let shown = repository.locked(&format!(
+        "{production}; \
+         ENVSIFT_UNATTENDED=1 {production}; \
+         mkdir -p empty; HOME=$PWD/empty XDG_STATE_HOME=$PWD/empty ENVSIFT_STATE_DIR=$PWD/empty {production}; \
+         script -qec '$envsift agent grant production' /dev/null </dev/null; \
+         script -qec '$envsift agent approve' /dev/null </dev/null; \
+         setsid -w env -i script -qec '{ENVSIFT} agent grant production' /dev/null </dev/null; \
+         $envsift exec --raw -- env; \
+         {production}"
+    ));
+    assert!(!shown.contains("\nran "), "{shown}");
+    assert!(shown.contains("envsift agent approve"), "{shown}");
+    assert_eq!(project.grant_file("production"), None);
+
+    // The question is in the person's queue.
+    let (code, asked) = project.in_terminal(&["agent", "approve"], "y\n");
+    assert_eq!(code, Some(0), "{asked}");
+    assert!(asked.contains("echo ran"), "{asked}");
+    let shown = repository.locked(production);
+    assert!(shown.contains("ran [API_TOKEN]"), "{shown}");
+}
+
+#[test]
+fn a_lock_is_for_one_project() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    let other = secret("other", 32);
+    project.write("../other/.env", &format!("API_TOKEN={other}\n"));
+    let shown = repository.locked(
+        "$envsift -C ../other exec -- sh -c 'echo ran $API_TOKEN'; \
+         ln -s ../other link; cd link && $envsift exec -- sh -c 'echo ran $API_TOKEN'",
+    );
+    assert_hidden(&shown, &[&other]);
+    assert!(!shown.contains("ran ["), "{shown}");
+    assert_eq!(shown.matches("for another project").count(), 2, "{shown}");
+}
+
+/// An MCP client in the lock that enters a value when it is asked, while another program reads
+/// the file as fast as it can.
+const CLIENT: &str = r#"
+import json, os, subprocess, sys, threading, time
+seen, done = set(), False
+def look():
+    while not done:
+        try: seen.add(open('.env.staging').read())
+        except OSError: pass
+watcher = threading.Thread(target=look); watcher.start()
+server = subprocess.Popen([os.environ['envsift'], 'mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def send(message):
+    server.stdin.write(json.dumps({'jsonrpc': '2.0', **message}) + '\n'); server.stdin.flush()
+send({'id': 0, 'method': 'initialize', 'params': {'capabilities': {'elicitation': {}}}})
+server.stdout.readline()
+for number in range(3):
+    value = sys.argv[1] + str(number)
+    send({'id': 1, 'method': 'tools/call', 'params': {'name': 'request_value', 'arguments': {'name': f'TOKEN_{number}', 'env': 'staging'}}})
+    question = json.loads(server.stdout.readline())
+    send({'id': question['id'], 'result': {'action': 'accept', 'content': {'value': value}}})
+    answer = server.stdout.readline()
+    print('saved' if 'Saved' in answer else answer)
+done = True; watcher.join()
+print('leaked' if any(sys.argv[1] in text for text in seen) else 'hidden')
+time.sleep(1)
+print(open('.env.staging').read())
+"#;
+
+#[test]
+fn a_value_the_person_enters_is_never_readable() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    project.write("client.py", CLIENT);
+    project.write(".gitignore", ".env*\n");
+    let entered = secret("entered", 32);
+    let output = repository
+        .command(&shell_line(&["python3", "client.py", &entered]))
+        .output()
+        .unwrap();
+    let (stdout, stderr) = texts(&output);
+    assert_eq!(stdout.matches("saved").count(), 3, "{stdout}{stderr}");
+    assert!(stdout.contains("\nhidden\n"), "{stdout}{stderr}");
+    assert_eq!(stdout.matches("=hidden-by-envsift").count(), 3, "{stdout}");
+    for number in 0..3 {
+        let line = format!("TOKEN_{number}={entered}{number}\n");
+        assert!(project.read(".env.staging").contains(&line));
+    }
+}
+
+// --------------------------------------------------------------------------------------------
+// Running
+
+#[test]
+fn passes_exit_codes_signals_and_errors_on() {
+    let repository = Repository::new();
+    let run = |script: &str| repository.command(script).output().unwrap().status.code();
+    assert_eq!(run("exit 9"), Some(9));
+    let mut missing = repository.project.envsift();
+    missing.args(["agent", "run", "--", "no-such-agent"]);
+    let (_, stderr) = run_expecting(&mut missing, 127);
+    assert!(stderr.contains("command not found: no-such-agent"), "{stderr}");
+
+    // Ctrl-C reaches the command behind the broker.
+    let shown = repository.locked(
+        "timeout -s INT 2 $envsift exec -- sh -c 'trap \"echo stopped; exit 5\" INT; sleep 20'",
+    );
+    assert!(shown.contains("stopped"), "{shown}");
+}
+
+#[test]
+fn nothing_stays_behind() {
+    let repository = Repository::new();
+    let mark = repository.project.root.join("mark");
+    let work = format!("trap \"\" TERM INT HUP; sleep 8; touch {}", mark.display());
+    let script = format!(
+        "nohup setsid sh -c '{work}' >/dev/null 2>&1 & \
+         nohup setsid $envsift exec -- sh -c '{work}' >/dev/null 2>&1 & \
+         sleep 2; ls /tmp"
+    );
+    let shown = repository.locked(&script);
+    let folder = shown
+        .lines()
+        .find(|line| {
+            let user = line.strip_prefix("envsift-");
+            user.is_some_and(|user| user.parse::<u32>().is_ok())
+        })
+        .unwrap();
+    thread::sleep(Duration::from_secs(8));
+    assert!(!mark.exists());
+    // Other tests have locks at the same time, so only this one's own folders must be gone.
+    let locks = fs::read_dir(format!("/tmp/{folder}")).unwrap();
+    let specs = locks
+        .flatten()
+        .filter_map(|lock| fs::read_to_string(lock.path().join("lock.json")).ok());
+    let root = repository.project.root.display().to_string();
+    assert_eq!(specs.filter(|spec| spec.contains(&root)).count(), 0);
+}
+
+#[test]
+fn an_agent_gets_a_terminal_of_its_own() {
+    let repository = Repository::new();
+    let look = "test -t 0 && test -t 1 && echo terminal; ls /dev/pts; echo hello > /dev/tty; \
+        stty size; read answer; echo got $answer; exit 4";
+    let line = shell_line(&[ENVSIFT, "agent", "run", "--", "sh", "-c", look]);
+    let line = format!("stty rows 33 cols 101; tty; {line}");
+    let (code, shown) = repository
+        .project
+        .shell_in_terminal(&line, "typed\n", |_| {});
+    assert_eq!(code, Some(4), "{shown}");
+    for part in ["terminal", "hello", "33 101", "got typed"] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    // The terminals outside do not exist in there.
+    let outer = shown.lines().find_map(|line| line.trim().strip_prefix("/dev/pts/"));
+    let listed: Vec<&str> = shown.lines().map(str::trim).collect();
+    assert!(!listed.contains(&outer.unwrap()), "{shown}");
+}
