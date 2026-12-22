@@ -57,7 +57,8 @@ What the inside looks like:
 - **Env files** of this project, of other projects in your home folder, in build output and in the
   backups and histories of editors show their variable names. Secrets read `hidden-by-envsift`.
   Configuration stays readable where agents may use the environment without asking. Files that
-  appear or change later are hidden too.
+  appear or change later are hidden too. So are other ways to a file: links, a second mount, other
+  names (hard links), and files that your shell has open.
 - **EnvSift's own files** (keys, approvals, the log) do not exist, whatever `HOME` or
   `XDG_STATE_HOME` say. The SSH keys that open your team's env files cannot be read either.
 - **Other processes** do not exist, so nobody can read their environment or memory. The terminals
@@ -80,6 +81,11 @@ When the agent ends, everything it left running ends too.
 
 **What the lock does not do.**
 
+- Git shows every version it ever stored. When an env file is in the history or in a stash,
+  `git show` still prints the old one. Hiding that would break Git, so `agent run` names the file
+  when it starts. `envsift panic` shows what was in it and how to get it out.
+- Env files outside your home folder that no link in the project leads to are not hidden, for
+  example in `/srv`.
 - It hides files. It does not stop the agent from changing files that you or your tools run later:
   scripts in `package.json`, Git hooks, `~/.bashrc`, editor extensions. Look at the changes as you
   would without a lock.
@@ -128,9 +134,10 @@ For an environment such as `development`, the broker uses:
 
 1. **Team mode** when `.envsift/<environment>.env` exists (see `envsift team`). Values are
    decrypted in memory with your key.
-2. Otherwise the project's **`.env*` files**, in the detected framework's load order (for
-   `development`: `.env.development.local`, `.env.local`, `.env.development`, `.env`, as the
-   framework defines it).
+2. Otherwise the **`.env*` files** that the app around this folder loads: in the order of its
+   framework (for `development` often `.env.development.local`, `.env.local`, `.env.development`,
+   `.env`), and with the files that its code and scripts name, such as `../../.env`. Files for
+   another environment are left out.
 
 An environment that has no file of its own is an error. `--env production` never falls back to the
 values in `.env`. `prod` and `production` are the same environment, and so are `dev` and

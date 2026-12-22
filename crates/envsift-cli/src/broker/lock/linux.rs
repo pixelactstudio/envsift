@@ -1,25 +1,29 @@
 //! Starting a lock, and what the rest of envsift needs to know about it.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use directories::BaseDirs;
 use envsift_core::parser::parse;
-use envsift_core::scrub::is_sensitive;
+use envsift_core::scrub::{Scrubber, is_sensitive};
 use envsift_crypto::team::Team;
+use nix::unistd::close;
+use rustix::fs::OFlags;
 use rustix::process::{Signal, getuid, set_parent_process_death_signal, setsid};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::broker::Broker;
 use super::find::{
-    EnvFiles, container_sockets, editor_copies, mounts, other_paths, socket_folders,
+    EnvFiles, container_sockets, editor_copies, hard_links, mounts, other_paths, socket_folders,
 };
 use super::folder::Folder;
 use super::hidden::Hidden;
@@ -27,10 +31,12 @@ use super::inside;
 use super::protocol::{Reply, Request, Work, read_reply, send};
 use super::{Launch, bubblewrap, namespace, terminal};
 use crate::broker::caller::agent_name;
+use crate::broker::process::run_captured;
 use crate::broker::{policy, project_base};
 use crate::commands::{CommandResult, Context};
 use crate::config::{Paths, process_env};
 use crate::error::{CliError, ExitStatus};
+use crate::ops::staged::is_blocked_env_path;
 use crate::share::files::write_private;
 use crate::share::identities::{IDENTITY_ENV, default_ssh_keys, explicit_identity};
 use crate::share::prompt::PASSPHRASE_ENV;
@@ -44,6 +50,26 @@ pub use super::namespace::command_in;
 pub const HELPER: &str = "__lock";
 /// Set for the envsift processes that the broker starts: the folder of the lock they work for.
 pub const LOCK_ENV: &str = "ENVSIFT_LOCK";
+/// How long git may look through the history.
+const GIT_PATIENCE: Duration = Duration::from_secs(3);
+/// Longest list of files in it.
+const MAX_HISTORY: usize = 1024 * 1024;
+/// Asks git for every env file that any commit has, also one that is only in a stash or that was
+/// replaced since.
+const OLD_VERSIONS: [&str; 11] = [
+    "log",
+    "--all",
+    "--reflog",
+    // Otherwise git leaves out branches that changed nothing in the end, and stashes.
+    "--full-history",
+    "--no-renames",
+    "--diff-filter=d",
+    "--format=",
+    "--name-only",
+    "-z",
+    "--",
+    ":(glob)**/.env*",
+];
 
 /// What a lock is for and what it hides besides env files. Kept outside the lock, for the
 /// envsift processes that start more commands in one.
@@ -86,15 +112,18 @@ pub fn run(ctx: &Context, command: &[String]) -> CommandResult {
         return Err(failed("locked_already", "this runs inside a lock already"));
     }
     bubblewrap::find()?;
+    close_inherited().map_err(|error| CliError::io("closing files of the shell", error))?;
     let spinner = Spinner::start(ctx.output, "Looking for env files");
     let Prepared {
         broker,
         folder,
         spec,
         secrets,
+        mut gaps,
     } = prepare(ctx, program)?;
-    drop(spinner);
     test(&folder, &spec, &ctx.root)?;
+    gaps.extend(in_git(&folder, &spec)?);
+    drop(spinner);
 
     let mut launch = bubblewrap::launch(&folder, &spec, Some((program, arguments)), &ctx.root)?;
     let mut left_out = Vec::new();
@@ -107,7 +136,7 @@ pub fn run(ctx: &Context, command: &[String]) -> CommandResult {
     }
     drop(secrets);
     ctx.output
-        .aside(&summary(program, &broker, &spec, &left_out));
+        .aside(&summary(program, &broker, &spec, &left_out, &gaps));
 
     let code = if terminal::is_there() {
         terminal::run(&mut launch.command, program)?
@@ -119,12 +148,40 @@ pub fn run(ctx: &Context, command: &[String]) -> CommandResult {
     Ok(ExitStatus::Code(code))
 }
 
+/// Closes what the shell has open for this program. Whoever has a file or a folder open can read
+/// it, whatever the lock shows at its path. Pipes stay: `<(command)` in a shell is one.
+fn close_inherited() -> io::Result<()> {
+    let open = fs::read_dir("/proc/self/fd")?.flatten();
+    let open: Vec<i32> = open
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
+    for number in open.into_iter().filter(|number| *number > 2) {
+        let info = fs::read_to_string(format!("/proc/self/fdinfo/{number}")).unwrap_or_default();
+        let file = fs::metadata(format!("/proc/self/fd/{number}"));
+        let is_pipe = file.is_ok_and(|file| file.file_type().is_fifo());
+        if is_inherited(&info) && !is_pipe {
+            close(number)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a file would also be open in what this program starts. That is never the case for the
+/// ones it opened itself.
+fn is_inherited(info: &str) -> bool {
+    let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+    let flags = flags.and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok());
+    flags.is_some_and(|flags| flags & OFlags::CLOEXEC.bits() == 0)
+}
+
 struct Prepared {
     broker: Broker,
     folder: Folder,
     spec: Spec,
     /// Secret values in the env files of the project.
     secrets: Vec<Zeroizing<String>>,
+    /// What a program in the lock can still read, for the person: a label and a text.
+    gaps: Vec<(&'static str, String)>,
 }
 
 fn prepare(ctx: &Context, program: &str) -> Result<Prepared, CliError> {
@@ -143,10 +200,14 @@ fn prepare_in(folder: Folder, ctx: &Context, program: &str) -> Result<Prepared, 
     fs::write(folder.spec(), serde_json::to_vec(&spec)?).map_err(making)?;
 
     let here = EnvFiles::of_project(&project);
-    let home = BaseDirs::new().map(|base| EnvFiles::of_home(base.home_dir()));
-    let elsewhere = home.unwrap_or_default();
+    let base = BaseDirs::new();
+    let home = base.as_ref().map_or(project.as_path(), BaseDirs::home_dir);
+    let elsewhere = EnvFiles::of_home(home);
+    let mut files: BTreeSet<PathBuf> = here.files.union(&elsewhere.files).cloned().collect();
+    let links = hard_links(&files, &project, home);
+    files.extend(links.found);
     let hidden = Hidden::new(&project, folder.copies(), policy::in_force(ctx)?);
-    for file in here.files.iter().chain(&elsewhere.files) {
+    for file in &files {
         if spec.emptied.iter().any(|folder| file.starts_with(folder)) {
             continue;
         }
@@ -161,12 +222,50 @@ fn prepare_in(folder: Folder, ctx: &Context, program: &str) -> Result<Prepared, 
         .collect();
     let watched = here.folders.into_iter().chain(elsewhere.folders);
     let broker = Broker::start(folder.clone(), spec.clone(), hidden, watched).map_err(making)?;
+    let unknown = |file: &PathBuf| {
+        let name = file.strip_prefix(&project).unwrap_or(file).display();
+        let text = format!("another name (hard link) of {name}, in a place nobody searched");
+        ("not hidden", text)
+    };
     Ok(Prepared {
         broker,
         folder,
         spec,
         secrets,
+        gaps: links.incomplete.iter().map(unknown).collect(),
     })
+}
+
+/// Env files that git still has a version of, also in a stash. Git shows them to whoever can read
+/// the repository, so a lock that hid them would break git. The person has to know.
+///
+/// Runs in the lock: the configuration of a repository can name programs for git to run.
+fn in_git(folder: &Folder, spec: &Spec) -> Result<Option<(&'static str, String)>, CliError> {
+    let label = "in git";
+    let arguments = OLD_VERSIONS.map(str::to_owned);
+    let command = ("git", arguments.as_slice());
+    let mut git = bubblewrap::launch(folder, spec, Some(command), &spec.project)?;
+    if let Some(path) = env::var_os("PATH") {
+        git.env("PATH", path);
+    }
+    let scrubber = Scrubber::empty();
+    let found = run_captured(&mut git, "git", &scrubber, MAX_HISTORY, GIT_PATIENCE)?;
+    if found.timed_out || found.truncated {
+        let text = "the history is long, look for env files in it with `envsift panic`";
+        return Ok(Some((label, text.to_owned())));
+    }
+    // Without git, or outside a repository, there are none.
+    let mut paths: BTreeSet<&str> = found.stdout.split('\0').collect();
+    paths.retain(|path| found.exit_code == 0 && !path.is_empty() && is_blocked_env_path(path));
+    let Some(first) = paths.first() else {
+        return Ok(None);
+    };
+    let more = match paths.len() {
+        1 => String::new(),
+        count => format!(" and {}", plural(count - 1, "more file")),
+    };
+    let text = format!("old versions of {first}{more} stay readable, see `envsift panic`");
+    Ok(Some((label, text)))
 }
 
 fn spec(ctx: &Context, project: &Path, program: &str, folder: &Folder) -> Result<Spec, CliError> {
@@ -271,7 +370,13 @@ fn test(folder: &Folder, spec: &Spec, root: &Path) -> Result<(), CliError> {
     )))
 }
 
-fn summary(program: &str, broker: &Broker, spec: &Spec, left_out: &[String]) -> Page {
+fn summary(
+    program: &str,
+    broker: &Broker,
+    spec: &Spec,
+    left_out: &[String],
+    gaps: &[(&str, String)],
+) -> Page {
     let (here, elsewhere) = broker.hidden().count();
     let mut page = Page::new();
     page.line(mark(Tone::Good) + " Locked in: " + strong(program));
@@ -294,6 +399,9 @@ fn summary(program: &str, broker: &Broker, spec: &Spec, left_out: &[String]) -> 
         "values",
         marked("only through `envsift exec -- <command>` and the MCP server"),
     );
+    for (label, text) in gaps {
+        rows.row(label, marked(text));
+    }
     page.add(rows);
     page
 }

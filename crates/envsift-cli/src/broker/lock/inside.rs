@@ -105,6 +105,10 @@ pub fn enter(folder: &Folder, command: &[OsString]) -> io::Result<()> {
         let message = format!("{} would still be readable", open.display());
         return Err(io::Error::other(message));
     }
+    if let Some(name) = given_open(&real) {
+        let message = format!("the {name} of the command is a folder or an env file");
+        return Err(io::Error::other(message));
+    }
     if !capabilities(None)?.permitted.is_empty() {
         return Err(io::Error::other("the lock could be opened from inside"));
     }
@@ -154,6 +158,17 @@ fn still_open(real: &[(PathBuf, Identity)]) -> Option<&PathBuf> {
     };
     let mut open = real.iter().filter(|(path, real)| leads_there(path, *real));
     open.next().map(|(path, _)| path)
+}
+
+/// The standard input or output that leads out of the lock: whoever starts a command with
+/// `< .env` hands that file over, open.
+fn given_open(real: &[(PathBuf, Identity)]) -> Option<&'static str> {
+    let names = ["input", "output", "error output"];
+    names.into_iter().enumerate().find_map(|(number, name)| {
+        let given = fs::metadata(format!("/proc/self/fd/{number}")).ok()?;
+        let is_real = real.iter().any(|(_, real)| *real == identity(&given));
+        (given.is_dir() || is_real).then_some(name)
+    })
 }
 
 /// The variables for the command. They come with a prefix, so that a variable such as

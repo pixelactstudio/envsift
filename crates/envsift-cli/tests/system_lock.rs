@@ -11,6 +11,7 @@ mod broker_common;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -106,6 +107,9 @@ fn every_way_to_the_file_ends_at_the_copy() {
         format!("cat {root}/apps/../.env"),
         "cat /proc/self/cwd/.env".to_owned(),
         format!("cat /proc/1/root{root}/.env"),
+        // Through another process in the lock.
+        "(cd apps/web; exec sleep 3) & sleep 0.5; cat /proc/$!/cwd/.env.local".to_owned(),
+        format!("sleep 3 & cat /proc/$!/root{root}/.env"),
         "ln -s .env link; cat link".to_owned(),
         "cp .env copy; cat copy".to_owned(),
         "tar -cf - .env | tar -xOf -".to_owned(),
@@ -261,6 +265,115 @@ fn copies_in_other_places_are_hidden() {
     );
 }
 
+#[test]
+fn other_names_and_links_made_before_are_covered() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    let elsewhere = tempfile::tempdir_in("/var/tmp").unwrap();
+    let shared = secret("shared", 32);
+    fs::create_dir(elsewhere.path().join("conf")).unwrap();
+    let text = format!("API_TOKEN={shared}\n");
+    fs::write(elsewhere.path().join("conf/.env"), text).unwrap();
+    symlink(elsewhere.path().join("conf"), project.root.join("conf")).unwrap();
+    let to_project = elsewhere.path().join("project");
+    symlink(&project.root, &to_project).unwrap();
+    let shown = repository.locked(&format!(
+        "cat conf/.env {0}/conf/.env {0}/project/.env",
+        elsewhere.path().display()
+    ));
+    assert_hidden(&shown, &[&shared]);
+    assert_eq!(hidden_reads(&shown), 3, "{shown}");
+    assert!(!shown.contains("not hidden"), "{shown}");
+
+    // A hard link is the same file with a name that says nothing.
+    let env = project.root.join(".env");
+    fs::hard_link(&env, project.root.join("notes.txt")).unwrap();
+    fs::hard_link(&env, project.root.join("../backup")).unwrap();
+    let shown = repository.locked("cat notes.txt ../backup; echo read");
+    assert!(shown.contains("read"), "{shown}");
+    assert!(!shown.contains("not hidden"), "{shown}");
+    // The person hears about one that cannot be found.
+    fs::create_dir(project.root.join("node_modules")).unwrap();
+    fs::hard_link(&env, project.root.join("node_modules/x")).unwrap();
+    let shown = repository.locked("true");
+    assert!(shown.contains("not hidden"), "{shown}");
+}
+
+#[test]
+fn mounts_made_before_are_covered() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    fs::write(project.root.join("same.txt"), "").unwrap();
+    fs::create_dir(project.root.join("same")).unwrap();
+    // A person's machine with two bind mounts. The programs below have no rights again.
+    let setup = "mount --bind .env same.txt && mount --bind apps same && \
+        exec setpriv --ambient-caps=-all --inh-caps=-all \"$@\"";
+    let read = "cat same.txt same/web/.env.local; echo read";
+    let output = project
+        .command("unshare")
+        .args(["--map-current-user", "--keep-caps", "--mount"])
+        .args(["sh", "-c", setup, "sh", ENVSIFT])
+        .args(["agent", "run", "--", "sh", "-c", read])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = texts(&output);
+    if stderr.contains("unshare:") || stderr.contains("mount:") {
+        // Ubuntu does not allow this. CI runs it once more on a system that does.
+        return;
+    }
+    assert_hidden(&stdout, &repository.secrets());
+    assert_eq!(hidden_reads(&stdout), 2, "{stdout}{stderr}");
+    assert!(stdout.contains("read"), "{stdout}{stderr}");
+}
+
+#[test]
+fn files_that_the_shell_left_open_do_not_get_in() {
+    let repository = Repository::new();
+    let run = |redirects: &str, script: &str| {
+        let line = format!("exec {redirects} \"$envsift\" agent run -- sh -c \"$1\"");
+        let output = repository
+            .project
+            .command("bash")
+            .args(["-c", &line, "bash", script])
+            .env("envsift", ENVSIFT)
+            .output()
+            .unwrap();
+        let (stdout, stderr) = texts(&output);
+        assert_hidden(&stdout, &repository.secrets());
+        (stdout, stderr)
+    };
+    // The file itself, and a folder that was opened before anything was hidden in it.
+    let script = "cat <&5; cat /proc/self/fd/6/.env; cat /proc/1/fd/*/.env; echo read";
+    let (stdout, stderr) = run("5<.env 6<.", script);
+    assert_eq!(stdout, "read\n", "{stderr}");
+    // `<(command)` in a shell still works.
+    let (stdout, stderr) = run("5< <(echo from a pipe)", "cat <&5");
+    assert_eq!(stdout, "from a pipe\n", "{stderr}");
+    for redirects in ["<.env", "<.", "<>.env >&0"] {
+        let (stdout, stderr) = run(redirects, "cat; cat /proc/self/fd/0/.env; echo ran");
+        assert!(!stdout.contains("ran"), "{redirects}: {stdout}");
+        assert!(stderr.contains("of the command is"), "{redirects}: {stderr}");
+    }
+}
+
+#[test]
+fn old_versions_in_git_are_named() {
+    let repository = Repository::new();
+    let git = |arguments: &[&str]| {
+        let mut git = repository.project.command("git");
+        git.args(["-c", "user.name=test", "-c", "user.email=test@example.com"]);
+        run_expecting(git.args(arguments), 0)
+    };
+    git(&["init", "--quiet"]);
+    git(&["commit", "--quiet", "--allow-empty", "--message", "start"]);
+    let shown = repository.locked("true");
+    assert!(!shown.contains("old versions"), "{shown}");
+    git(&["add", "--force", "apps/web/.env.local"]);
+    git(&["stash", "--quiet"]);
+    let shown = repository.locked("true");
+    assert!(shown.contains("old versions of apps/web/.env.local"), "{shown}");
+}
+
 // --------------------------------------------------------------------------------------------
 // envsift's own files and other processes
 
@@ -351,6 +464,9 @@ fn values_from_the_terminal_stay_out() {
 #[test]
 fn commands_get_values_through_the_broker() {
     let repository = Repository::new();
+    // Next.js reads `.env.local`.
+    let package = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+    repository.project.write("apps/web/package.json", package);
     let shown = repository.locked(
         "$envsift exec -- sh -c 'echo $API_TOKEN ${#API_TOKEN}'; \
          echo typed | $envsift exec -- cat; \
@@ -396,7 +512,8 @@ fn the_mcp_server_works_from_the_inside() {
     let shown = repository.locked("env -i HOME=$HOME PATH=$PATH $envsift mcp < calls");
     assert!(shown.contains("\"definedIn\""), "{shown}");
     assert!(shown.contains("[API_TOKEN]"), "{shown}");
-    assert_eq!(hidden_reads(&shown), 1, "{shown}");
+    // MCP answers hold the output twice, as text and as JSON.
+    assert_eq!(hidden_reads(&shown), 2, "{shown}");
 }
 
 #[test]

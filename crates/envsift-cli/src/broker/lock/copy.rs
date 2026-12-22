@@ -4,6 +4,8 @@
 //! That way `envsift scan` and `why` still work inside, and a program that loads the file fails
 //! with a value that says why.
 
+use std::collections::BTreeSet;
+
 use envsift_core::parser::{Entry, parse};
 use envsift_core::scrub::is_sensitive;
 use envsift_core::writer::format_value;
@@ -19,8 +21,9 @@ const MAX_NAME: usize = 100;
 /// value stays readable.
 pub fn without_secrets(text: &str, show_config: bool) -> String {
     let mut copy = HEADER.to_owned();
+    let keys = key_lines(text);
     for entry in &parse(text).entries {
-        if !is_name(&entry.key) {
+        if !is_name(&entry.key) || keys.contains(&entry.line) {
             continue;
         }
         copy.push_str(&entry.key);
@@ -35,6 +38,22 @@ pub fn without_secrets(text: &str, show_config: bool) -> String {
     copy
 }
 
+/// Lines (from 1) in the middle of a private key and at its end. Base64 text can end in `=`, so
+/// that the last line looks like an assignment.
+fn key_lines(text: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    let mut in_key = false;
+    for (index, line) in text.lines().enumerate() {
+        if in_key {
+            lines.insert(index + 1);
+        }
+        let begins = line.rfind("-----BEGIN");
+        let ends = line.rfind("-----END");
+        in_key = begins > ends || (in_key && ends.is_none());
+    }
+    lines
+}
+
 fn is_config(entry: &Entry) -> bool {
     entry
         .readings()
@@ -43,10 +62,12 @@ fn is_config(entry: &Entry) -> bool {
 
 /// Whether this is a variable name, and not the end of a base64 text (`MIIEow...==`).
 fn is_name(name: &str) -> bool {
+    let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
     let mixed = name.contains(|c: char| c.is_ascii_lowercase())
         && name.contains(|c: char| c.is_ascii_uppercase())
         && name.contains(|c: char| c.is_ascii_digit());
-    name.len() <= MAX_NAME && !(mixed && name.len() > 30 && !name.contains('_'))
+    let is_long = name.len() > 30 && !name.contains('_');
+    name.len() <= MAX_NAME && name.chars().all(is_plain) && !(mixed && is_long)
 }
 
 #[cfg(test)]
@@ -85,6 +106,22 @@ mod tests {
         let text = format!("A=1\n-----BEGIN KEY-----\n{line}\n-----END KEY-----\n");
         let shown = without_secrets(&text, true);
         assert_eq!(shown.lines().skip(1).collect::<Vec<_>>(), ["A=1"]);
+        // Its last line can be as short as a name. Names around a key stay.
+        for quote in ["", "\""] {
+            let text = format!(
+                "A=1\nPRIVATE_KEY={quote}-----BEGIN KEY-----\n{line}\nkQ9x==\n\
+                 -----END KEY-----{quote}\nB=2\n"
+            );
+            let shown = without_secrets(&text, true);
+            assert!(!shown.contains("kQ9x"), "{shown}");
+            assert!(!shown.contains("MIIEow"), "{shown}");
+            for name in ["A=1", "PRIVATE_KEY=hidden-by-envsift", "B=2"] {
+                assert!(shown.contains(name), "{name}: {shown}");
+            }
+        }
+        // A key without an end hides the rest.
+        let shown = without_secrets("PRIVATE_KEY=-----BEGIN KEY-----\nkQ9x==\n", true);
+        assert_eq!(shown.lines().count(), 2, "{shown}");
         // What other tools read counts too.
         let shown = without_secrets("API_TOKEN=a#8f3kd92mfk20dkf93kd0\n", true);
         assert!(shown.contains("API_TOKEN=hidden-by-envsift"), "{shown}");
