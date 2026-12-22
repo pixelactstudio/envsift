@@ -682,6 +682,10 @@ arguments.
 
 Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
 adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
+While it records, Deno takes a stack trace at every permission check, which adds about 0.1 ms to
+each: unnoticed in most programs, about a second for ten thousand of them. A file that Deno loads
+itself (`--env-file`) is not listed under the env files loaded. While the output is scrubbed, Deno
+cannot ask for a permission: give it the `--allow-*` flags, or use `--raw`.
 Bun cannot be traced: `Bun.env` cannot be watched. When Bun runs code (not only a `node` script
 through `bun run`), or Deno records nothing, the result says so, never reports that all is well,
 and `--save` and `--check` fail.
@@ -771,7 +775,8 @@ command counts as that command (`sh -c env` is `run:env`), a shell that runs sev
 itself (`run:sh`), and a worker that runs code from a string, or has its own environment or
 flags, as `run:worker`. What code from a string does in a worker counts for the package that
 started it. `--save` adds and never removes, so delete the entries you no longer
-want. A failed check names the package, version, file and line, and the command that accepts it.
+want. A failed check names the package, version, file and line, the command that accepts it, and
+the one that runs with [fake API keys](./agents.md#fake-keys) instead.
 
 Not checked: code a bundler copies into your app's own output counts as your app (`next build`
 does this, `next dev` keeps the package names); Next.js middleware and `runtime = "edge"`
@@ -781,6 +786,21 @@ variables; native programs and package managers are not packages; and Turborepo'
 drops `PYTHONPATH` and `BUN_OPTIONS`, so Python tasks under it are not traced and Bun there goes
 unnoticed (add `BUN_OPTIONS` to `globalPassThroughEnv`).
 `structuredClone(process.env)` fails under the trace.
+
+#### Why there is no `--block`
+
+`trace` reports reads and does not stop them. A hook that refused one would run in the same process
+as the value, and a package could still get it another way: from the env file, through a program it
+starts, or with native code. A blocked run would look protected without being so, and the package
+worth blocking is the one that would try.
+
+For packages that do not hide, `--check` does the job: it fails as soon as one does something new,
+and you look before you accept it. What keeps a key from a package is not giving the program the
+key at all: [`envsift exec --fake-keys`](./agents.md#fake-keys) hands it fakes of the API keys in
+your env files, and puts the real ones only into requests to their own service. Database addresses,
+signing secrets and keys that are only in your shell stay real, and a package that opens an env file
+itself still reads the real ones. Deno can also refuse a variable (`--deny-env=NAME`), for the whole program,
+not for one package.
 
 ## Protect this machine and repository
 
