@@ -479,8 +479,10 @@ fn references_do_not_reach_the_shell_of_the_person() {
     repository.project.write(".env.local", env);
     let script = "FROM_AGENT=yes $envsift exec -- sh -c 'echo \"N:$N M:$M O:$O\"'";
     let mut command = repository.command(script);
-    command.env("SHELL_SECRET", secret("shell", 32));
-    let (stdout, _) = run_expecting(&mut command, 0);
+    // The value of an env file stays out of the lock, whatever its name is in the shell.
+    command.env("SHELL_SECRET", &repository.production);
+    let (stdout, stderr) = run_expecting(&mut command, 0);
+    assert!(stderr.contains("SHELL_SECRET"), "{stderr}");
     assert!(stdout.contains("N:xx M: O:yes"), "{stdout}");
 }
 
