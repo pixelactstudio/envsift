@@ -337,7 +337,7 @@ fn ask_in_queue(
             patience.as_secs()
         );
     }
-    match queue.wait(&asked.id, patience) {
+    match queue.wait(&asked, patience) {
         Some(Answer::Allowed) => Ok(Approval::Person),
         Some(Answer::Denied) => Err(not_approved(&env)),
         None => {

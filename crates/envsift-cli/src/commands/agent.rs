@@ -8,7 +8,7 @@ use envsift_crypto::team::is_valid_env_name;
 use serde_json::json;
 
 use super::{CommandResult, Context};
-use crate::broker::approvals::{Approvals, Decision, Request};
+use crate::broker::approvals::{Approvals, CHANGED, Decision, Request};
 use crate::broker::caller::Person;
 use crate::broker::display::{printable, shorten};
 use crate::broker::grants::{Grants, MAX_MINUTES};
@@ -181,8 +181,16 @@ fn approve(ctx: &Context, id: Option<&str>) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     let person = Person::at_terminal()?;
-    for request in &waiting {
-        answer(ctx, &queue, &person, request)?;
+    for mut request in waiting {
+        while let Err(error) = answer(ctx, &queue, &person, &request) {
+            let mut waiting = queue.list_pending().into_iter();
+            let changed = waiting.find(|other| other.id == request.id);
+            match changed.filter(|_| error.kind() == CHANGED) {
+                Some(changed) => request = changed,
+                None => return Err(error),
+            }
+            ctx.output.warn(&format!("{error}. This is the new one:"));
+        }
     }
     Ok(ExitStatus::Success)
 }
@@ -204,7 +212,7 @@ fn answer(
         },
         _ => Decision::Deny,
     };
-    let answered = queue.answer(person, &request.id, decision)?;
+    let answered = queue.answer(person, request, decision)?;
     if ctx.output.is_json() {
         return ctx.output.json(&answered);
     }
