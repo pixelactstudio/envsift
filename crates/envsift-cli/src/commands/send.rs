@@ -233,7 +233,9 @@ impl Sender {
         match (&self.from, &self.signer) {
             (None, _) => dim("not given; `--from <USER>` adds your GitHub name"),
             (Some(from), None) => strong(from) + dim(", not signed"),
-            (Some(from), Some(signer)) => strong(from) + dim(format!(", signed with {}", signer.place)),
+            (Some(from), Some(signer)) => {
+                strong(from) + dim(format!(", signed with {}", signer.place))
+            }
         }
     }
 }
@@ -535,7 +537,7 @@ fn encrypt(
             Err(error) => {
                 let reason = error.message();
                 ctx.output.warn(&format!("Not signed: {reason}."));
-            },
+            }
         }
     }
     payload.header = Some(header);

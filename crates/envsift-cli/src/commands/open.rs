@@ -293,7 +293,10 @@ fn load_payload(ctx: &Context, input: Option<&Path>) -> Result<Payload, CliError
         asked = pasted("Paste the link, or type the name of a file:")?;
         Path::new(asked.trim())
     };
-    if let Some(link) = input.to_str().filter(|text| Payload::is_encoded(text.trim())) {
+    if let Some(link) = input
+        .to_str()
+        .filter(|text| Payload::is_encoded(text.trim()))
+    {
         // Some chats break a long link into lines.
         let link: String = link.split_whitespace().collect();
         return Ok(Payload::decode_text(&link)?);
@@ -368,8 +371,15 @@ fn check_header(ctx: &Context, header: &Header, age: &[u8]) -> Result<Signature,
     let signature = header.signature()?;
     let mut rows = Pairs::new();
     // Without a signature the name is only what the link says about itself.
-    let note = dim(if signature.is_none() { ", not signed" } else { "" });
-    rows.row("From", from.map_or_else(|| "unknown".into(), strong) + note);
+    let mark = if signature.is_none() {
+        ", not signed"
+    } else {
+        ""
+    };
+    rows.row(
+        "From",
+        from.map_or_else(|| "unknown".into(), strong) + dim(mark),
+    );
     rows.row("For", header.to.join(", "));
     rows.row("Made", moment(&header.created_at));
     if let Some(vars) = header.vars {

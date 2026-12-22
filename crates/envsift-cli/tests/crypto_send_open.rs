@@ -160,7 +160,8 @@ fn signs_without_a_question_when_recipients_can_check_it() {
     // Nobody is asked for this passphrase.
     let locked = setup.config.path().join(".ssh/id_ed25519");
     let key = ssh_key::PrivateKey::from_openssh(fs::read(&locked).unwrap()).unwrap();
-    let mut rng = <rand_chacha::ChaCha20Rng as rand_chacha::rand_core::SeedableRng>::seed_from_u64(5);
+    let mut rng =
+        <rand_chacha::ChaCha20Rng as rand_chacha::rand_core::SeedableRng>::seed_from_u64(5);
     let key = key.encrypt(&mut rng, "a passphrase").unwrap();
     fs::write(&locked, key.to_openssh(LineEnding::LF).unwrap().as_bytes()).unwrap();
     assert_eq!(send("alice", &[])["signed"], json!(false));
@@ -196,7 +197,13 @@ fn takes_the_name_of_the_sender_from_the_github_cli() {
     assert_eq!(send("exit 1")["from"], Value::Null);
     assert_eq!(send("echo 'no such key'")["from"], Value::Null);
     let own = setup.config.path().join(".gitconfig");
-    git(&["config", "--file", own.to_str().unwrap(), "github.user", "alice"]);
+    git(&[
+        "config",
+        "--file",
+        own.to_str().unwrap(),
+        "github.user",
+        "alice",
+    ]);
     assert_eq!(send(asks)["from"], json!("alice"));
 }
 

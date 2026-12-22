@@ -400,9 +400,8 @@ fn check(ctx: &Context, user: Option<&str>) -> CommandResult {
     let is_me = |user: &String| me.as_ref().is_some_and(|me| me.eq_ignore_ascii_case(user));
     let is_me = user.as_ref().is_none_or(is_me);
     let Some(user) = user.or(me) else {
-        return Err(CliError::Usage("say whose keys to check".into()).next_step(
-            "run `envsift key check <user>`, or sign in once with `gh auth login`",
-        ));
+        return Err(CliError::Usage("say whose keys to check".into())
+            .next_step("run `envsift key check <user>`, or sign in once with `gh auth login`"));
     };
     let github = GitHub::from_env(&process_env);
     let found = lookup_user(&github, &user)?;

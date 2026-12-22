@@ -217,7 +217,9 @@ fn the_terminal_is_normal_after_the_question_for_a_link() {
 fn long_values() -> String {
     let mut state = 7_u64;
     let mut word = || {
-        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
         format!("{state:016x}")
     };
     let lines = (0..200).map(|at| format!("V{at}={}{}{}\n", word(), word(), word()));
@@ -242,11 +244,18 @@ fn a_long_link_becomes_a_file_or_is_pasted() {
     let place = "What do you want to do with 200 variables?";
     let paste = format!("\u{1b}[200~{link}\n\u{1b}[201~");
     let shown = format!("{} characters", link.len() + 1);
-    let steps = [("Paste the link", paste.as_str()), (&shown, "\r"), (place, "Show\r")];
+    let steps = [
+        ("Paste the link", paste.as_str()),
+        (shown.as_str(), "\r"),
+        (place, "Show\r"),
+    ];
     let (code, screen) = open(&setup, &[], &steps);
     assert_eq!(code, Some(0), "{screen}");
     assert!(screen.contains("V199="), "{screen}");
-    assert!(!screen.contains("/o#v2."), "the link stays hidden: {screen}");
+    assert!(
+        !screen.contains("/o#v2."),
+        "the link stays hidden: {screen}"
+    );
 
     // What is typed shows up, also after a correction.
     let steps = [

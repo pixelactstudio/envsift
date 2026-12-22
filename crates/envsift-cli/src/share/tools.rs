@@ -38,11 +38,7 @@ pub fn agent_keys() -> Vec<PublicKey> {
 
 /// Signs with the private half of `key`, which only the ssh agent has. Calls `on_wait` when that
 /// takes a moment.
-pub fn agent_signature(
-    key: &PublicKey,
-    message: &[u8],
-    on_wait: impl FnOnce(),
-) -> Option<String> {
+pub fn agent_signature(key: &PublicKey, message: &[u8], on_wait: impl FnOnce()) -> Option<String> {
     // Given a public key, `ssh-keygen` lets the agent sign.
     let mut file = tempfile::NamedTempFile::new().ok()?;
     writeln!(file, "{}", key.text()).ok()?;
