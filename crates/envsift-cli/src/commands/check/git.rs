@@ -136,6 +136,8 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
             "--relative",
             "--name-only",
             "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
             "-z",
             base,
         ],

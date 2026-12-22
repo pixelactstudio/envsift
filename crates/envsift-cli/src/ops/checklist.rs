@@ -156,6 +156,7 @@ mod tests {
                 in_use: None,
             }],
             reach: Reach::default(),
+            unread: 0,
         }
     }
 

@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use super::detect::{Detection, classify_entry, plausible_credential};
 use super::exposed::masked;
-use super::git::{Blobs, Git};
+use super::git::Git;
 use super::staged::{is_blocked_env_path, is_team_path, worktrees};
 use crate::error::CliError;
 
@@ -92,6 +92,8 @@ pub struct CommittedFile {
     pub leaks: Vec<Leak>,
     /// Where those versions still are.
     pub reach: Reach,
+    /// Versions that a partial clone does not have, so they were not read.
+    pub unread: usize,
 }
 
 /// Commit metadata from `git log`.
@@ -169,6 +171,7 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
                 tracked: false,
                 leaks: Vec::new(),
                 reach: Reach::default(),
+                unread: 0,
             });
             entry.commits.push(FileCommit {
                 sha: commit.sha.clone(),
@@ -184,12 +187,12 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
         }
     }
     let current = current_values(git);
-    let mut blobs = git.blobs()?;
     for (path, committed) in &mut files {
         let versions = versions.get(path.as_str()).map_or(&[][..], Vec::as_slice);
         let ids: BTreeSet<&str> = versions.iter().map(|(_, blob)| blob.as_str()).collect();
-        let (leaks, secret) = leaks_in(&mut blobs, &ids, &current)?;
+        let (leaks, secret, unread) = leaks_in(git, &ids, &current);
         committed.leaks = leaks;
+        committed.unread = unread;
         // Without a known secret, any version may be the one that matters.
         let wanted = if secret.is_empty() { ids } else { secret };
         let commits = versions
@@ -228,17 +231,22 @@ fn current_values(git: &Git) -> Vec<(Zeroizing<String>, String)> {
     values
 }
 
-/// Secrets in a set of blobs, merged by variable name, and the blobs that hold one.
+/// Secrets in a set of blobs, merged by variable name, the blobs that hold one, and how many
+/// blobs could not be read.
 fn leaks_in<'a>(
-    blobs: &mut Blobs,
+    git: &Git,
     blob_ids: &BTreeSet<&'a str>,
     current: &[(Zeroizing<String>, String)],
-) -> Result<(Vec<Leak>, BTreeSet<&'a str>), CliError> {
+) -> (Vec<Leak>, BTreeSet<&'a str>, usize) {
     let mut leaks: BTreeMap<String, Leak> = BTreeMap::new();
     let mut secret = BTreeSet::new();
+    let mut unread = 0;
     for &id in blob_ids {
-        // Env files are read whole, whatever their size.
-        let bytes = blobs.read(id, u64::MAX)?.unwrap_or_default();
+        // One process each: git gives up at the first one a partial clone lacks.
+        let Ok(bytes) = git.bytes(&["cat-file", "blob", id]) else {
+            unread += 1;
+            continue;
+        };
         let text = String::from_utf8_lossy(&bytes);
         for (variable, detection, value) in secrets_in_env(&text) {
             secret.insert(id);
@@ -266,7 +274,7 @@ fn leaks_in<'a>(
     }
     let mut leaks: Vec<Leak> = leaks.into_values().collect();
     leaks.sort_by_key(|leak| (leak.severity, leak.variable.clone()));
-    Ok((leaks, secret))
+    (leaks, secret, unread)
 }
 
 /// The refs that lead to one of `commits`, and those of them where `path` is one of `blobs`.
@@ -300,7 +308,9 @@ fn reach(
     let found = if path.contains('\n') {
         Vec::new()
     } else {
-        git.fed(&["cat-file", "--batch-check=%(objectname)"], wanted.as_bytes())?
+        // Fails in a partial clone that lacks one of them: then no ref is said to hold it.
+        let args = ["cat-file", "--batch-check=%(objectname)"];
+        git.fed(&args, wanted.as_bytes()).unwrap_or_default()
     };
     let found = String::from_utf8_lossy(&found);
     let mut reach = Reach::default();

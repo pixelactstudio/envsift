@@ -901,7 +901,8 @@ committed on any ref or stash, including on branches that were merged and in mer
 the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
 (`git filter-repo`, force-push, what collaborators must do), warning first when there are stashes,
 which a rewrite can delete, then walks you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
-shallow clone lacks older commits: `panic` says so instead of calling the history clean.
+shallow clone lacks older commits: `panic` says so instead of calling the history clean. It never
+fetches, so for a partial clone it says how many versions it could not read.
 
 For each file it also says, from this clone alone, which remote branches (as of the last fetch),
 tags and local branches still lead to it, which of them still have a secret in their files, and
@@ -917,7 +918,7 @@ and warns when an env file still holds the committed value. An AI agent cannot r
 
 Exit codes: 0 when no env file with real values is in history, 1 when one is.
 
-`--json`: `{ files, commands, checklist, shallow }`. Each file has `reach`
+`--json`: `{ files, commands, checklist, shallow }`. Each file has `unread`, `reach`
 (`{ pushed, tags, local, holding }`), and each of its `leaks` has `inUse`, the env file, when the
 value is still there.
 

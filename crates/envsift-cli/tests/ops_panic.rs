@@ -170,6 +170,25 @@ fn names_a_file_that_was_never_committed() {
     assert!(stdout.contains(expected), "{stdout}");
 }
 
+#[cfg(unix)]
+#[test]
+fn says_what_a_partial_clone_lacks() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    sandbox.git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let from = format!("file://{}", repo.display());
+    let args = ["clone", "-q", "--filter=blob:none", &from, "partial"];
+    sandbox.git(&sandbox.work, &args);
+    let clone = sandbox.work.join("partial");
+    // Reading it would fetch it from the remote.
+    let (report, stdout) = panic_json(&sandbox, &clone, 1);
+    assert_eq!(report["files"][0]["unread"], 1, "{stdout}");
+    let mut command = sandbox.envsift(&clone);
+    command.args(["panic", "--yes"]);
+    let (stdout, _) = run(&mut command, 1);
+    assert!(stdout.contains("Not read: 1 version"), "{stdout}");
+}
+
 #[test]
 fn says_when_a_shallow_clone_hides_history() {
     let sandbox = Sandbox::new();

@@ -185,6 +185,9 @@ impl Git {
             .arg(&self.dir)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
+            // A partial clone would fetch what it lacks from a remote that its config names,
+            // and start the program that talks to it.
+            .env("GIT_ALLOW_PROTOCOL", "none")
             // It would override the `-U0` that says which lines a commit adds.
             .env_remove("GIT_DIFF_OPTS")
             .stderr(Stdio::piped());

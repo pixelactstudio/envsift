@@ -248,7 +248,9 @@ fn file_page(files: &[CommittedFile]) -> Page {
             )));
         }
         if file.leaks.is_empty() {
-            page.line("No known secret formats in it, but treat every value as leaked.");
+            if file.unread == 0 {
+                page.line("No known secret formats in it, but treat every value as leaked.");
+            }
         } else {
             page.line("Secrets in the committed versions (masked):");
             for leak in &file.leaks {
@@ -261,6 +263,13 @@ fn file_page(files: &[CommittedFile]) -> Page {
                 let what = format!("  {}  {masked}{used}", leak.label);
                 page.line(Text::from("  ") + variable + what);
             }
+        }
+        if file.unread > 0 {
+            let versions = plural(file.unread, "version");
+            page.line(format!(
+                "Not read: {versions} this partial clone lacks. Treat every value as leaked, or \
+                 clone without --filter to see them."
+            ));
         }
         for line in whereabouts(&file.reach) {
             page.line(line);
