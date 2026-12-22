@@ -22,15 +22,32 @@ pub fn keep_out(root: &Path, file: &Path) -> Result<bool, CliError> {
 /// Uses `git check-ignore` when git is available, so existing patterns like `.env*` count.
 /// Otherwise it looks for the exact name in `.gitignore`.
 pub fn ensure_ignored(root: &Path, name: &str) -> Result<bool, CliError> {
+    let refused = |why: &str| {
+        CliError::failed(
+            "gitignore",
+            format!("could not tell git to ignore {name:?}"),
+        )
+        .why(why)
+        .next_step("add it to `.git/info/exclude` yourself, then run this again")
+    };
     if git_ignores(root, name) == Some(true) {
         return Ok(false);
     }
+    // The rest of the name would be a pattern of its own.
+    if name.contains(['\n', '\r']) {
+        return Err(refused("its name has a line break"));
+    }
     let path = root.join(".gitignore");
+    // Git does not follow such a link, and it can lead to any file on this machine.
+    if path.is_symlink() {
+        return Err(refused("`.gitignore` is a link"));
+    }
     let existing = read_optional(&path)?.unwrap_or_default();
+    let pattern = pattern(name);
     let listed = existing
         .lines()
         .map(str::trim)
-        .any(|line| line == name || line.strip_prefix('/') == Some(name));
+        .any(|line| line.strip_prefix('/').unwrap_or(line) == pattern);
     if listed {
         return Ok(false);
     }
@@ -39,10 +56,22 @@ pub fn ensure_ignored(root: &Path, name: &str) -> Result<bool, CliError> {
         text.push('\n');
     }
     text.push_str("# Decrypted env values (envsift)\n/");
-    text.push_str(name);
+    text.push_str(&pattern);
     text.push('\n');
     write_public(&path, text.as_bytes())?;
     Ok(true)
+}
+
+/// The pattern for exactly this name, also for a folder like `[id]`.
+fn pattern(name: &str) -> String {
+    let mut pattern = String::with_capacity(name.len());
+    for c in name.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern
 }
 
 /// Whether git tracks `name`, which no ignore rule changes.
@@ -101,5 +130,29 @@ mod tests {
         let text = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
         assert!(text.starts_with("node_modules\n"));
         assert_eq!(text.matches("/.env\n").count(), 1);
+    }
+
+    #[test]
+    fn adds_one_pattern_for_exactly_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = || fs::read_to_string(dir.path().join(".gitignore")).unwrap_or_default();
+        assert!(ensure_ignored(dir.path(), "a\n!keys/.env").is_err());
+        assert_eq!(read(), "");
+        assert!(ensure_ignored(dir.path(), "app/[id]/.env").unwrap());
+        assert!(!ensure_ignored(dir.path(), "app/[id]/.env").unwrap());
+        assert!(read().ends_with("\n/app/\\[id]/.env\n"), "{}", read());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_writes_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(dir.path().join("notes"), "mine\n").unwrap();
+        std::os::unix::fs::symlink("../notes", project.join(".gitignore")).unwrap();
+        assert!(ensure_ignored(&project, ".env").is_err());
+        let notes = fs::read_to_string(dir.path().join("notes")).unwrap();
+        assert_eq!(notes, "mine\n");
     }
 }

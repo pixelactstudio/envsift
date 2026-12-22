@@ -274,7 +274,7 @@ fn print_lefthook(output: Output, file: &str) {
 
 fn pre_commit(ctx: &Context) -> CommandResult {
     let git = Git::toplevel(&ctx.root)?;
-    let checked = staged::check_staged(&git)?;
+    let checked = staged::check_staged(&git).map_err(unchecked)?;
     let found = !checked.blocked.is_empty() || !checked.warnings.is_empty();
     if ctx.output.is_json() {
         ctx.output.json(&checked)?;
@@ -294,6 +294,17 @@ fn pre_commit(ctx: &Context) -> CommandResult {
         ctx.output.aside(&page);
     }
     Ok(status(&checked))
+}
+
+/// A commit that cannot be checked is stopped, and the message says how to go on.
+fn unchecked(error: CliError) -> CliError {
+    let step = if refuse_agents("skip the check").is_err() {
+        "The commit was not checked, so it was stopped. Tell the person you work for."
+    } else {
+        "The commit was not checked. Look over `git diff --cached`, then use \
+         `git commit --no-verify`."
+    };
+    error.next_step(step)
 }
 
 /// Writes the findings of the given places to `.guard-allow`.

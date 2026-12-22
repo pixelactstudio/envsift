@@ -93,6 +93,15 @@ describe("callerFromSites", () => {
     expect(callerFromSites([loader])).toEqual({ by: "node" })
   })
 
+  it("credits a bundled Vite config to the app", () => {
+    const temp = "node_modules/.vite-temp/vite.config.ts.timestamp-17-ab.mjs"
+    const bundled = site(path.join(process.cwd(), temp), 1283)
+    expect(callerFromSites([bundled])).toEqual({
+      by: "app",
+      file: "vite.config.ts",
+    })
+  })
+
   it("finds where code from eval comes from", () => {
     const pkg = "/srv/app/node_modules/fake-pkg/index.js"
     const caller = site(path.join(process.cwd(), "main.js"), 7)

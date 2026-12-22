@@ -3,11 +3,14 @@
 //!
 //! Writes the Node.js and Python hooks to a cache directory, runs the command with
 //! `NODE_OPTIONS`, `PYTHONPATH`, `LD_PRELOAD` (Linux, when the native shim is found) and
-//! `ENVSIFT_TRACE_FILE` set, passes its exit code on and summarizes the trace. The command's
-//! output is scrubbed like `envsift exec`'s. The trace holds names, callers and file paths,
-//! never values. [`live`] follows a run while it goes.
+//! `ENVSIFT_TRACE_FILE` set, passes its exit code on and summarizes the trace. Deno records its
+//! reads itself (`deno`); Bun is only marked as run, since its reads cannot be seen. The
+//! command's output is scrubbed like `envsift exec`'s. The trace holds names, callers and file
+//! paths, never values. [`live`] follows a run while it goes.
 
 mod allow;
+#[cfg_attr(not(unix), allow(dead_code))]
+mod deno;
 mod hooks;
 pub mod live;
 mod print;
@@ -25,7 +28,7 @@ use std::time::Duration;
 
 use clap::Args;
 use envsift_core::envfiles;
-use envsift_core::trace::{self, Access, TraceEvent, TraceSummary};
+use envsift_core::trace::{self, Access, Runtime, TraceEvent, TraceSummary};
 use serde::Serialize;
 
 use self::allow::AllowFile;
@@ -49,12 +52,21 @@ const NATIVE_UNSUPPORTED: &str = "Native tracing needs Linux; tracing Node.js an
 
 /// A check or a save of a run without a hooked process would say nothing is wrong.
 const NOTHING_TRACED: &str = "nothing was traced, so no package could be checked";
-const NOTHING_TRACED_WHY: &str = "The hooks need a Node.js or Python process besides the package \
-                                  manager, and some task runners drop PYTHONPATH.";
+const NOTHING_TRACED_WHY: &str = "The hooks need a Node.js, Python or Deno process besides the \
+                                  package manager, and some task runners drop PYTHONPATH.";
 const NOTHING_TRACED_NEXT: &str = "trace the command that starts your app, such as `node app.js`";
+/// The same for a run with code that was not watched.
+const UNSEEN_WHY: &str = "Bun code cannot be traced, and Deno records what it reads only from \
+                          version 2.5 on, not on Windows.";
+const UNSEEN_NEXT: &str = "run that part with Node.js, or trace the rest on its own";
+
+/// Its ` -- ` is how `envsift trace npm start` gets told where the command belongs.
+const USAGE: &str = "envsift trace [OPTIONS] -- <COMMAND>...\n       \
+                     envsift trace --compare <OLD> <NEW>";
 
 /// Arguments for `envsift trace`.
 #[derive(Debug, Clone, Args)]
+#[command(override_usage = USAGE)]
 pub struct TraceArgs {
     /// Where to write the trace (JSON lines).
     #[arg(long, value_name = "FILE", default_value = DEFAULT_OUT)]
@@ -264,6 +276,13 @@ impl Run {
         let documented = names.documented.iter().map(String::as_str).collect();
         let mut summary = trace::summarize_project(events, &defined, &documented, None);
         keep_expanded(&mut summary.unused, &names.expands);
+        // The native shim shows that Deno ran, but only Linux has it.
+        let told = summary.runtimes.contains(&Runtime::Deno);
+        let known = summary.unseen.contains(&Runtime::Deno);
+        if starts_deno(&self.args.command) && !told && !known {
+            summary.unseen.insert(0, Runtime::Deno);
+            summary.unused.clear();
+        }
         for access in &mut summary.accesses {
             access.version = versions::find(&self.root, access);
         }
@@ -316,7 +335,7 @@ impl Run {
             let limit = self.args.time_limit;
             data.stopped_after_seconds = limit.map(|limit| limit.as_secs().max(1));
         }
-        if self.args.save.is_some() && data.traced {
+        if self.args.save.is_some() && data.traced && data.summary.unseen.is_empty() {
             let mut allow = self.allow.clone().unwrap_or_default();
             data.saved = Some(save(&mut allow, &self.allow_path, &data.summary.accesses)?);
             data.needs_review.retain(|access| !allow.allows(access));
@@ -325,12 +344,13 @@ impl Run {
     }
 }
 
-/// The command with the hooks in its environment, the hooks, and the native shim.
+/// The command with the hooks in its environment, the hooks, the native shim, and Deno's record
+/// of the run, which is collected until it is dropped.
 fn hooked_command(
     ctx: &Context,
     args: &TraceArgs,
     trace_file: &Path,
-) -> Result<(Command, InstalledHooks, Native), CliError> {
+) -> Result<(Command, InstalledHooks, Native, Option<deno::Audit>), CliError> {
     let lookup = process_env;
     let cache = hooks::cache_dir(&ctx.paths.state, &lookup);
     let root = absolute(&ctx.root)?;
@@ -347,7 +367,13 @@ fn hooked_command(
     };
     let mut command = Command::new(program);
     command.args(rest).current_dir(&ctx.root).envs(vars);
-    Ok((command, installed, native))
+    // Without the pipe a Deno run is reported as not seen.
+    let folder = installed.node.parent().unwrap_or(&cache);
+    let audit = deno::Audit::start(folder, trace_file, &root).unwrap_or_default();
+    if let Some(audit) = &audit {
+        command.envs(audit.env());
+    }
+    Ok((command, installed, native, audit))
 }
 
 fn no_hooks(cache: &Path, error: io::Error) -> CliError {
@@ -367,7 +393,7 @@ fn no_hooks(cache: &Path, error: io::Error) -> CliError {
 fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
     let args = &run.args;
     let output = ctx.output;
-    let (mut command, installed, native) = hooked_command(ctx, args, &run.trace_file)?;
+    let (mut command, installed, native, audit) = hooked_command(ctx, args, &run.trace_file)?;
     output.detail(&format!("Node.js hook: {}", installed.node.display()));
     output.detail(&format!("Python hook: {}", installed.python_dir.display()));
     note_native(output, &native);
@@ -377,7 +403,11 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
         if output.is_json() {
             command.stdout(io::stderr());
         }
-        let exit_code = follow_live(run, output, |_| child::run(&mut command, program))?;
+        let exit_code = follow_live(run, output, |_| {
+            // Dropped with the closure, so Deno's last reads are in before the last look.
+            let _audit = audit;
+            child::run(&mut command, program)
+        })?;
         return Ok((exit_code, false));
     }
     // The command reads the project's secrets itself, so they are hidden like `exec` does.
@@ -393,6 +423,7 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
         stop.on_signals()?;
     }
     follow_live(run, output, |open| -> Result<(u8, bool), CliError> {
+        let _audit = audit;
         let out = live::Lines {
             to: stdout,
             open: Arc::clone(&open),
@@ -575,6 +606,12 @@ fn installs(command: &[String]) -> bool {
     }
 }
 
+/// Whether the command is Deno itself.
+fn starts_deno(command: &[String]) -> bool {
+    let program = command.first().map(Path::new);
+    program.and_then(Path::file_stem) == Some(OsStr::new("deno"))
+}
+
 /// `10s`, `500ms`, `2m` or a number of seconds.
 fn parse_time(text: &str) -> Result<Duration, String> {
     let digits = text.find(|c: char| !c.is_ascii_digit());
@@ -596,17 +633,27 @@ fn status(args: &TraceArgs, data: &TraceData) -> CommandResult {
     if data.exit_code != 0 {
         return Ok(ExitStatus::Code(data.exit_code));
     }
+    let failed = |check: &Check| !check.violations.is_empty();
+    if data.check.as_ref().is_some_and(failed) {
+        return Ok(ExitStatus::Findings);
+    }
+    let must_check = args.check.is_some() || args.save.is_some();
+    if must_check && !data.summary.unseen.is_empty() {
+        let done = if args.save.is_some() {
+            "saved"
+        } else {
+            "checked"
+        };
+        let message = format!("part of the run could not be seen, so it was not {done}");
+        let error = CliError::failed("trace_unseen", message).why(UNSEEN_WHY);
+        return Err(error.next_step(UNSEEN_NEXT));
+    }
     if nothing_to_check(args, data) {
         let error = CliError::failed("trace_empty", NOTHING_TRACED);
         let error = error.why(NOTHING_TRACED_WHY);
         return Err(error.next_step(NOTHING_TRACED_NEXT));
     }
-    let failed = |check: &Check| !check.violations.is_empty();
-    if data.check.as_ref().is_some_and(failed) {
-        Ok(ExitStatus::Findings)
-    } else {
-        Ok(ExitStatus::Success)
-    }
+    Ok(ExitStatus::Success)
 }
 
 fn write_summary(path: &Path, data: &TraceData) -> Result<(), CliError> {
@@ -723,6 +770,15 @@ mod tests {
         let mut unused = ["DB_HOST", "DB_USER", "OLD"].map(str::to_owned).to_vec();
         keep_expanded(&mut unused, &env_names(dir.path()).expands);
         assert_eq!(unused, ["OLD"]);
+    }
+
+    #[test]
+    fn knows_deno_by_the_name_of_its_program() {
+        let command = |program: &str| [program.to_owned(), "run".to_owned()];
+        assert!(starts_deno(&command("deno")));
+        assert!(starts_deno(&command("/usr/local/bin/deno")));
+        assert!(!starts_deno(&command("node")));
+        assert!(!starts_deno(&[]));
     }
 
     #[test]

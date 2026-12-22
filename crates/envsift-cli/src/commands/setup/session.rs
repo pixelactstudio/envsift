@@ -11,7 +11,7 @@ use envsift_core::schema::service_word;
 use envsift_core::writer::{Unwritable, format_entry};
 use zeroize::Zeroizing;
 
-use super::plan::{Entry, Plan, Proposal, Source, State, random_for};
+use super::plan::{Entry, Plan, Proposal, Source, State, random_value};
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::files::{read_optional, write_private};
@@ -183,9 +183,7 @@ impl<'a> Session<'a> {
                 Reply::Accept => entry.proposal,
                 Reply::Value(value) => Some(typed(value)),
                 Reply::Generate => Some(Proposal {
-                    value: random_for(&entry.item)
-                        .generate()
-                        .map(Zeroizing::new)
+                    value: random_value(&entry.item)
                         .map_err(|error| failed("generate", error.to_string()))?,
                     source: Source::Generated,
                     offer: false,

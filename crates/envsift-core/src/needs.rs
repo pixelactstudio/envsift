@@ -3,7 +3,10 @@
 //! An example file with 150 blank variables rarely says which ones matter, but the code does:
 //! a check at the top of a config file that throws, a zod or pydantic schema, `ENV.fetch`,
 //! `${DB_PASSWORD:?}` in a Compose file. [`find`] collects that evidence. Checks inside
-//! functions do not count, because they only run when a feature is used.
+//! functions do not count, because they only run when a feature is used. The code also says what
+//! it can do without: a schema calls it optional, or every read has a default next to it.
+
+mod defaults;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -51,7 +54,8 @@ const MAX_ENTRY_LEN: usize = 4000;
 pub struct Need {
     /// Variable name.
     pub variable: String,
-    /// Whether the app stops without it. False when a schema calls it optional or has a default.
+    /// Whether the app stops without it. False when a schema calls it optional, or when a schema
+    /// or every read of it has a default.
     pub required: bool,
     /// File relative to the project root, with `/` separators.
     pub file: String,
@@ -61,7 +65,7 @@ pub struct Need {
 
 /// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` are
 /// those of a scan of `root`. A variable that one file requires and another calls optional is
-/// required.
+/// required, and what a schema says counts more than a default next to a read.
 pub fn find(
     root: &Path,
     usages: &[Usage],
@@ -91,6 +95,14 @@ pub fn find(
             }
         }
     }
+    let is_open = |usage: &&Usage| {
+        let path = root.join(&usage.file);
+        names.contains(&usage.variable)
+            && !needs.contains_key(&usage.variable)
+            && !skipped.iter().any(|folder| path.starts_with(folder))
+    };
+    let optional = defaults::find(root, usages.iter().filter(is_open));
+    needs.extend(optional.into_iter().map(|it| (it.variable.clone(), it)));
     needs
 }
 
@@ -738,7 +750,23 @@ export const env = createEnv({
         let optional = "z.object({\n  DB_URL: z.string().optional(),\n}).parse(process.env)";
         write("packages/api/env.ts", optional);
 
-        let wanted = names(&["WEB_KEY", "TEST_KEY", "SCRIPT_KEY", "DEP_KEY", "DB_URL"]);
+        // A default counts when every read in the app has one, but a schema counts more.
+        write("apps/web/lib/a.ts", "use(process.env.PORT ?? '3000');\n");
+        write("apps/web/lib/b.ts", "use(process.env.PORT || 3000);\n");
+        write("apps/web/lib/b.test.ts", "use(process.env.PORT);\n");
+        write("apps/web/lib/c.ts", "use(process.env.HOST ?? 'x');\n");
+        write("apps/api/lib/d.ts", "use(process.env.HOST);\n");
+        write("apps/api/lib/e.ts", "use(process.env.DB_URL ?? 'x');\n");
+
+        let wanted = names(&[
+            "WEB_KEY",
+            "TEST_KEY",
+            "SCRIPT_KEY",
+            "DEP_KEY",
+            "DB_URL",
+            "PORT",
+            "HOST",
+        ]);
         let usages = scan(root, &ScanOptions::default()).unwrap().usages;
         let needs = find(root, &usages, &wanted, &[]);
         let found: Vec<(&str, &str, bool)> = needs
@@ -749,6 +777,7 @@ export const env = createEnv({
             found,
             [
                 ("DB_URL", "packages/db/env.ts", true),
+                ("PORT", "apps/web/lib/a.ts", false),
                 ("WEB_KEY", "apps/web/next.config.ts", true),
             ]
         );
