@@ -3,13 +3,13 @@ source: crates/envsift-cli/src/tui/app_tests.rs
 expression: "pictures((120, 40))"
 ---
 ## home
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Apps ─────────────── 2 ─╮╭─ Needs attention ──────────────────────────────────────────────────────────────────── 5 ─╮
 │ ›   All apps             ││ › ✗ SESSION_SECRET                                                            generate ↵ │
-│   ✓ api                  ││     the app does not start without it                                                    │
+│   ✓ api                  ││     web does not start without it                                                        │
 │   ✗ web          Next.js ││   ✗ STRIPE_SECRET_KEY                                                               look │
 │                          ││     a live key in apps/web/.env.local                                                    │
-│                          ││   ! STRIPE_SECRET_KEY                                                               open │
+│                          ││   ! STRIPE_SECRET_KEY                                                                add │
 │                          ││     turbo.json hides it from web                                                         │
 │                          ││   ! NEXT_PUBLIC_API_URL +1 more                                                      add │
 │                          ││     not in apps/web/.env.example                                                         │
@@ -39,13 +39,55 @@ expression: "pictures((120, 40))"
 │ State   1 missing        ││                                                                                          │
 │ Files   3 env files      ││                                                                                          │
 │ Agents  ran 2 min ago    ││                                                                                          │
-│                          ││                                                                                          │
+│ Leaks   not checked      ││                                                                                          │
 │                          ││                                                                                          │
 ╰──────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────╯
 ↵ fix   tab other box   / search   : more   ? help   q quit
 
+## change
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Apps ─────────────── 2 ─╮╭─ Needs attention ──────────────────────────────────────────────────────────────────── 5 ─╮
+│ ›   All apps             ││   ✗ SESSION_SECRET                                                              generate │
+│   ✓ api                  ││     web does not start without it                                                        │
+│   ✗ web          Next.js ││   ✗ STRIPE_SECRET_KEY                                                               look │
+│                          ││     a live key in apps/web/.env.local                                                    │
+│                          ││   ! STRIPE_SECRET_KEY                                                                add │
+│                          ││     turbo.json hides it from web                                                         │
+│                          ││ › ! NEXT_PUBLIC_API_URL +1 more                                                    add ↵ │
+│                          ││     not in apps/web/.env.example                                                         │
+│                          ││   • OLD_FLAG                                                                        list │
+│                          ││     no code reads it                                                                     │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                       ╭─ Add 2 names to apps/web/.env.example ───────────── only adds names ─╮                       │
+│                       │   3 +                                                                │                       │
+│                       │   4 + # URL of the API for Next.js client code.                      │                       │
+│                       │   5 + NEXT_PUBLIC_API_URL=                                           │                       │
+│                       │   6 + # Secret used to sign session cookies.                         │                       │
+│                       │   7 + SESSION_SECRET=                                                │                       │
+│                       │                                                                      │                       │
+│                       │ ↵ change it   esc cancel                                             │                       │
+│                       ╰──────────────────────────────────────────────────────────────────────╯                       │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│                          ││                                                                                          │
+│ Names   6  4 set         ││                                                                                          │
+│ State   1 missing        ││                                                                                          │
+│ Files   3 env files      ││                                                                                          │
+│ Agents  ran 2 min ago    ││                                                                                          │
+│ Leaks   not checked      ││                                                                                          │
+│                          ││                                                                                          │
+╰──────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────╯
+
+
 ## variables
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables ──────────────────────────────────────────────────────── 6 names ─╮╭─ DATABASE_URL ───────────────────────╮
 │   Name                 api        web        example  turbo                  ││ Value    ••••••••  Postgres URL at   │
 │ › DATABASE_URL         ✓          ✓          ✓        ✓                      ││          localhost, 24 characters    │
@@ -87,7 +129,7 @@ expression: "pictures((120, 40))"
 / search   e edit   r reveal   g random   f filter   o open   ↵ all places   a app   s send   : more   ? help   q quit
 
 ## search
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables ───────────────────────────────────────────────────────── 1 of 6 ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │ / strkey                                                                     ││ Value    ••••••••  [live] Stripe     │
 │   Name               api        web        example  turbo                    ││          key, 28 characters          │
@@ -129,7 +171,7 @@ expression: "pictures((120, 40))"
 ↵ keep   esc clear   ↑↓ move
 
 ## places
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ STRIPE_SECRET_KEY ──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ Value    ••••••••  [live] Stripe key, 28 characters                                                                  │
 │ From     apps/web/.env.local:1  wins over apps/web/.env                                                              │
@@ -171,7 +213,7 @@ expression: "pictures((120, 40))"
 ↵ open   esc back   r reveal   e edit   : more   ? help   q quit
 
 ## edit
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables ───────────────────────────────────────────────────────── 1 of 6 ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │ / strkey                                                                     ││ Value    ••••••••  [live] Stripe     │
 │   Name               api        web        example  turbo                    ││          key, 28 characters          │
@@ -213,7 +255,7 @@ expression: "pictures((120, 40))"
 
 
 ## send
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables ───────────────────────────────────────────────────────── 1 of 6 ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │ / strkey                                                                     ││ Value    ••••••••  [live] Stripe     │
 │   Name               api        web        example  turbo                    ││          key, 28 characters          │
@@ -255,7 +297,7 @@ expression: "pictures((120, 40))"
 
 
 ## apps
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables ──────────────────────────────────────────────────────── 6 names ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │   Name                 api        web        example  turbo                  ││ Value    ••••••••  [live] Stripe     │
 │   DATABASE_URL         ✓          ✓          ✓        ✓                      ││          key, 28 characters          │
@@ -297,7 +339,7 @@ expression: "pictures((120, 40))"
 ↵ choose   ↑↓ move   esc close
 
 ## one-app
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables of web ───────────────────────────────────────────────── 5 names ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │   Name                 Value             From                 example  turbo ││ Value    ••••••••  [live] Stripe     │
 │   DATABASE_URL         Postgres URL      .env:1               ✓        ✓     ││          key, 28 characters          │
@@ -339,7 +381,7 @@ expression: "pictures((120, 40))"
 / search   e edit   r reveal   g random   f filter   o open   ↵ all places   a app   s send   : more   ? help   q quit
 
 ## palette
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables of web ───────────────────────────────────────────────── 5 names ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │   Name                 Value             From                 example  turbo ││ Value    ••••••••  [live] Stripe     │
 │   DATABASE_URL         Postgres URL      .env:1               ✓        ✓     ││          key, 28 characters          │
@@ -354,6 +396,8 @@ expression: "pictures((120, 40))"
 │                       │ › Home                                                             1 ┃                       │
 │                       │   Variables                                                        2 ┃                       │
 │                       │   Agents                                                           3 ┃                       │
+│                       │   Trace                                                            4 ┃                       │
+│                       │   Leaks                                                            5 ┃                       │
 │                       │   Look at one app                                                  a ┃                       │
 │                       │   Show missing variables                                             ┃                       │
 │                       │   Show variables not in the example                                  ┃                       │
@@ -362,13 +406,11 @@ expression: "pictures((120, 40))"
 │                       │   Read the project again                                           R ┃                       │
 │                       │   Set up the env file                                  envsift setup ┃                       │
 │                       │   Set up AI agents                                envsift agent init ┃                       │
-│                       │   Review the agent policy                        envsift agent trust ┃                       │
-│                       │   Take back what agents may use                 envsift agent revoke ┃                       │
-│                       │   Check this branch                                    envsift check ┃                       │
-│                       │   Compare with hosting platforms                       envsift drift ┃                       │
-│                       │   Open the report                                     envsift report │                       │
-│                       │   Find leaked secrets                                envsift exposed │                       │
-│                       │   Block secrets in commits                             envsift guard │                       │
+│                       │   Review the agent policy                        envsift agent trust │                       │
+│                       │   Take back what agents may use                 envsift agent revoke │                       │
+│                       │   Pause every agent                              envsift agent pause │                       │
+│                       │   Check this branch                                    envsift check │                       │
+│                       │   Compare with hosting platforms                       envsift drift │                       │
 │                       ╰──────────────────────────────────────────────────────────────────────╯                       │
 │                                                                              ││                                      │
 │                                                                              ││                                      │
@@ -381,7 +423,7 @@ expression: "pictures((120, 40))"
 ↵ choose   ↑↓ move   esc close
 
 ## help
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
 ╭─ Variables of web ───────────────────────────────────────────────── 5 names ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │   Name                 Value             From                 example  turbo ││ Value    ••••••••  [live] Stripe     │
 │   DATABASE_URL         Postgres URL      .env:1               ✓        ✓     ││          key, 28 characters          │
@@ -389,11 +431,10 @@ expression: "pictures((120, 40))"
 │   OLD_FLAG             number            .env:3                              ││          over apps/web/.env          │
 │   SESSION_SECRET       missing                                no       no    ││ Read by  apps/web/src/env.ts:3       │
 │ › STRIPE_SECRET_KEY    live key          .env.local:1         ✓        no    ││ Listed   ✓ apps/web/.env.example:2   │
-│                                                                              ││ Turbo    ! turbo.json hides it from  │
-│                       ╭─ Keys ───────────────────────────────────────── any key closes this ─╮                       │
-│                       │ Everywhere                        Variables                          │e secret key for       │
-│                       │ 1 2 3    screens                  /        search                    │r-side API calls.      │
-│                       │ :        do or find anything      f        only some of them         │                       │
+│                       ╭─ Keys ───────────────────────────────────────── any key closes this ─╮bo.json hides it from  │
+│                       │ Everywhere                        Variables                          │                       │
+│                       │ 1 to 5   screens                  /        search                    │e secret key for       │
+│                       │ :        do or find anything      f        only some of them         │r-side API calls.      │
 │                       │ ↑ ↓      move, or j and k         ↵        every place               │                       │
 │                       │ a        look at one app          r        show the value briefly    │                       │
 │                       │ R        read the code again      e        change the value          │                       │
@@ -405,13 +446,14 @@ expression: "pictures((120, 40))"
 │                       │ t        allow for 15 minutes                                        │                       │
 │                       │ n        do not allow             In the table                       │                       │
 │                       │ x        take back permissions    not set  read, but nothing sets it │                       │
+│                       │ p        pause every agent        optional the code works without it │                       │
 │                       │                                   missing  the app stops without it  │                       │
-│                       │                                   auto     the system or your shell  │                       │
-│                       │                                   no       not listed there          │                       │
-│                       │                                                                      │                       │
-│                       │                                   Hold shift to select text.         │                       │
+│                       │ Trace and Leaks                   auto     the system or your shell  │                       │
+│                       │ s        stop the command         no       not listed there          │                       │
+│                       │ w        save as allowed                                             │                       │
+│                       │ tab      output or details        Hold shift to select text.         │                       │
+│                       │ d        where to rotate a secret                                    │                       │
 │                       ╰──────────────────────────────────────────────────────────────────────╯                       │
-│                                                                              ││                                      │
 │                                                                              ││                                      │
 │                                                                              ││                                      │
 │                                                                              ││                                      │
@@ -423,7 +465,7 @@ expression: "pictures((120, 40))"
 
 
 ## waiting
-[envsift]  1 Home  2 Variables  3 Agents [1]                                                                  shop  main
+[envsift]  1 Home  2 Variables  3 Agents [1]  4 Trace  5 Leaks                                                shop  main
 ╭─ Variables of web ───────────────────────────────────────────────── 5 names ─╮╭─ STRIPE_SECRET_KEY ──────────────────╮
 │   Name                 Value             From                 example  turbo ││ Value    ••••••••  [live] Stripe     │
 │   DATABASE_URL         Postgres URL      .env:1               ✓        ✓     ││          key, 28 characters          │
@@ -465,20 +507,20 @@ expression: "pictures((120, 40))"
 [waiting] Claude Code needs your answer                                                                           3 look
 
 ## question
-[envsift]  1 Home  2 Variables  3 Agents [1]                                                                  shop  main
+[envsift]  1 Home  2 Variables  3 Agents [1]  4 Trace  5 Leaks                                                shop  main
 ╭─ Activity ────────────────────────────────────── 3 runs ─╮╭─ Allow this? ────────────────────────────────────────────╮
 │ › 2 min ago   ran      npm test                 2 hidden ││ Claude Code wants to run this with the production        │
 │   11 min ago  exit 1   npm run build                     ││ values:                                                  │
 │   2 h ago     denied   cat .env                          ││                                                          │
 │                                                          ││ ┃ node scripts/refund.js --dry-run                       │
 │                                                          ││                                                          │
-│                                                          ││ Gets       12 variables                                  │
+│                                                          ││ Gets       12 variables  AUTH_SECRET DATABASE_URL        │
+│                                                          ││            DIRECT_DATABASE_URL +8 more                   │
 │                                                          ││ Live keys  STRIPE_SECRET_KEY                             │
 │                                                          ││ In         shop/apps/web                                 │
 │                                                          ││ Asked      2 min ago                                     │
 │                                                          ││                                                          │
 │                                                          ││ y once   n no   t all of production for 15 min           │
-│                                                          ││                                                          │
 │                                                          ││                                                          │
 │                                                          ││                                                          │
 │                                                          ││                                                          │
@@ -504,17 +546,109 @@ expression: "pictures((120, 40))"
 │ In       shop                                            ││                                                          │
 │                                                          ││                                                          │
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
-y allow once   t allow 15 min   n deny   ↑↓ move   : more   ? help   q quit
+y allow once   t allow 15 min   n deny   p pause agents   ↑↓ move   : more   ? help   q quit
 
 ## agents
-[envsift]  1 Home  2 Variables  3 Agents                                                                      shop  main
-╭─ Activity ────────────────────────────────────────────────────────────────────────────────────────────────── 3 runs ─╮
-│ ! Agents are not set up here  .mcp.json, AGENTS.md                                                                   │
-│ ! Rules that nobody trusted yet  production: grant → auto                                                            │
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Activity ────────────────────────────────────── 3 runs ─╮╭─ Protection ─────────────────────────────────────────────╮
+│ › 2 min ago   ran      npm test                 2 hidden ││ ! An agent that runs without a lock can open 2 env files │
+│   11 min ago  exit 1   npm run build                     ││ with secrets.                                            │
+│   2 h ago     denied   cat .env                          ││                                                          │
+│                                                          ││ Agents                                                   │
+│                                                          ││   Claude Code  was not told to use EnvSift               │
+│                                                          ││   lock         used for 1 of 4 runs in the last 7 days   │
+│                                                          ││                                                          │
+│                                                          ││ Values                                                   │
+│                                                          ││   development  commands of agents use it without asking  │
+│                                                          ││   production   you are asked before every command        │
+│                                                          ││   keys         STRIPE_SECRET_KEY only go into requests   │
+│                                                          ││                to their service, commands get fakes      │
+│                                                          ││   secrets      SESSION_SECRET are real for every command │
+│                                                          ││                an agent may run                          │
+│                                                          ││                                                          │
+│                                                          ││ Next                                                     │
+│                                                          ││   envsift agent run -- claude  an agent without a lock   │
+│                                                          ││                                can open 2 env files with │
+│                                                          ││                                secrets                   │
+│                                                          ││   envsift agent init           not set up yet: Claude    │
+│                                                          ││                                Code                      │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯│                                                          │
+╭─ npm ──────────────────────────────────────── 2 min ago ─╮│                                                          │
+│ Command  npm test                                        ││                                                          │
+│ By       Claude Code  the policy allows it               ││                                                          │
+│ Gave     development  2 variables: DATABASE_URL          ││                                                          │
+│          STRIPE_SECRET_KEY                               ││                                                          │
+│ In       shop                                            ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+i set up   p pause agents   tab protection   ↑↓ move   : more   ? help   q quit
+
+## protection
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Activity ────────────────────────────────────── 3 runs ─╮╭─ Protection ─────────────────────────────────────────────╮
+│ › 2 min ago   ran      npm test                 2 hidden ││ ! An agent that runs without a lock can open 2 env files │
+│   11 min ago  exit 1   npm run build                     ││ with secrets.                                            │
+│   2 h ago     denied   cat .env                          ││                                                          │
+│                                                          ││ Agents                                                   │
+│                                                          ││   Claude Code  was not told to use EnvSift               │
+│                                                          ││   lock         used for 1 of 4 runs in the last 7 days   │
+│                                                          ││                                                          │
+│                                                          ││ Values                                                   │
+│                                                          ││   development  commands of agents use it without asking  │
+│                                                          ││   production   you are asked before every command        │
+│                                                          ││   keys         STRIPE_SECRET_KEY only go into requests   │
+│                                                          ││                to their service, commands get fakes      │
+│                                                          ││   secrets      SESSION_SECRET are real for every command │
+│                                                          ││                an agent may run                          │
+│                                                          ││                                                          │
+│                                                          ││ Next                                                     │
+│                                                          ││   envsift agent run -- claude  an agent without a lock   │
+│                                                          ││                                can open 2 env files with │
+│                                                          ││                                secrets                   │
+│                                                          ││   envsift agent init           not set up yet: Claude    │
+│                                                          ││                                Code                      │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯│                                                          │
+╭─ npm ──────────────────────────────────────── 2 min ago ─╮│                                                          │
+│ Command  npm test                                        ││                                                          │
+│ By       Claude Code  the policy allows it               ││                                                          │
+│ Gave     development  2 variables: DATABASE_URL          ││                                                          │
+│          STRIPE_SECRET_KEY                               ││                                                          │
+│ In       shop                                            ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+i set up   p pause agents   tab log   ↑↓ move   : more   ? help   q quit
+
+## trace-before
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Trace ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                                      │
-│ › 2 min ago   ran      npm test                                                                             2 hidden │
-│   11 min ago  exit 1   npm run build                                                                                 │
-│   2 h ago     denied   cat .env                                                                                      │
+│ See who reads your env variables while a command runs                                                                │
+│ Which env files it loads, which variables your code and each package read, and which packages can see your secrets.  │
+│ It works with Node.js, Python and Deno.                                                                              │
+│                                                                                                                      │
+│ ↵ choose a command                                                                                                   │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -538,12 +672,298 @@ y allow once   t allow 15 min   n deny   ↑↓ move   : more   ? help   q quit
 │                                                                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ npm ──────────────────────────────────────────────────────────────────────────────────────────────────── 2 min ago ─╮
-│ Command  npm test                                                                                                    │
-│ By       Claude Code  the policy allows it                                                                           │
-│ Gave     development  2 variables: DATABASE_URL STRIPE_SECRET_KEY                                                    │
-│ In       shop                                                                                                        │
+↵ choose a command   : more   ? help   q quit
+
+## trace-command
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Trace ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│ See who reads your env variables while a command runs                                                                │
+│ Which env files it loads, which variables your code and each package read, and which packages can see your secrets.  │
+│ It works with Node.js, Python and Deno.                                                                              │
+│                                                                                                                      │
+│ ↵ choose a command                                                                                                   │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                       ╭─ Trace a command ───────────────────────────────────────── apps/web ─╮                       │
+│                       │ It runs without input. Its output stays on this screen.              │                       │
+│                       │                                                                      │                       │
+│                       │ Command  npm run dev                                                 │                       │
+│                       │                                                                      │                       │
+│                       │                                                                      │                       │
+│                       │ ↵ run   esc cancel                                                   │                       │
+│                       ╰──────────────────────────────────────────────────────────────────────╯                       │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-i set up   ↑↓ move   : more   ? help   q quit
+
+
+## trace-running
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace ●  5 Leaks                                                  shop  main
+╭─ Trace npm run dev ─────────────────────────── apps/web ─╮╭─ Output ────────────────── it cannot read your keyboard ─╮
+│ ● running  0 s                          2 variables read ││ > next dev                                               │
+│ Loaded .env.local by dotenv                              ││ ready on http://localhost:3000                           │
+│ ! 1 package can see secrets. Check that this is          ││                                                          │
+│   expected.                                              ││                                                          │
+│                                                          ││                                                          │
+│ › ! left-pad@1.3.0 lists every variable                  ││                                                          │
+│     DATABASE_URL                           your code, pg ││                                                          │
+│     STRIPE_SECRET_KEY                          your code ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+s stop   tab details   / search   ↵ open   : more   ? help   q quit
+
+## trace-ended
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Trace npm run dev ─────────────────────────── apps/web ─╮╭─ left-pad ───────────────────────────────────────────────╮
+│ ✓ ended  after 12 s                     2 variables read ││ It         lists every variable                          │
+│ Loaded .env.local by dotenv                              ││ First at   node_modules/left-pad/index.js:3              │
+│ ! 1 package can see secrets. Check that this is          ││ Expected?  `w` after the run saves what packages did as  │
+│   expected.                                              ││            allowed. `envsift trace --check` then finds   │
+│                                                          ││            what is new.                                  │
+│ › ! left-pad@1.3.0 lists every variable                  ││                                                          │
+│     DATABASE_URL                           your code, pg ││                                                          │
+│     STRIPE_SECRET_KEY                          your code ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+w save as allowed   r run again   n new command   tab output   / search   ↵ open   : more   ? help   q quit
+
+## leaks-before
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Leaks ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│ Secrets that lie around on this machine                                                                              │
+│ envsift looks in your env files, shell history and tool configs, and in what AI tools kept of your chats. It only    │
+│ reads, and nothing leaves this machine.                                                                              │
+│                                                                                                                      │
+│ ↵ look for them                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+↵ look for them   : more   ? help   q quit
+
+## leaks-looking
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Leaks ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│ Reading what AI tools kept                                                                                           │
+│                                                                                                                      │
+│ ████████░░░░░░░░░░░░ 40%                                                                                             │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+: more   ? help   q quit
+
+## leaks
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Leaks ──────────────────────────────────────────────────╮╭─ Stripe live secret key ─────────────────── sk_l••••9F2 ─╮
+│ ✗ 2 secrets outside of your env files             40/100 ││ Do      Rotate it, then delete the chat: the model       │
+│   1 went to an AI, 1 of them still in use. Rotate those  ││         provider has received it.                        │
+│   first.                                                 ││ In use  STRIPE_SECRET_KEY in ~/code/shop/.env            │
+│   1 more only in env files.                              ││ Found   Claude Code in shop: the agent read .env         │
+│                                                          ││         2026-11-03                                       │
+│ › ✗ Stripe live secret key                  rotate first ││         ~/code/shop/.env:12                              │
+│     sk_l••••9F2  seen by Claude Code  still in use       ││                                                          │
+│   ✗ GitHub personal access token                 1 place ││                                                          │
+│     ghp_••••7Kd                                          ││                                                          │
+│   • Resend API key                               1 place ││                                                          │
+│     re_4••••Qz1                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+↵ every place   d where to rotate it   r look again   : more   ? help   q quit
+
+## leak-places
+[envsift]  1 Home  2 Variables  3 Agents  4 Trace  5 Leaks                                                    shop  main
+╭─ Stripe live secret key ────────────────────────────────────────────────────────────────────────────────── 2 places ─╮
+│ › ~/.claude/projects/shop/1.jsonl:12                                              Claude Code: the agent read a file │
+│   ~/code/shop/.env:12                                                                                                │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+↵ open   esc back   d where to rotate it   : more   ? help   q quit
