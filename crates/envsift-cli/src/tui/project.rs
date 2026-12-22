@@ -17,6 +17,7 @@ use envsift_core::scanner::{ScanOptions, ScanResult, Scope, UsageContext, scan};
 use envsift_core::schema::{self, SchemaItem};
 use envsift_core::shape::{Shape, shape_among};
 use envsift_core::time::now_unix;
+use envsift_core::turbo::Listed;
 use envsift_core::workspace::{App, Workspace};
 
 use crate::commands::fix::{self, FixKind};
@@ -134,6 +135,8 @@ pub struct Variable {
     pub missing_in: Option<String>,
     /// Whether an env file or a template has it, but nothing in the repository reads it.
     pub is_unused: bool,
+    /// Whether a list in turbo.json has it, for any app.
+    pub is_in_turbo: bool,
     pub random: Random,
     pub about: Option<About>,
 }
@@ -249,6 +252,15 @@ impl Variable {
     fn is_open(&self, app: usize) -> bool {
         let reads = self.apps.get(&app).is_some_and(|it| it.read == Read::Own);
         reads && matches!(self.cell(app), Cell::Unset | Cell::Missing)
+    }
+
+    /// The apps whose tasks need it in turbo.json, with whether it is listed for them. Apps that
+    /// only run a package which reads it count when no app does so itself, as in `envsift fix`.
+    pub fn turbo_apps(&self) -> impl Iterator<Item = (usize, bool)> {
+        let strongest = self.apps.values().map(|it| it.read).max();
+        let apps = self.apps.iter();
+        let apps = apps.filter(move |(_, it)| it.read != Read::No && Some(it.read) == strongest);
+        apps.filter_map(|(app, it)| Some((*app, it.in_turbo?)))
     }
 
     /// Whether an app does not start without it.
@@ -537,6 +549,7 @@ impl Variables {
             elsewhere: None,
             missing_in: None,
             is_unused: false,
+            is_in_turbo: false,
             random: Random::default(),
             about: known_var(name).map(|known| About {
                 description: known.description.clone(),
@@ -656,9 +669,16 @@ impl Variables {
                 continue;
             }
             for variable in self.0.values_mut() {
+                if variable.is_in_turbo && !variable.apps.contains_key(&position) {
+                    continue;
+                }
+                let listed = turbo.lists(&app.dir, &variable.name);
+                variable.is_in_turbo |= matches!(
+                    listed,
+                    Some(Listed::Env { .. } | Listed::PassThrough { .. })
+                );
                 if let Some(in_app) = variable.apps.get_mut(&position) {
-                    let is_missing = inventory.is_missing_in_turbo(app, &variable.name);
-                    in_app.in_turbo = Some(!is_missing);
+                    in_app.in_turbo = Some(listed.is_some());
                 }
             }
         }
@@ -809,9 +829,10 @@ fn change_or(
     change.map_or(other, |change| Fix::Change(Box::new(change.clone())))
 }
 
-/// Variables that have a value, but that turbo keeps from the tasks that read them.
+/// Variables that have a value, but that turbo keeps from the tasks that read them. One problem
+/// per change that solves it, and per app as long as there is none.
 fn not_in_turbo(project: &Project, changes: &[fix::Fix]) -> Vec<Problem> {
-    let mut problems = Vec::new();
+    let mut problems: Vec<Problem> = Vec::new();
     for (position, app) in project.apps.iter().enumerate() {
         let hidden = project.variables.iter().filter(|variable| {
             let in_app = variable.apps.get(&position);
@@ -823,18 +844,35 @@ fn not_in_turbo(project: &Project, changes: &[fix::Fix]) -> Vec<Problem> {
         let Some(first) = names.first() else {
             continue;
         };
+        let mut changes = changes.iter().filter(|it| it.kind == FixKind::Turbo);
+        let change = changes.find(|change| change.names.iter().any(|name| name == first));
+        if let Some(change) = change {
+            let fix = Fix::Change(Box::new(change.clone()));
+            if let Some(problem) = problems.iter_mut().find(|problem| problem.fix == fix) {
+                problem.apps.insert(position);
+                continue;
+            }
+            // It adds all names that are missing there, so the number is that of the change.
+            let others = change.names.iter().map(String::as_str);
+            let others = others.filter(|name| name != first);
+            let names: Vec<&str> = std::iter::once(*first).chain(others).collect();
+            let (file, them) = (&change.file, them(&names));
+            problems.push(Problem {
+                severity: Severity::Medium,
+                what: title(&names),
+                why: format!("not in {file}, so tasks do not get {them}"),
+                fix,
+                apps: BTreeSet::from([position]),
+            });
+            continue;
+        }
         let config = ["turbo.json", "turbo.jsonc"].into_iter();
         let mut config = config.filter(|file| project.root.join(file).is_file());
         problems.push(Problem {
             severity: Severity::Medium,
             what: title(&names),
             why: format!("turbo.json hides {} from {}", them(&names), app.label),
-            fix: change_or(
-                changes,
-                FixKind::Turbo,
-                |change| change.names.iter().any(|name| name == first),
-                Fix::Edit(place(config.next().unwrap_or("turbo.json"), 1)),
-            ),
+            fix: Fix::Edit(place(config.next().unwrap_or("turbo.json"), 1)),
             apps: BTreeSet::from([position]),
         });
     }
@@ -980,17 +1018,25 @@ fn undocumented(project: &Project, changes: &[fix::Fix]) -> Vec<Problem> {
     }
     let found = found.into_iter();
     found
-        .map(|(file, (names, apps))| Problem {
-            severity: Severity::Low,
-            what: title(&names),
-            why: format!("not in {file}"),
-            fix: change_or(
+        .map(|(file, (names, apps))| {
+            let fix = change_or(
                 changes,
                 FixKind::Example,
                 |change| change.file == file,
                 Fix::List(Filter::Undocumented),
-            ),
-            apps,
+            );
+            // The change can be about other names than the list.
+            let names = match &fix {
+                Fix::Change(change) => change.names.iter().map(String::as_str).collect(),
+                _ => names,
+            };
+            Problem {
+                severity: Severity::Low,
+                what: title(&names),
+                why: format!("not in {file}"),
+                fix,
+                apps,
+            }
         })
         .collect()
 }
@@ -1151,15 +1197,50 @@ pub mod tests {
             );
         };
         is_there("STRIPE_SECRET_KEY", &|fix| matches!(fix, Fix::Look { .. }));
+        // The number is that of the names that the change adds.
         is_there(
-            "STRIPE_SECRET_KEY",
-            &|fix| matches!(fix, Fix::Change(it) if it.kind == FixKind::Turbo),
+            "STRIPE_SECRET_KEY +2 more",
+            &|fix| matches!(fix, Fix::Change(it) if it.kind == FixKind::Turbo && it.names.len() == 3),
         );
         is_there("NEXT_PUBLIC_API_URL +1 more", &|fix| {
             let names = ["NEXT_PUBLIC_API_URL", "SESSION_SECRET"];
             matches!(fix, Fix::Change(it) if it.kind == FixKind::Example && it.names == names)
         });
         is_there("OLD_FLAG", &|fix| *fix == Fix::List(Filter::Unused));
+    }
+
+    #[test]
+    fn knows_what_turbo_lists() {
+        let (_dir, project) = read_files(&[
+            (
+                "package.json",
+                r#"{"name":"shop","workspaces":["apps/*","packages/*"]}"#,
+            ),
+            ("turbo.json", r#"{"globalEnv":["ALLOWED_HOSTS","FROM_CI"]}"#),
+            (
+                "apps/web/package.json",
+                r#"{"name":"web","dependencies":{"next":"15","lib":"*"}}"#,
+            ),
+            ("apps/web/.env.example", "ALLOWED_HOSTS=\nFROM_CI=\nOLD=\n"),
+            ("apps/web/env.ts", "import 'lib'\nuse(process.env.WEB_KEY)"),
+            ("packages/lib/package.json", r#"{"name":"lib"}"#),
+            (
+                "packages/lib/index.ts",
+                "use(process.env.ALLOWED_HOSTS, process.env.LIB_KEY, process.env.WEB_KEY)\n",
+            ),
+        ]);
+        let states = |name: &str| {
+            let variable = variable(&project, name);
+            let states: Vec<bool> = variable.turbo_apps().map(|(_, listed)| listed).collect();
+            (variable.is_in_turbo, states)
+        };
+        // Only a package reads the first two, and `fix` adds the second one for the app.
+        assert_eq!(states("ALLOWED_HOSTS"), (true, vec![true]));
+        assert_eq!(states("LIB_KEY"), (false, vec![false]));
+        assert_eq!(states("WEB_KEY"), (false, vec![false]));
+        // Nothing reads these.
+        assert_eq!(states("FROM_CI"), (true, vec![]));
+        assert_eq!(states("OLD"), (false, vec![]));
     }
 
     #[test]

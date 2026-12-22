@@ -34,6 +34,9 @@ const DETAILS: u16 = 9;
 /// Columns of one app in the table.
 const APP: usize = 9;
 
+/// Columns for the apps that have none of their own.
+const OTHERS: usize = 8;
+
 /// Places that read a variable, in details with much and with little room.
 const PLACES: (usize, usize) = (8, 1);
 
@@ -427,8 +430,12 @@ impl Variables {
         } else {
             accent(self.rows.len().to_string()) + dim(format!(" of {}", project.variables.len()))
         };
+        // A panel takes two columns for its border and two for the space next to it.
+        let columns = Columns::new(self, view, usize::from(area.width).saturating_sub(6));
+        if !columns.others.is_empty() {
+            title += dim(format!("  {} more apps: press a", columns.others.len()));
+        }
         let inner = canvas.panel(area, &title, &note, focus(true));
-        let columns = Columns::new(self, view, usize::from(inner.width).saturating_sub(2));
 
         let mut top = inner;
         if self.is_typing || !self.query.is_empty() {
@@ -790,18 +797,15 @@ fn listed(variable: &Variable) -> Text {
 
 /// Whether turbo.json lets the apps have it.
 fn turbo(view: &View<'_>, variable: &Variable) -> Text {
-    let apps = variable.apps.iter();
-    let apps = apps.filter(|(app, in_app)| {
-        in_app.read == Read::Own && view.app.is_none_or(|chosen| chosen == **app)
-    });
+    let apps = variable.turbo_apps();
     let known: Vec<(usize, bool)> = apps
-        .filter_map(|(app, in_app)| Some((*app, in_app.in_turbo?)))
+        .filter(|(app, _)| view.app.is_none_or(|chosen| chosen == *app))
         .collect();
     let hidden = known.iter().filter(|(_, is_listed)| !is_listed);
     let hidden: Vec<&str> = hidden
         .map(|(app, _)| view.project.apps[*app].label.as_str())
         .collect();
-    if known.is_empty() {
+    if known.is_empty() && !variable.is_in_turbo {
         dim("does not need it")
     } else if hidden.is_empty() {
         good("✓ ") + "turbo.json"
@@ -815,6 +819,8 @@ struct Columns {
     name: usize,
     /// Columns for apps when the screen is about all of them.
     apps: Vec<usize>,
+    /// The apps there is no room for.
+    others: Vec<usize>,
     has_turbo: bool,
     /// Room for the value and its file when the screen is about one app.
     value: usize,
@@ -837,16 +843,24 @@ impl Columns {
             return Self {
                 name,
                 apps: Vec::new(),
+                others: Vec::new(),
                 has_turbo: project.has_turbo,
                 value,
                 from: rest.saturating_sub(value),
             };
         }
         let name = longest.min(room * 3 / 5);
-        let fits = room.saturating_sub(name) / (APP + 2);
+        let rest = room.saturating_sub(name);
+        let mut apps = busiest(project);
+        let mut others = Vec::new();
+        if apps.len() > rest / (APP + 2) {
+            others = apps.split_off(rest.saturating_sub(OTHERS + 2) / (APP + 2));
+        }
+        apps.sort_unstable();
         Self {
             name,
-            apps: busiest(project, fits),
+            apps,
+            others,
             has_turbo: project.has_turbo,
             value: 0,
             from: 0,
@@ -869,6 +883,10 @@ impl Columns {
             };
             line += "  ";
             line += fill(&dim(label), APP);
+        }
+        if !self.others.is_empty() {
+            line += "  ";
+            line += fill(&dim(format!("+{} apps", self.others.len())), OTHERS);
         }
         line += dim("  example");
         if self.has_turbo {
@@ -904,6 +922,10 @@ impl Columns {
             line += "  ";
             line += fill(&state(variable.cell(*app)), APP);
         }
+        if !self.others.is_empty() {
+            line += "  ";
+            line += fill(&in_others(variable, &self.others), OTHERS);
+        }
         let example = if variable.missing_in.is_some() {
             warn("no")
         } else if variable.documented_in.is_empty() {
@@ -921,8 +943,21 @@ impl Columns {
     }
 }
 
-/// The apps with the most variables, in the order of the project.
-fn busiest(project: &Project, count: usize) -> Vec<usize> {
+/// How a variable is doing in the apps without a column: what is wrong first, then a value.
+fn in_others(variable: &Variable, apps: &[usize]) -> Text {
+    let cells = apps.iter().map(|app| variable.cell(*app));
+    let ranked = cells.filter_map(|cell| match cell {
+        Cell::Missing => Some((0, cell)),
+        Cell::Set(_) => Some((1, cell)),
+        Cell::Empty => Some((2, cell)),
+        _ => None,
+    });
+    let worst = ranked.min_by_key(|(rank, _)| *rank);
+    worst.map_or_else(Text::new, |(_, cell)| state(cell))
+}
+
+/// The apps with variables, the ones with the most first.
+fn busiest(project: &Project) -> Vec<usize> {
     let mut apps: Vec<(usize, usize)> = project
         .apps
         .iter()
@@ -939,10 +974,7 @@ fn busiest(project: &Project, count: usize) -> Vec<usize> {
         .filter(|(variables, _)| *variables > 0)
         .collect();
     apps.sort_by_key(|(variables, _)| Reverse(*variables));
-    apps.truncate(count);
-    let mut apps: Vec<usize> = apps.into_iter().map(|(_, position)| position).collect();
-    apps.sort_unstable();
-    apps
+    apps.into_iter().map(|(_, position)| position).collect()
 }
 
 /// A value in one or two words, for the table.
@@ -977,13 +1009,12 @@ fn state(cell: Cell<'_>) -> Text {
 }
 
 fn in_turbo(variable: &Variable, app: Option<usize>) -> Text {
-    let apps = variable.apps.iter();
-    let apps = apps.filter(|(position, _)| app.is_none_or(|app| app == **position));
+    let apps = variable.turbo_apps();
     let states: Vec<bool> = apps
-        .filter(|(_, in_app)| in_app.read == Read::Own)
-        .filter_map(|(_, in_app)| in_app.in_turbo)
+        .filter(|(position, _)| app.is_none_or(|app| app == *position))
+        .map(|(_, is_listed)| is_listed)
         .collect();
-    if states.is_empty() {
+    if states.is_empty() && !variable.is_in_turbo {
         Text::new()
     } else if states.iter().all(|is_listed| *is_listed) {
         good("✓")

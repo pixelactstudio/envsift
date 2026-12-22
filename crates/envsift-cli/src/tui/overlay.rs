@@ -11,7 +11,7 @@ use super::app::{Action, Effect, Secret, Tab};
 use super::fuzzy;
 use super::input::Input;
 use super::look::{Canvas, List, ListId, Rows, cells, chunks, ends};
-use super::project::{Filter, Fix, Project, Random};
+use super::project::{AppInfo, Filter, Fix, Project, Random};
 use super::screens::step_for;
 use crate::commands::fix::{self, FixKind};
 use crate::ui::{Text, accent, bad, dim, good, marked, plural, strong, warn};
@@ -584,6 +584,8 @@ impl Item {
 /// A row that matches what was typed.
 enum Found {
     Item(usize),
+    /// Position in [`Project::apps`].
+    App(usize),
     Name(String),
 }
 
@@ -625,7 +627,13 @@ impl Picker {
         let names = project
             .flat_map(|project| &project.variables)
             .map(|variable| (variable.name.clone(), Found::Name(variable.name.clone())));
-        let mut found = fuzzy::rank(query, items.chain(names));
+        let apps = self.project.iter().filter(|_| !query.is_empty());
+        let apps = apps.flat_map(|project| project.apps.iter().enumerate());
+        // Few and what the screens are about, so they come before all names with the same word.
+        let apps = apps.filter(|(_, app)| app.is_listed() && is_start_of(query, app));
+        let apps = apps.map(|(position, app)| (app.label.clone(), Found::App(position)));
+        let mut found = fuzzy::rank(query, apps);
+        found.extend(fuzzy::rank(query, items.chain(names)));
         found.truncate(ROWS);
         self.found = found.into_iter().map(|(at, row)| (row, at.at)).collect();
         self.list = List::default();
@@ -638,6 +646,7 @@ impl Picker {
             };
             return Outcome::Act(match found {
                 Found::Item(index) => self.items[*index].action.clone(),
+                Found::App(position) => Action::Choose(Some(*position)),
                 Found::Name(name) => Action::Fix(Fix::Look { name: name.clone() }),
             });
         }
@@ -676,12 +685,18 @@ impl Picker {
             return;
         }
         let (found, items) = (&self.found, &self.items);
+        let project = self.project.as_ref();
         let draw = |row: usize, width: usize| {
             let (row, at) = &found[row];
             let line = match row {
                 Found::Item(index) => {
                     let item = &items[*index];
                     ends(&highlighted(&item.label, at), dim(&item.hint), width)
+                }
+                Found::App(position) => {
+                    let app = project.and_then(|project| project.apps.get(*position));
+                    let label = app.map_or("", |app| app.label.as_str());
+                    ends(&highlighted(label, at), dim("app"), width)
                 }
                 Found::Name(name) => ends(&highlighted(name, at), dim("variable"), width),
             };
@@ -694,6 +709,13 @@ impl Picker {
         };
         canvas.list(list, &mut self.list, ListId::Picker, true, &rows);
     }
+}
+
+/// Whether a part of the name of an app starts with what was typed.
+fn is_start_of(query: &str, app: &AppInfo) -> bool {
+    let (query, label) = (query.to_lowercase(), app.label.to_lowercase());
+    let mut starts = label.match_indices(&query).map(|(at, _)| at);
+    starts.any(|at| !label[..at].ends_with(char::is_alphanumeric))
 }
 
 /// A name with the characters that were typed set off.

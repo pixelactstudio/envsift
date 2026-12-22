@@ -9,13 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use envsift_core::envfiles;
 use envsift_core::parser::parse;
 use envsift_core::quote::quote_name;
-use envsift_core::rules::{Severity, rules};
+use envsift_core::rules::Severity;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::detect::{Detection, classify_entry, plausible_credential};
+use super::detect::{Detection, classify_entry};
 use super::exposed::masked;
 use super::git::Git;
+use super::known::is_secret_entry;
+use super::sources::worth_reporting;
 use super::staged::{is_blocked_env_path, is_team_path, worktrees};
 use crate::error::CliError;
 
@@ -341,16 +343,18 @@ fn short_ref(name: &str) -> &str {
     short.unwrap_or(name)
 }
 
-/// `(variable, detection, value)` for each secret in env file text: rule matches, plus values
-/// of secret-looking names.
+/// `(variable, detection, value)` for each secret in env file text: rule matches, plus what
+/// `guard` keeps out of a commit because of its name.
 pub fn secrets_in_env(text: &str) -> Vec<(String, Detection, Zeroizing<String>)> {
-    let rules = rules();
     let mut found = Vec::new();
     for entry in parse(text).entries {
-        let named = rules.is_secret_name(&entry.key) && plausible_credential(&entry.value);
-        let detection = match classify_entry(&entry.key, &entry.value) {
+        let known = classify_entry(&entry.key, &entry.value);
+        let known = known.filter(|it| worth_reporting(it, &entry.value));
+        let detection = match known {
             Some(detection) => detection,
-            None if named => Detection::credential("Password or token"),
+            None if is_secret_entry(&entry.key, &entry.value) => {
+                Detection::credential("Password or token")
+            }
             None => continue,
         };
         found.push((entry.key, detection, entry.value));
@@ -394,8 +398,8 @@ fn parse_log(log: &[u8]) -> Vec<(Commit, Vec<Changed>)> {
         let (Some(path), Some((_, changes))) = (fields.next(), commits.last_mut()) else {
             break;
         };
-        // A submodule is a commit of another repository, not a file.
-        if mode == "160000" {
+        // A submodule is a commit of another repository, and a link only holds a path.
+        if mode == "160000" || mode == "120000" {
             continue;
         }
         let change = match status.chars().next() {
@@ -463,7 +467,8 @@ mod tests {
             "\u{1}m1\0Dev\0day\0merge\0\0::000000 000000 100644 0 0 c3 AA\0.env\0",
             "\u{1}c1\0Dev\0day\0remove\0\n:100644 000000 a1 0 D\0a b/.env\0",
             "\u{1}c2\0Dev\0day\0nothing\0\0",
-            "\u{1}c3\0A\0B\0add\0\n:000000 100644 0 a1 A\0.env\0:000000 160000 0 f1 A\0x.env\0",
+            "\u{1}c3\0A\0B\0add\0\n:000000 100644 0 a1 A\0.env\0:000000 160000 0 f1 A\0x.env\0\
+             :000000 120000 0 b1 A\0link/.env\0",
         ]
         .concat();
         let commits = parse_log(log.as_bytes());
@@ -523,5 +528,10 @@ mod tests {
         let names: Vec<&str> = found.iter().map(|(name, ..)| name.as_str()).collect();
         assert_eq!(names, vec!["STRIPE_SECRET_KEY", "DB_PASSWORD"]);
         assert_eq!(found[0].1.provider.as_deref(), Some("Stripe"));
+
+        // Settings, and logins that everybody knows.
+        let harmless = "NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000\nDB_PASSWORD=postgres\n\
+                        DATABASE_URL=postgres://postgres:postgres@localhost:5432/app\n";
+        assert_eq!(secrets_in_env(harmless).len(), 0);
     }
 }

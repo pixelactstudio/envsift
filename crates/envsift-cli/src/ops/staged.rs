@@ -11,8 +11,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead};
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
 
 use envsift_core::envfiles::{self, environment_of, is_env_file_name};
 use envsift_core::parser::parse;
@@ -958,8 +962,20 @@ pub fn check_pushed(
     Ok(checked)
 }
 
-/// Checks every file git tracks or would add, in `below` or in the whole repository.
-pub fn check_tree(git: &Git, below: Option<&str>) -> Result<Checked, CliError> {
+/// What [`check_tree`] found in one file.
+enum Looked {
+    /// It has to be checked and cannot be.
+    Unread,
+    Read(Vec<(Level, Issue)>),
+}
+
+/// Checks every file git tracks or would add, in `below` or in the whole repository, several at a
+/// time. `progress` gets the number of files that are done, which only goes up, and of all files.
+pub fn check_tree(
+    git: &Git,
+    below: Option<&str>,
+    progress: &(dyn Fn(usize, usize) + Sync),
+) -> Result<Checked, CliError> {
     let spec = below.map(|path| format!(":(literal){path}"));
     let mut args = vec!["ls-files", "-z", "-c", "-o", "--exclude-standard", "--"];
     args.extend(spec.as_deref());
@@ -973,58 +989,90 @@ pub fn check_tree(git: &Git, below: Option<&str>) -> Result<Checked, CliError> {
         skipped: unopened,
         ..Checked::default()
     };
-    for path in paths {
-        let full = git.dir().join(&path);
-        // Links are not followed: what they point to is checked where it is.
-        let meta = match fs::symlink_metadata(&full) {
-            Ok(meta) => meta,
-            // Still listed, but gone: a file that was deleted and not yet staged.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                checked.skipped.push(path);
-                continue;
-            }
-        };
-        if !meta.is_file() || is_team_path(&path) {
-            continue;
+    let next = AtomicUsize::new(0);
+    // Locked while it is told, so that no thread tells an older number after a newer one.
+    let done = Mutex::new(0);
+    let work = || {
+        let mut looked = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(path) = paths.get(at) else {
+                return looked;
+            };
+            looked.extend(look_at(git.dir(), path, &searcher).map(|found| (at, found)));
+            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+            *done += 1;
+            progress(*done, paths.len());
         }
-        if meta.len() > MAX_CHECKED_BYTES {
-            checked.skipped.push(path);
-            continue;
-        }
-        let Ok(bytes) = fs::read(&full) else {
-            checked.skipped.push(path);
-            continue;
-        };
-        let text = match content(&bytes) {
-            Content::Text(text) => text,
-            Content::Binary if is_media(&path) => continue,
-            Content::Binary | Content::TooLarge => {
-                checked.skipped.push(path);
-                continue;
+    };
+    let workers = thread::available_parallelism().map_or(4, NonZeroUsize::get);
+    let mut looked = thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.min(8)).map(|_| scope.spawn(work)).collect();
+        let mut looked = Vec::new();
+        for handle in handles {
+            match handle.join() {
+                Ok(found) => looked.extend(found),
+                Err(panic) => std::panic::resume_unwind(panic),
             }
-        };
-        checked.files_checked += 1;
-        let lines: Vec<&str> = text.lines().collect();
-        let found = searcher.find(&text, names_for(&path));
-        let mut judged = found.into_iter().filter_map(|item| {
-            let line = written(&lines, &item);
-            Some((judge(&item, &path, line, &text)?, item))
-        });
-        if is_blocked_env_path(&path) {
-            let blocks = judged.any(|(level, _)| level == Level::Block);
-            if let Some((level, mut issue)) = env_file(&path, &text, blocks) {
-                issue.label.push_str(", not ignored by git");
-                checked.record(&allowed, level, issue);
-            }
-            continue;
         }
-        for (level, item) in judged {
-            let issue = secret_issue(&path, item, git.dir());
-            checked.record(&allowed, level, issue);
+        looked
+    });
+    // In the order of the list, whichever thread was first.
+    looked.sort_by_key(|(at, _)| *at);
+    for (at, found) in looked {
+        match found {
+            Looked::Unread => checked.skipped.push(paths[at].clone()),
+            Looked::Read(issues) => {
+                checked.files_checked += 1;
+                for (level, issue) in issues {
+                    checked.record(&allowed, level, issue);
+                }
+            }
         }
     }
     Ok(checked)
+}
+
+/// Checks one file of the repository at `top`. `None` when there is nothing to check in it.
+fn look_at(top: &Path, path: &str, searcher: &Searcher) -> Option<Looked> {
+    let full = top.join(path);
+    // Links are not followed: what they point to is checked where it is.
+    let meta = match fs::symlink_metadata(&full) {
+        Ok(meta) => meta,
+        // Still listed, but gone: a file that was deleted and not yet staged.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(Looked::Unread),
+    };
+    if !meta.is_file() || is_team_path(path) {
+        return None;
+    }
+    if meta.len() > MAX_CHECKED_BYTES {
+        return Some(Looked::Unread);
+    }
+    let Ok(bytes) = fs::read(&full) else {
+        return Some(Looked::Unread);
+    };
+    let text = match content(&bytes) {
+        Content::Text(text) => text,
+        Content::Binary if is_media(path) => return None,
+        Content::Binary | Content::TooLarge => return Some(Looked::Unread),
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let found = searcher.find(&text, names_for(path));
+    let mut judged = found.into_iter().filter_map(|item| {
+        let line = written(&lines, &item);
+        Some((judge(&item, path, line, &text)?, item))
+    });
+    if is_blocked_env_path(path) {
+        let blocks = judged.any(|(level, _)| level == Level::Block);
+        let issue = env_file(path, &text, blocks).map(|(level, mut issue)| {
+            issue.label.push_str(", not ignored by git");
+            (level, issue)
+        });
+        return Some(Looked::Read(issue.into_iter().collect()));
+    }
+    let issues = judged.map(|(level, item)| (level, secret_issue(path, item, top)));
+    Some(Looked::Read(issues.collect()))
 }
 
 /// Variables listed in templates or team files but set in no local env file.
@@ -1106,6 +1154,24 @@ mod tests {
     /// Made up, and nothing a provider rule knows.
     fn random() -> String {
         ["q7Rk2mXw", "9PzL4vNs", "T6hYb3Jd"].concat()
+    }
+
+    #[test]
+    fn counts_the_files_that_are_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(dir.path());
+        git.bytes(&["init", "-q"]).unwrap();
+        for at in 0..200 {
+            // The first ones take longer than those after them.
+            let text = "nothing to see\n".repeat(if at < 8 { 20_000 } else { 1 });
+            fs::write(dir.path().join(format!("{at:03}.txt")), text).unwrap();
+        }
+        let told = Mutex::new(Vec::new());
+        let progress = |done: usize, total: usize| told.lock().unwrap().push((done, total));
+        let checked = check_tree(&git, None, &progress).unwrap();
+        assert_eq!(checked.files_checked, 200);
+        let expected: Vec<(usize, usize)> = (1..=200).map(|done| (done, 200)).collect();
+        assert_eq!(told.into_inner().unwrap(), expected);
     }
 
     #[test]

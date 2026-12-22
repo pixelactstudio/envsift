@@ -63,6 +63,8 @@ impl PanicArgs {
 #[derive(Debug, Serialize)]
 struct PanicReport<'a> {
     files: &'a [CommittedFile],
+    /// Committed env files in which no secret was found.
+    harmless: &'a [String],
     commands: Vec<String>,
     checklist: &'a Checklist,
     /// The clone lacks older commits, which were not searched.
@@ -85,7 +87,12 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         .file
         .as_deref()
         .map(|path| repo_path(&ctx.root, git.dir(), path));
-    let files = history::committed_env_files(&git, file.as_deref())?;
+    let found = history::committed_env_files(&git, file.as_deref())?;
+    // A file that was asked for by name is shown whatever it holds.
+    let (files, harmless): (Vec<CommittedFile>, Vec<CommittedFile>) = found
+        .into_iter()
+        .partition(|it| file.is_some() || !it.leaks.is_empty() || it.unread > 0);
+    let harmless: Vec<String> = harmless.into_iter().map(|it| it.path).collect();
     let shallow = history::is_shallow(&git);
     let saved = Checklist::load(git.dir());
     let mut checklist = Checklist::build(&files, saved.as_ref());
@@ -95,10 +102,11 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
 
     if ctx.output.is_json() {
         if !files.is_empty() {
-            checklist.save(git.dir())?;
+            save(ctx.output, &checklist, git.dir())?;
         }
         let report = PanicReport {
             files: &files,
+            harmless: &harmless,
             commands: purge.map(|purge| purge.commands).unwrap_or_default(),
             checklist: &checklist,
             shallow,
@@ -117,9 +125,11 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
             };
             ctx.output.success(&clean);
         }
+        note_harmless(ctx.output, &harmless);
         return Ok(ExitStatus::Success);
     }
     ctx.output.page(&file_page(&files));
+    note_harmless(ctx.output, &harmless);
     if shallow {
         ctx.output.warn(SHALLOW);
     }
@@ -129,18 +139,50 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     let stashed = history::has_stash(&git);
     let worktrees = other_worktrees(&git, &files);
     print_purge(ctx.output, purge.as_ref(), stashed, &worktrees, &unsure);
-    checklist.save(git.dir())?;
+    ctx.output.warn(if checklist.items.is_empty() {
+        "Purging only hides the values. envsift found no secret in what it read: look at the \
+         values yourself, and rotate what is one first."
+    } else {
+        "Purging only hides the values: rotate every secret below first."
+    });
+    save(ctx.output, &checklist, git.dir())?;
     if !args.yes && interactive() && checklist.pending() > 0 {
-        ask(ctx.output, &mut checklist, git.dir())?;
+        if may_tick_off().is_ok() {
+            ask(ctx.output, &mut checklist, git.dir())?;
+        } else {
+            ctx.output
+                .note("Only the person who rotated a secret can tick it off.");
+        }
     }
     print_checklist(ctx.output, &checklist);
     Ok(status(&files))
 }
 
+/// Only the person who rotated a secret can say so.
+fn may_tick_off() -> Result<(), CliError> {
+    refuse_agents("mark secrets as rotated")
+}
+
+/// Saves the checklist, and says so when that changed `.gitignore`.
+fn save(output: Output, checklist: &Checklist, root: &Path) -> Result<(), CliError> {
+    if checklist.save(root)? {
+        output.note(&format!("Added {STATE_PATH} to .gitignore."));
+    }
+    Ok(())
+}
+
+/// Names the env files in git that hold no secret.
+fn note_harmless(output: Output, harmless: &[String]) {
+    if !harmless.is_empty() {
+        let files = names(harmless);
+        let note = format!("In git, and no secret found in any version: {files}.");
+        output.note(&note);
+    }
+}
+
 /// Marks secrets of the saved checklist as rotated.
 fn done(ctx: &Context, variables: &[String]) -> CommandResult {
-    // Only the person who rotated a secret can say so.
-    refuse_agents("mark secrets as rotated")?;
+    may_tick_off()?;
     let git = Git::toplevel(&ctx.root)?;
     let Some(mut checklist) = Checklist::load(git.dir()) else {
         let error = CliError::Usage("there is no rotation checklist yet".to_owned());
@@ -383,7 +425,7 @@ fn file_page(files: &[CommittedFile]) -> Page {
         }
         if file.leaks.is_empty() {
             if file.unread == 0 {
-                page.line("No known secret formats in it, but treat every value as leaked.");
+                page.line("No secret found in it. Look at the values yourself to be sure.");
             }
         } else {
             page.line("Secrets in the committed versions (masked):");
@@ -522,7 +564,6 @@ fn print_purge(
          Forks keep their own copies, and GitHub keeps pull requests and cached pages until \
          GitHub Support removes them.",
     );
-    output.warn("Purging only hides the values: rotate every secret below first.");
 }
 
 fn print_checklist(output: Output, checklist: &Checklist) {

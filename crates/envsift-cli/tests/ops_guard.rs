@@ -496,6 +496,19 @@ fn scan_checks_every_file_git_would_keep() {
     assert_eq!(blocked[0]["line"], 1);
 
     guard(&sandbox, &repo, &["scan", "src/pay.ts"], 1);
+
+    // Several files at a time, and still in the order that git lists them.
+    for at in 10..40 {
+        write(&repo.join("src").join(format!("pay{at}.ts")), &source);
+    }
+    sandbox.git(&repo, &["add", "-A"]);
+    let (stdout, _) = guard(&sandbox, &repo, &["scan", "--json"], 1);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let blocked = report["blocked"].as_array().unwrap();
+    let found = blocked.iter().map(|issue| issue["path"].as_str().unwrap());
+    let found: Vec<&str> = found.collect();
+    assert_eq!(found.len(), 31, "{stdout}");
+    assert_eq!(found, paths(&report["blocked"]));
 }
 
 #[test]

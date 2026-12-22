@@ -21,10 +21,10 @@ use envsift_core::compose::{self, COMPOSE_FILES, Service};
 use envsift_core::loader::Loader;
 use envsift_core::needs::Need;
 use envsift_core::parser::parse;
-use envsift_core::rules::{known_var, rules};
+use envsift_core::rules::{known_var, known_vars, rules};
 use envsift_core::scanner::scan_source;
 use envsift_core::schema::{
-    self, Certainty, Generate, GenerateError, SchemaItem, ValueType, split_url,
+    self, Certainty, Generate, GenerateError, SchemaItem, ValueType, service_word, split_url,
 };
 use regex::Regex;
 use zeroize::Zeroizing;
@@ -136,7 +136,11 @@ impl Entry {
             split_url(&proposal.value).is_some_and(|url| url.password.is_some())
                 || rules().is_secret_value(&self.item.name, &proposal.value)
         };
-        self.item.sensitive || self.proposal.as_ref().is_some_and(secret_value)
+        // `REDIS_AUTH` is a password, `ENABLE_AUTH=true` a switch.
+        let is_switch = |proposal: &Proposal| matches!(proposal.value.as_str(), "true" | "false");
+        let is_login = self.item.name.rsplit('_').next() == Some("AUTH")
+            && !self.proposal.as_ref().is_some_and(is_switch);
+        self.item.sensitive || is_login || self.proposal.as_ref().is_some_and(secret_value)
     }
 
     /// The proposal as it may appear on a screen: a value that is in the project for everybody to
@@ -297,8 +301,9 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let team = read_team(ctx, args, &mut warnings);
     let is_open =
         |name: &&String| !evidence.contains_key(*name) && find_value(&current, name).is_none();
-    // With `--yes` nobody can say whether the app needs a name that its example does not have.
-    let asks_unlisted = is_from_code || !args.yes;
+    // Without anybody to ask, nobody can say whether the app needs a name that its example does
+    // not have.
+    let asks_unlisted = is_from_code || !(args.yes || args.dry_run);
     let file = job.file();
     let known = Known {
         is_named: !args.only.is_empty(),
@@ -854,10 +859,23 @@ pub fn random_value(item: &SchemaItem) -> Result<Zeroizing<String>, GenerateErro
 /// Whether a random value can be the right one. Nobody can make up the key of a provider or the
 /// address of a database.
 pub fn can_be_random(item: &SchemaItem) -> bool {
-    let is_handed_out = known_var(&item.name)
-        .is_some_and(|known| known.format.is_some() && known.generate.is_none());
     item.generate.or(item.generate_hint).is_some()
-        || (item.value_type == ValueType::String && !is_handed_out)
+        || (item.value_type == ValueType::String && !is_handed_out(&item.name))
+}
+
+/// Whether a provider gives out the value: it is known and nobody makes it up, or it is one more
+/// key of a provider with such a key, as `UPSTASH_VECTOR_REST_TOKEN` is.
+fn is_handed_out(name: &str) -> bool {
+    let is_key = |name: &str| name.ends_with("_TOKEN") || name.ends_with("_API_KEY");
+    if let Some(known) = known_var(name) {
+        return known.generate.is_none();
+    }
+    is_key(name)
+        && known_vars().iter().any(|known| {
+            known.generate.is_none()
+                && is_key(&known.name)
+                && service_word(&known.name) == service_word(name)
+        })
 }
 
 fn random_for(item: &SchemaItem) -> (Generate, &'static str) {
@@ -1121,7 +1139,8 @@ mod tests {
     #[test]
     fn a_random_value_is_only_offered_where_it_works() {
         let text = "SESSION_SECRET=\nPAY_TOKEN=\n# @generate hex:8\nRESEND_API_KEY=\n\
-                    DATABASE_URL=\nSTRIPE_SECRET_KEY=\n# @type=url\nHOOK_SECRET=\n";
+                    DATABASE_URL=\nSTRIPE_SECRET_KEY=\n# @type=url\nHOOK_SECRET=\n\
+                    UPSTASH_REDIS_REST_TOKEN=\nUPSTASH_VECTOR_REST_TOKEN=\n";
         let items = schema::parse(text).items;
         let fitting = items.iter().filter(|item| can_be_random(item));
         let names: Vec<&str> = fitting.map(|item| item.name.as_str()).collect();
@@ -1198,6 +1217,11 @@ mod tests {
         assert_eq!(shown("PORT=\n", "3000", Source::File("x".into())), None);
         assert_eq!(shown("PORT=\n", "3000", Source::Team), None);
         assert_eq!(shown("API_TOKEN=\n", "abc", Source::Default), None);
+        assert_eq!(shown("REDIS_AUTH=\n", "redispw1", Source::Default), None);
+        assert_eq!(
+            shown("ENABLE_AUTH=\n", "true", Source::Default).as_deref(),
+            Some("true")
+        );
         let hook = shown(
             "SLACK_WEBHOOK_URL=\n",
             "https://hooks.test/T0/B0",

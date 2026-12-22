@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod ops_common;
+#[cfg(unix)]
+mod terminal;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -477,4 +479,77 @@ fn rewrites_only_origin_when_only_a_tag_leads_to_the_files() {
     command.args(["panic", "--yes"]);
     let (_, stderr) = run(&mut command, 1);
     assert!(stderr.contains("upstream may have the tag"), "{stderr}");
+}
+
+#[test]
+fn judges_committed_env_files_by_what_they_hold() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join("gh.env"), "# only a comment\n");
+    let settings = "NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000\n";
+    write(&repo.join("test").join(".env.test"), settings);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("gh.env", repo.join(".env")).unwrap();
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "settings"]);
+    let (report, stdout) = panic_json(&sandbox, &repo, 0);
+    assert_eq!(report["files"], json!([]), "{stdout}");
+    assert_eq!(report["commands"], json!([]), "{stdout}");
+    let harmless = json!(["gh.env", "test/.env.test"]);
+    assert_eq!(report["harmless"], harmless, "{stdout}");
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (stdout, stderr) = run(&mut command, 0);
+    assert!(stdout.contains("No env files with real values"), "{stdout}");
+    assert!(
+        stderr.contains("no secret found in any version: gh.env, test/.env.test."),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("rotate"), "{stderr}");
+    assert!(!repo.join(".gitignore").exists());
+
+    // One that has a secret is the only one to purge, also without a provider's format.
+    write(&repo.join("db.env"), "DB_PASS=correct-horse-7\n");
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "database"]);
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert_eq!(report["files"].as_array().unwrap().len(), 1, "{stdout}");
+    assert_eq!(report["files"][0]["leaks"][0]["variable"], "DB_PASS");
+}
+
+#[test]
+fn says_what_it_changes_and_asks_for_no_rotation_without_a_secret() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    let recover = |args: &[&str]| {
+        let mut command = sandbox.envsift(&repo);
+        command.args(["panic", "--yes"]).args(args);
+        run(&mut command, 1).1
+    };
+    let stderr = recover(&["--file", ".env.example"]);
+    assert!(!stderr.contains("every secret below"), "{stderr}");
+    let added = "Added .envsift/panic-state.json to .gitignore.";
+    assert!(stderr.contains(added), "{stderr}");
+    let stderr = recover(&[]);
+    assert!(stderr.contains("rotate every secret below"), "{stderr}");
+    assert!(!stderr.contains(added), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_in_a_terminal_is_not_asked_what_is_rotated() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    let mut agent = sandbox.envsift(&repo);
+    agent
+        .arg("panic")
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+    let output = terminal::in_terminal(&agent, &[]);
+    let screen = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{screen}");
+    assert!(!screen.contains("Rotated?"), "{screen}");
+    let note = "Only the person who rotated a secret can tick it off.";
+    assert!(screen.contains(note), "{screen}");
+    assert!(screen.contains("[ ] STRIPE_SECRET_KEY"), "{screen}");
 }

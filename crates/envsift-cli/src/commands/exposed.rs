@@ -395,10 +395,15 @@ fn page(result: &Exposed, ai_only: bool, verbose: bool, asked: Option<&str>) -> 
         let found = places(result.places());
         let line = strong("Exposure score ") + score(result.score.value);
         page.add(line + format!("  {secrets} in {found}"));
+        let shared = shared_advice(&result.exposures);
         for exposure in &result.exposures {
-            add_exposure(&mut page, exposure);
+            let is_shared = shared.iter().any(|(action, _)| *action == exposure.action);
+            add_exposure(&mut page, exposure, !is_shared);
         }
         page.end_section();
+        for (action, labels) in &shared {
+            page.item(accent("→ "), strong(first_of(labels)) + ": " + *action);
+        }
     }
     if result.fakes > 0 {
         let fakes = plural(result.fakes, "fake key");
@@ -555,7 +560,31 @@ fn size(bytes: u64) -> String {
     }
 }
 
-fn add_exposure(page: &mut Page, exposure: &Exposure) {
+/// The advice that several secrets have in common, with their labels. It is said once, below them.
+fn shared_advice(exposures: &[Exposure]) -> Vec<(&str, Vec<&str>)> {
+    let mut advice: Vec<(&str, Vec<&str>)> = Vec::new();
+    for exposure in exposures {
+        let label = exposure.label.as_str();
+        match advice.iter_mut().find(|(it, _)| *it == exposure.action) {
+            Some((_, labels)) => labels.push(label),
+            None => advice.push((exposure.action.as_str(), vec![label])),
+        }
+    }
+    advice.retain(|(_, labels)| labels.len() > 1);
+    advice
+}
+
+/// `A and B`, or `A, B and 9 more`.
+fn first_of(labels: &[&str]) -> String {
+    match labels {
+        [first, second] => format!("{first} and {second}"),
+        [first, second, others @ ..] => format!("{first}, {second} and {} more", others.len()),
+        _ => labels.concat(),
+    }
+}
+
+/// `has_advice` says whether what to do about it is listed here.
+fn add_exposure(page: &mut Page, exposure: &Exposure, has_advice: bool) {
     let label = &exposure.label;
     let title = match exposure.provider.as_deref() {
         Some(provider) if !label.starts_with(provider) => format!("{label} ({provider})"),
@@ -600,7 +629,9 @@ fn add_exposure(page: &mut Page, exposure: &Exposure) {
     if hidden > 0 {
         page.line(dim(format!("and {hidden} more (--json lists every place)")));
     }
-    page.item(accent("→ "), exposure.action.as_str());
+    if has_advice {
+        page.item(accent("→ "), exposure.action.as_str());
+    }
     if let Some(url) = &exposure.revoke_url {
         if !exposure.action.contains(url.as_str()) {
             page.line(dim("  rotate: ") + url.as_str());
