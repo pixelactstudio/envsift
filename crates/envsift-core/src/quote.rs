@@ -7,7 +7,8 @@
 /// `word` as POSIX shells read it back. Plain words stay as they are.
 pub fn quote(word: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "_-./:,+@%=".contains(c);
-    if !word.is_empty() && word.chars().all(is_plain) {
+    // zsh looks for a program called `x` when a word is `=x`.
+    if !word.is_empty() && !word.starts_with('=') && word.chars().all(is_plain) {
         return word.to_owned();
     }
     format!("'{}'", word.replace('\'', r"'\''"))
@@ -63,6 +64,7 @@ mod tests {
     fn quotes_words_that_are_not_plain() {
         assert_eq!(quote("--app=web"), "--app=web");
         assert_eq!(quote(""), "''");
+        assert_eq!((quote("=ls"), quote("~")), ("'=ls'".into(), "'~'".into()));
         assert_eq!(quote("echo it's"), r"'echo it'\''s'");
     }
 
