@@ -373,7 +373,7 @@ fn explain(
 ) -> Explanation {
     let inventory = &project.inventory;
     let workspace = &inventory.workspace;
-    let mut asked: Vec<(&App, Option<bool>)> = inventory
+    let mut asked: Vec<(&App, Option<bool>)> = project
         .readers(name)
         .into_iter()
         .map(|reader| (reader.app, Some(reader.direct)))
@@ -383,8 +383,8 @@ fn explain(
         files.any(|file| assignment(inventory, &file.path, name).is_some())
     };
     if let Some(app) = project.app() {
-        let direct = asked.iter().find(|(reader, _)| reader.dir == app.dir);
-        asked = vec![(app, direct.and_then(|(_, direct)| *direct))];
+        let direct = asked.first().and_then(|(_, direct)| *direct);
+        asked = vec![(app, direct)];
     } else if asked.is_empty() {
         let apps = workspace.apps.iter();
         asked.extend(apps.filter(|app| loads(app)).map(|app| (app, None)));

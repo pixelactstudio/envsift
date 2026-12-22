@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use clap::Args;
 use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
-use envsift_core::inventory::{Inventory, Mention, Place, Reader};
+use envsift_core::inventory::{Inventory, Mention, Place};
 use envsift_core::scanner::{Scope, Unreadable, Usage, UsageContext};
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::App;
@@ -360,10 +360,7 @@ fn describe<'a>(
     // Stable, so files stay sorted inside each scope.
     mentions.sort_by_key(|mention| mention.scope);
 
-    let readers = inventory.readers(name).into_iter();
-    let readers =
-        readers.filter(|reader| project.app().is_none_or(|app| app.dir == reader.app.dir));
-    let readers: Vec<Reader<'_>> = readers.collect();
+    let readers = project.readers(name);
     let apps: Vec<AppSource> = readers
         .iter()
         .map(|reader| AppSource {

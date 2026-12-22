@@ -2,7 +2,7 @@
 
 use clap::Args;
 use envsift_core::envfiles::EnvFilesError;
-use envsift_core::inventory::{Inventory, InventoryError};
+use envsift_core::inventory::{Inventory, InventoryError, Reader};
 use envsift_core::scanner::ScanError;
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::App;
@@ -51,6 +51,18 @@ impl Project {
     pub fn app(&self) -> Option<&App> {
         let apps = &self.inventory.workspace.apps;
         self.focus.map(|position| &apps[position])
+    }
+
+    /// The apps that read `name`, or the one to look at. A library counts only when no app reads
+    /// the name, because nobody runs it by itself.
+    pub fn readers(&self, name: &str) -> Vec<Reader<'_>> {
+        let mut readers = self.inventory.readers(name);
+        if let Some(app) = self.app() {
+            readers.retain(|reader| reader.app.dir == app.dir);
+        } else if readers.iter().any(|reader| reader.app.is_app) {
+            readers.retain(|reader| reader.app.is_app);
+        }
+        readers
     }
 
     /// Whether the app to look at runs the code in `file`. Always true for all of them.

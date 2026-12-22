@@ -191,3 +191,18 @@ fn why_says_when_turbo_drops_a_variable_of_the_shell() {
         assert!(!text.contains("turbo.json"), "{text}");
     }
 }
+
+#[test]
+fn a_library_is_not_an_app_without_a_value() {
+    let project = monorepo();
+    // No app depends on it, so nothing says who runs its code.
+    project.write("packages/jobs/package.json", r#"{ "name": "@acme/jobs" }"#);
+    let code = "const origin = process.env.WEB_ORIGIN;\n";
+    project.write("packages/jobs/index.js", code);
+    let mut command = envsift(&project);
+    command.env_remove("WEB_ORIGIN").args(["why", "WEB_ORIGIN"]);
+    let text = stdout(&mut command, 0);
+    assert!(text.starts_with("✓ WEB_ORIGIN comes from .env:2"), "{text}");
+    let scan = json_of(&project, &["scan", "WEB_ORIGIN"], 0);
+    assert_eq!(scan["variables"][0]["status"], "set");
+}
