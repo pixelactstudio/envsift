@@ -61,7 +61,7 @@ impl Audit {
         let reader = thread::spawn({
             let done = Arc::clone(&done);
             let root = root.to_path_buf();
-            move || collect(audit, trace, &root, &done)
+            move || collect(audit, trace, &root, &done, thread::sleep)
         });
         Ok(Some(Self {
             keeper: keeper(&pipe).ok(),
@@ -118,8 +118,15 @@ fn keeper(pipe: &Path) -> io::Result<Child> {
         .spawn()
 }
 
-/// Reads the pipe until `done`, and writes the trace events of what comes.
-fn collect(mut audit: impl Read, mut trace: impl Write, root: &Path, done: &AtomicBool) {
+/// Reads the pipe until `done`, and writes the trace events of what comes. `wait` is the pause
+/// between two turns.
+fn collect(
+    mut audit: impl Read,
+    mut trace: impl Write,
+    root: &Path,
+    done: &AtomicBool,
+    mut wait: impl FnMut(Duration),
+) {
     let mut log = Log::new(root);
     let mut pending = Vec::new();
     let mut chunk = vec![0; 16 * 1024];
@@ -152,7 +159,7 @@ fn collect(mut audit: impl Read, mut trace: impl Write, root: &Path, done: &Atom
         if last {
             break;
         }
-        thread::sleep(pause);
+        wait(pause);
     }
 }
 
@@ -377,8 +384,7 @@ fn decode(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::time::Instant;
+    use std::collections::VecDeque;
 
     use envsift_core::trace::parse_jsonl;
 
@@ -467,31 +473,29 @@ mod tests {
         assert_eq!(fs::read_link(&pipe).unwrap(), Path::new("/dev/null"));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn does_not_leave_deno_waiting_on_a_full_pipe() {
-        let dir = tempfile::tempdir().unwrap();
-        let trace = dir.path().join("trace.jsonl");
-        fs::write(&trace, "").unwrap();
-        let audit = Audit::start(dir.path(), &trace, dir.path())
-            .unwrap()
-            .unwrap();
-        let mut pipe = fs::OpenOptions::new()
-            .write(true)
-            .open(&audit.env()[0].1)
-            .unwrap();
-        let frame = "f".repeat(4 * 1024);
-        let line = format!("{{\"permission\":\"env\",\"stack\":[\"{frame}\"]}}\n");
-        let mut waited = Duration::ZERO;
-        // As Deno writes: a record, then a moment of its own work.
-        for _ in 0..1000 {
-            let started = Instant::now();
-            pipe.write_all(line.as_bytes()).unwrap();
-            waited += started.elapsed();
-            thread::sleep(Duration::from_millis(1));
+    /// A pipe that has one piece, or nothing, each time it is read.
+    struct Script(VecDeque<Option<&'static str>>);
+
+    impl Read for Script {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let Some(piece) = self.0.pop_front().flatten() else {
+                return Err(io::ErrorKind::WouldBlock.into());
+            };
+            buffer[..piece.len()].copy_from_slice(piece.as_bytes());
+            Ok(piece.len())
         }
-        // With 50 ms between two reads, whatever came, the writes wait for about 2 s.
-        assert!(waited < Duration::from_secs(1), "{waited:?}");
-        drop(audit);
+    }
+
+    /// Deno waits while the pipe is full, so a long pause after something came slows it down.
+    #[test]
+    fn reads_the_pipe_again_soon_while_something_comes() {
+        let pipe = Script([Some("x\n"), None, Some("x\n")].into());
+        let done = AtomicBool::new(false);
+        let mut pauses = Vec::new();
+        collect(pipe, io::sink(), Path::new("/p"), &done, |pause| {
+            pauses.push(pause.as_millis());
+            done.store(pauses.len() == 9, Ordering::SeqCst);
+        });
+        assert_eq!(pauses, [1, 1, 2, 4, 8, 16, 32, 50, 50]);
     }
 }

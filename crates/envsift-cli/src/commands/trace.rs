@@ -563,6 +563,7 @@ fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliErro
         allow_file: allow_name(args).display().to_string(),
         save: suggest(ctx, args, "--save"),
         check: suggest(ctx, args, "--check"),
+        fake: print::envsift_line(&ctx.root, &["exec", "--fake-keys"], &args.command),
         verbose: output.is_verbose(),
         narrowed: args.package.is_some() || args.var.is_some(),
     };

@@ -775,7 +775,8 @@ command counts as that command (`sh -c env` is `run:env`), a shell that runs sev
 itself (`run:sh`), and a worker that runs code from a string, or has its own environment or
 flags, as `run:worker`. What code from a string does in a worker counts for the package that
 started it. `--save` adds and never removes, so delete the entries you no longer
-want. A failed check names the package, version, file and line, and the command that accepts it.
+want. A failed check names the package, version, file and line, the command that accepts it, and
+the one that runs with [fake API keys](./agents.md#fake-keys) instead.
 
 Not checked: code a bundler copies into your app's own output counts as your app (`next build`
 does this, `next dev` keeps the package names); Next.js middleware and `runtime = "edge"`
@@ -795,8 +796,11 @@ worth blocking is the one that would try.
 
 For packages that do not hide, `--check` does the job: it fails as soon as one does something new,
 and you look before you accept it. What keeps a key from a package is not giving the program the
-key at all. Deno can also refuse a variable itself (`--deny-env=NAME`), for the whole program, not
-for one package.
+key at all: [`envsift exec --fake-keys`](./agents.md#fake-keys) hands it fakes of the API keys in
+your env files, and puts the real ones only into requests to their own service. Database addresses,
+signing secrets and keys that are only in your shell stay real, and a package that opens an env file
+itself still reads the real ones. Deno can also refuse a variable (`--deny-env=NAME`), for the whole program,
+not for one package.
 
 ## Protect this machine and repository
 
