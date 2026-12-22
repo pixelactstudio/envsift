@@ -447,8 +447,8 @@ impl Planner<'_> {
         fixes: &mut Vec<Fix>,
     ) -> Result<(), CliError> {
         let findings = findings.filter(|finding| self.is_about_names(finding));
-        let files = findings.filter_map(|it| it.file.clone());
-        let paths: Vec<String> = files.filter(|it| self.shared_file(it).is_none()).collect();
+        let paths = findings.filter_map(|it| it.file.clone());
+        let paths: Vec<String> = paths.filter(|it| self.shared_file(it).is_none()).collect();
         let title = match paths.as_slice() {
             [] => return Ok(()),
             [file] => format!("Keep {file} out of git"),
