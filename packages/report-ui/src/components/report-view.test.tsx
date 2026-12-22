@@ -278,10 +278,16 @@ describe("ReportView with a version 2 report", () => {
     expect(screen.getByText("40 points")).toBeTruthy()
     expect(screen.getByText("envsift fix --only git")).toBeTruthy()
     expect(screen.getByText("apps/web/public/vendor.js")).toBeTruthy()
+    // A loss without a command says so on its button.
+    expect(
+      screen.getByRole("button", {
+        name: "See how to fix: 1 secret with a public prefix",
+      })
+    ).toBeTruthy()
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "See how to fix: 1 name with a probable typo",
+        name: "Show findings: 1 name with a probable typo",
       })
     )
     expect(selectedTab()).toContain("Findings")

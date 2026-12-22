@@ -344,11 +344,12 @@ describe("version 2 reports", () => {
       ...DEFAULT_QUERY,
       app: "apps/worker",
     })
+    // Those with findings come first: the list sorts by severity, then name.
     expect(worker.map((entry) => entry.variable.name)).toEqual([
-      "DATABASE_URL",
       "DB_LOG",
-      "REDIS_URL",
       "SLACK_WEBHOOK_URL",
+      "DATABASE_URL",
+      "REDIS_URL",
     ])
 
     // A finding without `apps` is about all of them.
