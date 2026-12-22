@@ -358,14 +358,27 @@ or 2024-11-05 are accepted). Its tools never return a value:
 
 | Tool            | What it does                                                                                                                                                             |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `env_describe`  | Variable names of an environment with the shape of each value (kind, provider, length, URL host), the files that define it and whether it looks secret.                  |
-| `env_missing`   | Variables the code reads or `.env.example` lists that the environment does not define, with where they are used.                                                         |
+| `env_describe`  | The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, kind, URL host) and the files that define them.            |
+| `env_missing`   | Variables that the code reads but that have no value, with the place in the code. The ones that the code cannot run without come first.                                  |
 | `run_with_env`  | Runs a command (argv array, or a string for the shell) with the values. Scrubbed stdout and stderr (64 KiB each), exit code, timeout 120 s by default and 600 s at most. |
 | `request_value` | Asks you, through the client's elicitation prompt, to enter a value. It is saved to the team file or `.env` (kept gitignored) and never returned to the agent.           |
 
-Every tool takes an optional `env` (default `development`). A tool asked for a `deny`
-environment refuses. `request_value` needs a client that supports elicitation; otherwise it
-tells the agent to ask you to run `envsift team set <NAME>` or edit `.env` yourself.
+Every tool takes an optional `env` (default `development`) and, in a monorepo, an `app` by name or
+folder. `run_with_env` runs the command in the folder of that app, with the values of its env files.
+
+Answers are short, about 1,500 tokens at most, so that a large repository does not fill the agent's
+context. When there is too much to say, an answer has the names alone. `env_describe` and
+`env_missing` can be asked about less:
+
+| Argument  | What it does                                                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `query`   | Only names with this in them. `*` stands for anything, as in `STRIPE_*`.                                                        |
+| `only`    | One part of the answer: `secrets`, `config` or `empty`; for `env_missing` `required`, `unclear`, `optional` or `example`.        |
+| `details` | `true` says more about each variable: its length and every file, or every place in the code. The answer can be five times longer. |
+
+A tool asked for a `deny` environment refuses. `request_value` needs a client that supports
+elicitation; otherwise it tells the agent to ask you to run `envsift team set <NAME>` or edit `.env`
+yourself.
 
 ## The scrubber
 

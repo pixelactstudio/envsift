@@ -1406,7 +1406,7 @@ fn not_in(files: &[&FileLine]) -> Text {
 }
 
 /// What a value looks like: `Stripe live key`, `Postgres URL on localhost`, `text, 12 long`.
-fn describe(shape: &Shape) -> Text {
+pub(crate) fn describe(shape: &Shape) -> Text {
     if shape.hidden {
         return dim("hidden in this lock");
     }

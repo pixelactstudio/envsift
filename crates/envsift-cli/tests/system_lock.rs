@@ -522,7 +522,7 @@ fn the_mcp_server_works_from_the_inside() {
         .write("calls", &(calls.join("\n") + "\n"));
     // Many agents start MCP servers with next to no environment.
     let shown = repository.locked("env -i HOME=$HOME PATH=$PATH $envsift mcp < calls");
-    assert!(shown.contains("\"definedIn\""), "{shown}");
+    assert!(shown.contains("  API_TOKEN: secret"), "{shown}");
     assert!(shown.contains("[API_TOKEN]"), "{shown}");
     // MCP answers hold the output twice, as text and as JSON.
     assert_eq!(hidden_reads(&shown), 2, "{shown}");
