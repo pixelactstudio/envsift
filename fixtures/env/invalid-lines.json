@@ -2,10 +2,13 @@
   "name": "invalid lines",
   "input": "VALID=yes\nnot valid\n1BAD=x",
   "expected": {
-    "entries": [{ "key": "VALID", "value": "yes", "line": 1 }],
+    "entries": [
+      { "key": "VALID", "value": "yes", "line": 1 },
+      { "key": "1BAD", "value": "x", "line": 3 }
+    ],
     "issues": [
       { "severity": "error", "line": 2 },
-      { "severity": "error", "line": 3 }
+      { "severity": "warning", "line": 3, "key": "1BAD" }
     ],
     "duplicateKeys": []
   }

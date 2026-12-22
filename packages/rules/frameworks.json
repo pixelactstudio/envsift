@@ -13,6 +13,7 @@
       "defaultMode": "development",
       "loadOrder": [".env.{mode}.local", ".env.local", ".env.{mode}", ".env"],
       "skipInTest": [".env.local"],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart `next dev` after changing env files; they are read once at startup.",
@@ -53,6 +54,7 @@
       "defaultMode": "development",
       "loadOrder": [".env"],
       "skipInTest": [],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart `nuxi dev` after changing .env.",
@@ -74,6 +76,7 @@
       "defaultMode": "development",
       "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
       "skipInTest": [],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart `vite dev` after changing env files.",
@@ -95,6 +98,7 @@
       "defaultMode": "development",
       "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
       "skipInTest": [],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart `astro dev` after changing env files.",
@@ -114,6 +118,7 @@
       "defaultMode": "development",
       "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
       "skipInTest": [],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart the dev server after changing env files.",
@@ -185,6 +190,26 @@
       ]
     },
     {
+      "id": "nestjs",
+      "name": "NestJS",
+      "detect": {
+        "npm": ["@nestjs/core"],
+        "files": ["nest-cli.json"]
+      },
+      "publicPrefixes": [],
+      "defaultMode": "development",
+      "loadOrder": [".env"],
+      "skipInTest": [],
+      "exclusive": false,
+      "shellWins": true,
+      "restartHint": "Restart `nest start` after changing .env; ConfigModule reads it once at startup.",
+      "docsUrl": "https://docs.nestjs.com/techniques/configuration",
+      "notes": [
+        "ConfigModule.forRoot() reads .env from the folder the app starts in; envFilePath changes that.",
+        "With ignoreEnvFile: true, ConfigModule only sees variables that something else has set."
+      ]
+    },
+    {
       "id": "vite",
       "name": "Vite",
       "detect": {
@@ -196,6 +221,7 @@
       "defaultMode": "development",
       "loadOrder": [".env.{mode}.local", ".env.{mode}", ".env.local", ".env"],
       "skipInTest": [],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart `vite` after changing env files; they are read once at startup.",
@@ -217,6 +243,7 @@
       "defaultMode": "development",
       "loadOrder": [".env.{mode}.local", ".env.local", ".env.{mode}", ".env"],
       "skipInTest": [".env.local"],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart `npm start` after changing env files.",
@@ -236,6 +263,7 @@
       "defaultMode": "development",
       "loadOrder": [".env.{mode}.local", ".env.local", ".env.{mode}", ".env"],
       "skipInTest": [".env.local"],
+      "expand": "dotenv-expand",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Restart `npx expo start --clear` after changing env files.",
@@ -261,6 +289,24 @@
       "rebuildHint": "GATSBY_ values are inlined at build time: rebuild and redeploy after changing them.",
       "docsUrl": "https://www.gatsbyjs.com/docs/how-to/local-development/environment-variables/",
       "notes": []
+    },
+    {
+      "id": "cloudflare-workers",
+      "name": "Cloudflare Workers",
+      "detect": {
+        "files": ["wrangler.toml", "wrangler.json", "wrangler.jsonc"]
+      },
+      "publicPrefixes": [],
+      "defaultMode": "development",
+      "loadOrder": [".dev.vars.{mode}", ".dev.vars", ".env"],
+      "skipInTest": [],
+      "exclusive": true,
+      "shellWins": false,
+      "restartHint": "Restart `wrangler dev` after changing .dev.vars.",
+      "docsUrl": "https://developers.cloudflare.com/workers/configuration/secrets/",
+      "notes": [
+        "wrangler dev reads .dev.vars, or .env when there is no .dev.vars. Deployed Workers get secrets from `wrangler secret put`."
+      ]
     },
     {
       "id": "node-dotenv",
@@ -317,6 +363,7 @@
       "defaultMode": "default",
       "loadOrder": [".env"],
       "skipInTest": [],
+      "expand": "compose",
       "exclusive": false,
       "shellWins": true,
       "restartHint": "Run `docker compose up -d` again to recreate the containers with the new values.",

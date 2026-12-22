@@ -1,0 +1,20 @@
+{
+  "name": "empty quoted values",
+  "input": "A=\"\"\nB='' # note\nC=``\nD=\"\nE=1",
+  "expected": {
+    "entries": [
+      { "key": "A", "value": "", "line": 1 },
+      { "key": "B", "value": "", "line": 2 },
+      { "key": "C", "value": "", "line": 3 },
+      { "key": "D", "value": "\"", "line": 4 },
+      { "key": "E", "value": "1", "line": 5 }
+    ],
+    "issues": [
+      { "severity": "warning", "line": 1, "key": "A" },
+      { "severity": "warning", "line": 2, "key": "B" },
+      { "severity": "warning", "line": 3, "key": "C" },
+      { "severity": "error", "line": 4, "key": "D" }
+    ],
+    "duplicateKeys": []
+  }
+}

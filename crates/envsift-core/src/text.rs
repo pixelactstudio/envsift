@@ -5,11 +5,6 @@ pub(crate) fn is_js_whitespace(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
-/// Line terminators as JavaScript defines them (what `.` does not match).
-pub(crate) fn is_line_terminator(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
-}
-
 /// `String.prototype.trim`.
 pub(crate) fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_whitespace)
@@ -70,7 +65,6 @@ mod tests {
         assert_eq!(js_trim("\u{feff} a \t"), "a");
         assert_eq!(js_trim_end("a \u{a0}"), "a");
         assert!(!is_js_whitespace('\u{85}'));
-        assert!(is_line_terminator('\u{2028}'));
     }
 
     #[test]

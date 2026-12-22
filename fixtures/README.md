@@ -6,6 +6,7 @@ Cross-language test data. Every value here is fake and exists only for tests.
 | Directory   | Contents                                                       |
 | ----------- | -------------------------------------------------------------- |
 | `env/`      | `.env` parser cases shared by `@envsift/core` and Rust         |
+| `env-corpus/` | Whole env files we must read like Node's `util.parseEnv`     |
 | `projects/` | Small sample projects for the scanner and framework detection  |
 | `crypto/`   | Interop vectors for send/open and team mode (test-only keys)   |
 
