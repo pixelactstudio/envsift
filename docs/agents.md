@@ -197,16 +197,19 @@ lists.
 
 **A secret keeps its rules under another name.** An env file can put one value into another, as in
 `NOTE=${STRIPE_KEY}`. Then the rules for `STRIPE_KEY` count for `NOTE` too, and it gets the same
-fake key. A key goes only to hosts that the rules for both names allow. The question, the log and
-`env_describe` name both: `NOTE (from STRIPE_KEY)`. The same goes for a secret in your shell that
-an env file refers to.
+fake key. A key goes only to hosts that the rules for both names allow. The question and
+the log name both: `NOTE (from STRIPE_KEY)`, and `env_describe` says `has the secret of STRIPE_KEY`.
+The same goes for a secret in your shell that an env file refers to.
 
 **Live keys** need approval whatever file they are in, because a plain `.env` often holds one. A key
 counts as live when its provider marks it (`sk_live_...`), when the value says `live_`, or when it
 is a secret and a part of its name is `LIVE`, `PROD` or `PRODUCTION`.
 
 **Subfolders** follow the policies of the folders above them. When several files mention an
-environment, the strictest rule counts.
+environment, the strictest rule counts. An app of a monorepo can have a file of its own, which
+belongs to its folder. It also counts for another app that loads an env file of that folder, through
+a link or `env_file:` in a compose file. An agent that moves the folder leaves the rule behind, so
+put a rule that has to hold in any case at the root of the repository.
 
 **Changes to the file** are treated differently, because an agent can edit it:
 
@@ -364,14 +367,27 @@ or 2024-11-05 are accepted). Its tools never return a value:
 
 | Tool            | What it does                                                                                                                                                             |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `env_describe`  | Variable names of an environment with the shape of each value (kind, provider, length, URL host), the files that define it, if it looks secret and whose secrets it has. |
-| `env_missing`   | Variables the code reads or `.env.example` lists that the environment does not define, with where they are used.                                                         |
+| `env_describe`  | The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, URL host), whose secret it holds, and its files.           |
+| `env_missing`   | Variables that the code reads but that have no value, with the place in the code. The ones that the code cannot run without come first.                                  |
 | `run_with_env`  | Runs a command (argv array, or a string for the shell) with the values. Scrubbed stdout and stderr (64 KiB each), exit code, timeout 120 s by default and 600 s at most. |
 | `request_value` | Asks you, through the client's elicitation prompt, to enter a value. It is saved to the team file or `.env` (kept gitignored) and never returned to the agent.           |
 
-Every tool takes an optional `env` (default `development`). A tool asked for a `deny`
-environment refuses. `request_value` needs a client that supports elicitation; otherwise it
-tells the agent to ask you to run `envsift team set <NAME>` or edit `.env` yourself.
+Every tool takes an optional `env` (default `development`) and, in a monorepo, an `app` by name or
+folder. `run_with_env` runs the command in the folder of that app, with the values of its env files.
+
+Answers are short, about 1,500 tokens at most, so that a large repository does not fill the agent's
+context. When there is too much to say, an answer has the names alone. `env_describe` and
+`env_missing` can be asked about less:
+
+| Argument  | What it does                                                                                                                    |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `query`   | Only names with this in them. `*` stands for anything, as in `STRIPE_*`.                                                        |
+| `only`    | One part of the answer: `secrets`, `config` or `empty`; for `env_missing` `required`, `unclear`, `optional` or `example`.        |
+| `details` | `true` says more about each variable: its length and every file, or every place in the code. The answer can be five times longer. |
+
+A tool asked for a `deny` environment refuses. `request_value` needs a client that supports
+elicitation; otherwise it tells the agent to ask you to run `envsift team set <NAME>` or edit `.env`
+yourself.
 
 ## The scrubber
 

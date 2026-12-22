@@ -1,12 +1,14 @@
 //! The repository a command looks at: every app, or the one the user is in or asked for.
 
+use std::path::Path;
+
 use clap::Args;
 use envsift_core::envfiles::EnvFilesError;
 pub use envsift_core::inventory::label;
 use envsift_core::inventory::{Inventory, InventoryError, Reader};
 use envsift_core::scanner::ScanError;
 use envsift_core::suggest::suggestions;
-use envsift_core::workspace::App;
+use envsift_core::workspace::{App, Workspace};
 
 use super::Context;
 use crate::error::CliError;
@@ -36,13 +38,19 @@ impl Project {
         let spinner = Spinner::start(ctx.output, "Reading the project");
         let inventory = Inventory::read(&ctx.root).map_err(inventory_error)?;
         drop(spinner);
+        Self::focused(inventory, &ctx.root, arg.app.as_deref())
+    }
+
+    /// A repository that was read already, with the app called `name`, or the one around `folder`.
+    pub fn focused(
+        inventory: Inventory,
+        folder: &Path,
+        name: Option<&str>,
+    ) -> Result<Self, CliError> {
         let workspace = &inventory.workspace;
-        let app = match &arg.app {
-            Some(name) => {
-                let app = workspace.app(name);
-                Some(app.ok_or_else(|| unknown_app(name, &inventory))?)
-            }
-            None => workspace.app_at(&ctx.root),
+        let app = match name {
+            Some(name) => Some(find_app(workspace, name)?),
+            None => workspace.app_at(folder),
         };
         let focus = app.and_then(|app| workspace.apps.iter().position(|it| it.dir == app.dir));
         Ok(Self { inventory, focus })
@@ -84,8 +92,14 @@ impl Project {
     }
 }
 
-fn unknown_app(name: &str, inventory: &Inventory) -> CliError {
-    let apps = &inventory.workspace.apps;
+/// The app with this name or folder.
+pub fn find_app<'a>(workspace: &'a Workspace, name: &str) -> Result<&'a App, CliError> {
+    let app = workspace.app(name);
+    app.ok_or_else(|| unknown_app(name, workspace))
+}
+
+fn unknown_app(name: &str, workspace: &Workspace) -> CliError {
+    let apps = &workspace.apps;
     let error = CliError::Usage(format!("there is no app `{name}`"));
     let similar = suggestions(name, apps.iter().map(label), 2);
     if !similar.is_empty() {

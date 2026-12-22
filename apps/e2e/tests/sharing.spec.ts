@@ -100,13 +100,44 @@ test("send passes on the chosen variables with a note and an end date", async ({
   await page.getByRole("button", { name: "Encrypt", exact: true }).click()
   const fragment = await fragmentOf(page, "#send-link")
   // A raw age file has no room for a note or an end date.
-  await expect(page.getByText("Download .age")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Download .age" })).toHaveCount(
+    0
+  )
 
   const reader = await context.newPage()
   const plaintext = await openAndDecrypt(reader, fragment, key)
   await expect(plaintext).toHaveValue("API_URL=https://api.example.test\n")
   await expect(reader.getByText("For the staging box")).toBeVisible()
   await expect(reader.getByText("EnvSift stops showing this on")).toBeVisible()
+})
+
+test("send refuses a key without quotes", async ({ context, page }) => {
+  const key = generateTestKey()
+  await mockGitHub(page, { [USER]: key })
+  // Joined here, so that no key stands in the file, not even a made-up one.
+  const block = [
+    ["-----BEGIN", "PRIVATE KEY-----"].join(" "),
+    "dGFpbA==",
+    ["-----END", "PRIVATE KEY-----"].join(" "),
+  ].join("\n")
+
+  await page.goto("/send")
+  await page
+    .locator("#send-source")
+    .fill(`API_URL=https://api.example.test\nTLS_KEY=${block}`)
+  await addRecipient(page, "send")
+  const encrypt = page.getByRole("button", { name: "Encrypt", exact: true })
+  await expect(
+    page.getByRole("alert").filter({ hasText: "TLS_KEY on line 2" })
+  ).toBeVisible()
+  await expect(encrypt).toBeDisabled()
+
+  await page.getByRole("checkbox", { name: "TLS_KEY" }).uncheck()
+  await encrypt.click()
+  const fragment = await fragmentOf(page, "#send-link")
+  const reader = await context.newPage()
+  const plaintext = await openAndDecrypt(reader, fragment, key)
+  await expect(plaintext).toHaveValue("API_URL=https://api.example.test\n")
 })
 
 test("a request is filled in and the answers open", async ({

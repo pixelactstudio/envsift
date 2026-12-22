@@ -567,18 +567,39 @@ pub fn folders(state: &Path, root: &Path) -> Result<Vec<FolderPolicy>, CliError>
 pub fn in_force(ctx: &Context) -> Result<Policy, CliError> {
     let folders = folders(&ctx.paths.state, &ctx.root)?;
     for folder in &folders {
-        let untrusted = folder.untrusted();
-        if !untrusted.is_empty() {
-            let changes: Vec<String> = untrusted.iter().map(Change::text).collect();
-            ctx.output.warn(&format!(
-                "{} allows agents more than you trusted, so these rules do not count yet: {}. \
-                 Review them with `envsift agent trust`",
-                Policy::path(&folder.folder).display(),
-                changes.join(", ")
-            ));
-        }
+        warn_about_untrusted(ctx, folder);
     }
     Ok(FolderPolicy::combine(folders))
+}
+
+/// [`in_force`] for the values of `files`. An app can load the file of another folder, through a
+/// link or a compose file, and then the rules of that folder count too. Warns about those only.
+pub fn in_force_for(ctx: &Context, files: &[PathBuf]) -> Result<Policy, CliError> {
+    let state = &ctx.paths.state;
+    let mut found = folders(state, &ctx.root)?;
+    for folder in files.iter().filter_map(|file| file.parent()) {
+        for policy in folders(state, folder)? {
+            if found.iter().all(|known| known.folder != policy.folder) {
+                warn_about_untrusted(ctx, &policy);
+                found.push(policy);
+            }
+        }
+    }
+    Ok(FolderPolicy::combine(found))
+}
+
+fn warn_about_untrusted(ctx: &Context, folder: &FolderPolicy) {
+    let untrusted = folder.untrusted();
+    if untrusted.is_empty() {
+        return;
+    }
+    let changes: Vec<String> = untrusted.iter().map(Change::text).collect();
+    ctx.output.warn(&format!(
+        "{} allows agents more than you trusted, so these rules do not count yet: {}. Review them \
+         with `envsift agent trust`",
+        Policy::path(&folder.folder).display(),
+        changes.join(", ")
+    ));
 }
 
 #[cfg(test)]

@@ -33,17 +33,20 @@ use envsift_core::envfiles;
 use envsift_core::trace::{self, Access, Runtime, TraceEvent, TraceSummary};
 use serde::Serialize;
 
-use self::allow::{AllowFile, DEFAULT_ALLOW_FILE};
+use self::allow::AllowFile;
+pub use self::allow::DEFAULT_ALLOW_FILE;
 use self::hooks::{InstalledHooks, Native};
+pub use self::print::{deeds, why_unseen};
 
 use super::{CommandResult, Context};
 
 use crate::broker::caller::Person;
 use crate::broker::lock::{self, Launch};
-use crate::broker::{process, values};
+use crate::broker::{process, project_base, values};
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
-use crate::share::child;
+use crate::share::files::check_link;
+use crate::share::{child, prompt};
 
 const DEFAULT_OUT: &str = "envsift-trace.jsonl";
 
@@ -55,10 +58,15 @@ const NOTHING_TRACED: &str = "nothing was traced, so no package could be checked
 const NOTHING_TRACED_WHY: &str = "The hooks need a Node.js, Python or Deno process besides the \
                                   package manager, and some task runners drop PYTHONPATH.";
 const NOTHING_TRACED_NEXT: &str = "trace the command that starts your app, such as `node app.js`";
-/// The same for a run with code that was not watched.
-const UNSEEN_WHY: &str = "Bun code cannot be traced, and Deno records what it reads only from \
-                          version 2.5 on, not on Windows.";
-const UNSEEN_NEXT: &str = "run that part with Node.js, or trace the rest on its own";
+/// The same for a run with code that was not watched: why, and what to do.
+const UNSEEN_BUN: [&str; 2] = [
+    "Bun code cannot be traced: `Bun.env` cannot be watched.",
+    "run that part with Node.js, or trace the rest on its own",
+];
+const UNSEEN_DENO: [&str; 2] = [
+    "Deno records what it reads only from version 2.5 on, not on Windows.",
+    "use Deno 2.5 or newer on Linux or macOS, or trace the rest on its own",
+];
 
 /// Its ` -- ` is how `envsift trace npm start` gets told where the command belongs.
 const USAGE: &str = "envsift trace [OPTIONS] -- <COMMAND>...\n       \
@@ -235,7 +243,7 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
     if args.raw {
         Person::at_terminal()?;
     }
-    let run = Run::prepare(ctx, args)?;
+    let run = Run::prepare(ctx, args, prompt::interactive())?;
     let (exit_code, timed_out) = trace_command(ctx, &run)?;
     run.finished(exit_code, timed_out)
 }
@@ -252,11 +260,13 @@ struct Run {
 }
 
 impl Run {
-    /// Reads the allow file and empties the trace file, before the command runs.
-    fn prepare(ctx: &Context, args: &TraceArgs) -> Result<Self, CliError> {
+    /// Reads the allow file and empties the trace file, before the command runs. With `can_ask`
+    /// a person can say that a link out of the project is theirs.
+    fn prepare(ctx: &Context, args: &TraceArgs, can_ask: bool) -> Result<Self, CliError> {
         let allow_path = ctx.root.join(allow_name(args));
-        let allow = read_allow_file(ctx, args, &allow_path)?;
         let trace_file = absolute(&ctx.root.join(&args.out))?;
+        check_links(ctx, args, &allow_path, &trace_file, can_ask)?;
+        let allow = read_allow_file(ctx, args, &allow_path)?;
         if let Err(error) = fs::write(&trace_file, b"") {
             return Err(CliError::io("could not create the trace file", error));
         }
@@ -492,6 +502,35 @@ fn allow_name(args: &TraceArgs) -> &Path {
     chosen.unwrap_or(Path::new(DEFAULT_ALLOW_FILE))
 }
 
+/// A cloned repository can bring links at the paths that trace writes on its own. A path that a
+/// person typed is theirs.
+fn check_links(
+    ctx: &Context,
+    args: &TraceArgs,
+    allow_path: &Path,
+    trace_file: &Path,
+    can_ask: bool,
+) -> Result<(), CliError> {
+    // This file is emptied before every run, so no link is followed, also not one that stays in
+    // the project: it could lead to an env file.
+    if args.out == Path::new(DEFAULT_OUT) && trace_file.is_symlink() {
+        let message = format!("{DEFAULT_OUT} is a link, and trace empties that file");
+        let error = CliError::failed("trace_link", message);
+        return Err(error.next_step("delete the link, or name the file with `--out`"));
+    }
+    // A link to another file of the project fails when that file is read as an allow file.
+    if args.save.is_some() && allow_name(args) == Path::new(DEFAULT_ALLOW_FILE) {
+        // The folder while there is no file, so that the message shows where the link leads.
+        // What is not there yet is made inside the project.
+        let folder = allow_path.parent().unwrap_or(&ctx.root);
+        let there = |path: &&Path| path.exists() || path.is_symlink();
+        if let Some(path) = [allow_path, folder].into_iter().find(there) {
+            check_link(&project_base(&ctx.root), path, can_ask)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads the allow file before the command runs, so a missing or broken one fails fast. A
 /// plain run only uses the file to leave out what was accepted, and warns when it cannot.
 fn read_allow_file(
@@ -519,6 +558,13 @@ fn read_allow_file(
             Ok(None)
         }
     }
+}
+
+/// Adds what packages did in a run in `root` to the default allow file, as `--save` does.
+pub fn accept(root: &Path, accesses: &[Access]) -> Result<Saved, CliError> {
+    let path = root.join(DEFAULT_ALLOW_FILE);
+    let mut allow = AllowFile::read(&path)?.unwrap_or_default();
+    save(&mut allow, &path, accesses)
 }
 
 /// Adds what the run did to the allow file, and writes it when that changed something.
@@ -558,6 +604,7 @@ fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliErro
         allow_file: allow_name(args).display().to_string(),
         save: suggest(ctx, args, "--save"),
         check: suggest(ctx, args, "--check"),
+        fake: print::envsift_line(&ctx.root, &["exec", "--fake-keys"], &args.command),
         verbose: output.is_verbose(),
         narrowed: args.package.is_some() || args.var.is_some(),
     };
@@ -638,8 +685,10 @@ fn status(args: &TraceArgs, data: &TraceData) -> CommandResult {
             "checked"
         };
         let message = format!("part of the run could not be seen, so it was not {done}");
-        let error = CliError::failed("trace_unseen", message).why(UNSEEN_WHY);
-        return Err(error.next_step(UNSEEN_NEXT));
+        let bun = data.summary.unseen.contains(&Runtime::Bun);
+        let [why, next] = if bun { UNSEEN_BUN } else { UNSEEN_DENO };
+        let error = CliError::failed("trace_unseen", message).why(why);
+        return Err(error.next_step(next));
     }
     if nothing_to_check(args, data) {
         let error = CliError::failed("trace_empty", NOTHING_TRACED);

@@ -116,6 +116,148 @@ fn an_end_date_and_a_note_travel_with_the_values() {
     assert_eq!(raw.status.code(), Some(2), "{}", stderr(&raw));
 }
 
+/// A key in `~/.ssh`. Windows does not take the home folder from the environment.
+#[cfg(unix)]
+fn home_key(setup: &Setup, seed: u64) -> TestKey {
+    let ssh = setup.config.path().join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    ed25519_key(seed, &ssh, "id_ed25519")
+}
+
+#[cfg(unix)]
+#[test]
+fn signs_without_a_question_when_recipients_can_check_it() {
+    let mut setup = Setup::new();
+    setup.write(".env", ENV_TEXT);
+    let alice = home_key(&setup, 1);
+    let _alice = mock_user(&mut setup.server, "alice", &[&alice.public]);
+    let send = |from: &str, more: &[&str]| -> Value {
+        let args = [&["send", "--to", "bob", "--json"][..], more].concat();
+        let sent = setup
+            .command(&args)
+            .env("ENVSIFT_GITHUB_USER", from)
+            .output()
+            .unwrap();
+        assert!(sent.status.success(), "{}", stderr(&sent));
+        assert!(stderr(&sent).contains(from), "{}", stderr(&sent));
+        serde_json::from_slice(&sent.stdout).unwrap()
+    };
+    let signed = send("alice", &[]);
+    assert_eq!(signed["signed"], json!(true));
+    assert_eq!(signed["from"], json!("alice"));
+    let opened = setup.open(&[signed["link"].as_str().unwrap()]);
+    let shown = stderr(&opened);
+    assert!(shown.contains("Signed by alice"), "{shown}");
+    assert!(!shown.contains("not signed"), "{shown}");
+
+    assert_eq!(send("alice", &["--no-sign"])["signed"], json!(false));
+    // The key is not on this profile, and a recipient would see a wrong signature.
+    let unsigned = send("bob", &[]);
+    assert_eq!(unsigned["signed"], json!(false));
+    let opened = setup.open(&[unsigned["link"].as_str().unwrap()]);
+    let shown = stderr(&opened);
+    assert_eq!(shown.matches("not signed").count(), 1, "{shown}");
+    // Nobody is asked for this passphrase.
+    let locked = setup.config.path().join(".ssh/id_ed25519");
+    let key = ssh_key::PrivateKey::from_openssh(fs::read(&locked).unwrap()).unwrap();
+    let mut rng =
+        <rand_chacha::ChaCha20Rng as rand_chacha::rand_core::SeedableRng>::seed_from_u64(5);
+    let key = key.encrypt(&mut rng, "a passphrase").unwrap();
+    fs::write(&locked, key.to_openssh(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    assert_eq!(send("alice", &[])["signed"], json!(false));
+}
+
+#[cfg(unix)]
+#[test]
+fn takes_the_name_of_the_sender_from_the_github_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let setup = Setup::new();
+    setup.write(".env", ENV_TEXT);
+    let gh = setup.config.path().join("gh");
+    let send = |script: &str| -> Value {
+        fs::write(&gh, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", setup.config.path().display());
+        let mut command = setup.command(&["send", "--to", "bob", "--json"]);
+        let sent = command.env("PATH", path).output().unwrap();
+        assert!(sent.status.success(), "{}", stderr(&sent));
+        serde_json::from_slice(&sent.stdout).unwrap()
+    };
+    let asks = "[ \"$*\" = 'config get user --host github.com' ] && echo carol";
+    assert_eq!(send(asks)["from"], json!("carol"));
+    // Whoever made the repository does not decide who the sender is.
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let git = git.args(args).current_dir(setup.work.path());
+        assert!(git.status().unwrap().success());
+    };
+    git(&["config", "github.user", "mallory"]);
+    // Signed out, or something else than a name.
+    assert_eq!(send("exit 1")["from"], Value::Null);
+    assert_eq!(send("echo 'no such key'")["from"], Value::Null);
+    let own = setup.config.path().join(".gitconfig");
+    git(&[
+        "config",
+        "--file",
+        own.to_str().unwrap(),
+        "github.user",
+        "alice",
+    ]);
+    assert_eq!(send(asks)["from"], json!("alice"));
+}
+
+#[test]
+fn says_when_nobody_signed_what_replaces_a_value() {
+    let setup = Setup::new();
+    setup.write("incoming.env", "A=new\nB=new\n");
+    setup.write(".env", "A=old\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let merged = setup.open(&[link, "--merge", "--yes"]);
+    let shown = stderr(&merged);
+    let expected = "Nobody signed this. It replaces your value of A.";
+    assert!(shown.contains(expected), "{shown}");
+    setup.write(".env", "C=1\n");
+    let merged = setup.open(&[link, "--merge", "--yes"]);
+    assert!(!stderr(&merged).contains("Nobody signed"));
+}
+
+#[test]
+fn opens_what_comes_in_on_stdin() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let setup = Setup::new();
+    setup.write(".env", ENV_TEXT);
+    let sent = setup.send(&[]);
+    let link = sent["link"].as_str().unwrap();
+    setup.run(&["send", "--to", "bob", "--out", "raw.age"]);
+    let raw = fs::read(setup.work.path().join("raw.age")).unwrap();
+    let key = setup.bob.private.to_str().unwrap();
+    let open = |args: &[&str], input: &[u8]| {
+        let mut command = setup.command(&[&["open", "-i", key][..], args].concat());
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let with_break = format!("  {link}\n");
+    assert_eq!(stdout(&open(&[], with_break.as_bytes())), ENV_TEXT);
+    assert_eq!(stdout(&open(&["-"], &raw)), ENV_TEXT);
+    let merged = open(&["--yes", "--merge"], link.as_bytes());
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    let named = open(&["--yes", "--merge", "other.env"], link.as_bytes());
+    assert!(named.status.success(), "{}", stderr(&named));
+    assert!(setup.read("other.env").contains("TOKEN=not-a-real-token"));
+    let empty = open(&[], b"\n");
+    assert_eq!(empty.status.code(), Some(2), "{}", stderr(&empty));
+}
+
 #[test]
 fn several_people_can_open_one_link() {
     let mut setup = Setup::new();
@@ -463,6 +605,36 @@ fn does_not_write_through_a_link_that_came_with_the_repository() {
     let named = setup.open(&[link, "--merge", ".env", "--yes"]);
     assert!(named.status.success(), "{}", stderr(&named));
     assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "A=1\nB=2\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_behind_a_link_is_the_same_project() {
+    let setup = next_app();
+    let linked = setup.config.path().join("linked");
+    std::os::unix::fs::symlink(setup.work.path(), &linked).unwrap();
+    let linked = linked.to_str().unwrap();
+    setup.write("incoming.env", "DB_URL=new\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let merged = setup.open(&[link, "--merge", "--yes", "-C", linked]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    let shown = stdout(&merged);
+    assert!(shown.contains("Merged into .env.local ("), "{shown}");
+    assert!(setup.read(".gitignore").contains("/.env.local\n"));
+
+    let file = format!("{linked}/part.env");
+    let named = setup.open(&[link, "--merge", &file, "--yes"]);
+    assert!(named.status.success(), "{}", stderr(&named));
+    let shown = stdout(&named);
+    assert!(shown.contains("Merged into part.env ("), "{shown}");
+    assert!(setup.read(".gitignore").contains("/part.env\n"));
+
+    let file = format!("{linked}/incoming.env");
+    let same = setup.run(&["send", "incoming.env", "--to", "bob", "--out", &file]);
+    assert_eq!(same.status.code(), Some(2), "{}", stdout(&same));
+    assert!(words(&stderr(&same)).contains("the file to send"));
+    assert_eq!(setup.read("incoming.env"), "DB_URL=new\n");
 }
 
 #[test]

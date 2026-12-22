@@ -13,7 +13,7 @@ use crate::suggest::is_misspelling;
 use crate::workspace::{App, Workspace};
 
 /// Languages whose files configure or start things. A name in them does not have to be set.
-const CONFIG_LANGUAGES: &[&str] = &[
+pub const CONFIG_LANGUAGES: &[&str] = &[
     "compose",
     "dockerfile",
     "github-actions",

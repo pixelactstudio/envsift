@@ -30,11 +30,13 @@ export const Route = createFileRoute("/")({
   component: HomePage,
 })
 
-// What `envsift exec` prints when a script writes out what it was given.
+// What `envsift exec` prints when a script writes out what it was given. The
+// fake key is cut short.
 const RUN = [
   "$ envsift exec -- ./migrate.sh",
+  "Fake keys: STRIPE_SECRET_KEY. Real values: DATABASE_URL.",
   "Connecting to [DATABASE_URL]",
-  "Stripe key [STRIPE_SECRET_KEY]",
+  "Stripe key sk_test_VuQa…",
   "Listening on port 3000",
 ]
 
@@ -52,9 +54,10 @@ function HomePage() {
             Let AI agents use your secrets without reading them.
           </h1>
           <p className="mt-4 max-w-2xl text-sm/relaxed text-muted-foreground sm:text-base/relaxed">
-            Claude Code, Codex and Cursor run your app with the real values, and
-            see names where the values would be. EnvSift also explains missing
-            variables, shares files encrypted and keeps secrets out of git.
+            Claude Code, Codex and Cursor run your app with fake API keys that
+            only work at their own service, and see names where secrets would be
+            printed. EnvSift also explains missing variables, shares files
+            encrypted and keeps secrets out of git.
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
             <Link
@@ -84,8 +87,37 @@ function HomePage() {
         </div>
         <Terminal
           lines={RUN}
-          caption="The script got the real values. An agent reading this sees the names."
+          caption="The script got the real database address and a fake Stripe key. An agent reading this sees neither secret."
         />
+      </section>
+
+      <section className="grid items-center gap-8 border-b py-8 lg:grid-cols-[1fr_auto]">
+        <div className="min-w-0">
+          <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">
+            One screen for the whole repository
+          </h2>
+          <p className="mt-3 max-w-xl text-sm/relaxed text-muted-foreground">
+            Run envsift in your project to see its health, every variable with
+            the files and lines that use it, and the questions of AI agents,
+            which you answer with one key.
+          </p>
+          {/* Relative on purpose: the prerender crawls links that start with
+              "/", and would list /cli#app as a page of its own. */}
+          <a
+            href="cli#app"
+            className={cn(
+              buttonVariants({ variant: "outline", size: "lg" }),
+              "mt-4"
+            )}
+            data-ph-capture
+            data-ph-capture-attribute-action="navigate"
+            data-ph-capture-attribute-destination="cli"
+            data-ph-capture-attribute-location="home_app"
+          >
+            The terminal app
+          </a>
+        </div>
+        <AppPicture />
       </section>
 
       {HOME_GROUPS.map((group) => (
@@ -183,6 +215,33 @@ function EntryCard({ entry, ready }: { entry: HomeEntry; ready: boolean }) {
         {ready ? entry.cta : "Coming soon"}
       </CardContent>
     </Card>
+  )
+}
+
+const APP_ALT =
+  "The EnvSift terminal app: the apps of a repository on the left, and what needs attention on the right. First on the list is a secret that the app does not start without, with a key that generates it."
+
+/** The home screen of the terminal app, in a made-up project. */
+function AppPicture() {
+  return (
+    <div className="w-full max-w-[574px] min-w-0 border">
+      <img
+        src="/screens/app-home-light.webp"
+        alt={APP_ALT}
+        width={574}
+        height={398}
+        loading="lazy"
+        className="h-auto w-full dark:hidden"
+      />
+      <img
+        src="/screens/app-home-dark.webp"
+        alt={APP_ALT}
+        width={574}
+        height={398}
+        loading="lazy"
+        className="hidden h-auto w-full dark:block"
+      />
+    </div>
   )
 }
 

@@ -38,6 +38,9 @@ function VariableBadges({ summary }: { summary: VariableSummary }) {
       {flags.unused ? <Badge tone="medium">unused</Badge> : null}
       {variable.secretLike ? <Badge tone="info">secret</Badge> : null}
       {variable.public ? <Badge tone="low">public</Badge> : null}
+      {variable.optional && variable.status === "missing" ? (
+        <Badge title="The code can do without it">not set, optional</Badge>
+      ) : null}
       {variable.status === "automatic" ? (
         <Badge title="The system, a platform or a tool sets it">
           automatic

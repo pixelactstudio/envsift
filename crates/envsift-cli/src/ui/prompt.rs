@@ -66,7 +66,8 @@ pub fn answer<T>(result: Result<T, InquireError>) -> Result<T, CliError> {
     })
 }
 
-fn ready(question: &str) -> Result<(), CliError> {
+/// Fails when there is no person to ask.
+pub fn ready(question: &str) -> Result<(), CliError> {
     if interactive() {
         return Ok(());
     }

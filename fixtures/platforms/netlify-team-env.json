@@ -1,0 +1,12 @@
+[
+  {
+    "key": "SENTRY_DSN",
+    "scopes": ["builds", "functions", "runtime", "post-processing"],
+    "values": [
+      { "id": "00000000-0000-4000-8000-000000000005", "value": "sample-team-value", "context": "all" }
+    ],
+    "is_secret": false,
+    "updated_at": "2025-01-01T00:00:00.000Z",
+    "updated_by": { "id": "sample-user", "full_name": "Sample User", "email": "user@example.com", "avatar_url": "" }
+  }
+]

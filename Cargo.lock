@@ -1104,6 +1104,7 @@ dependencies = [
  "ratatui-core",
  "ratatui-crossterm",
  "regex",
+ "regex-syntax",
  "rpassword",
  "rustix",
  "serde",

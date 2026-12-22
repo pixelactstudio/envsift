@@ -1,0 +1,29 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "name": "shop",
+    "subdomain": "shop.pages.dev",
+    "domains": ["shop.pages.dev"],
+    "production_branch": "main",
+    "deployment_configs": {
+      "production": {
+        "env_vars": {
+          "DATABASE_URL": { "type": "secret_text", "value": "" },
+          "STRIPE_KEY": { "type": "secret_text", "value": "" }
+        },
+        "compatibility_date": "2025-01-01",
+        "compatibility_flags": [],
+        "fail_open": true
+      },
+      "preview": {
+        "env_vars": { "DATABASE_URL": { "type": "plain_text", "value": "sample-preview-url" } },
+        "compatibility_date": "2025-01-01",
+        "compatibility_flags": [],
+        "fail_open": true
+      }
+    }
+  }
+}

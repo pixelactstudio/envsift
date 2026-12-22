@@ -28,7 +28,7 @@ use serde_json::json;
 use self::comment::Posted;
 use super::drift::http::Http;
 use super::drift::providers::Provider;
-use super::drift::{self, Drift, Local, Request};
+use super::drift::{self, Drift, Request};
 use super::project::{AppArg, Project, label};
 use super::setup::EXAMPLE_FILE;
 use super::{CommandResult, Context};
@@ -130,6 +130,8 @@ pub struct CheckOutcome {
     pub drift: Vec<Drift>,
     /// Platforms that could not be checked.
     pub drift_errors: Vec<String>,
+    /// What people should know about the comparison with the platforms.
+    pub drift_notes: Vec<String>,
     /// Changed files that could not be read, so variables in them are missing.
     pub unreadable: Vec<Unreadable>,
     /// Something that makes the result less exact.
@@ -167,7 +169,7 @@ pub fn run(ctx: &Context, args: &CheckArgs) -> CommandResult {
     if let Some(warning) = &outcome.warning {
         ctx.output.warn(warning);
     }
-    add_drift(ctx, &mut outcome)?;
+    add_drift(ctx, &project, &mut outcome)?;
 
     let body = markdown::render(&outcome);
     if args.github_comment {
@@ -224,6 +226,7 @@ pub fn collect(project: &Project, base: Option<&str>) -> Result<CheckOutcome, Cl
         stale: stale_names(project, &before),
         drift: Vec::new(),
         drift_errors: Vec::new(),
+        drift_notes: Vec::new(),
         unreadable: unreadable.cloned().collect(),
         warning: base.warning,
     })
@@ -367,7 +370,7 @@ fn has_token(provider: Provider) -> bool {
 
 /// Adds platform drift for every platform with a token, except GitHub: the workflow token
 /// cannot list repository secrets.
-fn add_drift(ctx: &Context, outcome: &mut CheckOutcome) -> Result<(), CliError> {
+fn add_drift(ctx: &Context, project: &Project, outcome: &mut CheckOutcome) -> Result<(), CliError> {
     let providers: Vec<Provider> = Provider::ALL
         .into_iter()
         .filter(|provider| *provider != Provider::Github && has_token(*provider))
@@ -375,17 +378,15 @@ fn add_drift(ctx: &Context, outcome: &mut CheckOutcome) -> Result<(), CliError> 
     if providers.is_empty() {
         return Ok(());
     }
-    let local = Local::read(&ctx.root)?;
     let request = Request {
         providers: &providers,
         environment: None,
     };
-    for (provider, result) in drift::detect(&ctx.root, &request, &local) {
-        match result {
-            Ok(drift) => outcome.drift.push(drift),
-            Err(message) => outcome.drift_errors.push(format!("{provider}: {message}")),
-        }
-    }
+    let report = drift::collect(project, &ctx.root, &request)?;
+    outcome.drift = report.providers;
+    let errors = report.errors.iter().map(ToString::to_string);
+    outcome.drift_errors = errors.collect();
+    outcome.drift_notes = report.notes;
     Ok(())
 }
 

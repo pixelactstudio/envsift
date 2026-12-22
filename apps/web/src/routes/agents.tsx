@@ -12,7 +12,7 @@ export const Route = createFileRoute("/agents")({
   head: () =>
     seoHead(
       "Use .env Secrets With Claude Code, Codex and Cursor",
-      "Let AI coding agents run your app without reading your secrets: values go into the command, output is scrubbed, live keys need your approval.",
+      "Let AI coding agents run your app without reading your secrets: keys of known services are fake, output is scrubbed, live keys need your approval.",
       "/agents",
       { kind: "article" }
     ),
@@ -20,10 +20,12 @@ export const Route = createFileRoute("/agents")({
 })
 
 // Everything here is in docs/agents.md, and the output is what the CLI prints.
+// The fake key is cut short.
 const RUN = [
   "$ envsift exec -- ./migrate.sh",
+  "Fake keys: STRIPE_SECRET_KEY. Real values: DATABASE_URL.",
   "Connecting to [DATABASE_URL]",
-  "Stripe key [STRIPE_SECRET_KEY]",
+  "Stripe key sk_test_VuQa…",
   "Listening on port 3000",
 ]
 
@@ -40,15 +42,15 @@ const REFUSED = [
 const TOOLS = [
   {
     name: "env_describe",
-    what: "Variable names of an environment, the shape of each value (kind, provider, length, URL host), the files that define it and whether it looks secret.",
+    what: "The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, kind, URL host) and the files that define them.",
   },
   {
     name: "env_missing",
-    what: "Variables the code reads or .env.example lists that nobody has set, with where they are used.",
+    what: "Variables that the code reads but that have no value, with the place in the code. The ones the code cannot run without come first.",
   },
   {
     name: "run_with_env",
-    what: "Runs a command with the values. The agent gets the scrubbed output and the exit code.",
+    what: "Runs a command with the values, and fakes for the keys of services EnvSift knows. The agent gets the scrubbed output and the exit code.",
   },
   {
     name: "request_value",
@@ -63,7 +65,7 @@ const LIMITS = [
   },
   {
     title: "A command written to send values away",
-    text: "exec gives real values to the command. One that sends them over the network, writes them to a file the agent then reads, or encodes them in a way the scrubber does not know (encrypted, compressed, one character at a time) gets through. Read what agents run, above all with production values.",
+    text: "Keys of services EnvSift knows are fake. Database addresses, signing secrets, other keys and keys you set fake = false for are real. A command that sends these over the network, writes them to a file the agent then reads, or encodes them in a way the scrubber does not know (encrypted, compressed, one character at a time) gets through. Read what agents run, above all with production values.",
   },
   {
     title: "An agent with a full shell, without the lock",
@@ -121,8 +123,9 @@ function AgentsPage() {
       </h1>
       <p className="mt-4 text-base/relaxed text-muted-foreground">
         Claude Code, Codex and Cursor run your tests, dev servers and
-        migrations, and all of that needs env values. With EnvSift they use the
-        values and see <Code>[NAME]</Code> where one would be printed.
+        migrations, and all of that needs env values. With EnvSift they use your
+        values without seeing them: keys of services it knows are fake, and a
+        secret that would be printed reads <Code>[NAME]</Code>.
       </p>
 
       <div className="mt-12 grid gap-12">
@@ -146,6 +149,11 @@ function AgentsPage() {
               agent&apos;s context.
             </li>
             <li>
+              Keys of services EnvSift knows are fake. The command gets
+              look-alikes, and the real key is only put into requests to the
+              service it belongs to.
+            </li>
+            <li>
               Secrets in the output are replaced with <Code>[NAME]</Code>, also
               when they come out as base64, hex or percent-encoding.
             </li>
@@ -157,8 +165,45 @@ function AgentsPage() {
           </ul>
           <Terminal
             lines={RUN}
-            caption="The script got the real values. Whoever reads the output sees names."
+            caption="The script got the real database address and a fake Stripe key. Whoever reads the output sees neither secret."
           />
+        </Section>
+
+        <Section id="fake-keys" title="Fake keys">
+          <p>
+            A command that an agent starts, with <Code>exec</Code> or over MCP,
+            does not get your keys for the services EnvSift knows. It gets fakes
+            that look the same, and its web requests go through a small proxy
+            that runs only for that command. A request to the service a key
+            belongs to gets the real key. What the command prints, uploads or
+            writes is a fake.
+          </p>
+          <ul className="grid list-disc gap-2 pl-5">
+            <li>
+              EnvSift knows the keys of about 60 services. Other keys stay real
+              until you name their host in the policy.
+            </li>
+            <li>
+              Database addresses and secrets that sign something stay real,
+              since a fake would break the command. EnvSift names them before
+              every run.
+            </li>
+            <li>
+              A key that another variable points somewhere, such as a Supabase
+              key, stays fake until you have confirmed the host once.
+            </li>
+            <li>
+              A program that ignores proxy settings sends the fake, and the
+              service refuses it. Nothing leaks. To give such a command the real
+              key, set <Code>fake = false</Code> and run{" "}
+              <Code>envsift agent trust</Code>.
+            </li>
+            <li>
+              Your own commands get real values. For an agent that EnvSift does
+              not recognise, use the lock or{" "}
+              <Code>envsift exec --fake-keys</Code>.
+            </li>
+          </ul>
         </Section>
 
         <Section id="set-up" title="Set it up">
@@ -198,7 +243,11 @@ function AgentsPage() {
               work with envsift.
             </li>
           </ul>
-          <p>Restart your agent so it loads the server.</p>
+          <p>
+            Restart your agent so it loads the server.{" "}
+            <Code>envsift agent status</Code> shows what is protected and what
+            to do next.
+          </p>
           <p>
             <strong className="text-foreground">Claude Code:</strong> you are
             done. With its sandbox on, its shell cannot read <Code>.env</Code>{" "}
@@ -232,6 +281,14 @@ function AgentsPage() {
               </div>
             ))}
           </dl>
+          <p>
+            In a monorepo, every tool takes an <Code>app</Code>. Answers are
+            short, so a large repository does not fill the agent&apos;s context:
+            when there is too much to say, they have the names alone.{" "}
+            <Code>env_describe</Code> and <Code>env_missing</Code> take{" "}
+            <Code>query</Code> for part of a name, <Code>only</Code> for one
+            part, such as secrets, and <Code>details</Code> for more.
+          </p>
         </Section>
 
         <Section id="approvals" title="You stay in charge">
@@ -259,8 +316,16 @@ function AgentsPage() {
             </li>
             <li>
               <Code>.envsift/agent.toml</Code> sets the policy per environment:{" "}
-              <Code>auto</Code>, <Code>grant</Code> or <Code>deny</Code>. Looser
-              rules only count after you have reviewed them.
+              <Code>auto</Code>, <Code>grant</Code> or <Code>deny</Code>. Single
+              variables can name the commands that may have them and the host of
+              their service. Looser rules only count after you have reviewed
+              them.
+            </li>
+            <li>
+              <Code>envsift agent pause</Code> keeps every agent, in every
+              project, from getting values until{" "}
+              <Code>envsift agent resume</Code>. Commands that run already go
+              on.
             </li>
           </ul>
         </Section>
@@ -295,7 +360,10 @@ function AgentsPage() {
             </li>
             <li>
               Values are used as before, with <Code>envsift exec</Code> and the
-              MCP server. Approvals only count from a terminal outside.
+              MCP server. Approvals only count from a terminal outside. With
+              fake keys, no env file, variable or process inside holds a real
+              key of a service EnvSift knows, unless you set{" "}
+              <Code>fake = false</Code> for it.
             </li>
           </ul>
           <p>What stays open:</p>

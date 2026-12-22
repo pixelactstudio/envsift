@@ -22,9 +22,9 @@ import {
 import type { VariableQuery } from "./filters"
 import type { Finding } from "./report"
 import { loadSampleReport } from "./sample"
-import { loadSampleReportV2 } from "./testing"
+import { loadSampleReportV1 } from "./testing"
 
-const report = loadSampleReport()
+const report = loadSampleReportV1()
 const summaries = summarizeVariables(report)
 
 function summary(name: string): VariableSummary {
@@ -304,7 +304,7 @@ describe("filterFindings", () => {
 })
 
 describe("version 2 reports", () => {
-  const next = loadSampleReportV2()
+  const next = loadSampleReport()
 
   function flags(name: string) {
     const all = summarizeVariables(next)
@@ -312,11 +312,20 @@ describe("version 2 reports", () => {
   }
 
   it("takes missing and unused from the status", () => {
-    expect(flags("DATABASE_URL").missing).toBe(true)
-    expect(flags("SESSION_SECRET").missing).toBe(false)
+    expect(flags("AUTH_SECRET").missing).toBe(true)
+    expect(flags("DATABASE_URL").missing).toBe(false)
     // No file defines it, but the system sets it.
     expect(flags("NODE_ENV").missing).toBe(false)
-    expect(flags("STRIPE_SECRT_KEY").unused).toBe(true)
+    expect(flags("STRIPE_WEBHOOK_SECRT").unused).toBe(true)
+  })
+
+  it("does not flag an optional name as missing", () => {
+    const optional = {
+      ...next,
+      findings: [],
+      variables: next.variables.map((entry) => ({ ...entry, optional: true })),
+    }
+    expect(reportStats(optional).missing).toBe(0)
   })
 
   it("flags no name as missing before the project is set up", () => {
@@ -327,8 +336,11 @@ describe("version 2 reports", () => {
   it("links a finding about several names to each", () => {
     const byName = findingsByVariable(next.findings)
     const kinds = (name: string) => byName.get(name)?.map(({ kind }) => kind)
-    expect(kinds("DATABASE_URL")).toEqual(["missing-in-turbo"])
-    expect(kinds("STRIPE_SECRET_KEY")).toEqual(["misspelled"])
+    expect(kinds("STRIPE_WEBHOOK_SECRT")).toEqual(["misspelled"])
+    expect(kinds("STRIPE_WEBHOOK_SECRET")).toEqual([
+      "misspelled",
+      "missing-in-turbo",
+    ])
   })
 
   it("believes the report about which files are templates", () => {
@@ -341,9 +353,12 @@ describe("version 2 reports", () => {
       ...DEFAULT_QUERY,
       app: "apps/worker",
     })
+    // Those with findings come first: the list sorts by severity, then name.
     expect(worker.map((entry) => entry.variable.name)).toEqual([
+      "DB_LOG",
+      "SLACK_WEBHOOK_URL",
       "DATABASE_URL",
-      "QUEUE_URL",
+      "REDIS_URL",
     ])
 
     // A finding without `apps` is about all of them.
@@ -359,9 +374,13 @@ describe("version 2 reports", () => {
         ...DEFAULT_FINDING_QUERY,
         ...query,
       }).map(({ id }) => id)
-    expect(ids({ app: "apps/worker" })).toEqual(["shared"])
-    expect(ids({ ids: ["misspelled:STRIPE_SECRT_KEY"] })).toEqual([
-      "misspelled:STRIPE_SECRT_KEY",
+    expect(ids({ app: "apps/worker" })).toEqual([
+      "missing-in-example:apps/api/.env.example:DB_LOG",
+      "missing-in-turbo:DB_LOG",
+      "missing-in-turbo:SLACK_WEBHOOK_URL",
+      "shared",
     ])
+    const typo = "misspelled:apps/web/.env.local:STRIPE_WEBHOOK_SECRT:2"
+    expect(ids({ ids: [typo] })).toEqual([typo])
   })
 })

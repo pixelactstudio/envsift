@@ -442,6 +442,7 @@ fn saves_package_access_and_checks_it() {
                  node_modules/tiny-analytics/index.js:5\n";
     assert!(text.contains(found), "{text}");
     assert!(text.contains("envsift trace --save -- sh -c"), "{text}");
+    assert!(text.contains("envsift exec --fake-keys -- sh -c"), "{text}");
 
     // `--quiet` still says what failed, and `--json` lists it.
     let quiet = replay(
@@ -478,6 +479,36 @@ fn a_check_without_an_allow_file_does_not_run_the_command() {
         .code(2)
         .stderr(predicate::str::contains("trace --save"));
     assert!(!project.path().join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn does_not_write_through_a_link_that_a_repository_could_bring() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path();
+    symlink(outside.path(), root.join(".envsift")).unwrap();
+    envsift(&home, root)
+        .args(["trace", "--save", "--", "sh", "-c", "touch ran"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("outside of the project"));
+    assert!(!outside.path().join("packages.toml").exists());
+    assert!(!root.join("ran").exists());
+
+    // The trace file is emptied, so not even a link inside the project is followed.
+    fs::write(root.join("kept"), "KEEP").unwrap();
+    symlink("kept", root.join("envsift-trace.jsonl")).unwrap();
+    envsift(&home, root)
+        .args(["trace", "--", "sh", "-c", "touch ran"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("is a link"));
+    assert_eq!(fs::read_to_string(root.join("kept")).unwrap(), "KEEP");
+    assert!(!root.join("ran").exists());
 }
 
 #[cfg(unix)]
@@ -532,4 +563,6 @@ fn a_run_with_code_that_was_not_seen_is_neither_checked_nor_saved() {
     assert_eq!(checked.status.code(), Some(3), "{checked:?}");
     let shown = String::from_utf8_lossy(&checked.stderr);
     assert!(shown.contains("could not be seen"), "{shown}");
+    // Only the runtime that was there is explained.
+    assert!(!shown.contains("Deno"), "{shown}");
 }

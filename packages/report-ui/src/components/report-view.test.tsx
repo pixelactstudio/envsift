@@ -11,12 +11,12 @@ import {
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { loadSampleReport } from "../sample"
-import { loadSampleReportV2 } from "../testing"
+import { loadSampleReportV1 } from "../testing"
 import { DropZone } from "./drop-zone"
 import { groupMachineFindings } from "./machine-section"
 import { ReportView } from "./report-view"
 
-const report = loadSampleReport()
+const report = loadSampleReportV1()
 
 afterEach(() => {
   cleanup()
@@ -264,10 +264,24 @@ describe("ReportView", () => {
     expect(screen.getByText("~/.zsh_history:1043")).toBeTruthy()
     expect(screen.getByText("2 places")).toBeTruthy()
   })
+
+  it("says what the search of the machine left out", () => {
+    const skipped = { tooLarge: 2, unreadable: 1, cutShort: false }
+    const machine = { findings: [], skipped }
+    render(<ReportView report={{ ...report, machine }} initialTab="machine" />)
+    expect(
+      screen.getByText("No exposed secrets found in what could be read.")
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        "Not checked: 2 files over the size limit, 1 path that cannot be read."
+      )
+    ).toBeTruthy()
+  })
 })
 
 describe("ReportView with a version 2 report", () => {
-  const next = loadSampleReportV2()
+  const next = loadSampleReport()
 
   it("shows every lost point with its fix", () => {
     render(<ReportView report={next} />)
@@ -275,22 +289,28 @@ describe("ReportView with a version 2 report", () => {
       screen.getByRole("heading", { name: "Where the points went" })
     ).toBeTruthy()
     expect(screen.queryByRole("heading", { name: "Fix first" })).toBeNull()
-    expect(screen.getByText("25 points")).toBeTruthy()
+    expect(screen.getByText("40 points")).toBeTruthy()
     expect(screen.getByText("envsift fix --only git")).toBeTruthy()
     expect(screen.getByText("apps/web/public/vendor.js")).toBeTruthy()
+    // A loss without a command says so on its button.
+    expect(
+      screen.getByRole("button", {
+        name: "See how to fix: 1 secret with a public prefix",
+      })
+    ).toBeTruthy()
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "See how to fix: 1 name looks misspelled",
+        name: "Show findings: 1 name with a probable typo",
       })
     )
     expect(selectedTab()).toContain("Findings")
-    expect(screen.getByText("Showing 1 of 5 findings")).toBeTruthy()
+    expect(screen.getByText("Showing 1 of 23 findings")).toBeTruthy()
     expect(
-      screen.getByRole("button", { name: "STRIPE_SECRET_KEY" })
+      screen.getByRole("button", { name: "STRIPE_WEBHOOK_SECRET" })
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
-    expect(screen.getByText("Showing 5 of 5 findings")).toBeTruthy()
+    expect(screen.getByText("Showing 23 of 23 findings")).toBeTruthy()
   })
 
   it("shows one card per app and narrows the lists to it", () => {
@@ -303,12 +323,12 @@ describe("ReportView with a version 2 report", () => {
     expect(screen.getByText("library")).toBeTruthy()
 
     fireEvent.click(within(worker).getByRole("button", { name: "Variables" }))
-    expect(screen.getByText("Showing 2 of 8 variables")).toBeTruthy()
+    expect(screen.getByText("Showing 4 of 20 variables")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "DATABASE_URL" }))
     expect(screen.getByText("Apps that read it")).toBeTruthy()
     expect(screen.getByText("no value")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
-    expect(screen.getByText("Showing 8 of 8 variables")).toBeTruthy()
+    expect(screen.getByText("Showing 20 of 20 variables")).toBeTruthy()
   })
 
   it("asks for setup instead of listing problems", () => {

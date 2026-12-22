@@ -10,6 +10,7 @@ export {
   parseEnv,
   pickAssignments,
 } from "./env"
+export { isCutKey } from "./key-block"
 export type {
   DockerValueMode,
   EnvDocument,

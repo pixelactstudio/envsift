@@ -46,7 +46,7 @@
     {
       "name": "exec",
       "usage": "envsift exec [--env <name>] [--identity <file>] [--raw] [--fake-keys] -- <command>",
-      "summary": "Run a command with your env values. Agents get fake API keys, and the real ones only go into requests to the right host. Secrets in the output are replaced with [NAME]. envsift run is another name.",
+      "summary": "Run a command with your env values. Agents get fake keys for the services EnvSift knows, and the real ones only go into requests to the right host. Secrets in the output are replaced with [NAME]. envsift run is another name.",
       "example": "envsift exec -- npm test",
       "group": "agents"
     },
@@ -171,23 +171,23 @@
     },
     {
       "name": "drift",
-      "usage": "envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <name>]",
-      "summary": "Compare variable names on hosting platforms with .env.example and your code. Names only.",
+      "usage": "envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <name>] [--app <name|dir>]",
+      "summary": "Show which variables your hosting platforms lack, per app and environment, with the command that adds them. Names only.",
       "example": "envsift drift --vercel --env production",
       "group": "understand"
     },
     {
       "name": "send",
-      "usage": "envsift send [FILE|-] --to <user>... [--only <name>...] [--except <name>...] [--expires <time>] [--note <text>] [--sign] [--identity <file>] [--out <file>] [--print-link] [--from <user>] [--yes]",
-      "summary": "Encrypt an env file to GitHub users' SSH keys. Prints a link or writes a file.",
-      "example": "envsift send .env --to octocat --sign",
+      "usage": "envsift send [FILE|-] --to <user>... [--only <name>...] [--except <name>...] [--expires <time>] [--note <text>] [--sign | --no-sign] [--identity <file>] [--out <file>] [--print-link] [--from <user>] [--yes]",
+      "summary": "Encrypt an env file to GitHub users' SSH keys, signed when that asks you nothing. Prints a link or writes a file.",
+      "example": "envsift send .env --to octocat",
       "group": "share"
     },
     {
       "name": "open",
-      "usage": "envsift open <LINK|FILE> [--identity <file>] [--print | --write <file> | --merge [file] | --app <name>] [--only <name>...] [--except <name>...] [--yes]",
-      "summary": "Decrypt a link or file from envsift send with your SSH key, with a merge preview.",
-      "example": "envsift open envsift.envsift --merge .env",
+      "usage": "envsift open [LINK|FILE|-] [--identity <file>] [--print | --write <file> | --merge [file] | --app <name>] [--only <name>...] [--except <name>...] [--yes]",
+      "summary": "Decrypt a link or file from envsift send with your SSH key, with a preview before it merges each variable into the env file your app takes it from. Without an argument it asks for the link.",
+      "example": "envsift open envsift.envsift --merge",
       "group": "share"
     },
     {
@@ -312,7 +312,7 @@
     {
       "name": "guard install",
       "usage": "envsift guard install",
-      "summary": "Install git hooks that block committing secrets, and announce new variables after a pull.",
+      "summary": "Install git hooks that block committing and pushing secrets, and announce new variables after a pull.",
       "example": "envsift guard install",
       "group": "protect"
     },
@@ -339,7 +339,7 @@
     },
     {
       "name": "guard run",
-      "usage": "envsift guard run <pre-commit|post-merge|post-checkout>",
+      "usage": "envsift guard run <pre-commit|commit-msg|pre-push|post-merge|post-checkout>",
       "summary": "Run one hook by hand. The installed hooks call this.",
       "example": "envsift guard run pre-commit",
       "group": "protect"
@@ -352,9 +352,16 @@
       "group": "protect"
     },
     {
+      "name": "panic done",
+      "usage": "envsift panic done <variable>...",
+      "summary": "Tick secrets off the rotation checklist once they are rotated.",
+      "example": "envsift panic done STRIPE_SECRET_KEY",
+      "group": "protect"
+    },
+    {
       "name": "setup",
       "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
-      "summary": "Fill in .env from .env.example, for one app of a monorepo or all of them. Asks only for what the app needs and saves each answer; --yes exits with 1 if something is missing.",
+      "summary": "Fill in .env from .env.example, or from the variables the code reads when there is none, for one app of a monorepo or all of them. Asks only for what the app needs, saves each answer and points out example values that are no real keys; --yes exits with 1 if something is missing.",
       "example": "envsift setup",
       "group": "setup"
     },
