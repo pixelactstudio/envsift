@@ -598,7 +598,7 @@ envsift exec [--env <NAME>] [-i <FILE>] [--raw] -- <COMMAND>...
 Runs a command with the values of an environment (team mode first, else the project's `.env*`
 files in the framework's load order, [read like the app reads them](#env-files)). Nothing is
 written to disk. `envsift run` is another name for it. A variable of the files counts more than one
-of your shell.
+of your shell, also where another value refers to it as `${NAME}`.
 
 The policy in `.envsift/agent.toml` decides whether the environment may be used. Protected
 environments and live keys need approval: in your terminal you are asked right away, a command
