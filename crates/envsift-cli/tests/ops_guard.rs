@@ -559,6 +559,63 @@ fn reads_utf16_and_names_files_it_does_not_check() {
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["skipped"][0], "dump.sql", "{stdout}");
     assert_eq!(report["filesChecked"], 1, "{stdout}");
+    // Nothing found in the rest is not the same as nothing found.
+    fs::remove_file(repo.join("deploy.ps1")).unwrap();
+    let (stdout, _) = guard(&sandbox, &repo, &["scan"], 0);
+    let title = "No secrets found in what could be read";
+    assert!(stdout.contains(title), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_names_the_folders_it_may_not_open() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let locked = repo.join("locked");
+    write(&locked.join("app.js"), "const a = 1;\n");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root opens it all the same.
+    let open = fs::read_dir(&locked).is_ok();
+    let report = (!open).then(|| guard(&sandbox, &repo, &["scan", "--json"], 0).0);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(stdout) = report {
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["skipped"][0], "locked/", "{stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_no_command_that_the_config_of_the_repository_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    write(&repo.join(".env"), &env);
+    commit_all(&sandbox, &repo, "config");
+    write(&repo.join("app.js"), "const a = 1;\n");
+    sandbox.git(&repo, &["add", "app.js"]);
+    let ran = sandbox.work.join("ran");
+    let monitor = sandbox.work.join("monitor.sh");
+    let script = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+    write(&monitor, &script);
+    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    let monitor = monitor.display().to_string();
+    sandbox.git(&repo, &["config", "core.fsmonitor", &monitor]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    guard(&sandbox, &repo, &["scan"], 1);
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    run(&mut command, 1);
+    // 1 when they find something, which is not what is asked here.
+    for args in [&["exposed"][..], &["check", "--base", "HEAD"][..]] {
+        let output = sandbox.envsift(&repo).args(args).output().unwrap();
+        assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+    }
+    assert!(!ran.exists());
 }
 
 #[test]

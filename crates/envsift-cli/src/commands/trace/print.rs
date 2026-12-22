@@ -33,6 +33,8 @@ pub struct View {
     pub save: String,
     /// The command that checks a run against the allow file.
     pub check: String,
+    /// The command that runs this with fake API keys.
+    pub fake: String,
     /// Whether to list what is otherwise only counted.
     pub verbose: bool,
     /// Whether `--package` or `--var` left out the rest.
@@ -41,19 +43,23 @@ pub struct View {
 
 /// `envsift trace <flag> [FILE] -- <command>`, ready to paste.
 pub fn command_line(flag: &str, root: &Path, file: Option<&Path>, command: &[String]) -> String {
-    let mut words = vec!["envsift".to_owned()];
+    let file = file.map(|file| quote(&file.display().to_string()));
+    let mut words = vec!["trace", flag];
+    words.extend(file.as_deref());
+    envsift_line(root, &words, command)
+}
+
+/// `envsift <words> -- <command>`, ready to paste.
+pub fn envsift_line(root: &Path, words: &[&str], command: &[String]) -> String {
+    let mut line = vec!["envsift".to_owned()];
     if root != Path::new(".") {
-        words.push("-C".to_owned());
-        words.push(quote(&root.display().to_string()));
+        line.push("-C".to_owned());
+        line.push(quote(&root.display().to_string()));
     }
-    words.push("trace".to_owned());
-    words.push(flag.to_owned());
-    if let Some(file) = file {
-        words.push(quote(&file.display().to_string()));
-    }
-    words.push("--".to_owned());
-    words.extend(command.iter().map(|word| quote(word)));
-    words.join(" ")
+    line.extend(words.iter().copied().map(str::to_owned));
+    line.push("--".to_owned());
+    line.extend(command.iter().map(|word| quote(word)));
+    line.join(" ")
 }
 
 /// The whole result.
@@ -412,7 +418,12 @@ fn checked(check: &Check, view: &View, page: &mut Page) {
     for entry in entries(&check.violations, &view.root) {
         callout = callout.detail(entry);
     }
-    page.add(callout.next_step(&view.save, "if it is expected"));
+    callout = callout.next_step(&view.save, "if it is expected");
+    // A package that opens an env file reads the real keys there, whatever its environment has.
+    if check.violations.iter().all(|it| it.env_file.is_none()) {
+        callout = callout.next_step(&view.fake, "if not: .env API keys become fakes");
+    }
+    page.add(callout);
 }
 
 fn added(saved: &Saved, view: &View, page: &mut Page) {
@@ -694,6 +705,7 @@ mod tests {
             allow_file: ".envsift/packages.toml".to_owned(),
             save: "envsift trace --save -- node app.js".to_owned(),
             check: "envsift trace --check -- node app.js".to_owned(),
+            fake: "envsift exec --fake-keys -- node app.js".to_owned(),
             verbose: false,
             narrowed: false,
         }
@@ -770,7 +782,7 @@ mod tests {
             ..listing.clone()
         };
         data.check = Some(Check {
-            violations: vec![listing, opened],
+            violations: vec![listing.clone(), opened],
             unused_entries: 0,
         });
         let text = failures(&data, &view()).to_plain(80);
@@ -781,6 +793,15 @@ mod tests {
              ┃   node_modules/fake-pkg/index.js:3\n\
              ┃ → envsift trace --save -- node app.js  if it is expected\n"
         );
+        // Without the env file in its hands, fake keys are the way to keep them from it.
+        data.check = Some(Check {
+            violations: vec![listing],
+            unused_entries: 0,
+        });
+        let text = failures(&data, &view()).to_plain(80);
+        let step =
+            "→ envsift exec --fake-keys -- node app.js  if not: .env API keys become fakes\n";
+        assert!(text.ends_with(step), "{text}");
     }
 
     #[test]

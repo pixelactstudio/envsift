@@ -696,6 +696,10 @@ arguments.
 
 Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
 adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
+While it records, Deno takes a stack trace at every permission check, which adds about 0.1 ms to
+each: unnoticed in most programs, about a second for ten thousand of them. A file that Deno loads
+itself (`--env-file`) is not listed under the env files loaded. While the output is scrubbed, Deno
+cannot ask for a permission: give it the `--allow-*` flags, or use `--raw`.
 Bun cannot be traced: `Bun.env` cannot be watched. When Bun runs code (not only a `node` script
 through `bun run`), or Deno records nothing, the result says so, never reports that all is well,
 and `--save` and `--check` fail.
@@ -785,7 +789,8 @@ command counts as that command (`sh -c env` is `run:env`), a shell that runs sev
 itself (`run:sh`), and a worker that runs code from a string, or has its own environment or
 flags, as `run:worker`. What code from a string does in a worker counts for the package that
 started it. `--save` adds and never removes, so delete the entries you no longer
-want. A failed check names the package, version, file and line, and the command that accepts it.
+want. A failed check names the package, version, file and line, the command that accepts it, and
+the one that runs with [fake API keys](./agents.md#fake-keys) instead.
 
 Not checked: code a bundler copies into your app's own output counts as your app (`next build`
 does this, `next dev` keeps the package names); Next.js middleware and `runtime = "edge"`
@@ -795,6 +800,21 @@ variables; native programs and package managers are not packages; and Turborepo'
 drops `PYTHONPATH` and `BUN_OPTIONS`, so Python tasks under it are not traced and Bun there goes
 unnoticed (add `BUN_OPTIONS` to `globalPassThroughEnv`).
 `structuredClone(process.env)` fails under the trace.
+
+#### Why there is no `--block`
+
+`trace` reports reads and does not stop them. A hook that refused one would run in the same process
+as the value, and a package could still get it another way: from the env file, through a program it
+starts, or with native code. A blocked run would look protected without being so, and the package
+worth blocking is the one that would try.
+
+For packages that do not hide, `--check` does the job: it fails as soon as one does something new,
+and you look before you accept it. What keeps a key from a package is not giving the program the
+key at all: [`envsift exec --fake-keys`](./agents.md#fake-keys) hands it fakes of the API keys in
+your env files, and puts the real ones only into requests to their own service. Database addresses,
+signing secrets and keys that are only in your shell stay real, and a package that opens an env file
+itself still reads the real ones. Deno can also refuse a variable (`--deny-env=NAME`), for the whole program,
+not for one package.
 
 ## Protect this machine and repository
 
@@ -818,7 +838,9 @@ It says a model provider has received a secret only when it is in a chat; what a
 configs, logs and file copies is listed apart. VS Code's local history is no AI tool's and only
 shows in the full scan. Tools change their formats, so finding nothing is not proof. Stores that
 cannot be read (compressed ones, Windsurf's chat files) are named, so they do not count as
-checked.
+checked. Files over the size limit, paths your user cannot read and a search that hit its file
+limit are counted too, and then there is no check mark for finding nothing. `--verbose` names the
+first of those paths.
 
 **The rest.** Shell profiles, shell and database client histories, cloud and package manager
 configs (`~/.aws/credentials`, `~/.npmrc`, `gh`, Terraform, gcloud, Azure, Stripe, Vercel,
@@ -843,9 +865,10 @@ sees everything in their own terminal.
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
 
-`--json`: `{ score, exposures, files, roots, ai, fakes }`. Each exposure has `locations`
-(`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`, `file`), `inUse`
-and `action`. For an agent: `{ secrets, seenByAi, places, severities, unreadableAiStores, note }`.
+`--json`: `{ score, exposures, files, roots, ai, fakes, skipped, skippedPaths }`. Each exposure
+has `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`,
+`file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
+`{ secrets, seenByAi, places, severities, unreadableAiStores, skipped, note }`.
 
 ```sh
 envsift exposed --ai
@@ -875,8 +898,8 @@ your hooks. `uninstall` removes only what envsift installed.
   values that only their name marks as secret, copies of other generated values, public browser
   keys, provider keys in tests and stories, and private keys, tokens and database URLs in tests or
   documentation. In lock files, translations and vendored code only provider keys and env copies
-  count; sample keys, ids and typed filler are left alone. UTF-16 files are read; files it cannot
-  check (binary, or over 10 MB) are named.
+  count; sample keys, ids and typed filler are left alone. UTF-16 files are read; what it cannot
+  check (binary, over 10 MB or unreadable) is named.
 - A false positive: `envsift guard allow <path>:<line>` writes it to `.guard-allow` with a
   fingerprint of the value, so that the same value in that file is let through and a new one is
   not. Commit the file. `envsift:allow` on a line works too, also in env files. `git commit
@@ -904,12 +927,23 @@ envsift guard scan
 
 ```text
 envsift panic [--file <PATH>] [-y]
+envsift panic done <VARIABLE>...
 ```
 
 For when an `.env` file was committed. Finds every env file (`.env*`, `*.env`, `.dev.vars*`) ever
-committed on any ref, lists the commits, authors and dates and the secrets in those blobs, prints
-the commands to purge them (`git filter-repo`, force-push, what collaborators must do), then walks
-you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored).
+committed on any ref or stash, including on branches that were merged and in merge commits, lists
+the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
+(`git filter-repo`, force-push, what collaborators must do), warning first when there are stashes,
+which a rewrite can delete, then walks you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
+shallow clone lacks older commits: `panic` says so instead of calling the history clean. It never
+fetches, so for a partial clone it says how many versions it could not read, and how to get them.
+
+For each file it also says, from this clone alone, which remote branches (as of the last fetch),
+tags and local branches still lead to it, which of them still have a secret in their files, and
+which leaked values an env file of yours still holds.
+
+`panic done <VARIABLE>` ticks a secret off the checklist, or `path:VARIABLE` for one file only,
+and warns when an env file still holds the committed value. An AI agent cannot run it.
 
 | Flag            | Effect                                                         |
 | --------------- | -------------------------------------------------------------- |
@@ -918,7 +952,9 @@ you through a rotation checklist with revoke links. Progress is saved in `.envsi
 
 Exit codes: 0 when no env file with real values is in history, 1 when one is.
 
-`--json`: `{ files, commands, checklist }`.
+`--json`: `{ files, commands, checklist, shallow }`. Each file has `unread`, `reach`
+(`{ pushed, tags, local, holding }`), and each of its `leaks` has `inUse`, the env file, when the
+value is still there.
 
 ```sh
 envsift panic --file .env.production

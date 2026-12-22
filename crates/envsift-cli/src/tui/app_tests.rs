@@ -604,22 +604,29 @@ fn a_change_is_shown_before_it_is_made() {
 
 #[test]
 fn a_long_line_of_a_change_is_shown_completely() {
-    let names: Vec<String> = (0..60).map(|at| format!("process.env.NAME_{at:02}")).collect();
+    let names: Vec<String> = (0..150).map(|at| format!("NAME_{at:03}")).collect();
+    let code: Vec<String> = names.iter().map(|it| format!("use(process.env.{it})\n")).collect();
+    let values: Vec<String> = names.iter().map(|it| format!("{it}=1\n")).collect();
     let (_dir, project) = read_files(&[
-        ("package.json", r#"{"name":"a","scripts":{"dev":"node a.js"}}"#),
-        ("a.js", &format!("use({})\n", names.join(", "))),
-        ("turbo.json", r#"{"globalEnv":["NAME_00"]}"#),
-        (".env", &names.join("=1\n").replace("process.env.", "")),
+        ("package.json", r#"{"name":"shop","workspaces":["apps/*"]}"#),
+        ("turbo.json", r#"{"tasks":{"build":{"env":["NAME_000"]}}}"#),
+        (
+            "apps/web/package.json",
+            r#"{"name":"web","scripts":{"start":"node index.js"}}"#,
+        ),
+        ("apps/web/index.js", &code.concat()),
+        ("apps/web/.env", &values.concat()),
     ]);
     let mut driver = Driver::with(&Arc::new(project), Theme::plain());
     driver.press(KeyCode::Enter);
     let first = driver.screen();
-    assert!(first.contains("\"NAME_01\""), "{first}");
-    assert!(!first.contains("NAME_59"), "{first}");
-    assert!(first.contains("↑↓ scroll"), "{first}");
+    for shown in ["NAME_000", "NAME_010", "↑↓ scroll"] {
+        assert!(first.contains(shown), "{shown}: {first}");
+    }
     driver.press(KeyCode::End);
     let last = driver.screen();
-    assert!(last.contains("NAME_59"), "{last}");
+    assert!(!last.contains("NAME_000"), "{last}");
+    assert!(last.contains("↵ change it"), "{last}");
 }
 
 #[test]

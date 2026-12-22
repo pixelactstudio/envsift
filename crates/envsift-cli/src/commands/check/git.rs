@@ -18,7 +18,7 @@ use crate::share::failed;
 /// Runs git in `root` and returns stdout, or `None` when it fails.
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let output = Command::new("git")
-        .arg("-C")
+        .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(root)
         .args(args)
         .stdin(Stdio::null())
@@ -136,6 +136,8 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
             "--relative",
             "--name-only",
             "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
             "-z",
             base,
         ],
@@ -169,7 +171,7 @@ pub fn contents(
         return Ok(Vec::new());
     }
     let mut child = Command::new("git")
-        .arg("-C")
+        .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
