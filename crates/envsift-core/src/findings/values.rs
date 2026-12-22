@@ -61,7 +61,7 @@ pub fn is_builtin(name: &str) -> bool {
 /// are normal in it. `.env.development.local` and `.dev.vars` are for one machine.
 pub fn is_shared_by_design(file: &EnvFile) -> bool {
     let name = file.file_name();
-    let is_private = name.ends_with(".local") || name.starts_with(".dev.vars");
+    let is_private = name.strip_suffix(".local").is_some() || name.starts_with(".dev.vars");
     let is_shared = matches!(file.environment.as_str(), "development" | "test" | "ci")
         || name.contains("default");
     file.is_example() || (is_shared && !is_private)
