@@ -55,7 +55,7 @@ From source: `cargo install --git https://github.com/pixelactstudio/envsift envs
 ## CLI tour
 
 ```sh
-envsift scan                       # every env var the code and config read, with file:line
+envsift scan                       # the env vars your code reads, per app, and what is missing
 envsift why DATABASE_URL           # which file wins, shell overrides, usages, restart hints
 envsift report                     # health report in your browser (names and shapes only)
 envsift fix                        # does what the report asks for, one change at a time

@@ -53,7 +53,7 @@
     {
       "name": "agent approve",
       "usage": "envsift agent approve [<id>]",
-      "summary": "Answer commands that wait for your approval. Only works in your own terminal, never for an agent.",
+      "summary": "Answer commands that wait for your approval, those of this project first. Only works in your own terminal, never for an agent.",
       "example": "envsift agent approve",
       "group": "agents"
     },
@@ -130,7 +130,7 @@
     {
       "name": "scan",
       "usage": "envsift scan [<name>...] [--missing] [--unused] [--undocumented] [--client] [--all] [--details] [--app <name|dir>]",
-      "summary": "List every variable your code and config read, app by app, with the file that sets it and what is missing, unused or undocumented.",
+      "summary": "List the variables your code and config read, app by app, with the file that sets each and what is missing, unused or undocumented. With more than 40 it prints a summary, and --all lists every one.",
       "example": "envsift scan --missing",
       "group": "understand"
     },
@@ -151,7 +151,7 @@
     {
       "name": "fix",
       "usage": "envsift fix [<name>...] [--only <kind>] [--dry-run] [--yes] [--app <name|dir>]",
-      "summary": "Do what the report asks for: add names to example files, .gitignore and turbo.json, take env files out of git, rename typos and remove stale names. Shows each change and asks first.",
+      "summary": "Do what the report asks for: add names to example files, .gitignore and turbo.json, take env files out of git, rename typos and remove stale names. Shows each change and asks first. --yes makes only the safe changes, such as adding a few names, without asking.",
       "example": "envsift fix --only example --dry-run",
       "group": "understand"
     },
