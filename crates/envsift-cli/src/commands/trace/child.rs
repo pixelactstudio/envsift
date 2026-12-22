@@ -5,11 +5,14 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 
-/// Runs `program` in `cwd` with `vars` added to the environment and waits for it.
+/// Runs `program` in `cwd` with `vars` added to the environment and waits for it. With
+/// `stdout_to_stderr`, its standard output goes to ours' standard error, so that standard
+/// output is left for one JSON document.
 pub fn run(
     program: &[String],
     cwd: &Path,
     vars: &[(OsString, OsString)],
+    stdout_to_stderr: bool,
 ) -> io::Result<ExitStatus> {
     let Some((name, args)) = program.split_first() else {
         return Err(io::Error::new(
@@ -21,6 +24,9 @@ pub fn run(
     command.args(args).current_dir(cwd);
     for (key, value) in vars {
         command.env(key, value);
+    }
+    if stdout_to_stderr {
+        command.stdout(io::stderr());
     }
     let mut child = command.spawn()?;
     let forwarder = signals::Forwarder::start(child.id());
@@ -131,9 +137,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let name = OsString::from("ENVSIFT_CHILD_TEST");
         let vars = [(name, OsString::from("7"))];
-        let status = run(&shell("exit $ENVSIFT_CHILD_TEST"), dir.path(), &vars).unwrap();
+        let script = shell("exit $ENVSIFT_CHILD_TEST");
+        let status = run(&script, dir.path(), &vars, false).unwrap();
         assert_eq!(exit_code(status), 7);
-        let status = run(&shell("kill -TERM $$"), dir.path(), &[]).unwrap();
+        let status = run(&shell("kill -TERM $$"), dir.path(), &[], false).unwrap();
         assert_eq!(exit_code(status), 128 + 15);
     }
 
@@ -141,7 +148,7 @@ mod tests {
     fn reports_missing_programs() {
         let dir = tempfile::tempdir().unwrap();
         let program = ["envsift-no-such-program".to_owned()];
-        assert!(run(&program, dir.path(), &[]).is_err());
-        assert!(run(&[], dir.path(), &[]).is_err());
+        assert!(run(&program, dir.path(), &[], false).is_err());
+        assert!(run(&[], dir.path(), &[], false).is_err());
     }
 }

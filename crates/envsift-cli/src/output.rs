@@ -64,6 +64,11 @@ impl Output {
         self.quiet
     }
 
+    /// Whether the user asked for details.
+    pub fn is_verbose(self) -> bool {
+        self.verbose
+    }
+
     /// Prints the result of a command to stdout.
     pub fn page(self, page: &Page) {
         if !self.quiet {
