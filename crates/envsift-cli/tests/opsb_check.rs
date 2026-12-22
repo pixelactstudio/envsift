@@ -57,33 +57,57 @@ fn finds_new_undocumented_variables() {
     assert_eq!(
         names(&report),
         [
-            ("DATABASE_URL".to_owned(), true),
             ("PAYMENTS_URL".to_owned(), false),
             ("STRIPE_KEY".to_owned(), false),
         ]
     );
-    let stripe = &report["variables"][2];
+    let stripe = &report["variables"][1];
     assert_eq!(stripe["file"], json!("src/app.js"));
     assert_eq!(stripe["line"], json!(2));
+    assert_eq!(stripe["example"], json!(".env.example"));
+}
+
+#[test]
+fn prints_a_page() {
+    let project = repository();
+    let out = stdout(project.envsift().args(["check", "--base", "main"]), 1);
+    let title = "┃ ✗ 2 new variables are in no example file\n";
+    assert!(out.starts_with(title), "{out}");
+    let rows = "PAYMENTS_URL  .env.example  src/billing.js:1  server\n\
+                STRIPE_KEY    .env.example  src/app.js:2      server\n";
+    assert!(out.contains(rows), "{out}");
+    let compared = "Compared 2 changed files with main (";
+    assert!(out.contains(compared), "{out}");
 }
 
 #[test]
 fn prints_markdown() {
     let project = repository();
-    let out = stdout(project.envsift().args(["check", "--base", "main"]), 1);
+    let args = ["check", "--base", "main", "--markdown"];
+    let out = stdout(project.envsift().args(args), 1);
     assert!(
         out.starts_with("<!-- envsift-check -->\n## EnvSift check\n"),
         "{out}"
     );
     assert!(
-        out.contains("✗ 2 new environment variable(s) are not in `.env.example`"),
+        out.contains("✗ 2 new variables are in no example file:"),
         "{out}"
     );
-    assert!(out.contains("| `STRIPE_KEY` | `src/app.js:2` |"), "{out}");
-    assert!(
-        out.contains("| `PAYMENTS_URL` | `src/billing.js:1` |"),
-        "{out}"
-    );
+    let row = "| `STRIPE_KEY` | `.env.example` | `src/app.js:2` | server |";
+    assert!(out.contains(row), "{out}");
+    let row = "| `PAYMENTS_URL` | `.env.example` | `src/billing.js:1` | server |";
+    assert!(out.contains(row), "{out}");
+}
+
+#[test]
+fn annotates_the_lines_in_github_actions() {
+    let project = repository();
+    let mut command = project.envsift();
+    command.env("GITHUB_ACTIONS", "true");
+    let out = stdout(command.args(["check", "--base", "main"]), 1);
+    let line = "\n::error file=src/app.js,line=2,title=Undocumented variable::\
+                STRIPE_KEY is not in .env.example\n";
+    assert!(out.contains(line), "{out}");
 }
 
 #[test]
@@ -94,10 +118,89 @@ fn passes_once_the_example_lists_them() {
         "DATABASE_URL=\nSTRIPE_KEY=\nPAYMENTS_URL=\n",
     );
     let out = stdout(project.envsift().args(["check", "--base", "main"]), 0);
-    assert!(
-        out.contains("✓ No new environment variables missing from `.env.example`."),
-        "{out}"
-    );
+    let title = "✓ 2 new variables, all in an example file";
+    assert!(out.contains(title), "{out}");
+}
+
+#[test]
+fn moving_code_to_another_file_adds_nothing() {
+    let project = repository();
+    project.git(&["checkout", "--quiet", "main"]);
+    project.git(&["checkout", "--quiet", "-b", "move"]);
+    project.write(".env.example", "\n");
+    project.git(&["mv", "src/app.js", "src/db.js"]);
+    project.commit_all("move");
+    let args = ["check", "--base", "main", "--json"];
+    let out = stdout(project.envsift().args(args), 0);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["variables"], json!([]));
+}
+
+#[test]
+fn warns_about_example_lines_without_a_reader() {
+    let project = repository();
+    project.git(&["checkout", "--quiet", "main"]);
+    project.git(&["checkout", "--quiet", "-b", "cleanup"]);
+    // Nothing read `LEGACY_KEY` before either, but this change is not the reason.
+    project.write(".env.example", "DATABASE_URL=\nLEGACY_KEY=\n");
+    project.commit_all("example");
+    project.git(&["branch", "--quiet", "--force", "main"]);
+    project.write("src/app.js", "export {};\n");
+    let args = ["check", "--base", "main", "--json"];
+    let out = stdout(project.envsift().args(args), 0);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    let stale = json!([{ "name": "DATABASE_URL", "file": ".env.example", "line": 1 }]);
+    assert_eq!(report["stale"], stale);
+    let out = stdout(project.envsift().args(["check", "--base", "main"]), 0);
+    let title = "! 1 name in an example file without a reader";
+    assert!(out.contains(title), "{out}");
+}
+
+/// Two apps with an example file each. The branch adds a variable to the API.
+fn two_apps() -> Project {
+    let project = Project::empty();
+    let root = r#"{ "name": "acme", "private": true, "workspaces": ["apps/*"] }"#;
+    project.write("package.json", root);
+    for app in ["api", "web"] {
+        let package = format!(r#"{{ "name": "{app}", "scripts": {{ "start": "node ." }} }}"#);
+        project.write(&format!("apps/{app}/package.json"), &package);
+        project.write(&format!("apps/{app}/.env.example"), "PORT=\n");
+        let code = "const port = process.env.PORT;\n";
+        project.write(&format!("apps/{app}/index.js"), code);
+    }
+    project.init_git();
+    project.git(&["checkout", "--quiet", "-b", "feature"]);
+    let code = "const port = process.env.PORT;\nconst key = process.env.API_KEY;\n";
+    project.write("apps/api/index.js", code);
+    project.commit_all("add a key");
+    project
+}
+
+#[test]
+fn checks_one_app_against_its_own_example() {
+    let project = two_apps();
+    let check = |app: &str, code: i32| {
+        let args = ["check", "--base", "main", "--markdown", "--app", app];
+        stdout(project.envsift().args(args), code)
+    };
+    let api = check("api", 1);
+    let marker = "<!-- envsift-check:apps/api -->\n## EnvSift check: `apps/api`\n";
+    assert!(api.starts_with(marker), "{api}");
+    let row = "| `API_KEY` | `apps/api/.env.example` | `apps/api/index.js:2` | server |";
+    assert!(api.contains(row), "{api}");
+
+    let web = check("web", 0);
+    let marker = "<!-- envsift-check:apps/web -->\n";
+    assert!(web.starts_with(marker), "{web}");
+    assert!(!web.contains("API_KEY"), "{web}");
+}
+
+#[test]
+fn needs_a_git_repository() {
+    let project = Project::empty();
+    let out = output(project.envsift().arg("check"), 2);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not inside a git repository"), "{stderr}");
 }
 
 #[test]
@@ -170,6 +273,27 @@ fn creates_the_comment() {
         stderr.contains("Created the pull request comment."),
         "{stderr}"
     );
+}
+
+#[test]
+fn leaves_the_comment_of_another_app_alone() {
+    let project = repository();
+    let mut server = Server::new();
+    let other = json!([{ "id": 42, "body": "<!-- envsift-check:apps/web -->\nold" }]);
+    let _list = server
+        .mock("GET", "/repos/acme/shop/issues/7/comments")
+        .match_query(first_page())
+        .with_status(200)
+        .with_body(other.to_string())
+        .create();
+    let create = server
+        .mock("POST", "/repos/acme/shop/issues/7/comments")
+        .with_status(201)
+        .with_body(r#"{ "id": 43 }"#)
+        .create();
+    let stderr = check_with_comment(&project, &server);
+    create.assert();
+    assert!(stderr.contains("Created"), "{stderr}");
 }
 
 #[test]

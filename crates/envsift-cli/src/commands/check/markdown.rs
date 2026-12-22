@@ -1,71 +1,63 @@
-//! The GitHub-flavored markdown `check` prints and posts. Names only, never values.
+//! The GitHub-flavored markdown `check` posts, and the annotations it prints in GitHub Actions.
+//! Names only, never values.
 
 use std::fmt::Write as _;
 
-use serde::Serialize;
+use super::CheckOutcome;
+use crate::ui::plural;
 
-use crate::commands::drift::Drift;
-
-/// Marks the sticky pull request comment so later runs update it.
-pub const MARKER: &str = "<!-- envsift-check -->";
-
-/// A variable the change starts reading.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct NewVariable {
-    /// Variable name.
-    pub name: String,
-    /// File of the first new usage.
-    pub file: String,
-    /// Line of the first new usage.
-    pub line: usize,
-    /// Where the code runs (`server`, `client`, ...).
-    pub context: &'static str,
-    /// Whether `.env.example` or the team files list it.
-    pub documented: bool,
+/// Marks the sticky pull request comment, so that later runs update it. Checks of one app have a
+/// marker of their own and leave the comments of other apps alone.
+pub fn marker(app: Option<&str>) -> String {
+    match app {
+        // `--` would end the HTML comment early.
+        Some(app) => format!("<!-- envsift-check:{} -->", app.replace("--", "- -")),
+        None => "<!-- envsift-check -->".to_owned(),
+    }
 }
 
-/// Everything `check` found.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CheckOutcome {
-    /// Short hash of the base commit.
-    pub base: String,
-    /// Example file the variables should be in.
-    pub example: String,
-    /// Number of changed files.
-    pub changed_files: usize,
-    /// Variables the change starts reading.
-    pub variables: Vec<NewVariable>,
-    /// Platform drift, when platform tokens are set.
-    pub drift: Vec<Drift>,
-    /// Platforms that could not be checked.
-    pub drift_errors: Vec<String>,
+/// Annotations that GitHub shows next to the changed lines.
+pub fn annotations(outcome: &CheckOutcome) -> Vec<String> {
+    let mut lines = Vec::new();
+    for variable in outcome.missing() {
+        let example = variable.example.as_ref().unwrap_or(&outcome.example);
+        let message = format!("{} is not in {example}", variable.name);
+        let title = "Undocumented variable";
+        let (file, line) = (&variable.file, variable.line);
+        lines.push(annotation("error", file, line, title, &message));
+    }
+    for stale in &outcome.stale {
+        let message = format!("Nothing reads {} any more", stale.name);
+        let (file, line) = (&stale.place.file, stale.place.line);
+        lines.push(annotation("warning", file, line, "Unused name", &message));
+    }
+    lines
 }
 
-impl CheckOutcome {
-    /// New variables that are not documented.
-    pub fn missing(&self) -> Vec<&NewVariable> {
-        self.variables
-            .iter()
-            .filter(|variable| !variable.documented)
-            .collect()
-    }
-
-    /// Whether the check passes.
-    pub fn passed(&self) -> bool {
-        self.missing().is_empty() && !self.drift.iter().any(Drift::has_drift)
-    }
+/// A workflow command. File names come from the pull request, so they are encoded.
+fn annotation(level: &str, file: &str, line: usize, title: &str, message: &str) -> String {
+    let encode = |text: &str| {
+        let text = text.replace('%', "%25");
+        text.replace('\r', "%0D").replace('\n', "%0A")
+    };
+    let file = encode(file).replace(':', "%3A").replace(',', "%2C");
+    let message = encode(message);
+    format!("::{level} file={file},line={line},title={title}::{message}")
 }
 
 fn code_list(names: &[String]) -> String {
     if names.is_empty() {
         return "-".to_owned();
     }
-    names
-        .iter()
-        .map(|name| format!("`{name}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let names = names.iter().map(|name| code(name));
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// Text as code, for a table cell. File names come from the pull request, so nothing in them may
+/// end the code or the cell.
+fn code(text: &str) -> String {
+    let text = text.replace('`', "'").replace(['\n', '\r'], " ");
+    format!("`{}`", cell(&text))
 }
 
 /// Escapes text for a table cell.
@@ -76,61 +68,84 @@ fn cell(text: &str) -> String {
 /// Renders the comment body.
 pub fn render(outcome: &CheckOutcome) -> String {
     let mut text = String::new();
-    let _ = writeln!(text, "{MARKER}");
-    let _ = writeln!(text, "## EnvSift check\n");
+    let _ = writeln!(text, "{}", marker(outcome.app.as_deref()));
+    let _ = match &outcome.app {
+        Some(app) => writeln!(text, "## EnvSift check: {}\n", code(app)),
+        None => writeln!(text, "## EnvSift check\n"),
+    };
+    render_variables(&mut text, outcome);
+    render_stale(&mut text, outcome);
+    render_drift(&mut text, outcome);
+    let files = plural(outcome.changed_files, "file");
+    let _ = writeln!(
+        text,
+        "\n<sub>Compared {files} with `{}`. Names only, no values. \
+         [EnvSift](https://envsift.damnlabs.com)</sub>",
+        outcome.base
+    );
+    text
+}
+
+fn render_variables(text: &mut String, outcome: &CheckOutcome) {
     let missing = outcome.missing();
-    let example = &outcome.example;
+    let names = outcome.variables.iter().filter(|it| it.documented);
+    let documented: Vec<String> = names.map(|variable| variable.name.clone()).collect();
     if missing.is_empty() {
-        let _ = writeln!(
-            text,
-            "✓ No new environment variables missing from `{example}`."
-        );
+        let _ = writeln!(text, "✓ Every new variable is in an example file.");
     } else {
-        let _ = writeln!(
-            text,
-            "✗ {} new environment variable(s) are not in `{example}`:\n",
-            missing.len()
-        );
-        let _ = writeln!(text, "| Variable | First use | Runs on |");
-        let _ = writeln!(text, "| --- | --- | --- |");
+        let title = match missing.len() {
+            1 => "✗ 1 new variable is in no example file:".to_owned(),
+            count => format!("✗ {count} new variables are in no example file:"),
+        };
+        let _ = writeln!(text, "{title}\n");
+        let _ = writeln!(text, "| Variable | Add to | First use | Runs on |");
+        let _ = writeln!(text, "| --- | --- | --- | --- |");
         for variable in &missing {
+            let example = variable.example.as_ref().unwrap_or(&outcome.example);
+            let place = format!("{}:{}", variable.file, variable.line);
+            let needed = if variable.required {
+                ", needed to start"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 text,
-                "| `{}` | `{}:{}` | {} |",
-                variable.name,
-                cell(&variable.file),
-                variable.line,
+                "| {} | {} | {} | {}{needed} |",
+                code(&variable.name),
+                code(example),
+                code(&place),
                 variable.context
             );
         }
         let _ = writeln!(
             text,
-            "\nAdd them to `{example}` with a safe placeholder so the next person knows to set \
-             them, or run `envsift setup` locally."
+            "\nAdd them with a safe placeholder, so that the next person knows to set them."
         );
     }
-    let documented: Vec<String> = outcome
-        .variables
-        .iter()
-        .filter(|variable| variable.documented)
-        .map(|variable| variable.name.clone())
-        .collect();
     if !documented.is_empty() {
         let _ = writeln!(
             text,
-            "\n<details><summary>New variables already documented ({})</summary>\n\n{}\n\n</details>",
+            "\n<details><summary>New variables already documented ({})</summary>\n\n{}\n\n\
+             </details>",
             documented.len(),
             code_list(&documented)
         );
     }
-    render_drift(&mut text, outcome);
+}
+
+fn render_stale(text: &mut String, outcome: &CheckOutcome) {
+    if outcome.stale.is_empty() {
+        return;
+    }
     let _ = writeln!(
         text,
-        "\n<sub>Compared {} file(s) with `{}`. Names only, no values. \
-         [EnvSift](https://envsift.damnlabs.com)</sub>",
-        outcome.changed_files, outcome.base
+        "\n! Nothing reads these names in example files any more. Remove them if nothing outside \
+         the project needs them:\n"
     );
-    text
+    for stale in &outcome.stale {
+        let place = format!("{}:{}", stale.place.file, stale.place.line);
+        let _ = writeln!(text, "- {} in {}", code(&stale.name), code(&place));
+    }
 }
 
 fn render_drift(text: &mut String, outcome: &CheckOutcome) {
@@ -166,7 +181,11 @@ fn render_drift(text: &mut String, outcome: &CheckOutcome) {
 
 #[cfg(test)]
 mod tests {
+    use envsift_core::inventory::Place;
+
+    use super::super::{NewVariable, StaleName};
     use super::*;
+    use crate::commands::drift::Drift;
 
     fn variable(name: &str, documented: bool) -> NewVariable {
         NewVariable {
@@ -174,7 +193,10 @@ mod tests {
             file: "src/pay.ts".to_owned(),
             line: 12,
             context: "server",
+            apps: vec![".".to_owned()],
             documented,
+            example: Some(".env.example".to_owned()),
+            required: false,
         }
     }
 
@@ -194,10 +216,10 @@ mod tests {
         assert_eq!(
             text,
             "<!-- envsift-check -->\n## EnvSift check\n\n\
-             ✓ No new environment variables missing from `.env.example`.\n\n\
+             ✓ Every new variable is in an example file.\n\n\
              <details><summary>New variables already documented (1)</summary>\n\n`PORT`\n\n\
              </details>\n\n\
-             <sub>Compared 3 file(s) with `abc1234`. Names only, no values. \
+             <sub>Compared 3 files with `abc1234`. Names only, no values. \
              [EnvSift](https://envsift.damnlabs.com)</sub>\n"
         );
         assert!(outcome(vec![]).passed());
@@ -206,6 +228,8 @@ mod tests {
     #[test]
     fn renders_missing_variables_and_drift() {
         let mut result = outcome(vec![variable("STRIPE_KEY", false), variable("PORT", true)]);
+        result.variables[0].example = Some("apps/api/.env.example".into());
+        result.variables[0].required = true;
         result.drift.push(Drift {
             provider: "vercel",
             target: "shop".into(),
@@ -217,11 +241,55 @@ mod tests {
         result.drift_errors.push("fly: set FLY_API_TOKEN".into());
         assert!(!result.passed());
         let text = render(&result);
-        assert!(text.starts_with(MARKER));
-        assert!(text.contains("✗ 1 new environment variable(s) are not in `.env.example`:"));
-        assert!(text.contains("| `STRIPE_KEY` | `src/pay.ts:12` | server |"));
+        assert!(text.starts_with("<!-- envsift-check -->\n"));
+        assert!(text.contains("✗ 1 new variable is in no example file:"));
+        let row = "| `STRIPE_KEY` | `apps/api/.env.example` | `src/pay.ts:12` | server, needed \
+                   to start |";
+        assert!(text.contains(row), "{text}");
         assert!(text.contains("| ✗ vercel (production) | `STRIPE_KEY` | - |"));
         assert!(text.contains("\n! fly: set FLY_API_TOKEN\n"));
         assert!(text.contains("New variables already documented (1)"));
+    }
+
+    #[test]
+    fn stale_names_do_not_fail_the_check() {
+        let mut result = outcome(vec![]);
+        result.stale.push(StaleName {
+            name: "OLD_KEY".into(),
+            place: Place {
+                file: ".env.example".into(),
+                line: 4,
+            },
+        });
+        assert!(result.passed());
+        let text = render(&result);
+        assert!(text.contains("- `OLD_KEY` in `.env.example:4`"), "{text}");
+        let expected = "::warning file=.env.example,line=4,title=Unused name::\
+                        Nothing reads OLD_KEY any more";
+        assert_eq!(annotations(&result), [expected]);
+    }
+
+    #[test]
+    fn each_app_has_its_own_comment() {
+        assert_eq!(marker(None), "<!-- envsift-check -->");
+        let web = marker(Some("apps/web"));
+        assert_eq!(web, "<!-- envsift-check:apps/web -->");
+        assert!(!web.contains(&marker(None)));
+        let mut result = outcome(vec![]);
+        result.app = Some("apps/web".into());
+        let text = render(&result);
+        assert!(text.starts_with(&web));
+        assert!(text.contains("## EnvSift check: `apps/web`\n"), "{text}");
+    }
+
+    #[test]
+    fn file_names_cannot_add_markup_or_commands() {
+        let mut result = outcome(vec![variable("KEY", false)]);
+        result.variables[0].file = "a`|[x](y)\n::notice::,b.ts".into();
+        let text = render(&result);
+        assert!(text.contains(r"`a'\|[x](y) ::notice::,b.ts:12`"), "{text}");
+        let expected = "::error file=a`|[x](y)%0A%3A%3Anotice%3A%3A%2Cb.ts,line=12,\
+                        title=Undocumented variable::KEY is not in .env.example";
+        assert_eq!(annotations(&result), [expected]);
     }
 }
