@@ -15,8 +15,7 @@ on:
       - ".github/lighthouse/**"
       - ".github/workflows/perf.yml"
   push:
-    # Temporary: the branch that is being measured. Removed before it is merged.
-    branches: [dev, main, feat/next-protect-2]
+    branches: [dev, main]
     paths:
       - "apps/web/**"
       - "packages/**"
@@ -83,7 +82,7 @@ jobs:
   lighthouse:
     name: Lighthouse
     needs: changes
-    if: needs.changes.outputs.web == 'true' && github.event_name == 'pull_request'
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Report only for now; the budgets are not enforced yet.
@@ -153,14 +152,6 @@ jobs:
       - name: Build the release binary
         id: build
         run: cargo build --release -p envsift-cli
-
-      - name: Upload the binary, to time it elsewhere too
-        if: steps.build.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: envsift-release
-          path: target/release/envsift
-          retention-days: 1
 
       - name: Benchmark
         id: bench
