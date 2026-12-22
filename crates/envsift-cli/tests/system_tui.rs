@@ -20,7 +20,8 @@ use broker_common::{Project, assert_hidden, mark_as_agent, secret, shell_line, t
 const ENVSIFT: &str = env!("CARGO_BIN_EXE_envsift");
 /// How long something may take to appear.
 const PATIENCE: Duration = Duration::from_secs(30);
-/// Leaves the alternate screen, where the app draws.
+/// Opens and leaves the alternate screen, where the app draws.
+const ENTER: &str = "\x1b[?1049h";
 const LEAVE: &str = "\x1b[?1049l";
 
 /// Starts the app and writes its process id down.
@@ -45,13 +46,14 @@ impl Session {
     fn start(project: &Project, words: &[&str], prepare: impl FnOnce(&mut Command)) -> Self {
         let mut line = vec!["sh", "-c", CHECKED, "sh"];
         line.extend(words);
-        let mut command = project.command("script");
+        // `env` has options for what a program starts with.
+        let mut command = project.command("env");
+        prepare(&mut command);
         command
-            .args(["-qec", &shell_line(&line), "/dev/null"])
+            .args(["script", "-qec", &shell_line(&line), "/dev/null"])
             .env("TERM", "xterm-256color")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        prepare(&mut command);
         let mut child = command.spawn().unwrap();
         let keyboard = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
@@ -117,8 +119,11 @@ impl Session {
 /// What a terminal shows after `output`: enough of one for this app, which moves the cursor to
 /// every place that changes.
 fn screen(output: &str) -> String {
-    let mut cells = vec![vec![' '; COLUMNS]; ROWS];
+    let empty = vec![vec![' '; COLUMNS]; ROWS];
+    let mut cells = empty.clone();
     let (mut row, mut column) = (0, 0);
+    // The app draws on a second screen. The first one comes back with its text and its cursor.
+    let mut other = (empty.clone(), 0, 0);
     let mut chars = output.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -136,8 +141,14 @@ fn screen(output: &str) -> String {
                         let mut place = code.split(';').map(|it| it.parse().unwrap_or(1) - 1);
                         row = place.next().unwrap_or(0);
                         column = place.next().unwrap_or(0);
-                    } else if last == Some('J') || code == "?1049" {
-                        cells = vec![vec![' '; COLUMNS]; ROWS];
+                    } else if last == Some('J') {
+                        cells.clone_from(&empty);
+                    } else if code == "?1049" {
+                        let this = (cells, row, column);
+                        (cells, row, column) = std::mem::replace(&mut other, this);
+                        if last == Some('h') {
+                            cells.clone_from(&empty);
+                        }
                     }
                 }
                 // The title of the window.
@@ -145,6 +156,10 @@ fn screen(output: &str) -> String {
                 _ => {}
             },
             '\r' => column = 0,
+            '\n' if row + 1 == ROWS => {
+                cells.remove(0);
+                cells.push(vec![' '; COLUMNS]);
+            }
             '\n' => row += 1,
             '\x07' => {}
             c => {
@@ -183,7 +198,7 @@ fn assert_restored(shown: &str) {
     assert!(shown.contains("terminal is back"), "{shown}");
     let (_, after) = shown.rsplit_once(LEAVE).expect(shown);
     // Mouse, paste and focus reports are off, and nothing is drawn any more.
-    for on in ["\x1b[?1000h", "\x1b[?1004h", "\x1b[?2004h", "\x1b[?1049h"] {
+    for on in ["\x1b[?1000h", "\x1b[?1004h", "\x1b[?2004h", ENTER] {
         assert!(!after.contains(on), "{shown}");
     }
 }
@@ -245,8 +260,16 @@ fn gives_the_terminal_back_when_it_is_told_to_stop() {
 
 #[test]
 fn ends_when_the_terminal_is_gone() {
+    ends_without_a_terminal(|_| {});
+    // The shell that started the app lives on, and then no signal comes.
+    ends_without_a_terminal(|command| {
+        command.arg("--ignore-signal=HUP");
+    });
+}
+
+fn ends_without_a_terminal(prepare: impl FnOnce(&mut Command)) {
     let (project, _) = project();
-    let mut session = Session::start(&project, &WITH_PID, |_| {});
+    let mut session = Session::start(&project, &WITH_PID, prepare);
     session.expect("Needs attention");
     let pid = fs::read_to_string(project.root.join("../pid")).unwrap();
     let process = Path::new("/proc").join(pid.trim());
@@ -270,6 +293,8 @@ fn goes_into_the_background_and_comes_back() {
     session.expect("$");
     session.press(&format!("'{ENVSIFT}'\r"), "Needs attention");
     session.press("\x1a", "Stopped");
+    // The shell has the terminal until `fg`.
+    assert_eq!(session.output().matches(ENTER).count(), 1);
     session.press("echo in the $((1 + 1))nd shell\r", "in the 2nd shell");
     session.press("fg\r", "Needs attention");
     session.press("2", "2 names");

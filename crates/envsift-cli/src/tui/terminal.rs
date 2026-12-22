@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 #[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -35,9 +35,17 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 /// middle of the screen.
 static LAST_WORDS: Mutex<Option<String>> = Mutex::new(None);
 
-/// How long the app gets to end in order after a signal.
+/// How often to look whether the terminal is still there.
+#[cfg(unix)]
+const WATCH: Duration = Duration::from_millis(500);
+
+/// How long the app gets to end in order after a signal, or when its terminal is gone.
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(1);
+
+/// How long stopping may take. Nothing stops an app that no shell looks after.
+#[cfg(unix)]
+const STOPPING: Duration = Duration::from_millis(500);
 
 /// Room for a full redraw of a large window.
 const FRAME_BYTES: usize = 64 * 1024;
@@ -189,22 +197,27 @@ impl Stop {
         #[cfg(unix)]
         {
             use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-            use signal_hook::iterator::Signals;
 
-            let interrupted = Arc::clone(&stop.interrupted);
-            let _listening = signal_hook::flag::register(SIGINT, interrupted);
-            if let Ok(mut signals) = Signals::new([SIGHUP, SIGTERM]) {
-                let ended = Arc::clone(&stop.ended);
-                thread::spawn(move || {
-                    if signals.forever().next().is_some() {
-                        ended.store(true, Ordering::SeqCst);
-                        // When the terminal is gone, reading a key never returns.
-                        thread::sleep(GRACE);
-                        give_back();
-                        std::process::exit(1);
-                    }
-                });
+            let signals = [
+                (SIGINT, &stop.interrupted),
+                (SIGHUP, &stop.ended),
+                (SIGTERM, &stop.ended),
+            ];
+            for (signal, flag) in signals {
+                let _listening = signal_hook::flag::register(signal, Arc::clone(flag));
             }
+            let ended = Arc::clone(&stop.ended);
+            thread::spawn(move || {
+                // When the shell lives on without its terminal, no signal comes.
+                while !ended.load(Ordering::SeqCst) && io::stdin().is_terminal() {
+                    thread::sleep(WATCH);
+                }
+                ended.store(true, Ordering::SeqCst);
+                // Without a terminal, reading a key never returns and keeps a processor busy.
+                thread::sleep(GRACE);
+                give_back();
+                std::process::exit(1);
+            });
         }
         // Ctrl-C is a key while the app has the terminal. While another program has it, only
         // that one stops.
@@ -229,8 +242,20 @@ impl Stop {
 pub fn suspend() {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
+    use signal_hook::consts::SIGCONT;
 
+    let is_back = Arc::new(AtomicBool::new(false));
+    let listening = signal_hook::flag::register(SIGCONT, Arc::clone(&is_back));
+    let start = Instant::now();
     // The whole group, like the terminal does it: npm may have started envsift, and the shell
     // waits for npm.
     let _stopped = kill(Pid::from_raw(0), Signal::SIGTSTP);
+    // Another thread may get the signal, and then this one runs on for a moment. It must not take
+    // the terminal while the shell gets it.
+    while !is_back.load(Ordering::SeqCst) && start.elapsed() < STOPPING {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if let Ok(listening) = listening {
+        signal_hook::low_level::unregister(listening);
+    }
 }
