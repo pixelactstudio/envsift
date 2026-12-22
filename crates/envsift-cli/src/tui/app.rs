@@ -1,0 +1,739 @@
+//! The state of the app and what keys, clicks and messages do to it. Nothing here touches the
+//! disk, the network or the terminal: that is an [`Effect`], which the [loop](super) carries out.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ratatui::Frame;
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
+use zeroize::Zeroizing;
+
+use super::look::{Canvas, Hit, ListId, Look, cells, ends};
+use super::overlay::{Edit, Overlay, Outcome};
+use super::project::{Fix, Project};
+use super::screens::agents::{Agents, News};
+use super::screens::home::Home;
+use super::screens::variables::{Revealed, Variables};
+use crate::broker::approvals::Decision;
+use crate::error::CliError;
+use crate::ui::{self, Text, Tone, accent, bad, dim, strong, warn};
+
+/// The smallest window with a readable layout.
+const SMALLEST: (u16, u16) = (60, 16);
+
+/// How long a message stays at the bottom.
+const NOTICE: Duration = Duration::from_secs(6);
+
+/// Pictures of the spinner and how long each one is shown.
+const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPIN: Duration = Duration::from_millis(80);
+
+/// The screens, in the order of their tabs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Home,
+    Variables,
+    Agents,
+}
+
+impl Tab {
+    pub const ALL: [Self; 3] = [Self::Home, Self::Variables, Self::Agents];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Variables => "Variables",
+            Self::Agents => "Agents",
+        }
+    }
+
+    /// The screen a number key opens.
+    fn for_key(key: char) -> Option<Self> {
+        let index = key.to_digit(10)?.checked_sub(1)?;
+        Self::ALL.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
+/// A value on its way to a file. Debug output does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub Zeroizing<String>);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// Work outside of the app's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Quit,
+    /// Read the repository again.
+    Refresh,
+    /// Read a value from a file, to show it for a moment.
+    Reveal { file: String, name: String },
+    /// Read a value from a file, to edit it.
+    Load { file: String, name: String },
+    /// Make a random value.
+    Propose { name: String, example: Option<String> },
+    /// Write a value to a file.
+    Save {
+        file: String,
+        name: String,
+        value: Secret,
+    },
+    /// Add names without a value to a template.
+    Document { file: String, names: Vec<String> },
+    /// Add a file to `.gitignore`.
+    Ignore { file: String },
+    /// Open a file in the editor.
+    Edit { file: String, line: usize },
+    /// Put text on the clipboard.
+    Copy(String),
+    /// Open a web page.
+    Browse(String),
+    /// Run an envsift command in the terminal, outside of the app. The folder is relative to the
+    /// root.
+    Run { words: Vec<String>, folder: String },
+    /// Answer a command that waits.
+    Answer { id: String, decision: Decision },
+    /// Take back every grant of this project.
+    Revoke,
+    /// Go into the background, like Ctrl-Z.
+    Suspend,
+}
+
+/// What a screen wants after a key.
+#[derive(Clone)]
+pub enum Action {
+    Effect(Effect),
+    /// Go to a screen.
+    Open(Tab),
+    /// Do something about a problem.
+    Fix(Fix),
+    /// Look at one app, or at all of them.
+    Choose(Option<usize>),
+    /// Ask which app to look at.
+    PickApp,
+    /// Ask for a value.
+    Set { name: String, app: Option<usize> },
+    /// Ask to save a random value.
+    Generate { name: String, app: Option<usize> },
+    /// Ask who gets an env file.
+    Send { file: String },
+    /// Run an envsift command.
+    Run(&'static [&'static str]),
+    /// Say something at the bottom.
+    Notice(&'static str),
+}
+
+/// Something that happened outside of the app.
+pub enum Msg {
+    /// A repository was read, or more of it.
+    Project(Arc<Project>),
+    /// The reading ended.
+    Read(Result<(), CliError>),
+    /// The branch that is checked out.
+    Branch(Option<String>),
+    /// Files changed on disk, and the repository is read again.
+    Reading,
+    Revealed(Revealed),
+    /// The value to start editing with.
+    Loaded { name: String, value: Zeroizing<String> },
+    /// A random value.
+    Proposed { name: String, value: Zeroizing<String> },
+    /// An effect ended. The message is for the bottom line, and `true` reads the files again.
+    Done(Result<(String, bool), CliError>),
+    /// From the agents' queue and log.
+    News(News),
+}
+
+/// What the screens look at.
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    pub project: &'a Project,
+    /// The app to look at. `None` means all of them.
+    pub app: Option<usize>,
+    pub now: Instant,
+    /// Whether the code is still being read.
+    pub is_reading: bool,
+}
+
+struct Notice {
+    text: Text,
+    until: Option<Instant>,
+}
+
+/// The whole app.
+pub struct App {
+    look: Look,
+    /// Name of the repository.
+    name: String,
+    branch: Option<String>,
+    pub tab: Tab,
+    project: Arc<Project>,
+    /// Whether anything was read yet.
+    has_project: bool,
+    app: Option<usize>,
+    is_reading: bool,
+    home: Home,
+    pub variables: Variables,
+    pub agents: Agents,
+    pub overlay: Option<Overlay>,
+    notice: Option<Notice>,
+    /// Whether the terminal has the keyboard. Terminals that do not say count as focused.
+    pub is_focused: bool,
+    hits: Vec<(Rect, Hit)>,
+    started: Instant,
+    now: Instant,
+}
+
+impl App {
+    /// The app before anything was read. `name` is the name of the folder.
+    pub fn new(look: Look, name: String, now: Instant) -> Self {
+        Self {
+            look,
+            name,
+            branch: None,
+            tab: Tab::Home,
+            project: Arc::default(),
+            has_project: false,
+            app: None,
+            is_reading: true,
+            home: Home::default(),
+            variables: Variables::default(),
+            agents: Agents::default(),
+            overlay: None,
+            notice: None,
+            is_focused: true,
+            hits: Vec::new(),
+            started: now,
+            now,
+        }
+    }
+
+    /// Whether something moves, so that the screen has to be drawn again soon.
+    pub fn is_moving(&self) -> bool {
+        self.is_reading || self.variables.is_revealing() || self.agents.is_counting()
+    }
+
+    /// Lets time pass. Returns whether something on the screen changed.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        self.now = now;
+        let notice = self.notice.as_ref().and_then(|notice| notice.until);
+        let is_over = notice.is_some_and(|until| now >= until);
+        if is_over {
+            self.notice = None;
+        }
+        self.variables.tick(now) || is_over
+    }
+
+    /// The title of the window.
+    pub fn title(&self) -> String {
+        match self.agents.waiting() {
+            0 => format!("envsift: {}", self.name),
+            count => format!("({count}) envsift: {} waiting", self.name),
+        }
+    }
+
+    /// Handles something the terminal sent.
+    pub fn handle(&mut self, event: Event, now: Instant) -> Option<Effect> {
+        self.now = now;
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Event::Mouse(mouse) => self.mouse(mouse),
+            Event::Paste(text) => {
+                let text = Zeroizing::new(text);
+                match &mut self.overlay {
+                    Some(overlay) => overlay.paste(&text),
+                    // Pasted text is never an answer or a command.
+                    None if self.tab == Tab::Variables => self.variables.paste(&text),
+                    None => {}
+                }
+                self.refresh_list();
+                None
+            }
+            Event::FocusLost => {
+                self.is_focused = false;
+                // Nobody is looking, or somebody else is.
+                self.variables.hide();
+                None
+            }
+            Event::FocusGained => {
+                self.is_focused = true;
+                self.agents.look_again();
+                None
+            }
+            Event::Key(_) | Event::Resize(..) => None,
+        }
+    }
+
+    /// Handles something that happened elsewhere.
+    pub fn receive(&mut self, msg: Msg, now: Instant) -> Option<Effect> {
+        self.now = now;
+        match msg {
+            Msg::Project(project) => {
+                self.take_project(project);
+                None
+            }
+            Msg::Read(result) => {
+                self.is_reading = false;
+                if let Err(error) = result {
+                    self.fail(&error);
+                }
+                None
+            }
+            Msg::Branch(branch) => {
+                self.branch = branch;
+                None
+            }
+            Msg::Reading => {
+                self.is_reading = true;
+                None
+            }
+            Msg::Revealed(revealed) => {
+                // The terminal may have lost the keyboard in the meantime.
+                if self.is_focused && self.tab == Tab::Variables {
+                    self.variables.reveal(revealed, now);
+                }
+                None
+            }
+            Msg::Loaded { name, value } => {
+                self.with_edit(&name, |edit| edit.start_with(value));
+                None
+            }
+            Msg::Proposed { name, value } => {
+                self.with_edit(&name, |edit| edit.propose(value));
+                None
+            }
+            Msg::Done(Ok((text, changed))) => {
+                self.say(Tone::Good, &text);
+                if changed { self.refresh() } else { None }
+            }
+            Msg::Done(Err(error)) => {
+                self.fail(&error);
+                None
+            }
+            Msg::News(news) => {
+                self.agents.receive(news);
+                None
+            }
+        }
+    }
+
+    fn with_edit(&mut self, name: &str, change: impl FnOnce(&mut Edit)) {
+        if let Some(Overlay::Edit(edit)) = &mut self.overlay {
+            if edit.name() == name {
+                change(edit);
+            }
+        }
+    }
+
+    fn take_project(&mut self, project: Arc<Project>) {
+        // Positions change when an app comes or goes, folders do not.
+        self.app = if self.has_project {
+            self.app.and_then(|app| {
+                let dir = &self.project.apps[app].dir;
+                project.apps.iter().position(|it| it.dir == *dir)
+            })
+        } else {
+            project.here.filter(|_| project.apps.len() > 1)
+        };
+        self.project = project;
+        self.has_project = true;
+        self.refresh_list();
+    }
+
+    /// What the screens look at. The project is passed in, so that the screen can change
+    /// meanwhile.
+    fn view<'a>(&self, project: &'a Project) -> View<'a> {
+        View {
+            project,
+            app: self.app,
+            now: self.now,
+            is_reading: self.is_reading,
+        }
+    }
+
+    /// Puts the list of variables in line with the project, the app and the search.
+    fn refresh_list(&mut self) {
+        let project = Arc::clone(&self.project);
+        let view = self.view(&project);
+        self.variables.refresh(&view);
+    }
+
+    fn refresh(&mut self) -> Option<Effect> {
+        self.is_reading = true;
+        Some(Effect::Refresh)
+    }
+
+    /// Shows a message at the bottom for a while.
+    pub fn say(&mut self, tone: Tone, text: &str) {
+        self.notice = Some(Notice {
+            text: ui::mark(tone) + " " + ui::marked(text),
+            until: Some(self.now + NOTICE),
+        });
+    }
+
+    /// Shows an error at the bottom until the next key.
+    fn fail(&mut self, error: &CliError) {
+        let advice = error.advice();
+        let mut text = bad("✗ ") + ui::marked(&error.message());
+        for part in [advice.why, advice.next].into_iter().flatten() {
+            text += dim("  ") + ui::marked(&part);
+        }
+        self.notice = Some(Notice { text, until: None });
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Option<Effect> {
+        if self.notice.as_ref().is_some_and(|it| it.until.is_none()) {
+            self.notice = None;
+        }
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('c') if control => return Some(Effect::Quit),
+            KeyCode::Char('z') if control => return Some(Effect::Suspend),
+            _ => {}
+        }
+        if let Some(overlay) = self.overlay.take() {
+            return self.overlay_key(overlay, key);
+        }
+        if control && matches!(key.code, KeyCode::Char('k' | 'p')) {
+            return self.open_palette();
+        }
+        if !self.is_typing() {
+            let tab = match key.code {
+                KeyCode::Char(c) => Tab::for_key(c),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                self.open_tab(tab);
+                return None;
+            }
+            match key.code {
+                KeyCode::Char('q') => return Some(Effect::Quit),
+                KeyCode::Char('?') => {
+                    self.variables.hide();
+                    self.overlay = Some(Overlay::help());
+                    return None;
+                }
+                KeyCode::Char(':') => return self.open_palette(),
+                KeyCode::Char('R') | KeyCode::F(5) => return self.refresh(),
+                _ => {}
+            }
+        }
+        let action = self.screen_key(key);
+        action.and_then(|action| self.act(action))
+    }
+
+    fn is_typing(&self) -> bool {
+        self.tab == Tab::Variables && self.variables.is_typing()
+    }
+
+    fn screen_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let project = Arc::clone(&self.project);
+        let view = self.view(&project);
+        match self.tab {
+            Tab::Home => self.home.key(key, &view),
+            Tab::Variables => self.variables.key(key, &view),
+            Tab::Agents => self.agents.key(key, self.now, self.is_focused),
+        }
+    }
+
+    fn open_tab(&mut self, tab: Tab) {
+        if tab != self.tab {
+            self.variables.hide();
+            self.agents.look_again();
+        }
+        self.tab = tab;
+    }
+
+    fn open_palette(&mut self) -> Option<Effect> {
+        self.variables.hide();
+        self.overlay = Some(Overlay::palette(&self.project));
+        None
+    }
+
+    fn overlay_key(&mut self, mut overlay: Overlay, key: KeyEvent) -> Option<Effect> {
+        match overlay.key(key) {
+            Outcome::Stay => {
+                self.overlay = Some(overlay);
+                None
+            }
+            Outcome::Ask(effect) => {
+                self.overlay = Some(overlay);
+                Some(effect)
+            }
+            Outcome::Close => None,
+            Outcome::Done(effect) => Some(effect),
+            Outcome::Act(action) => self.act(action),
+        }
+    }
+
+    fn act(&mut self, action: Action) -> Option<Effect> {
+        match action {
+            Action::Effect(Effect::Refresh) => self.refresh(),
+            Action::Effect(effect) => Some(effect),
+            Action::Open(tab) => {
+                self.open_tab(tab);
+                None
+            }
+            Action::Fix(fix) => self.fix(fix),
+            Action::Choose(app) => {
+                self.app = app;
+                self.refresh_list();
+                None
+            }
+            Action::PickApp => {
+                self.overlay = Some(Overlay::apps(&self.project));
+                None
+            }
+            Action::Set { name, app } => self.edit(name, app, false),
+            Action::Generate { name, app } => self.edit(name, app, true),
+            Action::Run(words) => Some(self.run(words)),
+            Action::Send { file } => {
+                self.overlay = Some(Overlay::send(file));
+                None
+            }
+            Action::Notice(text) => {
+                self.say(Tone::Dim, text);
+                None
+            }
+        }
+    }
+
+    fn fix(&mut self, fix: Fix) -> Option<Effect> {
+        match fix {
+            Fix::Set { name, app } => self.edit(name, app, false),
+            Fix::Generate { name, app } => self.edit(name, app, true),
+            Fix::Look { name } => {
+                self.open_tab(Tab::Variables);
+                self.variables.show(&name);
+                self.refresh_list();
+                None
+            }
+            Fix::List(filter) => {
+                self.open_tab(Tab::Variables);
+                self.variables.filter(filter);
+                self.refresh_list();
+                None
+            }
+            Fix::Edit(place) => Some(Effect::Edit {
+                file: place.file,
+                line: place.line,
+            }),
+            Fix::Document { file, names } => {
+                self.overlay = Some(Overlay::document(file, names));
+                None
+            }
+            Fix::Ignore { file } => Some(Effect::Ignore { file }),
+            Fix::Run(words) => Some(self.run(words)),
+        }
+    }
+
+    /// `setup` is about one app; the other commands look at the whole repository.
+    fn run(&self, words: &[&str]) -> Effect {
+        let app = self.app.filter(|_| words.first() == Some(&"setup"));
+        let app = app.and_then(|app| self.project.apps.get(app));
+        Effect::Run {
+            words: words.iter().map(|word| (*word).to_owned()).collect(),
+            folder: app.map(|app| app.dir.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// Opens the editor for one value: the current one, an empty line or a random value.
+    fn edit(&mut self, name: String, app: Option<usize>, random: bool) -> Option<Effect> {
+        let edit = Edit::new(&self.project, name, app.or(self.app));
+        let effect = if random {
+            edit.wants_random()
+        } else {
+            edit.wants_value()
+        };
+        self.variables.hide();
+        self.overlay = Some(Overlay::Edit(edit));
+        effect
+    }
+
+    fn mouse(&mut self, mouse: MouseEvent) -> Option<Effect> {
+        // The wheel moves what the arrow keys move.
+        let code = match mouse.kind {
+            MouseEventKind::ScrollUp => KeyCode::Up,
+            MouseEventKind::ScrollDown => KeyCode::Down,
+            MouseEventKind::Down(MouseButton::Left) => return self.click(mouse),
+            _ => return None,
+        };
+        self.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn click(&mut self, mouse: MouseEvent) -> Option<Effect> {
+        let at = Position::new(mouse.column, mouse.row);
+        let mut hits = self.hits.iter().rev();
+        let (_, hit) = *hits.find(|(area, _)| area.contains(at))?;
+        match (hit, &mut self.overlay) {
+            (
+                Hit::Row {
+                    list: ListId::Picker,
+                    row,
+                },
+                Some(overlay),
+            ) => {
+                if overlay.select(row) {
+                    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+                    return self.key(enter);
+                }
+                None
+            }
+            // What lies under an overlay cannot be reached.
+            (_, Some(_)) => None,
+            (Hit::Tab(index), None) => {
+                self.open_tab(Tab::ALL[index.min(Tab::ALL.len() - 1)]);
+                None
+            }
+            (Hit::Row { list, row }, None) => {
+                let project = Arc::clone(&self.project);
+                let view = self.view(&project);
+                let action = match self.tab {
+                    Tab::Home => self.home.click(list, row, &view),
+                    Tab::Variables => self.variables.click(list, row, &view),
+                    Tab::Agents => {
+                        self.agents.click(row);
+                        None
+                    }
+                };
+                action.and_then(|action| self.act(action))
+            }
+        }
+    }
+
+    /// Draws everything.
+    pub fn draw(&mut self, frame: &mut Frame<'_>) {
+        let area = frame.area();
+        let mut canvas = Canvas::new(frame, self.look);
+        if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
+            let (width, height) = SMALLEST;
+            let text = format!("envsift needs a window of {width} × {height}");
+            canvas.text(area, area.height / 2, &warn(text));
+            return;
+        }
+        let [top, body, bottom] = split_screen(area);
+        self.draw_tabs(&mut canvas, top);
+        let project = Arc::clone(&self.project);
+        let view = self.view(&project);
+        let agents = self.agents.summary();
+        match self.tab {
+            Tab::Home => self.home.draw(&mut canvas, body, &view, &agents),
+            Tab::Variables => self.variables.draw(&mut canvas, body, &view),
+            Tab::Agents => self.agents.draw(&mut canvas, body, self.now, self.is_focused),
+        }
+        self.draw_bottom(&mut canvas, bottom);
+        if let Some(overlay) = &mut self.overlay {
+            overlay.draw(&mut canvas);
+        }
+        self.hits = canvas.hits;
+    }
+
+    fn draw_tabs(&self, canvas: &mut Canvas<'_, '_>, area: Rect) {
+        let mut x = area.x;
+        let logo = ui::badge(Tone::Accent, "envsift");
+        canvas.text(area, 0, &logo);
+        x += cells(logo.width() + 1);
+        for (index, tab) in Tab::ALL.into_iter().enumerate() {
+            let number = (index + 1).to_string();
+            let mut label = if tab == self.tab {
+                accent(number) + " " + strong(tab.title())
+            } else {
+                dim(number + " " + tab.title())
+            };
+            if tab == Tab::Agents && self.agents.waiting() > 0 {
+                label += " ";
+                label += ui::badge(Tone::Warn, self.agents.waiting().to_string());
+            }
+            let width = cells(label.width() + 2);
+            let place = Rect {
+                x,
+                width: width.min(area.right().saturating_sub(x)),
+                ..area
+            };
+            let text = Rect {
+                x: place.x + 1,
+                width: place.width.saturating_sub(1),
+                ..place
+            };
+            canvas.text(text, 0, &label);
+            canvas.hits.push((place, Hit::Tab(index)));
+            x = place.right();
+        }
+        let mut right = Text::new();
+        if self.is_reading {
+            let elapsed = self.now.saturating_duration_since(self.started).as_millis();
+            let picture = usize::try_from(elapsed / SPIN.as_millis()).unwrap_or(0);
+            right += accent(SPINNER[picture % SPINNER.len()]) + dim(" reading  ");
+        }
+        right += strong(&self.name);
+        if let Some(branch) = &self.branch {
+            right += dim(format!("  {branch}"));
+        }
+        let room = Rect {
+            x: x + 1,
+            width: area.right().saturating_sub(x + 1),
+            ..area
+        };
+        canvas.text_right(room, 0, &right.shorten(usize::from(room.width)));
+    }
+
+    /// The bottom line: a message, a question that waits, or the keys.
+    fn draw_bottom(&self, canvas: &mut Canvas<'_, '_>, area: Rect) {
+        let width = usize::from(area.width);
+        let waiting = self.agents.waiting();
+        if let Some(notice) = &self.notice {
+            canvas.text(area, 0, &notice.text);
+        } else if waiting > 0 && self.tab != Tab::Agents {
+            let who = self.agents.first_caller().unwrap_or("An agent").to_owned();
+            let line = ui::badge(Tone::Warn, "waiting") + " " + strong(who) + " needs your answer";
+            canvas.text(area, 0, &ends(&line, accent("3") + " look", width));
+        } else {
+            let keys = match self.tab {
+                Tab::Home => self.home.keys(),
+                Tab::Variables => self.variables.keys(),
+                Tab::Agents => self.agents.keys(),
+            };
+            canvas.text(area, 0, &key_line(&keys, width));
+        }
+    }
+}
+
+/// The keys with what they do, as many as fit. The last ones are always there.
+fn key_line(keys: &[(&str, &str)], width: usize) -> Text {
+    let always = [(":", "more"), ("?", "help"), ("q", "quit")];
+    let key = |(key, what): &(&str, &str)| strong(key) + " " + dim(what);
+    let end = Text::join(always.iter().map(key), "   ");
+    let mut line = Text::new();
+    for one in keys {
+        let next = key(one);
+        if line.width() + next.width() + 3 + end.width() > width {
+            break;
+        }
+        line += next;
+        line += "   ";
+    }
+    line + end
+}
+
+fn split_screen(area: Rect) -> [Rect; 3] {
+    let row = |y: u16| Rect {
+        y,
+        height: 1,
+        ..area
+    };
+    let body = Rect {
+        y: area.y + 1,
+        height: area.height - 2,
+        ..area
+    };
+    [row(area.y), body, row(area.bottom() - 1)]
+}

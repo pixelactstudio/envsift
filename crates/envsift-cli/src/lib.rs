@@ -13,6 +13,7 @@ pub mod output;
 pub mod report_page;
 pub mod share;
 pub mod telemetry;
+pub mod tui;
 pub mod ui;
 
 use std::ffi::OsString;
@@ -32,12 +33,17 @@ use crate::telemetry::{CommandEvent, EXIT_WAIT, Endpoint, HttpTransport};
 
 /// Parses the arguments, runs the command, records telemetry and returns the exit code.
 pub fn run() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().collect();
+    let mut args: Vec<OsString> = std::env::args_os().collect();
     // Read before parsing, so that help and usage errors follow them too.
     if has_flag(&args, "--no-color") {
         anstream::ColorChoice::Never.write_global();
     }
-    let cli = match parse(&args) {
+    let mut parsed = parse(&args);
+    if parsed.as_ref().is_err_and(|error| opens_app(error, &args)) {
+        args.push("ui".into());
+        parsed = parse(&args);
+    }
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(error) => return ExitCode::from(explain_and_stop(&error, &args)),
     };
@@ -95,6 +101,16 @@ pub fn run() -> ExitCode {
 fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     let matches = help::command().try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut help::command()))
+}
+
+/// Whether envsift was started without a command, by a person who can use the terminal app.
+/// Scripts and pipes get the help, as always.
+fn opens_app(error: &clap::Error, args: &[OsString]) -> bool {
+    let is_missing = matches!(
+        error.kind(),
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand
+    );
+    is_missing && !help::names_a_command(args) && !has_flag(args, "--json") && tui::is_usable()
 }
 
 /// Prints the help or version that was asked for, or a usage error. Returns the exit code.

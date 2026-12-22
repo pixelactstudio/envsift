@@ -1,0 +1,475 @@
+//! Agents: what AI agents run with the values of this machine, and the commands that wait for a
+//! person.
+//!
+//! An answer counts like one in `envsift agent approve`: the app holds the proof that a person
+//! started it in a terminal. On top of that an answer needs a question that was on the screen for
+//! a moment, completely, in a terminal that has the keyboard. So a key that was meant for
+//! something else is not an answer.
+
+use std::time::{Duration, Instant};
+
+use envsift_core::time::now_unix;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
+
+use super::step_for;
+use crate::broker::approvals::{Decision, Event, Request};
+use crate::broker::audit::{Approval, Entry, Outcome};
+use crate::broker::grants::{Grant, unix_from_iso};
+use crate::tui::app::{Action, Effect};
+use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill};
+use crate::ui::{Block, Pairs, Text, accent, bad, dim, good, plural, strong, warn};
+
+/// How long `t` allows, in minutes.
+const MINUTES: u32 = 15;
+
+/// How long a question has to be on the screen before a key answers it.
+const READ_TIME: Duration = Duration::from_millis(800);
+
+/// Most entries of the log that are kept.
+pub const ENTRIES: usize = 500;
+
+/// From this width on a question is next to the log instead of above it.
+const WIDE: u16 = 110;
+
+/// Lines below the log, with the border.
+const DETAILS: u16 = 8;
+
+/// Something new about agents.
+pub enum News {
+    /// The log when the app starts, oldest first.
+    Log(Vec<Entry>),
+    Event(Box<Event>),
+    /// What agents may use without asking right now.
+    Grants(Vec<Grant>),
+    /// How well this project is set up for agents.
+    Setup(Setup),
+}
+
+/// How well a project is set up for agents.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Setup {
+    /// Files that `envsift agent init` would change.
+    pub open_files: Vec<&'static str>,
+    /// Looser rules in the policy that nobody trusted yet.
+    pub loose_rules: Vec<String>,
+}
+
+/// The state of the screen.
+#[derive(Debug, Default)]
+pub struct Agents {
+    /// Newest first.
+    entries: Vec<Entry>,
+    /// Oldest first. The first one is on the screen.
+    waiting: Vec<Request>,
+    list: List,
+    grants: Vec<Grant>,
+    setup: Option<Setup>,
+    /// Since when the first question is on the screen.
+    since: Option<Instant>,
+    /// First visible line of the question.
+    top: usize,
+    /// Whether every line of the question was visible.
+    is_read: bool,
+}
+
+impl Agents {
+    /// How many commands wait for an answer.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// Who asks first.
+    pub fn first_caller(&self) -> Option<&str> {
+        Some(self.waiting.first()?.question.caller.as_str())
+    }
+
+    /// Whether times on the screen run.
+    pub fn is_counting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The question has to be read again: another screen or window was in front of it.
+    pub fn look_again(&mut self) {
+        self.since = None;
+    }
+
+    fn next_question(&mut self) {
+        self.since = None;
+        self.top = 0;
+        self.is_read = false;
+    }
+
+    pub fn receive(&mut self, news: News) {
+        match news {
+            News::Log(entries) => {
+                // Events may have come in first.
+                let older = entries.into_iter().rev();
+                let older = older.filter(|entry| !self.entries.contains(entry));
+                let older: Vec<Entry> = older.collect();
+                self.entries.extend(older);
+            }
+            News::Event(event) => match *event {
+                Event::Logged(entry) => {
+                    self.entries.insert(0, entry);
+                    if self.list.at > 0 {
+                        // Stay on the same entry.
+                        self.list.step(Step::Down, self.entries.len());
+                    }
+                }
+                Event::Asked(request) => {
+                    if !self.waiting.iter().any(|known| known.id == request.id) {
+                        self.waiting.push(request);
+                    }
+                }
+                Event::Closed(id) => self.remove(&id),
+            },
+            News::Grants(grants) => self.grants = grants,
+            News::Setup(setup) => self.setup = Some(setup),
+        }
+        self.entries.truncate(ENTRIES);
+    }
+
+    fn remove(&mut self, id: &str) {
+        let was_first = self.waiting.first().is_some_and(|first| first.id == id);
+        self.waiting.retain(|request| request.id != id);
+        if was_first {
+            self.next_question();
+        }
+    }
+
+    pub fn key(&mut self, key: KeyEvent, now: Instant, is_focused: bool) -> Option<Action> {
+        if !self.waiting.is_empty() {
+            let decision = match key.code {
+                KeyCode::Char('y') => Some(Decision::Once),
+                KeyCode::Char('t') => Some(Decision::For { minutes: MINUTES }),
+                KeyCode::Char('n') => Some(Decision::Deny),
+                _ => None,
+            };
+            if let Some(decision) = decision {
+                return self.answer(decision, now, is_focused);
+            }
+            match step_for(key) {
+                Some(Step::Up) => self.top = self.top.saturating_sub(1),
+                Some(Step::Down) => self.top = self.top.saturating_add(1),
+                Some(Step::PageUp | Step::First) => self.top = 0,
+                Some(Step::PageDown | Step::Last) => self.top = usize::MAX,
+                None => {}
+            }
+        } else if let Some(step) = step_for(key) {
+            self.list.step(step, self.entries.len());
+        }
+        match key.code {
+            KeyCode::Char('x') if self.grants.is_empty() => {
+                Some(Action::Notice("Nothing is allowed right now."))
+            }
+            KeyCode::Char('x') => Some(Action::Effect(Effect::Revoke)),
+            KeyCode::Char('i') => Some(Action::Run(&["agent", "init"])),
+            _ => None,
+        }
+    }
+
+    fn answer(&mut self, decision: Decision, now: Instant, is_focused: bool) -> Option<Action> {
+        let id = self.waiting.first()?.id.clone();
+        if !is_focused {
+            // The key did not come from the keyboard.
+            return Some(Action::Notice("Click into this window, then answer."));
+        }
+        let was_seen = |since: Instant| now.saturating_duration_since(since) >= READ_TIME;
+        if !self.since.is_some_and(was_seen) {
+            return None;
+        }
+        if !self.is_read && decision != Decision::Deny {
+            return Some(Action::Notice("Press ↓ to see all of it first."));
+        }
+        self.remove(&id);
+        Some(Action::Effect(Effect::Answer { id, decision }))
+    }
+
+    /// Selects what was clicked.
+    pub fn click(&mut self, row: usize) {
+        self.list.at = row.min(self.entries.len().saturating_sub(1));
+    }
+
+    /// The keys for the bottom line.
+    pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        let mut keys = Vec::new();
+        if !self.waiting.is_empty() {
+            keys.extend([("y", "allow once"), ("t", "allow 15 min"), ("n", "deny")]);
+        }
+        if !self.grants.is_empty() {
+            keys.push(("x", "take back"));
+        }
+        if self.needs_setup() {
+            keys.push(("i", "set up"));
+        }
+        keys.push(("↑↓", "move"));
+        keys
+    }
+
+    fn needs_setup(&self) -> bool {
+        let setup = self.setup.as_ref();
+        setup.is_some_and(|setup| !setup.open_files.is_empty())
+    }
+
+    /// One or two words for Home.
+    pub fn summary(&self) -> Text {
+        if !self.waiting.is_empty() {
+            return warn(format!("{} waiting", self.waiting.len()));
+        }
+        if self.needs_setup() {
+            return dim("not set up");
+        }
+        match self.entries.first() {
+            Some(entry) => dim(format!("ran {}", ago(&entry.time, now_unix()))),
+            None => dim("nothing yet"),
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas<'_, '_>,
+        area: Rect,
+        now: Instant,
+        is_focused: bool,
+    ) {
+        if self.waiting.is_empty() {
+            self.draw_log(canvas, area);
+            return;
+        }
+        if self.since.is_none() {
+            self.since = Some(now);
+        }
+        if area.width >= WIDE {
+            let left = Rect {
+                width: area.width / 2,
+                ..area
+            };
+            let right = Rect {
+                x: area.x + left.width,
+                width: area.width - left.width,
+                ..area
+            };
+            self.draw_log(canvas, left);
+            self.draw_question(canvas, right, is_focused);
+            return;
+        }
+        // The question gets what it needs; the log what is left, when that is enough.
+        let inner = usize::from(area.width).saturating_sub(4);
+        let needed = cells(self.question(inner).len() + 4);
+        let height = if area.height >= needed + 6 {
+            needed
+        } else {
+            area.height
+        };
+        let top = Rect { height, ..area };
+        let below = Rect {
+            y: area.y + height,
+            height: area.height - height,
+            ..area
+        };
+        self.draw_question(canvas, top, is_focused);
+        if below.height > 0 {
+            self.draw_log(canvas, below);
+        }
+    }
+
+    /// The first question in words.
+    fn question(&self, width: usize) -> Vec<Text> {
+        let Some(request) = self.waiting.first() else {
+            return Vec::new();
+        };
+        let question = &request.question;
+        let who = strong(&question.caller) + " wants to run this with the ";
+        let who = who + strong(&question.env) + " values:";
+        let mut lines = who.wrap(width);
+        lines.push(Text::new());
+        let command = chunks(&question.command, width.saturating_sub(2));
+        lines.extend(command.iter().map(|line| warn("┃ ") + strong(line)));
+        lines.push(Text::new());
+        let mut pairs = Pairs::new();
+        pairs.row("Gets", plural(question.variables, "variable"));
+        if !question.live_keys.is_empty() {
+            pairs.row("Live keys", bad(question.live_keys.join(", ")));
+        }
+        let others = question.grants.iter().filter(|env| **env != question.env);
+        let others: Vec<&str> = others.map(String::as_str).collect();
+        if !others.is_empty() {
+            pairs.row("Linked to", warn(others.join(", ")));
+        }
+        pairs.row("In", question.folder.as_str());
+        pairs.row("Asked", dim(ago(&request.asked_at, now_unix())));
+        lines.extend(pairs.lines(width));
+        lines
+    }
+
+    fn draw_question(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect, is_focused: bool) {
+        let note = match self.waiting.len() {
+            1 => Text::new(),
+            count => dim(format!("1 of {count}")),
+        };
+        let inner = canvas.panel(area, &warn("Allow this?"), &note, true);
+        let lines = self.question(usize::from(inner.width));
+        let body = Rect {
+            height: inner.height.saturating_sub(2),
+            ..inner
+        };
+        let shown = usize::from(body.height);
+        self.top = self.top.min(lines.len().saturating_sub(shown));
+        self.is_read |= self.top + shown >= lines.len();
+        canvas.lines(body, &lines[self.top..]);
+        canvas.scrollbar(body, self.top, shown, lines.len());
+        let grants = self.waiting.first().map(|it| it.question.grants.join(" and "));
+        let hints = if !is_focused {
+            dim("Click into this window to answer.")
+        } else if self.is_read {
+            let longer = format!(" all of {} for {MINUTES} min", grants.unwrap_or_default());
+            strong("y") + dim(" once   ") + strong("n") + dim(" no   ") + strong("t") + dim(longer)
+        } else {
+            strong("↓") + dim(" see all of it   ") + strong("n") + dim(" no")
+        };
+        canvas.text(inner, inner.height.saturating_sub(1), &hints);
+    }
+
+    fn draw_log(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect) {
+        let has_details = area.height >= DETAILS + 6 && !self.entries.is_empty();
+        let height = if has_details { DETAILS } else { 0 };
+        let top = Rect {
+            height: area.height - height,
+            ..area
+        };
+        let is_hot = self.waiting.is_empty();
+        let note = dim(plural(self.entries.len(), "run"));
+        let inner = canvas.panel(top, &Text::from("Activity"), &note, is_hot);
+        let status = self.status();
+        canvas.lines(inner, &status);
+        let used = cells(status.len());
+        let list = Rect {
+            y: inner.y + used,
+            height: inner.height.saturating_sub(used),
+            ..inner
+        };
+        if self.entries.is_empty() {
+            canvas.lines(list, &no_runs());
+            return;
+        }
+        let now = now_unix();
+        let entries = &self.entries;
+        let draw = |row: usize, width: usize| vec![log_line(&entries[row], now, width)];
+        let rows = Rows {
+            count: entries.len(),
+            height: 1,
+            draw: &draw,
+        };
+        canvas.list(list, &mut self.list, ListId::Activity, is_hot, &rows);
+        if has_details {
+            let below = Rect {
+                y: top.bottom(),
+                height,
+                ..area
+            };
+            let entry = &self.entries[self.list.at];
+            let time = dim(ago(&entry.time, now));
+            let inner = canvas.panel(below, &strong(&entry.command), &time, false);
+            canvas.lines(inner, &details(entry, usize::from(inner.width)));
+        }
+    }
+
+    /// What a person should know before the log, and a blank line.
+    fn status(&self) -> Vec<Text> {
+        let mut lines = Vec::new();
+        if let Some(setup) = &self.setup {
+            if self.needs_setup() {
+                let files = setup.open_files.join(", ");
+                let line = warn("! ") + "Agents are not set up here" + dim(format!("  {files}"));
+                lines.push(line);
+            }
+            if !setup.loose_rules.is_empty() {
+                let rules = setup.loose_rules.join(", ");
+                lines.push(warn("! ") + "Rules that nobody trusted yet  " + dim(rules));
+            }
+        }
+        let now = now_unix();
+        for grant in &self.grants {
+            let left = unix_from_iso(&grant.expires_at).map_or(0, |end| end - now);
+            if left > 0 {
+                let minutes = (left + 59) / 60;
+                let line = accent("● ") + "Agents may use " + strong(&grant.env);
+                lines.push(line + dim(format!("  {minutes} min left, x takes it back")));
+            }
+        }
+        if !lines.is_empty() {
+            lines.push(Text::new());
+        }
+        lines
+    }
+}
+
+fn no_runs() -> Vec<Text> {
+    vec![
+        Text::new(),
+        strong("No agent ran anything yet"),
+        dim("Commands that agents run with `envsift exec` show up here, live."),
+    ]
+}
+
+/// One run: when, what came of it, the command and how many secrets were hidden.
+fn log_line(entry: &Entry, now: i64, width: usize) -> Text {
+    let result = match (entry.outcome, entry.exit_code) {
+        (Outcome::Ran, Some(0)) => good("ran"),
+        (Outcome::Ran, Some(code)) => warn(format!("exit {code}")),
+        (Outcome::Ran, None) => dim("started"),
+        (Outcome::Denied, _) => bad("denied"),
+        (Outcome::NotGranted, _) => bad("refused"),
+    };
+    let time = fill(&dim(ago(&entry.time, now)), 11);
+    let line = time + fill(&result, 9) + command(entry);
+    let note = if entry.hidden > 0 {
+        dim(format!("{} hidden", entry.hidden))
+    } else {
+        Text::new()
+    };
+    ends(&line, note, width)
+}
+
+fn command(entry: &Entry) -> &str {
+    if entry.command_line.is_empty() {
+        &entry.command
+    } else {
+        &entry.command_line
+    }
+}
+
+fn details(entry: &Entry, width: usize) -> Vec<Text> {
+    let mut pairs = Pairs::new();
+    pairs.row("Command", command(entry));
+    let who = entry.caller.as_deref().unwrap_or("unknown");
+    let why = match entry.approval {
+        Some(Approval::Policy) => "the policy allows it",
+        Some(Approval::Grant) => "you allowed it for some minutes",
+        Some(Approval::Person) => "you allowed it once",
+        Some(Approval::Client) => "allowed in the agent's own window",
+        Some(Approval::Unattended) => "a machine without a person",
+        None => "",
+    };
+    pairs.row("By", Text::from(who) + dim(format!("  {why}")));
+    let count = plural(entry.variables.len(), "variable");
+    let names = entry.variables.join(" ");
+    pairs.row("Gave", strong(&entry.env) + dim(format!("  {count}: {names}")));
+    pairs.row("In", dim(&entry.project));
+    pairs.lines(width)
+}
+
+/// `3 min ago` for an RFC 3339 time.
+fn ago(time: &str, now: i64) -> String {
+    let Some(then) = unix_from_iso(time) else {
+        return time.to_owned();
+    };
+    match now.saturating_sub(then) {
+        ..5 => "just now".to_owned(),
+        seconds @ ..60 => format!("{seconds} s ago"),
+        seconds @ ..3600 => format!("{} min ago", seconds / 60),
+        seconds @ ..86_400 => format!("{} h ago", seconds / 3600),
+        seconds => format!("{} d ago", seconds / 86_400),
+    }
+}

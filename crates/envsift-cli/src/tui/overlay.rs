@@ -1,0 +1,695 @@
+//! What opens on top of a screen: the editor for one value, the command palette, questions and
+//! help.
+
+use std::sync::Arc;
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use zeroize::Zeroizing;
+
+use super::app::{Action, Effect, Secret, Tab};
+use super::fuzzy;
+use super::input::Input;
+use super::look::{Canvas, List, ListId, Rows, cells, ends};
+use super::project::{Filter, Fix, Project};
+use super::screens::step_for;
+use crate::ui::{Text, accent, bad, dim, good, plural, strong, warn};
+
+/// Most rows in the palette.
+const ROWS: usize = 50;
+
+/// Columns of a popup, on a screen with room for it.
+const WIDTH: u16 = 72;
+
+/// What happens to an overlay after a key.
+pub enum Outcome {
+    /// It stays open.
+    Stay,
+    /// It stays open and needs something.
+    Ask(Effect),
+    Close,
+    /// It closes and has an effect.
+    Done(Effect),
+    /// It closes and the app does something.
+    Act(Action),
+}
+
+/// Something on top of the screen. It gets every key.
+pub enum Overlay {
+    Edit(Edit),
+    Picker(Picker),
+    Document(Document),
+    Send(SendTo),
+    Help,
+}
+
+impl Overlay {
+    pub fn help() -> Self {
+        Self::Help
+    }
+
+    /// Every command and every variable.
+    pub fn palette(project: &Arc<Project>) -> Self {
+        Self::Picker(Picker::new("Do or find", commands(), Some(Arc::clone(project))))
+    }
+
+    /// Which app to look at.
+    pub fn apps(project: &Project) -> Self {
+        let mut items = vec![Item::new("All apps", "", Action::Choose(None))];
+        for (position, app) in project.apps.iter().enumerate() {
+            if app.is_app || !app.files.is_empty() {
+                let framework = app.framework.clone().unwrap_or_default();
+                let action = Action::Choose(Some(position));
+                items.push(Item::new(&app.label, &framework, action));
+            }
+        }
+        Self::Picker(Picker::new("Look at", items, None))
+    }
+
+    /// Who gets an env file.
+    pub fn send(file: String) -> Self {
+        Self::Send(SendTo {
+            file,
+            user: Input::default(),
+            is_wrong: false,
+        })
+    }
+
+    /// Names that go into a template.
+    pub fn document(file: String, names: Vec<String>) -> Self {
+        Self::Document(Document {
+            file,
+            names,
+            list: List::default(),
+        })
+    }
+
+    pub fn key(&mut self, key: KeyEvent) -> Outcome {
+        if key.code == KeyCode::Esc {
+            return Outcome::Close;
+        }
+        match self {
+            Self::Edit(edit) => edit.key(key),
+            Self::Picker(picker) => picker.key(key),
+            Self::Document(document) => document.key(key),
+            Self::Send(send) => send.key(key),
+            Self::Help => Outcome::Close,
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        match self {
+            Self::Edit(edit) => edit.input.insert(text),
+            Self::Picker(picker) => {
+                picker.query.insert(text);
+                picker.search();
+            }
+            Self::Send(send) => send.user.insert(text),
+            Self::Document(_) | Self::Help => {}
+        }
+    }
+
+    /// Selects a row that was clicked. Returns whether it was selected already, which opens it.
+    pub fn select(&mut self, row: usize) -> bool {
+        let Self::Picker(picker) = self else {
+            return false;
+        };
+        let was_selected = picker.list.at == row;
+        picker.list.at = row;
+        was_selected
+    }
+
+    pub fn draw(&mut self, canvas: &mut Canvas<'_, '_>) {
+        match self {
+            Self::Edit(edit) => edit.draw(canvas),
+            Self::Picker(picker) => picker.draw(canvas),
+            Self::Document(document) => document.draw(canvas),
+            Self::Send(send) => send.draw(canvas),
+            Self::Help => draw_help(canvas),
+        }
+    }
+}
+
+/// The width of a popup and of the text in it.
+fn popup_width(canvas: &Canvas<'_, '_>) -> (u16, usize) {
+    let width = WIDTH.min(canvas.area().width.saturating_sub(4));
+    (width, usize::from(width).saturating_sub(4))
+}
+
+fn keys(keys: &[(&str, &str)]) -> Text {
+    let parts = keys
+        .iter()
+        .map(|(key, what)| strong(key) + " " + dim(what));
+    Text::join(parts, "   ")
+}
+
+/// A file a value can go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
+    file: String,
+    tracked: bool,
+    exists: bool,
+}
+
+/// What stands below the line for a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Remark {
+    /// How long the value is.
+    Length,
+    /// The value is a random one.
+    Random,
+    /// There is no value to save.
+    Missing,
+}
+
+/// Asks for the value of a variable.
+pub struct Edit {
+    name: String,
+    about: Vec<Text>,
+    is_secret: bool,
+    /// The file that sets it now.
+    source: Option<String>,
+    targets: Vec<Target>,
+    target: usize,
+    example: Option<String>,
+    input: Input,
+    is_shown: bool,
+    remark: Remark,
+}
+
+impl Edit {
+    /// Without an app, the first one that reads or sets the variable.
+    pub fn new(project: &Project, name: String, app: Option<usize>) -> Self {
+        let variable = project.variables.iter().find(|it| it.name == name);
+        let app = app.or_else(|| variable?.apps.keys().next().copied());
+        let info = project.apps.get(app.unwrap_or(0));
+        let in_app = variable.and_then(|it| it.apps.get(&app?));
+        let source = in_app.and_then(|it| Some(it.value.as_ref()?.place.file.clone()));
+
+        let files = info.map(|app| app.files.as_slice()).unwrap_or_default();
+        let mut targets: Vec<Target> = files
+            .iter()
+            .map(|file| Target {
+                file: file.path.clone(),
+                tracked: file.tracked,
+                exists: true,
+            })
+            .collect();
+        // The file that has it comes first, then the ones that git ignores.
+        targets.sort_by_key(|target| (Some(&target.file) != source.as_ref(), target.tracked));
+        if targets.iter().all(|target| target.tracked) {
+            let dir = info.map(|app| app.dir.as_str()).unwrap_or_default();
+            let file = if targets.is_empty() { ".env" } else { ".env.local" };
+            targets.push(Target {
+                file: if dir.is_empty() {
+                    file.to_owned()
+                } else {
+                    format!("{dir}/{file}")
+                },
+                tracked: false,
+                exists: false,
+            });
+        }
+        let known = variable.and_then(|it| it.about.as_ref());
+        let mut about: Vec<Text> = known.iter().map(|it| Text::from(&it.description)).collect();
+        about.extend(known.and_then(|it| it.url.as_ref()).map(dim));
+        Self {
+            about,
+            is_secret: variable.is_none_or(|it| it.secret),
+            source,
+            targets,
+            target: 0,
+            example: info.and_then(|app| app.example.clone()),
+            input: Input::default(),
+            is_shown: false,
+            remark: Remark::Length,
+            name,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Asks for the current value. A secret stays in its file: the line starts empty.
+    pub fn wants_value(&self) -> Option<Effect> {
+        let file = self.source.clone().filter(|_| !self.is_secret)?;
+        let name = self.name.clone();
+        Some(Effect::Load { file, name })
+    }
+
+    /// Asks for a random value.
+    pub fn wants_random(&self) -> Option<Effect> {
+        Some(Effect::Propose {
+            name: self.name.clone(),
+            example: self.example.clone(),
+        })
+    }
+
+    /// The current value, unless something was typed already.
+    pub fn start_with(&mut self, value: Zeroizing<String>) {
+        if self.input.is_empty() {
+            self.input = Input::new(value);
+        }
+    }
+
+    pub fn propose(&mut self, value: Zeroizing<String>) {
+        self.input = Input::new(value);
+        self.remark = Remark::Random;
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Outcome {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Enter if self.input.is_empty() => self.remark = Remark::Missing,
+            KeyCode::Enter => {
+                return Outcome::Done(Effect::Save {
+                    file: self.targets[self.target].file.clone(),
+                    name: self.name.clone(),
+                    value: Secret(Zeroizing::new(self.input.text().to_owned())),
+                });
+            }
+            KeyCode::Tab => self.target = (self.target + 1) % self.targets.len(),
+            KeyCode::Char('r') if control => self.is_shown = !self.is_shown,
+            KeyCode::Char('g') if control => {
+                return self.wants_random().map_or(Outcome::Stay, Outcome::Ask);
+            }
+            _ => {
+                if self.input.key(key) {
+                    self.remark = Remark::Length;
+                }
+            }
+        }
+        Outcome::Stay
+    }
+
+    fn draw(&self, canvas: &mut Canvas<'_, '_>) {
+        let (width, inner) = popup_width(canvas);
+        let mut lines: Vec<Text> = self.about.iter().flat_map(|it| it.wrap(inner)).collect();
+        if !lines.is_empty() {
+            lines.push(Text::new());
+        }
+        let row = cells(lines.len());
+        lines.push(dim("Value"));
+        let length = self.input.text().chars().count();
+        lines.push(match (length, self.remark) {
+            (0, Remark::Missing) => bad("       type or paste a value first"),
+            (0, _) if self.source.is_some() && self.is_secret => {
+                dim("       the old value stays until you save")
+            }
+            (0, _) => dim("       type or paste it"),
+            (_, Remark::Random) => good(format!("       random, {length} characters")),
+            _ => dim(format!("       {}", plural(length, "character"))),
+        });
+        lines.push(Text::new());
+        let target = &self.targets[self.target];
+        lines.push(dim("File   ") + strong(&target.file));
+        lines.push(if target.tracked {
+            warn("       in git: everybody with access can read it")
+        } else if target.exists {
+            dim("       only on this machine")
+        } else {
+            dim("       a new file, only on this machine")
+        });
+        lines.push(Text::new());
+        let mut hints = vec![("↵", "save")];
+        if self.targets.len() > 1 {
+            hints.push(("tab", "other file"));
+        }
+        if self.is_secret {
+            hints.push(("^r", if self.is_shown { "hide" } else { "show" }));
+        }
+        hints.push(("^g", "random"));
+        hints.push(("esc", "cancel"));
+        lines.push(keys(&hints));
+
+        let height = cells(lines.len() + 2);
+        let title = strong(&self.name);
+        let area = canvas.popup(width, height, &title, &Text::new());
+        canvas.lines(area, &lines);
+        let field = Rect {
+            x: area.x + 7,
+            y: area.y + row,
+            width: area.width.saturating_sub(7),
+            height: 1,
+        };
+        let dots = self.is_secret && !self.is_shown;
+        let (shown, column) = self.input.shown(usize::from(field.width), dots);
+        canvas.text(field, 0, &shown);
+        canvas.cursor(field, column, 0);
+    }
+}
+
+/// Asks before names go into a template.
+pub struct Document {
+    file: String,
+    names: Vec<String>,
+    list: List,
+}
+
+impl Document {
+    fn key(&mut self, key: KeyEvent) -> Outcome {
+        if key.code == KeyCode::Enter {
+            return Outcome::Done(Effect::Document {
+                file: self.file.clone(),
+                names: std::mem::take(&mut self.names),
+            });
+        }
+        if let Some(step) = step_for(key) {
+            self.list.step(step, self.names.len());
+        }
+        Outcome::Stay
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas<'_, '_>) {
+        let (width, _) = popup_width(canvas);
+        let room = canvas.area().height.saturating_sub(9);
+        let shown = cells(self.names.len()).min(room).max(1);
+        let title = Text::from("Add ") + strong(plural(self.names.len(), "name"));
+        let note = dim(&self.file);
+        let area = canvas.popup(width, shown + 6, &title, &note);
+        canvas.text(area, 0, &dim("Names only. Fill in a safe example or a comment later."));
+        let list = Rect {
+            y: area.y + 2,
+            height: shown,
+            ..area
+        };
+        let names = &self.names;
+        let rows = Rows {
+            count: names.len(),
+            height: 1,
+            draw: &|row, _| vec![Text::from(&names[row])],
+        };
+        canvas.list(list, &mut self.list, ListId::Places, false, &rows);
+        let hints = keys(&[("↵", "add"), ("↑↓", "scroll"), ("esc", "cancel")]);
+        canvas.text(area, shown + 3, &hints);
+    }
+}
+
+/// Asks who gets an env file.
+pub struct SendTo {
+    file: String,
+    user: Input,
+    is_wrong: bool,
+}
+
+impl SendTo {
+    fn key(&mut self, key: KeyEvent) -> Outcome {
+        self.is_wrong = false;
+        if key.code == KeyCode::Enter {
+            let user = self.user.text().trim().trim_start_matches('@');
+            let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+            if user.is_empty() || user.starts_with('-') || !user.chars().all(is_name) {
+                self.is_wrong = true;
+                return Outcome::Stay;
+            }
+            let words = ["send", &self.file, "--to", user];
+            return Outcome::Done(Effect::Run {
+                words: words.map(str::to_owned).to_vec(),
+                folder: String::new(),
+            });
+        }
+        self.user.key(key);
+        Outcome::Stay
+    }
+
+    fn draw(&self, canvas: &mut Canvas<'_, '_>) {
+        let (width, _) = popup_width(canvas);
+        let title = Text::from("Send ") + strong(&self.file);
+        let area = canvas.popup(width, 8, &title, &Text::new());
+        canvas.text(area, 0, &dim("It is encrypted to the SSH keys on their GitHub profile."));
+        let mut field = area;
+        field.y += 2;
+        field.height = 1;
+        canvas.text(field, 0, &dim("GitHub user"));
+        field.x += 13;
+        field.width = field.width.saturating_sub(13);
+        let (shown, column) = self.user.shown(usize::from(field.width), false);
+        canvas.text(field, 0, &shown);
+        canvas.cursor(field, column, 0);
+        if self.is_wrong {
+            canvas.text(area, 3, &bad("             that is not a GitHub username"));
+        }
+        canvas.text(area, 5, &keys(&[("↵", "send"), ("esc", "cancel")]));
+    }
+}
+
+/// One thing to pick.
+struct Item {
+    label: String,
+    hint: String,
+    action: Action,
+}
+
+impl Item {
+    fn new(label: &str, hint: &str, action: Action) -> Self {
+        Self {
+            label: label.to_owned(),
+            hint: hint.to_owned(),
+            action,
+        }
+    }
+}
+
+/// A row that matches what was typed.
+enum Found {
+    Item(usize),
+    Name(String),
+}
+
+/// A list to pick from by typing.
+pub struct Picker {
+    title: &'static str,
+    items: Vec<Item>,
+    /// Its variables can be picked too.
+    project: Option<Arc<Project>>,
+    query: Input,
+    found: Vec<(Found, Vec<usize>)>,
+    list: List,
+}
+
+impl Picker {
+    fn new(title: &'static str, items: Vec<Item>, project: Option<Arc<Project>>) -> Self {
+        let mut picker = Self {
+            title,
+            items,
+            project,
+            query: Input::default(),
+            found: Vec::new(),
+            list: List::default(),
+        };
+        picker.search();
+        picker
+    }
+
+    fn search(&mut self) {
+        let query = self.query.text().trim();
+        let items = self.items.iter().enumerate();
+        let items = items.map(|(index, item)| {
+            // The command behind it can be typed too.
+            let text = format!("{} {}", item.label, item.hint);
+            (text, Found::Item(index))
+        });
+        // Without a query the list would be the whole project.
+        let project = self.project.iter().filter(|_| !query.is_empty());
+        let names = project
+            .flat_map(|project| &project.variables)
+            .map(|variable| (variable.name.clone(), Found::Name(variable.name.clone())));
+        let mut found = fuzzy::rank(query, items.chain(names));
+        found.truncate(ROWS);
+        self.found = found.into_iter().map(|(at, row)| (row, at.at)).collect();
+        self.list = List::default();
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Outcome {
+        if key.code == KeyCode::Enter {
+            let Some((found, _)) = self.found.get(self.list.at) else {
+                return Outcome::Stay;
+            };
+            return Outcome::Act(match found {
+                Found::Item(index) => self.items[*index].action.clone(),
+                Found::Name(name) => Action::Fix(Fix::Look { name: name.clone() }),
+            });
+        }
+        // Letters are typed here, so only the arrow keys move.
+        let moves = !matches!(key.code, KeyCode::Char(_) | KeyCode::Home | KeyCode::End);
+        if let Some(step) = step_for(key).filter(|_| moves) {
+            self.list.step(step, self.found.len());
+        } else if self.query.key(key) {
+            self.search();
+        }
+        Outcome::Stay
+    }
+
+    fn draw(&mut self, canvas: &mut Canvas<'_, '_>) {
+        let (width, _) = popup_width(canvas);
+        let height = canvas.area().height.saturating_sub(4).min(22);
+        let area = canvas.popup(width, height, &strong(self.title), &Text::new());
+        canvas.text(area, 0, &accent("› "));
+        let mut field = area;
+        field.x += 2;
+        field.width = field.width.saturating_sub(2);
+        field.height = 1;
+        let (shown, column) = self.query.shown(usize::from(field.width), false);
+        canvas.text(field, 0, &shown);
+        canvas.cursor(field, column, 0);
+        let list = Rect {
+            y: area.y + 2,
+            height: area.height.saturating_sub(2),
+            ..area
+        };
+        if self.found.is_empty() {
+            canvas.text(list, 0, &dim("  Nothing matches."));
+            return;
+        }
+        let (found, items) = (&self.found, &self.items);
+        let draw = |row: usize, width: usize| {
+            let (row, at) = &found[row];
+            let line = match row {
+                Found::Item(index) => {
+                    let item = &items[*index];
+                    ends(&highlighted(&item.label, at), dim(&item.hint), width)
+                }
+                Found::Name(name) => ends(&highlighted(name, at), dim("variable"), width),
+            };
+            vec![line]
+        };
+        let rows = Rows {
+            count: found.len(),
+            height: 1,
+            draw: &draw,
+        };
+        canvas.list(list, &mut self.list, ListId::Picker, true, &rows);
+    }
+}
+
+/// A name with the characters that were typed set off.
+pub fn highlighted(name: &str, at: &[usize]) -> Text {
+    let mut text = Text::new();
+    let mut run = String::new();
+    let mut is_hit = false;
+    for (index, c) in name.chars().enumerate() {
+        let hit = at.binary_search(&index).is_ok();
+        if hit != is_hit {
+            text += paint(&run, is_hit);
+            run.clear();
+            is_hit = hit;
+        }
+        run.push(c);
+    }
+    text + paint(&run, is_hit)
+}
+
+fn paint(run: &str, is_hit: bool) -> Text {
+    if is_hit { accent(run) } else { Text::from(run) }
+}
+
+/// What the palette offers besides variables.
+fn commands() -> Vec<Item> {
+    let list = |filter| Action::Fix(Fix::List(filter));
+    let run = Action::Run;
+    vec![
+        Item::new("Home", "1", Action::Open(Tab::Home)),
+        Item::new("Variables", "2", Action::Open(Tab::Variables)),
+        Item::new("Agents", "3", Action::Open(Tab::Agents)),
+        Item::new("Look at one app", "a", Action::PickApp),
+        Item::new("Show missing variables", "", list(Filter::Missing)),
+        Item::new("Show variables not in the example", "", list(Filter::Undocumented)),
+        Item::new("Show variables nothing reads", "", list(Filter::Unused)),
+        Item::new("Show secrets", "", list(Filter::Secrets)),
+        Item::new("Read the project again", "R", Action::Effect(Effect::Refresh)),
+        Item::new("Set up the env file", "envsift setup", run(&["setup"])),
+        Item::new("Set up AI agents", "envsift agent init", run(&["agent", "init"])),
+        Item::new("Review the agent policy", "envsift agent trust", run(&["agent", "trust"])),
+        Item::new(
+            "Take back what agents may use",
+            "envsift agent revoke",
+            Action::Effect(Effect::Revoke),
+        ),
+        Item::new("Check this branch", "envsift check", run(&["check"])),
+        Item::new("Compare with hosting platforms", "envsift drift", run(&["drift"])),
+        Item::new("Open the report", "envsift report", run(&["report"])),
+        Item::new("Find leaked secrets", "envsift exposed", run(&["exposed"])),
+        Item::new("Block secrets in commits", "envsift guard", run(&["guard", "install"])),
+        Item::new("Recover from a committed file", "envsift panic", run(&["panic"])),
+        Item::new("Show my key", "envsift key", run(&["key"])),
+        Item::new("Quit", "q", Action::Effect(Effect::Quit)),
+    ]
+}
+
+/// Keys by where they work.
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Everywhere",
+        &[
+            ("1 2 3", "screens"),
+            (":", "do or find anything"),
+            ("↑ ↓", "move, or j and k"),
+            ("a", "look at one app"),
+            ("R", "read the code again"),
+            ("esc", "back"),
+            ("q", "quit"),
+        ],
+    ),
+    (
+        "Variables",
+        &[
+            ("/", "search"),
+            ("f", "only some of them"),
+            ("↵", "every place"),
+            ("r", "show the value for a moment"),
+            ("e", "change the value"),
+            ("g", "random value"),
+            ("o", "open in your editor"),
+            ("c", "copy the name"),
+            ("d", "open its web page"),
+            ("s", "send the file to someone"),
+        ],
+    ),
+    (
+        "Agents",
+        &[
+            ("y", "allow once"),
+            ("t", "allow for 15 minutes"),
+            ("n", "do not allow"),
+            ("x", "take back what was allowed"),
+        ],
+    ),
+];
+
+fn draw_help(canvas: &mut Canvas<'_, '_>) {
+    let column = |titles: &[usize]| {
+        let mut lines = Vec::new();
+        for &index in titles {
+            let (title, keys) = HELP[index];
+            if !lines.is_empty() {
+                lines.push(Text::new());
+            }
+            lines.push(accent(title));
+            for (key, what) in keys {
+                let gap = " ".repeat(7_usize.saturating_sub(Text::from(*key).width()));
+                lines.push(strong(key) + gap + *what);
+            }
+        }
+        lines
+    };
+    let left = column(&[0, 2]);
+    let mut right = column(&[1]);
+    right.push(Text::new());
+    right.push(dim("Hold shift to select text."));
+    let height = cells(left.len().max(right.len()) + 2);
+    let (width, _) = popup_width(canvas);
+    let area = canvas.popup(width, height, &strong("Keys"), &dim("any key closes this"));
+    let half = area.width / 2;
+    let first = Rect {
+        width: half.saturating_sub(1),
+        ..area
+    };
+    let second = Rect {
+        x: area.x + half,
+        width: area.width - half,
+        ..area
+    };
+    canvas.lines(first, &left);
+    canvas.lines(second, &right);
+}

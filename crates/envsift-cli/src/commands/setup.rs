@@ -23,6 +23,7 @@ use self::ask::Terminal;
 use self::plan::State;
 use self::print::SetupReport;
 use self::session::Session;
+pub(crate) use self::plan::random_for;
 pub use self::template::{EXAMPLE_FILES, read_schema};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};

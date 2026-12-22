@@ -4,6 +4,7 @@
 nothing anywhere unless a command says so below. Install it with the snippet in the
 [README](../README.md#install). `envsift <command> --help` prints the same flags as this page.
 
+- [Terminal app](#terminal-app): `ui`
 - [Global flags and exit codes](#global-flags-and-exit-codes)
 - [Env files](#env-files)
 - [Understand](#understand): `scan`, `why`, `report`
@@ -16,6 +17,32 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 - [Set up and check](#set-up-and-check): `setup`, `drift`, `check`, `chaos`
 - [Utilities](#utilities): `telemetry`, `completions`
 - [Environment variables](#environment-variables)
+
+## Terminal app
+
+`envsift` without a command opens the terminal app; `envsift ui` does the same. Without a terminal,
+for example in a script, `envsift` prints its help.
+
+| Screen    | What it shows                                                                        |
+| --------- | ------------------------------------------------------------------------------------ |
+| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing. |
+| Variables | Every name, where each app gets its value from, who reads it and which files list it. |
+| Agents    | What AI agents run, live, and the commands that wait for you to allow them.           |
+
+Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
+works too; hold Shift to select text. Env files are read again when they change; press `R` after
+changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 columns and 16 lines.
+
+The app shows names, files and what values look like. `r` shows the value of the selected variable
+for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
+New values are written like `envsift setup` writes them: only your user can read the file, and git
+ignores it.
+
+Only a person can open the app. For an AI agent, or a command that an agent runs, it does not start.
+An answer to an agent counts like one in `envsift agent approve`, and only when the whole question
+was on the screen for a moment.
+
+`o` opens a file with `$VISUAL` or `$EDITOR`.
 
 ## Global flags and exit codes
 

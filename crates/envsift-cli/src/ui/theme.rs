@@ -6,7 +6,7 @@ use std::io::{self, IsTerminal};
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{Ansi256Color, AnsiColor, Color, RgbColor, Style};
 
-use super::text::{Text, Tone};
+use super::text::{Span, Text, Tone};
 use crate::config::process_env;
 
 /// How many colors the terminal shows.
@@ -63,7 +63,7 @@ impl Theme {
         self.depth != Depth::None
     }
 
-    pub(super) fn detect(
+    pub(crate) fn detect(
         color: bool,
         terminal: bool,
         env: &dyn Fn(&str) -> Option<String>,
@@ -146,17 +146,58 @@ impl Theme {
         }
     }
 
+    /// The colors of a selected row, text and background. They are readable on every terminal,
+    /// because the row brings its own background. `None` with 16 colors or fewer: reverse the
+    /// row there.
+    pub(crate) fn selection(self) -> Option<(Color, Color)> {
+        let text = (0xff, 0xff, 0xff);
+        let row = (0x17, 0x3a, 0x2d);
+        match self.depth {
+            Depth::None | Depth::Basic => None,
+            // The cube has no dark green this quiet; 23 is the closest one.
+            Depth::Indexed => Some((
+                Color::Ansi256(Ansi256Color(231)),
+                Color::Ansi256(Ansi256Color(23)),
+            )),
+            Depth::True => Some((
+                Color::Rgb(RgbColor(text.0, text.1, text.2)),
+                Color::Rgb(RgbColor(row.0, row.1, row.2)),
+            )),
+        }
+    }
+
+    /// The same colors for text on a dark background, such as [`Theme::selection`].
+    pub(crate) fn on_dark(self) -> Self {
+        Self {
+            background: Background::Dark,
+            ..self
+        }
+    }
+
+    /// The pieces of a text as this terminal shows them: a badge is a colored chip, or
+    /// `[live]` without color.
+    pub(crate) fn pieces(self, text: &Text) -> Vec<(String, Style)> {
+        let spans = text.spans.iter().filter(|span| !span.text.is_empty());
+        spans.map(|span| self.piece(span)).collect()
+    }
+
+    fn piece(self, span: &Span) -> (String, Style) {
+        let style = self.style(span.tone);
+        let shown = &span.text;
+        if span.badge && self.has_color() {
+            (shown.clone(), style.bold().invert())
+        } else if span.badge && shown.len() > 1 && shown.ends_with(' ') {
+            (format!("[{}]", shown.trim()), style)
+        } else {
+            (shown.clone(), style)
+        }
+    }
+
     /// The text with escape codes for this terminal.
     pub fn paint(self, text: &Text) -> String {
         let mut painted = String::new();
         for span in text.spans.iter().filter(|span| !span.text.is_empty()) {
-            let mut style = self.style(span.tone);
-            let mut shown = span.text.clone();
-            if span.badge && self.has_color() {
-                style = style.bold().invert();
-            } else if span.badge && shown.len() > 1 && shown.ends_with(' ') {
-                shown = format!("[{}]", shown.trim());
-            }
+            let (shown, style) = self.piece(span);
             let link = span.link.as_deref().filter(|_| self.links);
             if let Some(url) = link {
                 let _ = write!(painted, "\x1b]8;;{url}\x1b\\");

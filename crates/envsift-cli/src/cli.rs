@@ -50,6 +50,8 @@ pub struct GlobalArgs {
 /// Every envsift command.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open the terminal app. `envsift` alone does the same.
+    Ui,
     /// List every env var mention in code and config.
     Scan(scan::ScanArgs),
     /// Explain where a variable's value comes from, or why it is undefined.
@@ -102,6 +104,7 @@ impl Command {
     /// Full command name used in messages and telemetry, for example `team add`.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Ui => "ui",
             Self::Scan(_) => "scan",
             Self::Why(_) => "why",
             Self::Report(_) => "report",
