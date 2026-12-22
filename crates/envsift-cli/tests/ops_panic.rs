@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ops_common::{Sandbox, run, stripe_live, write};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn panic_json(sandbox: &Sandbox, repo: &Path, code: i32) -> (Value, String) {
     let mut command = sandbox.envsift(repo);
@@ -71,6 +71,202 @@ fn finds_an_env_file_deleted_on_another_branch() {
     assert!(!state.contains(&key));
     let ignore = fs::read_to_string(repo.join(".gitignore")).unwrap();
     assert!(ignore.contains(".envsift/panic-state.json"));
+}
+
+#[test]
+fn finds_env_files_that_only_a_merged_branch_or_a_stash_holds() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let git = |args: &[&str]| sandbox.git(&repo, args);
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    let commit = |name: &str| {
+        // Not the bare name, which `git checkout` could not tell from a branch.
+        write(&repo.join(format!("{name}.txt")), "x\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", name]);
+    };
+    commit("base");
+
+    // A branch that added an env file and removed it again before it was merged and deleted.
+    git(&["checkout", "-q", "-b", "side"]);
+    write(&repo.join(".env"), &env);
+    git(&["add", ".env"]);
+    git(&["commit", "-q", "-m", "add config"]);
+    git(&["rm", "-q", ".env"]);
+    git(&["commit", "-q", "-m", "remove config"]);
+    git(&["checkout", "-q", "main"]);
+    commit("main");
+    git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    git(&["branch", "-q", "-d", "side"]);
+
+    // Two stashes, of which `--all` only has the newer one.
+    write(&repo.join(".env.local"), &env);
+    git(&["stash", "push", "-q", "--include-untracked"]);
+    write(&repo.join("config.env"), "PORT=1\n");
+    git(&["add", "config.env"]);
+    git(&["commit", "-q", "-m", "settings"]);
+    write(&repo.join("config.env"), &env);
+    git(&["stash", "push", "-q"]);
+
+    // A merge that adds an env file itself.
+    git(&["checkout", "-q", "-b", "other"]);
+    commit("other");
+    git(&["checkout", "-q", "main"]);
+    git(&["merge", "-q", "--no-ff", "--no-commit", "other"]);
+    write(&repo.join(".env.production"), &env);
+    git(&["add", ".env.production"]);
+    git(&["commit", "-q", "-m", "merge other"]);
+
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert!(!stdout.contains(&stripe_live()), "{stdout}");
+    let files = report["files"].as_array().unwrap();
+    let paths: Vec<&str> = files
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    let expected = [".env", ".env.local", ".env.production", "config.env"];
+    assert_eq!(paths, expected, "{stdout}");
+    for file in files {
+        assert_eq!(
+            file["leaks"][0]["variable"], "STRIPE_SECRET_KEY",
+            "{stdout}"
+        );
+    }
+    // The clean-up after BFG would delete the stashes, so that is said first.
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (_, stderr) = run(&mut command, 1);
+    assert!(stderr.contains("This repository has stashes."), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn quotes_a_file_name_that_a_shell_would_act_on() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    write(&repo.join("a;b $(c).env"), &env);
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "config"]);
+    let purge = "git filter-repo --invert-paths --path 'a;b $(c).env'";
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert_eq!(report["commands"][0], purge, "{stdout}");
+    let mut recover = sandbox.envsift(&repo);
+    recover.args(["panic", "--yes"]);
+    let (stdout, _) = run(&mut recover, 1);
+    for command in [purge, "bfg --delete-files 'a;b $(c).env'"] {
+        assert!(stdout.contains(command), "{stdout}");
+    }
+}
+
+#[test]
+fn names_a_file_that_was_never_committed() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--file", ".env.prod"]);
+    let (stdout, _) = run(&mut command, 0);
+    let expected = ".env.prod is in no commit of any branch or stash.";
+    assert!(stdout.contains(expected), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn says_what_a_partial_clone_lacks() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    sandbox.git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let from = format!("file://{}", repo.display());
+    let args = ["clone", "-q", "--filter=blob:none", &from, "partial"];
+    sandbox.git(&sandbox.work, &args);
+    let clone = sandbox.work.join("partial");
+    // Reading it would fetch it from the remote.
+    let (report, stdout) = panic_json(&sandbox, &clone, 1);
+    assert_eq!(report["files"][0]["unread"], 1, "{stdout}");
+    let mut command = sandbox.envsift(&clone);
+    command.args(["panic", "--yes"]);
+    let (stdout, stderr) = run(&mut command, 1);
+    assert!(stdout.contains("Not read: 1 version"), "{stdout}");
+    let fetch = "git fetch --refetch --no-filter";
+    assert!(stderr.contains(fetch), "{stderr}");
+}
+
+#[test]
+fn says_when_a_shallow_clone_hides_history() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    write(&repo.join("README.md"), "# app, again\n");
+    sandbox.git(&repo, &["commit", "-q", "-a", "-m", "second commit"]);
+    let from = repo.display().to_string();
+    let args = ["clone", "-q", "--no-local", "--depth=1", &from, "shallow"];
+    sandbox.git(&sandbox.work, &args);
+    let clone = sandbox.work.join("shallow");
+    let (report, stdout) = panic_json(&sandbox, &clone, 0);
+    assert_eq!(report["shallow"], true, "{stdout}");
+    let mut command = sandbox.envsift(&clone);
+    command.arg("panic");
+    let (_, stderr) = run(&mut command, 0);
+    assert!(stderr.contains("git fetch --unshallow"), "{stderr}");
+}
+
+#[test]
+fn says_where_a_leaked_value_still_is() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    // `.env` stays behind as an untracked file, with the same key.
+    let repo = leaked_on_a_branch(&sandbox, &key);
+    sandbox.git(&repo, &["tag", "v1", "leak~1"]);
+    sandbox.git(&repo, &["update-ref", "refs/remotes/origin/leak", "leak"]);
+
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert!(!stdout.contains(&key), "{stdout}");
+    let file = &report["files"][0];
+    assert_eq!(file["leaks"][0]["inUse"], ".env", "{stdout}");
+    let reach = json!({
+        "pushed": ["origin/leak"],
+        "tags": ["v1"],
+        "local": ["leak"],
+        "holding": ["v1"],
+    });
+    assert_eq!(file["reach"], reach, "{stdout}");
+
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (stdout, _) = run(&mut command, 1);
+    assert!(stdout.contains("still used in .env"), "{stdout}");
+    let pushed = "Pushed, so others can have it: origin/leak.";
+    assert!(stdout.contains(pushed), "{stdout}");
+    assert_eq!(
+        stdout.matches("as of your last fetch").count(),
+        1,
+        "{stdout}"
+    );
+}
+
+#[test]
+fn ticks_rotated_secrets_off_the_checklist() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    let recover = |args: &[&str], code: i32| {
+        let mut command = sandbox.envsift(&repo);
+        command.arg("panic").args(args);
+        run(&mut command, code)
+    };
+    let (_, stderr) = recover(&["done", "STRIPE_SECRET_KEY"], 2);
+    assert!(stderr.contains("no rotation checklist"), "{stderr}");
+    recover(&["--yes"], 1);
+    recover(&["done", "NOT_THERE"], 2);
+    let (stdout, stderr) = recover(&["done", "STRIPE_SECRET_KEY"], 0);
+    assert!(stdout.contains("[x] STRIPE_SECRET_KEY in .env"), "{stdout}");
+    // The `.env` that stayed behind has no new value yet.
+    assert!(stderr.contains(".env still holds"), "{stderr}");
+
+    let mut agent = sandbox.envsift(&repo);
+    agent
+        .args(["panic", "done", "STRIPE_SECRET_KEY"])
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+    run(&mut agent, 3);
 }
 
 #[test]
