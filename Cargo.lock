@@ -1081,6 +1081,7 @@ name = "envsift-cli"
 version = "0.3.1"
 dependencies = [
  "age",
+ "aho-corasick",
  "anstream",
  "anstyle",
  "assert_cmd",
@@ -1091,6 +1092,7 @@ dependencies = [
  "directories",
  "envsift-core",
  "envsift-crypto",
+ "envsift-proxy",
  "hmac",
  "ignore",
  "inquire",

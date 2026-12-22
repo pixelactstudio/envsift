@@ -4,8 +4,6 @@
 //! That way `envsift scan` and `why` still work inside, and a program that loads the file fails
 //! with a value that says why.
 
-use std::collections::BTreeSet;
-
 use envsift_core::parser::{Entry, parse};
 use envsift_core::scrub::is_sensitive;
 use envsift_core::writer::format_value;
@@ -14,18 +12,12 @@ use envsift_core::writer::format_value;
 pub const HIDDEN: &str = "hidden-by-envsift";
 const HEADER: &str =
     "# EnvSift hides the values. Run a command with the real ones: envsift exec -- <command>\n";
-/// Longest name. A longer one is more likely a line of a key that is not in quotes.
-const MAX_NAME: usize = 100;
 
 /// `text` without its secrets, its comments and what is no assignment. Without `show_config` no
 /// value stays readable.
 pub fn without_secrets(text: &str, show_config: bool) -> String {
     let mut copy = HEADER.to_owned();
-    let keys = key_lines(text);
     for entry in &parse(text).entries {
-        if !is_name(&entry.key) || keys.contains(&entry.line) {
-            continue;
-        }
         copy.push_str(&entry.key);
         copy.push('=');
         if !entry.value.is_empty() {
@@ -38,36 +30,10 @@ pub fn without_secrets(text: &str, show_config: bool) -> String {
     copy
 }
 
-/// Lines (from 1) in the middle of a private key and at its end. Base64 text can end in `=`, so
-/// that the last line looks like an assignment.
-fn key_lines(text: &str) -> BTreeSet<usize> {
-    let mut lines = BTreeSet::new();
-    let mut in_key = false;
-    for (index, line) in text.lines().enumerate() {
-        if in_key {
-            lines.insert(index + 1);
-        }
-        let begins = line.rfind("-----BEGIN");
-        let ends = line.rfind("-----END");
-        in_key = begins > ends || (in_key && ends.is_none());
-    }
-    lines
-}
-
 fn is_config(entry: &Entry) -> bool {
     entry
         .readings()
         .all(|value| !is_sensitive(&entry.key, value))
-}
-
-/// Whether this is a variable name, and not the end of a base64 text (`MIIEow...==`).
-fn is_name(name: &str) -> bool {
-    let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-    let mixed = name.contains(|c: char| c.is_ascii_lowercase())
-        && name.contains(|c: char| c.is_ascii_uppercase())
-        && name.contains(|c: char| c.is_ascii_digit());
-    let is_long = name.len() > 30 && !name.contains('_');
-    name.len() <= MAX_NAME && name.chars().all(is_plain) && !(mixed && is_long)
 }
 
 #[cfg(test)]

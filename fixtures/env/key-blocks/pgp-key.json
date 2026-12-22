@@ -1,0 +1,26 @@
+{
+  "name": "a PGP key with headers and a checksum",
+  "input": "SIGNING_KEY=-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: 1\n\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n=aBcD\n-----END PGP PRIVATE KEY BLOCK-----\nB=2",
+  "expected": {
+    "entries": [
+      {
+        "key": "SIGNING_KEY",
+        "value": "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+        "line": 1
+      },
+      {
+        "key": "B",
+        "value": "2",
+        "line": 8
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 1,
+        "key": "SIGNING_KEY"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

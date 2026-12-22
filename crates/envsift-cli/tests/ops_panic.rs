@@ -113,3 +113,22 @@ fn reports_a_clean_history() {
     assert_eq!(report["files"], Value::Array(Vec::new()));
     assert!(!repo.join(".envsift").exists());
 }
+
+#[test]
+fn finds_env_files_with_other_names() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    write(&repo.join("docker.env"), &env);
+    write(&repo.join("worker").join(".dev.vars"), &env);
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "config"]);
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    let paths: Vec<&str> = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["docker.env", "worker/.dev.vars"], "{stdout}");
+}

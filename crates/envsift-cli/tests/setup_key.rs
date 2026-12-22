@@ -146,6 +146,8 @@ fn a_backup_stays_out_of_git_and_never_follows_a_link() {
     }
 }
 
+// Windows names the home folder itself, so a test cannot give it other SSH keys.
+#[cfg(unix)]
 #[test]
 fn check_says_which_of_your_keys_are_here() {
     let config = tempfile::tempdir().unwrap();

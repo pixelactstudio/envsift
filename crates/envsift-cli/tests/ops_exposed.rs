@@ -127,3 +127,88 @@ fn searches_only_the_given_roots() {
     let (stdout, _) = run(&mut command, 0);
     assert!(stdout.contains("No exposed secrets found"), "{stdout}");
 }
+
+#[test]
+fn says_what_ai_tools_have_seen() {
+    let sandbox = Sandbox::new();
+    let password = ["Vd8!pLq2", "+xWm5rTz"].concat();
+    let env = format!("DB_PASSWORD={password}\n");
+    sandbox.home_file("code/shop/.env", &env);
+    let line = serde_json::json!({
+        "type": "user", "timestamp": "2026-11-03T10:00:00.000Z", "cwd": "/w/shop",
+        "message": {"role": "user", "content": format!("connect with {password}")}
+    });
+    let chat = ".claude/projects/-w-shop/a.jsonl";
+    sandbox.home_file(chat, &format!("{line}\n"));
+
+    let (stdout, stderr) = exposed(&sandbox, &["--ai", "--json"], 1);
+    assert!(!stdout.contains(&password) && !stderr.contains(&password));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let exposure = &result["exposures"][0];
+    let used = "DB_PASSWORD in ~/code/shop/.env";
+    assert_eq!(exposure["inUse"][0], used, "{stdout}");
+    let location = &exposure["locations"][0];
+    assert_eq!(location["source"], "ai-chat", "{stdout}");
+    assert_eq!(location["tool"], "claude-code");
+    assert_eq!(location["how"], "typed");
+    assert_eq!(location["date"], "2026-11-03");
+
+    let (text, _) = exposed(&sandbox, &["--ai"], 1);
+    assert!(text.contains("Your AI tools have seen 1 secret"), "{text}");
+    assert!(
+        text.contains("Claude Code in shop: you typed or pasted it"),
+        "{text}"
+    );
+    assert!(!text.contains(&password));
+}
+
+#[test]
+fn reads_profiles_and_stored_logins() {
+    let sandbox = Sandbox::new();
+    let token = github_token();
+    sandbox.home_file(".zshrc", &format!("export GH_TOKEN={token}\n"));
+    sandbox.home_file(".pgpass", "db.acme.io:5432:app:me:pw12\n");
+    let auth = envsift_crypto::encoding::b64_encode_no_pad(b"me:hunter2");
+    let docker = format!(r#"{{"auths":{{"ghcr.io":{{"auth":"{auth}"}}}}}}"#);
+    sandbox.home_file(".docker/config.json", &docker);
+
+    let (stdout, _) = exposed(&sandbox, &["--json"], 1);
+    assert!(!stdout.contains(&token) && !stdout.contains("hunter2"));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let exposures = result["exposures"].as_array().unwrap();
+    let mut found: Vec<String> = exposures.iter().flat_map(sources).collect();
+    found.sort();
+    let expected = ["database-login", "docker-config", "shell-profile"];
+    assert_eq!(found, expected, "{stdout}");
+}
+
+#[test]
+fn an_agent_gets_counts_and_no_places() {
+    let sandbox = Sandbox::new();
+    let history = format!("export STRIPE_KEY={}\n", stripe_live());
+    sandbox.home_file(".bash_history", &history);
+    let mut command = sandbox.envsift(&sandbox.work);
+    command.args(["exposed", "--json"]);
+    command
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+    let (stdout, stderr) = run(&mut command, 1);
+    assert!(!stdout.contains("bash_history") && !stderr.contains("bash_history"));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(result["secrets"], 1, "{stdout}");
+    assert_eq!(result["places"]["shell-history"], 1, "{stdout}");
+}
+
+#[test]
+fn vs_code_local_history_is_no_ai_chat() {
+    let sandbox = Sandbox::new();
+    let copy = format!("KEY={}\n", stripe_live());
+    sandbox.home_file(".config/Code/User/History/1a/b.env", &copy);
+    let (stdout, _) = exposed(&sandbox, &["--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let location = &result["exposures"][0]["locations"][0];
+    assert_eq!(location["source"], "editor-history", "{stdout}");
+    assert!(location["tool"].is_null(), "{stdout}");
+    let (stdout, _) = exposed(&sandbox, &["--ai"], 0);
+    assert!(stdout.contains("No AI tool files found"), "{stdout}");
+}

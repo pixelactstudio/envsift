@@ -233,6 +233,26 @@ fn merges_a_part_and_keeps_the_file_out_of_git() {
 }
 
 #[test]
+fn merges_around_a_key_without_quotes() {
+    let setup = Setup::new();
+    let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+    let local = format!("A=old\nKEY={begin}\nMIIE\ndGFpbA==\n{end}\nB=1\n");
+    setup.write(".env", &local);
+    let merge = |text: &str| {
+        setup.write("incoming.env", text);
+        let sent = setup.send(&["incoming.env"]);
+        let merged = setup.open(&["--yes", "--merge", sent["link"].as_str().unwrap()]);
+        assert!(merged.status.success(), "{}", stderr(&merged));
+        assert!(!stdout(&merged).contains("dGFpbA"), "{}", stdout(&merged));
+        setup.read(".env")
+    };
+    let kept = local.replace("A=old", "A=new") + "C=3\n";
+    assert_eq!(merge("A=new\nC=3\n"), kept);
+    let replaced = format!("A=new\nKEY=\"{begin}\\nZm9v\\n{end}\"\nB=1\nC=3\n");
+    assert_eq!(merge(&format!("KEY=\"{begin}\nZm9v\n{end}\"\n")), replaced);
+}
+
+#[test]
 fn merging_keeps_comments_and_line_endings() {
     let setup = Setup::new();
     setup.write("incoming.env", "TOKEN=\"new one\"\nADDED=1\n");

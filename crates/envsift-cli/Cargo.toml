@@ -19,6 +19,7 @@ name = "envsift"
 path = "src/main.rs"
 
 [dependencies]
+aho-corasick = { workspace = true }
 anstream = { workspace = true }
 anstyle = { workspace = true }
 base64 = { workspace = true }
@@ -27,6 +28,7 @@ clap_complete = { workspace = true }
 directories = { workspace = true }
 envsift-core = { workspace = true }
 envsift-crypto = { workspace = true }
+envsift-proxy = { workspace = true }
 hmac = { workspace = true }
 inquire = { workspace = true }
 ratatui-core = { workspace = true }
