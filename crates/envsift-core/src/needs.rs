@@ -48,6 +48,8 @@ const SKIPPED_NAMES: &[&str] = &[
     ".spec.",
     ".stories.",
     ".test.",
+    "dev-proxy",
+    "dev-server",
     "playwright",
     "seed",
     "vitest",
