@@ -64,6 +64,8 @@ jobs:
               - "fixtures/**"
               - "packages/rules/**"
               - "packages/report-ui/**"
+              # Checked against the command tree by the CLI's tests.
+              - "apps/web/src/data/cli-commands.json"
               - "Cargo.toml"
               - "Cargo.lock"
               - "rust-toolchain.toml"

@@ -73,19 +73,21 @@ function SendPage() {
     setError("")
     try {
       const crypto = await loadCrypto()
-      const age = await crypto.encryptText(source, recipients)
+      // `age -d` reads the .age file, so that one is not compressed.
+      const raw = await crypto.encryptText(source, recipients)
       const envelope = {
         header: crypto.createHeader({
           to: usersOf(entries),
           kind,
           ...(kind === "env" ? { vars: variables } : {}),
         }),
-        age,
+        age: await crypto.sealText(source, recipients),
+        packed: true,
       }
       setResult({
         link: crypto.envelopeLink(envelope, SITE_CONFIG.url),
         file: crypto.envelopeFile(envelope),
-        age: new Uint8Array(age),
+        age: new Uint8Array(raw),
       })
       track("payload encrypted", {
         tool: "send",

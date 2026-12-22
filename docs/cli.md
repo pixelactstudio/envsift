@@ -235,66 +235,92 @@ envsift report --html envsift-report.html
 ### `envsift send`
 
 ```text
-envsift send [FILE|-] --to <USER>... [--sign] [-i <FILE>] [--out <FILE>] [--print-link]
-             [--from <USER>]
+envsift send [FILE|-] --to <USER>... [--only <NAME>...] [--except <NAME>...] [--expires <TIME>]
+             [--note <TEXT>] [--sign] [-i <FILE>] [--out <FILE>] [--print-link] [--from <USER>] [-y]
 ```
 
 Encrypts an env file (default `.env`, or stdin with `-`) to GitHub users. Recipient keys are
 the `ssh-ed25519` and `ssh-rsa` keys on their GitHub profile, plus an age key from a public gist
-file named `envsift.pub` (see `key`). envsift shows each recipient's key fingerprints before it
-encrypts. The output is a link whose payload sits after the `#`, which browsers never send to a
-server; `--out` writes a `.envsift` file instead, or a raw age file when the name ends in `.age`
-(`age -d -i ~/.ssh/id_ed25519` can open it).
+file named `envsift.pub` (see `key`). The output is a link whose payload sits after the `#`, which
+browsers never send to a server; `--out` writes a `.envsift` file instead, or a raw age file when
+the name ends in `.age` (`age -d -i ~/.ssh/id_ed25519` can open it).
+
+Before it encrypts, envsift shows the names of the variables that go out and the fingerprint of
+every key that can open them. It warns about keys that work on live data and about secrets in
+comments. In a terminal it asks whether to send all variables, some of them, or nothing.
 
 This command talks to the GitHub API to fetch public keys. The plaintext never leaves your
 machine.
 
 | Flag                      | Effect                                                                                                                      |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients.                                                    |
+| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients, or separate them with commas.                      |
+| `--only <NAME>`           | Send only these variables, without the comments around them. `*` matches any text (`STRIPE_*`).                             |
+| `--except <NAME>`         | Send all variables but these, without the comments around them.                                                             |
+| `--expires <TIME>`        | Stop showing the values after this time: `30m`, `12h`, `7d` or `2w`.                                                        |
+| `--note <TEXT>`           | A message for the recipients, encrypted like the values.                                                                    |
 | `--sign`                  | Sign the payload with your SSH key so recipients can check it came from you.                                                |
 | `-i`, `--identity <FILE>` | SSH key used for `--sign`. Default: `~/.ssh/id_ed25519`.                                                                    |
 | `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                     |
 | `--print-link`            | Print the link even when writing a file.                                                                                    |
 | `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER` or `git config github.user`. Needed for `--sign`. |
+| `-y`, `--yes`             | Send every variable without asking.                                                                                         |
+
+There is no server that could delete a link, so `--expires` is a request and not a lock: from that
+time on, `envsift open` and the website refuse to show the values, but whoever has a key and kept
+the link can still decrypt it with other tools. Replace secrets that must stop working. A raw
+`.age` file has no room for a signature, a note or an end date.
+
+Links are compressed. They start with `v2`, which envsift 0.3 and older cannot open; links that
+those versions made still open.
 
 Exit codes: 0, 2 for bad input (such as `--sign` without a username), 3 for lookup or
 encryption errors.
 
-`--json`: `{ to, recipients, kind, vars, signed, link, out }`.
+`--json`: `{ to, recipients, kind, vars, names, signed, expiresAt, link, out }`.
 
 ```sh
-envsift send .env.production --to octocat --to hubot --sign
+envsift send .env.staging --to octocat,hubot --only 'STRIPE_*' --expires 7d
 ```
 
 ### `envsift open`
 
 ```text
-envsift open <LINK|FILE> [-i <FILE>] [--print | --write <FILE> | --merge <FILE>] [-y]
+envsift open <LINK|FILE> [-i <FILE>] [--print | --write <FILE> | --merge [FILE] | --app <NAME>]
+             [--only <NAME>...] [--except <NAME>...] [-y]
 ```
 
 Decrypts a link, a `.envsift` file or a raw `.age` file. Signed payloads are checked against the
-sender's GitHub keys before anything is decrypted. By default the text is printed to stdout.
-`--merge` shows a preview (`+` new, `~` changed, `=` same) and asks before writing.
+sender's GitHub keys before anything is decrypted. In a terminal envsift asks what to do with
+variables; otherwise the text is printed to stdout.
 
-| Flag                      | Effect                                              |
-| ------------------------- | --------------------------------------------------- |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with.        |
-| `--print`                 | Print the decrypted text to stdout (the default).   |
-| `--write <FILE>`          | Write the decrypted text to a file.                 |
-| `--merge <FILE>`          | Preview and merge the decrypted values into a file. |
-| `-y`, `--yes`             | Do not ask before writing or merging.               |
+`--merge` and `--app` show which variables are new (`+`), change (`~`) or stay the same (`=`), and
+ask whether to take all of them, only the new ones, or some. The rest of the file stays as it is.
+In a git repository, envsift also makes sure that git ignores the file it writes, and warns when
+the file is tracked already.
+
+| Flag                      | Effect                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with.                                         |
+| `--print`                 | Print the decrypted text to stdout (the default without a terminal).                 |
+| `--write <FILE>`          | Write the decrypted text to a file.                                                  |
+| `--merge [FILE]`          | Preview and merge the decrypted values into a file. Default: `.env`.                 |
+| `--app <NAME>`            | The same for the env file that this app of a monorepo loads: its name or its folder. |
+| `--only <NAME>`           | Take only these variables. `*` matches any text.                                     |
+| `--except <NAME>`         | Take all variables but these.                                                        |
+| `-y`, `--yes`             | Do not ask before writing or merging.                                                |
 
 Without `-i`, envsift tries `ENVSIFT_IDENTITY`, your envsift identity, `~/.ssh/id_ed25519` and
 `~/.ssh/id_rsa`. Passphrase-protected keys are prompted for.
 
-Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or decrypted.
+Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or decrypted, or when
+the sender's end date has passed.
 
-`--json`: `{ from, to, kind, signature, text, written, merge }`. `signature` is `verified`,
-`unsigned` or `unchecked`; `text` is included only when nothing is written.
+`--json`: `{ from, to, kind, signature, note, expiresAt, text, written, merge }`. `signature` is
+`verified`, `unsigned` or `unchecked`; `text` is included only when nothing is written.
 
 ```sh
-envsift open ./from-octocat.envsift --merge .env
+envsift open ./from-octocat.envsift --merge
 ```
 
 ### `envsift key`

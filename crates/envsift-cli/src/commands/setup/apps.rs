@@ -13,17 +13,15 @@ use envsift_core::envfiles::{EnvFile, environment_of, main_example};
 use envsift_core::parser::{Document, parse};
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::{App, AppEnvFile, LoadReason, Workspace};
-use inquire::list_option::ListOption;
-use inquire::validator::Validation;
-use inquire::{CustomUserError, MultiSelect};
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
-use super::plan::matches;
-use super::template::{MAX_LISTED, SCHEMA_FILE, Template, no_example, relative, without_ending};
+use super::template::{MAX_LISTED, SCHEMA_FILE, Template, no_example, without_ending};
 use crate::commands::Context;
 use crate::error::CliError;
-use crate::share::files::{read_optional, resolve};
+use crate::share::files::{read_optional, relative, resolve};
+use crate::share::prompt::choose;
+use crate::share::select::matches;
 use crate::ui::{self, plural, prompt};
 
 /// The file `setup` writes when nothing says otherwise.
@@ -55,9 +53,6 @@ const NOT_APPS: &[&str] = &[
     "testdata",
     "tests",
 ];
-
-/// Apps shown at once.
-const ROWS: usize = 12;
 
 /// Room for the marks in front of a row and the longest [`Job::status`].
 const STATUS_WIDTH: usize = 40;
@@ -196,6 +191,35 @@ pub fn pick(ctx: &Context, args: &SetupArgs) -> Result<Picked, CliError> {
     Ok(picked)
 }
 
+/// The env file where values for an app belong, and the root of the repository: of the files that
+/// the app loads and that are not in git, the one that the others win over.
+pub fn env_file_of(ctx: &Context, name: &str) -> Result<(PathBuf, PathBuf), CliError> {
+    let args = SetupArgs::default();
+    let repository = Repository::read(ctx, &args)?;
+    let workspace = &repository.workspace;
+    let Some(folder) = repository.folder(name) else {
+        return Err(repository.unknown(name));
+    };
+    let app = workspace.apps.iter().find(|app| app.dir == folder);
+    let is_private = |path: &&str| {
+        let file = workspace.env_file(path);
+        file.is_some_and(|file| !file.is_example() && !file.tracked)
+    };
+    let mut loaded = app.map_or_else(Vec::new, |app| workspace.env_files_of(app, None));
+    // The strongest file comes first.
+    loaded.reverse();
+    let known = loaded.iter().map(AppEnvFile::real_path).find(is_private);
+    let file = match known {
+        Some(path) => repository.path(path),
+        None => match repository.app(name) {
+            Ok(job) => job.template.target,
+            // Without an example file.
+            Err(_) => repository.path(&join(&folder, ENV)),
+        },
+    };
+    Ok((workspace.root.clone(), file))
+}
+
 /// The example file that the person names.
 fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, CliError> {
     let name = path.display().to_string();
@@ -283,15 +307,6 @@ fn join(folder: &str, name: &str) -> String {
     } else {
         format!("{folder}/{name}")
     }
-}
-
-/// Refuses Enter without a pick, which people press to take the highlighted one.
-fn is_picked(picked: &[ListOption<&String>]) -> Result<Validation, CustomUserError> {
-    Ok(if picked.is_empty() {
-        Validation::Invalid("press space to pick one".into())
-    } else {
-        Validation::Valid
-    })
 }
 
 /// The env files `app` loads, when `path` is one of them.
@@ -651,16 +666,7 @@ impl<'a> Repository<'a> {
                 format!("{name:<name_width$}  {file:<file_width$}{status}")
             })
             .collect();
-        let answer = MultiSelect::new("Which ones do you want to set up?", options)
-            .with_page_size(ROWS)
-            .with_help_message("space: pick · →: all · enter: go on · type to search")
-            .with_validator(is_picked)
-            .with_formatter(&|picked| format!("{} picked", picked.len()))
-            .raw_prompt();
-        let picked: Vec<usize> = prompt::answer(answer)?
-            .into_iter()
-            .map(|option| option.index)
-            .collect();
+        let picked = choose("Which ones do you want to set up?", options)?;
         Ok(jobs
             .into_iter()
             .enumerate()
@@ -692,11 +698,14 @@ impl<'a> Repository<'a> {
         if !close.is_empty() {
             return error.next_step(format!("did you mean `{}`?", close.join("` or `")));
         }
-        let jobs = self.all().unwrap_or_default();
-        if jobs.is_empty() {
-            error.next_step("name a folder with an example file")
-        } else {
-            error.next_step(self.commands(&jobs))
+        if names.is_empty() {
+            return error.next_step("name a folder with an example file");
         }
+        let known: Vec<&str> = names.iter().map(String::as_str).take(MAX_LISTED).collect();
+        let more = match names.len().saturating_sub(MAX_LISTED) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        error.next_step(format!("the apps are {}{more}", known.join(", ")))
     }
 }
