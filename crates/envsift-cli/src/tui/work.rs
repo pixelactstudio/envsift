@@ -760,11 +760,16 @@ mod tests {
             host: "a.example".into(),
             from: "A_URL".into(),
         };
-        Agreed::for_base(state, &base).add(&person, &[host]).unwrap();
+        Agreed::for_base(state, &base)
+            .add(&person, &[host])
+            .unwrap();
         let (text, _) = revoke(state, root).unwrap();
         assert_eq!(text, "Agents have to ask again for production, a.example");
         assert_eq!(grants.list(now_unix()), [] as [Grant; 0]);
-        assert_eq!(Agreed::for_base(state, &base).list(), [] as [Destination; 0]);
+        assert_eq!(
+            Agreed::for_base(state, &base).list(),
+            [] as [Destination; 0]
+        );
     }
 
     #[test]

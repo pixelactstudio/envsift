@@ -431,7 +431,11 @@ impl Change {
         let lines = self.lines();
         let most = canvas.area().height.saturating_sub(cells(below.len()) + 4);
         let shown = cells(lines.len()).min(most).max(1);
-        let note = if self.fix.is_safe { "only adds names" } else { "" };
+        let note = if self.fix.is_safe {
+            "only adds names"
+        } else {
+            ""
+        };
         let height = shown + cells(below.len()) + 2;
         let area = canvas.popup(width, height, &marked(&self.fix.title), &dim(note));
         let list = Rect {

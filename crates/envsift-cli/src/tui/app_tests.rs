@@ -818,12 +818,20 @@ fn shows_what_keeps_agents_from_the_values() {
     driver.keys("3");
     let screen = driver.screen();
     // The most important thing to do, with its command.
-    for shown in ["An agent without a lock", "agent run -- claude  +1 more", "set up"] {
+    for shown in [
+        "An agent without a lock",
+        "agent run -- claude  +1 more",
+        "set up",
+    ] {
         assert!(screen.contains(shown), "{shown}: {screen}");
     }
     driver.press(KeyCode::Tab);
     let screen = driver.screen();
-    for shown in ["Protection", "you are asked before every command", "SESSION_SECRET"] {
+    for shown in [
+        "Protection",
+        "you are asked before every command",
+        "SESSION_SECRET",
+    ] {
         assert!(screen.contains(shown), "{shown}: {screen}");
     }
     driver.press(KeyCode::End);
@@ -846,7 +854,11 @@ fn a_run_says_what_became_of_its_keys() {
     driver.receive(happened(approvals::Event::Logged(run)));
     driver.keys("3");
     let screen = driver.screen();
-    for shown in ["in the lock", "Fake keys", "STRIPE_SECRET_KEY went to api.stripe.com"] {
+    for shown in [
+        "in the lock",
+        "Fake keys",
+        "STRIPE_SECRET_KEY went to api.stripe.com",
+    ] {
         assert!(screen.contains(shown), "{shown}: {screen}");
     }
 }
@@ -862,7 +874,10 @@ fn pausing_takes_one_key_and_resuming_two() {
     paused.paused = Some(seconds_ago(120));
     driver.receive(Msg::News(News::Status(paused)));
     let screen = driver.screen();
-    assert!(screen.contains("! Agents are paused  2 min ago"), "{screen}");
+    assert!(
+        screen.contains("! Agents are paused  2 min ago"),
+        "{screen}"
+    );
     driver.keys("1");
     assert!(driver.screen().contains("Agents  paused"));
     driver.keys("3");

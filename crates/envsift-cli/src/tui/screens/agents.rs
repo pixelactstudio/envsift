@@ -632,7 +632,10 @@ fn details(entry: &Entry, folder: Text, width: usize) -> Vec<Text> {
         None => "",
     };
     let place = if entry.locked { "  in the lock" } else { "" };
-    pairs.row("By", Text::from(who) + good(place) + dim(format!("  {why}")));
+    pairs.row(
+        "By",
+        Text::from(who) + good(place) + dim(format!("  {why}")),
+    );
     let count = plural(entry.variables.len(), "variable");
     pairs.row(
         "Gave",
