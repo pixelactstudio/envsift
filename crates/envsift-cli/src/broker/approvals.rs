@@ -57,6 +57,9 @@ pub struct Question {
     pub command: String,
     /// How many variables it gets.
     pub variables: usize,
+    /// Their names. Empty in questions of an older version.
+    #[serde(default)]
+    pub names: Vec<String>,
     /// Names of the live keys among them.
     pub live_keys: Vec<String>,
     /// Environments that need a grant to run this without asking.
@@ -415,6 +418,7 @@ mod tests {
             env: "production".into(),
             command: command.into(),
             variables: 12,
+            names: vec!["DATABASE_URL".into(), "STRIPE_SECRET_KEY".into()],
             live_keys: vec!["STRIPE_SECRET_KEY".into()],
             grants: vec!["production".into()],
         }

@@ -14,7 +14,7 @@ use ratatui_core::layout::Rect;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 
 use super::step_for;
-use crate::broker::approvals::{Decision, Event, Request};
+use crate::broker::approvals::{Decision, Event, Question, Request};
 use crate::broker::audit::{Approval, Entry, Outcome};
 use crate::broker::grants::{Grant, unix_from_iso};
 use crate::ops::home_dir;
@@ -289,7 +289,9 @@ impl Agents {
         lines.extend(command.iter().map(|line| warn("┃ ") + strong(line)));
         lines.push(Text::new());
         let mut pairs = Pairs::new();
-        pairs.row("Gets", plural(question.variables, "variable"));
+        let room = width.saturating_sub(11);
+        // Two lines, so that the question stays short enough to be read.
+        pairs.row("Gets", gets(question, room * 2 - room / 4));
         if !question.live_keys.is_empty() {
             pairs.row("Live keys", bad(question.live_keys.join(", ")));
         }
@@ -298,7 +300,6 @@ impl Agents {
         if !others.is_empty() {
             pairs.row("Linked to", warn(others.join(", ")));
         }
-        let room = width.saturating_sub(11);
         pairs.row("In", self.folder(&question.folder).shorten_path(room));
         pairs.row("Asked", dim(ago(&request.asked_at, now_unix())));
         lines.extend(pairs.lines(width));
@@ -362,7 +363,7 @@ impl Agents {
         let is_hot = self.waiting.is_empty();
         let note = dim(plural(self.entries.len(), "run"));
         let inner = canvas.panel(top, &Text::from("Activity"), &note, focus(is_hot));
-        let status = self.status();
+        let status = self.status(usize::from(inner.width));
         canvas.lines(inner, &status);
         let used = cells(status.len());
         let list = Rect {
@@ -399,17 +400,16 @@ impl Agents {
     }
 
     /// What a person should know before the log, and a blank line.
-    fn status(&self) -> Vec<Text> {
+    fn status(&self, width: usize) -> Vec<Text> {
         let mut lines = Vec::new();
         if let Some(setup) = &self.setup {
             if self.needs_setup() {
                 let files = setup.open_files.join(", ");
-                let line = warn("! ") + "Agents are not set up here" + dim(format!("  {files}"));
-                lines.push(line);
+                lines.extend(remark("Agents are not set up here", &files, width));
             }
             if !setup.loose_rules.is_empty() {
                 let rules = setup.loose_rules.join(", ");
-                lines.push(warn("! ") + "Rules that nobody trusted yet  " + dim(rules));
+                lines.extend(remark("Rules that nobody trusted yet", &rules, width));
             }
         }
         let now = now_unix();
@@ -426,6 +426,38 @@ impl Agents {
         }
         lines
     }
+}
+
+/// Something to know with what it is about, below it when there is no room next to it.
+fn remark(title: &str, about: &str, width: usize) -> Vec<Text> {
+    let title = warn("! ") + title;
+    let about = dim(about);
+    if title.width() + 2 + about.width() <= width {
+        return vec![title + "  " + about];
+    }
+    let below = about.wrap(width.saturating_sub(2)).into_iter();
+    std::iter::once(title)
+        .chain(below.map(|line| Text::from("  ") + line))
+        .collect()
+}
+
+/// How many variables a command gets, and their names as far as they fit into `width` columns.
+/// The live keys are in a row of their own.
+fn gets(question: &Question, width: usize) -> Text {
+    let mut text = Text::from(plural(question.variables, "variable"));
+    let names = question.names.iter();
+    let mut names = names.filter(|name| !question.live_keys.contains(name));
+    let mut separator = "  ";
+    while let Some(name) = names.next() {
+        let next = dim(format!("{separator}{name}"));
+        // Room for the number of the ones that are left out.
+        if text.width() + next.width() + 10 > width {
+            return text + dim(format!(" +{} more", names.count() + 1));
+        }
+        text += next;
+        separator = " ";
+    }
+    text
 }
 
 fn no_runs() -> Vec<Text> {

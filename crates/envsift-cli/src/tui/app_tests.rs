@@ -109,6 +109,22 @@ fn seconds_ago(seconds: i64) -> String {
     iso_from_unix(now_unix() - seconds)
 }
 
+/// What the command in a question gets.
+const NAMES: [&str; 12] = [
+    "AUTH_SECRET",
+    "DATABASE_URL",
+    "DIRECT_DATABASE_URL",
+    "LOG_LEVEL",
+    "NEXT_PUBLIC_API_URL",
+    "NEXT_PUBLIC_POSTHOG_KEY",
+    "OPENAI_API_KEY",
+    "REDIS_URL",
+    "RESEND_API_KEY",
+    "SENTRY_DSN",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+];
+
 fn request(id: &str, command: &str) -> Request {
     serde_json::from_value(json!({
         "id": id,
@@ -121,6 +137,7 @@ fn request(id: &str, command: &str) -> Request {
         "env": "production",
         "command": command,
         "variables": 12,
+        "names": NAMES,
         "liveKeys": ["STRIPE_SECRET_KEY"],
         "grants": ["production"],
         "fingerprint": "f",
