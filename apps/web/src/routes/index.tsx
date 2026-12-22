@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router"
 import { ArrowUpRightIcon } from "lucide-react"
 
+import { AppScreen } from "@/components/app-screen"
 import { GithubIcon } from "@/components/github-icon"
 import { InstallRow } from "@/components/install-row"
 import { Terminal } from "@/components/terminal"
@@ -15,6 +16,7 @@ import {
 import { SITE_CONFIG } from "@/constants/site"
 import { HOME_GROUPS } from "@/constants/tool-groups"
 import type { HomeEntry, HomeGroup } from "@/constants/tool-groups"
+import { APP_SCREENS } from "@/data/app-screens"
 import { INSTALL_METHODS } from "@/data/cli-commands"
 import { seoHead } from "@/lib/seo"
 import { cn, plural } from "@/lib/utils"
@@ -98,8 +100,9 @@ function HomePage() {
           </h2>
           <p className="mt-3 max-w-xl text-sm/relaxed text-muted-foreground">
             Run envsift in your project to see its health, every variable with
-            the files and lines that use it, and the questions of AI agents,
-            which you answer with one key.
+            the files and lines that use it, which packages read your secrets
+            and where secrets lie around. You answer the questions of AI agents
+            there with one key.
           </p>
           {/* Relative on purpose: the prerender crawls links that start with
               "/", and would list /cli#app as a page of its own. */}
@@ -117,7 +120,7 @@ function HomePage() {
             The terminal app
           </a>
         </div>
-        <AppPicture />
+        <AppScreen {...APP_SCREENS[0]} />
       </section>
 
       {HOME_GROUPS.map((group) => (
@@ -215,33 +218,6 @@ function EntryCard({ entry, ready }: { entry: HomeEntry; ready: boolean }) {
         {ready ? entry.cta : "Coming soon"}
       </CardContent>
     </Card>
-  )
-}
-
-const APP_ALT =
-  "The EnvSift terminal app: the apps of a repository on the left, and what needs attention on the right. First on the list is a secret that the app does not start without, with a key that generates it."
-
-/** The home screen of the terminal app, in a made-up project. */
-function AppPicture() {
-  return (
-    <div className="w-full max-w-[574px] min-w-0 border">
-      <img
-        src="/screens/app-home-light.webp"
-        alt={APP_ALT}
-        width={574}
-        height={398}
-        loading="lazy"
-        className="h-auto w-full dark:hidden"
-      />
-      <img
-        src="/screens/app-home-dark.webp"
-        alt={APP_ALT}
-        width={574}
-        height={398}
-        loading="lazy"
-        className="hidden h-auto w-full dark:block"
-      />
-    </div>
   )
 }
 
