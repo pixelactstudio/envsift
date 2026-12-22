@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { createFileRoute } from "@tanstack/react-router"
-import type { ParsedPayload } from "@envsift/crypto"
+import type { ParsedPayload, Terms } from "@envsift/crypto"
 import {
   EyeIcon,
   EyeOffIcon,
@@ -139,6 +139,7 @@ function OpenPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [plaintext, setPlaintext] = useState<string>()
+  const [terms, setTerms] = useState<Terms>({})
   const [reveal, setReveal] = useState(false)
   const [existing, setExisting] = useState("")
   const [winner, setWinner] = useState<"right" | "left">("right")
@@ -171,7 +172,7 @@ function OpenPage() {
   useEffect(() => {
     function fromHash() {
       const hash = readHash()
-      if (hash.startsWith("v1.")) {
+      if (/^v\d+\./.test(hash)) {
         setLoading(true)
         void load(hash, `${SITE_CONFIG.url}/o#${hash}`).finally(() =>
           setLoading(false)
@@ -220,8 +221,9 @@ function OpenPage() {
         passphrase || undefined
       )
       keyType = identity.kind === "age" ? "age" : identity.key.type
-      const text = await crypto.decryptText(payload.age, identity)
-      setPlaintext(text)
+      const opened = await crypto.openPayload(payload, identity)
+      setPlaintext(opened.text)
+      setTerms(opened.terms)
       setReveal(false)
       setKeyText("")
       setPassphrase("")
@@ -272,7 +274,7 @@ function OpenPage() {
   const merged = useMemo(
     () =>
       plaintext !== undefined && existing.trim()
-        ? mergeEnvs(existing, plaintext, winner)
+        ? mergeEnvs(existing, plaintext, winner, {}, "left")
         : undefined,
     [existing, plaintext, winner]
   )
@@ -309,7 +311,7 @@ function OpenPage() {
               id="open-source"
               value={source}
               onChange={(event) => setSource(event.target.value)}
-              placeholder="https://envsift.damnlabs.com/o#v1...."
+              placeholder="https://envsift.damnlabs.com/o#v2...."
               spellCheck={false}
               className="env-scrollbar field-sizing-fixed! h-28! max-h-28! min-h-28! resize-none overflow-auto font-mono text-[13px] leading-6"
             />
@@ -501,6 +503,18 @@ function OpenPage() {
                 </CardAction>
               </CardHeader>
               <CardContent className="space-y-3">
+                {terms.note ? (
+                  <p className="border bg-muted/30 p-3 text-xs whitespace-pre-wrap">
+                    {terms.note}
+                  </p>
+                ) : null}
+                {terms.expires === undefined ? null : (
+                  <p className="text-xs text-muted-foreground">
+                    EnvSift stops showing this on{" "}
+                    {new Date(terms.expires * 1000).toLocaleString()}. Save what
+                    you need before then.
+                  </p>
+                )}
                 <Textarea
                   id="open-plaintext"
                   value={
@@ -574,7 +588,7 @@ function OpenPage() {
               tool="open"
               id="open-merged"
               label="Merged .env"
-              description="Sorted, with duplicates removed."
+              description="Your comments and order stay; new variables go at the end."
               value={merged?.output ?? ""}
               filename=".env"
               error={merged?.error}

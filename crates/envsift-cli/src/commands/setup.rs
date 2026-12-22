@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use clap::Args;
 use serde_json::json;
 
+pub use self::apps::env_file_of;
 use self::apps::{Job, Picked};
 use self::ask::Terminal;
 use self::plan::State;
@@ -30,6 +31,7 @@ use self::session::Session;
 pub use self::template::{EXAMPLE_FILE, example_file, read_schema};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
+use crate::share::files::relative;
 use crate::share::gitignore;
 use crate::ui::{Page, Spinner, dim, prompt, strong};
 
@@ -141,7 +143,7 @@ fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bo
 
     let mut session = Session::new(ctx, &plan);
     if !args.dry_run {
-        let name = template::relative(&plan.repository, &plan.target);
+        let name = relative(&plan.repository, &plan.target);
         if gitignore::is_tracked(&plan.repository, &name) {
             ctx.output.warn(&format!(
                 "{} is tracked by git, so new values would be committed; write to another file \

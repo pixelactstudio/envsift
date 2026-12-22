@@ -32,6 +32,8 @@ export type {
   ParsedPayload,
   PayloadFormat,
 } from "./envelope"
+export { openPayload, sealText } from "./packed"
+export type { Terms } from "./packed"
 export { EnvsiftCryptoError, isEnvsiftCryptoError } from "./errors"
 export type { CryptoErrorCode } from "./errors"
 export {

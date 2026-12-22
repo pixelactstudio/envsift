@@ -316,19 +316,21 @@ function FillRequest({
     setError("")
     try {
       const crypto = await loadCrypto()
-      const age = await crypto.encryptText(`${env}\n`, recipients)
+      // `age -d` reads the .age file, so that one is not compressed.
+      const raw = await crypto.encryptText(`${env}\n`, recipients)
       const envelope = {
         header: crypto.createHeader({
           to: spec.from ? [spec.from] : [],
           kind: "request-response",
           vars: count,
         }),
-        age,
+        age: await crypto.sealText(`${env}\n`, recipients),
+        packed: true,
       }
       setResponse({
         link: crypto.envelopeLink(envelope, SITE_CONFIG.url),
         file: crypto.envelopeFile(envelope),
-        age: new Uint8Array(age),
+        age: new Uint8Array(raw),
       })
       track("payload encrypted", {
         tool: "request",

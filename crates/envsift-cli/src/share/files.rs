@@ -4,7 +4,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use zeroize::Zeroizing;
 
@@ -19,6 +19,46 @@ pub fn resolve(ctx: &Context, path: &Path) -> PathBuf {
     ctx.root.join(path)
 }
 
+/// `path` as seen from the folder `root`, with `/` separators. A path that has nothing in common
+/// with it stays as it is.
+pub fn relative(root: &Path, path: &Path) -> String {
+    let shared = root
+        .ancestors()
+        .enumerate()
+        // The top of a disk is not worth a row of `../`.
+        .filter(|(ups, folder)| *ups == 0 || folder.parent().is_some())
+        .find_map(|(ups, folder)| Some((ups, path.strip_prefix(folder).ok()?)));
+    let Some((ups, inside)) = shared else {
+        return path.display().to_string();
+    };
+    let parts: Vec<String> = std::iter::repeat_n("..".to_owned(), ups)
+        .chain(
+            inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned()),
+        )
+        .collect();
+    parts.join("/")
+}
+
+/// Whether `path` is in the folder `root` or below it.
+pub fn is_inside(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).is_ok_and(|inside| {
+        inside
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    })
+}
+
+/// A path as people see it: relative to the folder the command runs in.
+pub fn shown(path: &Path) -> String {
+    let path = path.strip_prefix(".").unwrap_or(path);
+    if path.is_relative() {
+        return relative(Path::new(""), path);
+    }
+    relative(&std::env::current_dir().unwrap_or_default(), path)
+}
+
 /// Writes a file that holds secrets. Only the owner can read it (0600 on Unix), also when the
 /// existing file was open to more people.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
@@ -31,13 +71,7 @@ pub fn write_public(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 }
 
 fn writing(path: &Path, error: io::Error) -> CliError {
-    // `./.env` is `.env` to everybody, and so is the full path in this folder.
-    let here = std::env::current_dir().unwrap_or_default();
-    let path = path
-        .strip_prefix(".")
-        .or_else(|_| path.strip_prefix(&here))
-        .unwrap_or(path);
-    CliError::io(format!("writing {}", path.display()), error)
+    CliError::io(format!("writing {}", shown(path)), error)
 }
 
 /// Replaces the content of a file in one step, so that a full disk, a crash or Ctrl-C leaves
@@ -204,6 +238,20 @@ mod tests {
     #[cfg(unix)]
     fn set_mode(path: &Path, mode: u32) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn names_files_relative_to_the_project() {
+        let root = Path::new("project");
+        assert_eq!(relative(root, &root.join("apps").join(".env")), "apps/.env");
+        assert_eq!(relative(Path::new("."), Path::new("./.env")), ".env");
+        assert_eq!(relative(root, Path::new("other/.env")), "other/.env");
+        let app = Path::new("/work/shop/apps/web");
+        assert_eq!(relative(app, Path::new("/work/shop/.env")), "../../.env");
+        assert_eq!(relative(app, app), "");
+        assert_eq!(relative(app, Path::new("/tmp/.env")), "/tmp/.env");
+        assert!(is_inside(Path::new("."), Path::new("./.env")));
+        assert!(!is_inside(Path::new("."), Path::new("./../other/.env")));
     }
 
     #[test]

@@ -19,11 +19,13 @@ import type {
 } from "./private-keys"
 import { sshMpint, sshString, sshUint32 } from "./ssh-wire"
 
-export function generateEd25519Key(comment = "test@envsift"): {
+export function generateEd25519Key(
+  comment = "test@envsift",
+  seed: Uint8Array = randomBytes(32)
+): {
   key: SshEd25519PrivateKey // gitleaks:allow
   publicLine: string
 } {
-  const seed = randomBytes(32)
   const publicBytes = ed25519.getPublicKey(seed)
   const wire = encodeSshEd25519Wire(publicBytes)
   const publicKey = parseSshPublicKeyWire(wire, comment) as SshEd25519PublicKey

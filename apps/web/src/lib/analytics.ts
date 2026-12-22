@@ -6,7 +6,6 @@ import type { WhyCauseId, WhySide, WhyStack, WhyWhen } from "@/lib/why"
 export type ToolName =
   | "compare"
   | "example"
-  | "inspect"
   | "merge"
   | "format"
   | "convert"
@@ -203,12 +202,12 @@ type PageKind =
   | "guide"
   | "privacy"
   | "cli"
+  | "agents"
   | "other"
 
 const TOOL_BY_PATH: Partial<Record<string, TrackedTool>> = {
   "/compare": "compare",
   "/example": "example",
-  "/validator": "inspect",
   "/merge": "merge",
   "/format": "format",
   "/convert": "convert",
@@ -224,6 +223,7 @@ const PAGE_KIND_BY_PATH: Partial<Record<string, PageKind>> = {
   "/guides": "guides",
   "/privacy": "privacy",
   "/cli": "cli",
+  "/agents": "agents",
 }
 
 function pick(source: unknown, keys: readonly string[]) {
