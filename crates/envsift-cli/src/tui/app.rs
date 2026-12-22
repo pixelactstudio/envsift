@@ -22,6 +22,7 @@ use super::screens::leaks::{self, Leaks};
 use super::screens::trace::{self, Trace};
 use super::screens::variables::{Revealed, Variables};
 use crate::broker::approvals::Decision;
+use crate::commands::fix;
 use crate::commands::trace::DEFAULT_ALLOW_FILE;
 use crate::error::CliError;
 use crate::ui::{self, Text, Tone, accent, bad, dim, strong, warn};
@@ -110,15 +111,8 @@ pub enum Effect {
         name: String,
         value: Secret,
     },
-    /// Add names without a value to a template.
-    Document {
-        file: String,
-        names: Vec<String>,
-    },
-    /// Add a file to `.gitignore`.
-    Ignore {
-        file: String,
-    },
+    /// Change lines as `envsift fix` does.
+    Change(Box<fix::Fix>),
     /// Open a file in the editor.
     Edit {
         file: String,
@@ -657,11 +651,10 @@ impl App {
                 file: place.file,
                 line: place.line,
             }),
-            Fix::Document { file, names } => {
-                self.overlay = Some(Overlay::document(file, names));
+            Fix::Change(change) => {
+                self.overlay = Some(Overlay::change(change));
                 None
             }
-            Fix::Ignore { file } => Some(Effect::Ignore { file }),
             Fix::Run(words) => Some(self.run(words)),
             Fix::SetUp { app } => {
                 let app = app.and_then(|app| self.project.apps.get(app));

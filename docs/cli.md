@@ -38,14 +38,19 @@ changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 co
 The app shows names, files and what values look like. `r` shows the value of the selected variable
 for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
 New values are written like `envsift setup` writes them: only your user can read the file, and git
-ignores it.
+ignores it. The app does not write through a link that leads out of the repository.
+
+For a name that an example file or `turbo.json` lacks, an env file that git does not ignore, and a
+misspelled name, Enter on Home first shows the lines that `envsift fix` would change. A second Enter
+adds names; a rename needs `y`.
 
 Only a person can open the app. For an AI agent, or a command that an agent runs, it does not start.
 An answer to an agent counts like one in `envsift agent approve`, and only when the whole question
 was on the screen for a moment.
 
 A traced command gets no input. `s` stops it, and it also ends when you quit the app. Afterwards `w`
-saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`.
+saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`. A run with code
+that could not be seen, such as Bun code, is not saved and gets no check mark.
 
 Leaks looks through your home folder only after you press Enter. Secrets are always masked there, and
 the ones that an AI got and that your env files still have come first.

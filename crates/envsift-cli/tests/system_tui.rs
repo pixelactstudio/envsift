@@ -231,6 +231,25 @@ fn opens_without_a_command_and_quits() {
 }
 
 #[test]
+fn shows_a_change_before_it_makes_it() {
+    let (project, token) = project();
+    let mut session = Session::start(&project, &[ENVSIFT], |_| {});
+    // The lines are known a moment after the problem.
+    session.expect("add ↵");
+    session.press("\r", "↵ change it");
+    session.expect("Add 1 name to .env.example");
+    assert_eq!(project.read(".env.example"), "API_TOKEN=\n");
+    session.press("\r", "Done: Add 1 name");
+    let written = project.read(".env.example");
+    assert!(written.starts_with("API_TOKEN=\n"), "{written}");
+    assert!(written.ends_with("\nPORT=\n"), "{written}");
+    session.keyboard.write_all(b"q").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_hidden(&shown, &[&token]);
+}
+
+#[test]
 fn writes_a_value_and_sees_changes_on_disk() {
     let (project, token) = project();
     let mut session = Session::start(&project, &[ENVSIFT, "ui"], |_| {});

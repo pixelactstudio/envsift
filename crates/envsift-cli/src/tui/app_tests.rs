@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use super::app::{App, Effect, Msg, Secret, Tab};
 use super::look::Look;
-use super::project::{Project, tests::sample};
+use super::project::{Project, tests::read_files, tests::sample};
 use super::screens::agents::{News, Setup};
 use super::screens::variables::Revealed;
 use super::screens::{leaks, trace};
@@ -312,6 +312,12 @@ fn every_picture(project: &Arc<Project>, theme: Theme, check: &mut dyn FnMut(&st
     let mut driver = Driver::with(project, theme);
     driver.receive(log());
     check("home", &mut driver);
+    for _ in 0..3 {
+        driver.press(KeyCode::Down);
+    }
+    driver.press(KeyCode::Enter);
+    check("change", &mut driver);
+    driver.press(KeyCode::Esc);
     driver.keys("2");
     check("variables", &mut driver);
     driver.keys("/strkey");
@@ -518,6 +524,49 @@ fn enter_fixes_the_worst_problem() {
     let done = Msg::Done(Ok(("Saved".to_owned(), true)));
     assert_eq!(driver.receive(done), Some(Effect::Refresh));
     assert!(driver.screen().contains("✓ Saved"));
+}
+
+#[test]
+fn a_change_is_shown_before_it_is_made() {
+    let mut driver = driver();
+    // Below the missing value, the live key and turbo.
+    for _ in 0..3 {
+        driver.press(KeyCode::Down);
+    }
+    assert_eq!(driver.press(KeyCode::Enter), None);
+    let screen = driver.screen();
+    for shown in [
+        "Add 2 names to apps/web/.env.example",
+        "+ NEXT_PUBLIC_API_URL=",
+        "+ SESSION_SECRET=",
+        "↵ change it",
+    ] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+    let effect = driver.press(KeyCode::Enter);
+    assert!(
+        matches!(effect, Some(Effect::Change(change)) if change.file == "apps/web/.env.example")
+    );
+    assert!(!driver.screen().contains("change it"));
+}
+
+#[test]
+fn a_change_of_what_is_there_needs_its_own_key() {
+    let (_dir, project) = read_files(&[
+        ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
+        ("a.js", "connect(process.env.DATABASE_URL)\n"),
+        (".env", "DATABSE_URL=postgres://localhost/a\n"),
+    ]);
+    let mut driver = Driver::with(&Arc::new(project), Theme::plain());
+    driver.press(KeyCode::Enter);
+    let screen = driver.screen();
+    for shown in ["- DATABSE_URL=…", "+ DATABASE_URL=…", "y change it"] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+    assert!(!screen.contains("postgres"), "{screen}");
+    // The Enter that opened the box may have been pressed twice.
+    assert_eq!(driver.press(KeyCode::Enter), None);
+    assert!(matches!(driver.keys("y"), Some(Effect::Change(_))));
 }
 
 #[test]

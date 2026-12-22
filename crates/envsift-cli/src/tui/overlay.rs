@@ -13,7 +13,8 @@ use super::input::Input;
 use super::look::{Canvas, List, ListId, Rows, cells, ends};
 use super::project::{Filter, Fix, Project};
 use super::screens::step_for;
-use crate::ui::{Text, accent, bad, dim, good, plural, strong, warn};
+use crate::commands::fix;
+use crate::ui::{Text, accent, bad, dim, good, marked, plural, strong, warn};
 
 /// Most rows in the palette.
 const ROWS: usize = 50;
@@ -38,7 +39,7 @@ pub enum Outcome {
 pub enum Overlay {
     Edit(Edit),
     Picker(Picker),
-    Document(Document),
+    Change(Change),
     Send(SendTo),
     Command(Command),
     Help,
@@ -88,11 +89,10 @@ impl Overlay {
         })
     }
 
-    /// Names that go into a template.
-    pub fn document(file: String, names: Vec<String>) -> Self {
-        Self::Document(Document {
-            file,
-            names,
+    /// Lines that envsift can change.
+    pub fn change(fix: Box<fix::Fix>) -> Self {
+        Self::Change(Change {
+            fix,
             list: List::default(),
         })
     }
@@ -104,7 +104,7 @@ impl Overlay {
         match self {
             Self::Edit(edit) => edit.key(key),
             Self::Picker(picker) => picker.key(key),
-            Self::Document(document) => document.key(key),
+            Self::Change(change) => change.key(key),
             Self::Send(send) => send.key(key),
             Self::Command(command) => command.key(key),
             Self::Help => Outcome::Close,
@@ -120,7 +120,7 @@ impl Overlay {
             }
             Self::Send(send) => send.user.insert(text),
             Self::Command(command) => command.input.insert(text),
-            Self::Document(_) | Self::Help => {}
+            Self::Change(_) | Self::Help => {}
         }
     }
 
@@ -138,7 +138,7 @@ impl Overlay {
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
         match self {
             Self::Picker(_) => vec![("↵", "choose"), ("↑↓", "move"), ("esc", "close")],
-            Self::Edit(_) | Self::Document(_) | Self::Send(_) | Self::Command(_) | Self::Help => {
+            Self::Edit(_) | Self::Change(_) | Self::Send(_) | Self::Command(_) | Self::Help => {
                 Vec::new()
             }
         }
@@ -148,7 +148,7 @@ impl Overlay {
         match self {
             Self::Edit(edit) => edit.draw(canvas),
             Self::Picker(picker) => picker.draw(canvas),
-            Self::Document(document) => document.draw(canvas),
+            Self::Change(change) => change.draw(canvas),
             Self::Send(send) => send.draw(canvas),
             Self::Command(command) => command.draw(canvas),
             Self::Help => draw_help(canvas),
@@ -373,53 +373,83 @@ impl Edit {
     }
 }
 
-/// Asks before names go into a template.
-pub struct Document {
-    file: String,
-    names: Vec<String>,
+/// Shows the lines that a change is about, and asks before it is made.
+pub struct Change {
+    fix: Box<fix::Fix>,
     list: List,
 }
 
-impl Document {
+impl Change {
+    /// The key that makes the change. Enter opened this box, so it is not enough for a change that
+    /// does more than add names. A file outside of the repository is not changed at all.
+    fn apply_key(&self) -> Option<(KeyCode, &'static str)> {
+        match (self.fix.changes.is_empty(), self.fix.is_safe) {
+            (true, _) => None,
+            (false, true) => Some((KeyCode::Enter, "↵")),
+            (false, false) => Some((KeyCode::Char('y'), "y")),
+        }
+    }
+
+    /// The lines that go and come. Values in them are hidden already.
+    fn lines(&self) -> Vec<Text> {
+        let changes = self.fix.changes.iter();
+        let lines = changes.flat_map(|change| {
+            let line = |sign: Text, text: &String| {
+                dim(format!("{:>3} ", change.line)) + sign + " " + Text::from(text)
+            };
+            let before = change.before.as_ref().map(|text| line(bad("-"), text));
+            let after = change.after.as_ref().map(|text| line(good("+"), text));
+            before.into_iter().chain(after)
+        });
+        lines.collect()
+    }
+
     fn key(&mut self, key: KeyEvent) -> Outcome {
-        if key.code == KeyCode::Enter {
-            return Outcome::Done(Effect::Document {
-                file: self.file.clone(),
-                names: std::mem::take(&mut self.names),
-            });
+        if self.apply_key().is_some_and(|(code, _)| code == key.code) {
+            return Outcome::Done(Effect::Change(self.fix.clone()));
         }
         if let Some(step) = step_for(key) {
-            self.list.step(step, self.names.len());
+            self.list.step(step, self.lines().len());
         }
         Outcome::Stay
     }
 
     fn draw(&mut self, canvas: &mut Canvas<'_, '_>) {
-        let (width, _) = popup_width(canvas);
-        let room = canvas.area().height.saturating_sub(9);
-        let shown = cells(self.names.len()).min(room).max(1);
-        let title = Text::from("Add ") + strong(plural(self.names.len(), "name"));
-        let note = dim(&self.file);
-        let area = canvas.popup(width, shown + 6, &title, &note);
-        canvas.text(
-            area,
-            0,
-            &dim("Names only. Fill in a safe example or a comment later."),
-        );
+        let (width, room) = popup_width(canvas);
+        let mut below = Vec::new();
+        if let Some(warning) = &self.fix.warning {
+            below.push(Text::new());
+            below.extend((warn("! ") + marked(warning)).wrap(room));
+        }
+        below.push(Text::new());
+        let mut hints = vec![("↑↓", "scroll"), ("esc", "cancel")];
+        if let Some((_, key)) = self.apply_key() {
+            hints.insert(0, (key, "change it"));
+        }
+        below.push(keys(&hints));
+
+        let lines = self.lines();
+        let most = canvas.area().height.saturating_sub(cells(below.len()) + 4);
+        let shown = cells(lines.len()).min(most).max(1);
+        let note = if self.fix.is_safe { "only adds names" } else { "" };
+        let height = shown + cells(below.len()) + 2;
+        let area = canvas.popup(width, height, &marked(&self.fix.title), &dim(note));
         let list = Rect {
-            y: area.y + 2,
             height: shown,
             ..area
         };
-        let names = &self.names;
         let rows = Rows {
-            count: names.len(),
+            count: lines.len(),
             height: 1,
-            draw: &|row, _| vec![Text::from(&names[row])],
+            draw: &|row, width| vec![lines[row].shorten(width)],
         };
         canvas.list(list, &mut self.list, ListId::Places, false, &rows);
-        let hints = keys(&[("↵", "add"), ("↑↓", "scroll"), ("esc", "cancel")]);
-        canvas.text(area, shown + 3, &hints);
+        let rest = Rect {
+            y: area.y + shown,
+            height: area.height.saturating_sub(shown),
+            ..area
+        };
+        canvas.lines(rest, &below);
     }
 }
 

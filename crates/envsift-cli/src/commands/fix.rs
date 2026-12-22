@@ -112,7 +112,7 @@ impl Filter {
 }
 
 /// One change that a person can say yes to. It has no values in it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fix {
     /// What kind of change it is.

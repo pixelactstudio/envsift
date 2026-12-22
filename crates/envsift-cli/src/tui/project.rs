@@ -18,6 +18,7 @@ use envsift_core::shape::{Shape, shape};
 use envsift_core::time::now_unix;
 use envsift_core::workspace::{App, Workspace};
 
+use crate::commands::fix::{self, FixKind};
 use crate::commands::project::{self, inventory_error};
 use crate::commands::scan::{Scan, ScanArgs, collect};
 use crate::config::process_env;
@@ -267,10 +268,8 @@ pub enum Fix {
     Edit(Place),
     /// Set up the env file of an app, or of the apps that the person picks.
     SetUp { app: Option<usize> },
-    /// Add names to a template.
-    Document { file: String, names: Vec<String> },
-    /// Add a file to `.gitignore`.
-    Ignore { file: String },
+    /// Show the lines that `envsift fix` would change, and change them.
+    Change(Box<fix::Fix>),
     /// Run an envsift command outside the app.
     Run(&'static [&'static str]),
 }
@@ -285,8 +284,12 @@ impl Fix {
             Self::List(_) => "list",
             Self::Edit(_) => "open",
             Self::SetUp { .. } => "set up",
-            Self::Document { .. } => "add",
-            Self::Ignore { .. } => "ignore",
+            Self::Change(change) => match change.kind {
+                FixKind::Example | FixKind::Turbo => "add",
+                FixKind::Gitignore => "ignore",
+                FixKind::Git | FixKind::Stale => "remove",
+                FixKind::Rename => "rename",
+            },
             Self::Run(_) => "run",
         }
     }
@@ -360,6 +363,7 @@ pub fn read(start: &Path, report: &dyn Fn(Project) -> bool) -> Result<(), CliErr
     let mut code = Code {
         scan: collect(&repository, &args, &|name| process_env(name).is_some()),
         unread: BTreeSet::new(),
+        changes: Vec::new(),
     };
     if !report(build(&repository, start, Some(&code))) {
         return Ok(());
@@ -367,7 +371,13 @@ pub fn read(start: &Path, report: &dyn Fn(Project) -> bool) -> Result<(), CliErr
 
     let unread = repository.inventory.unread();
     code.unread = unread.into_keys().map(str::to_owned).collect();
-    if !code.unread.is_empty() {
+    if !code.unread.is_empty() && !report(build(&repository, start, Some(&code))) {
+        return Ok(());
+    }
+
+    // Goes through the code once more. Without it every problem still has another way out.
+    code.changes = fix::plan(&repository, &fix::Filter::default()).unwrap_or_default();
+    if !code.changes.is_empty() {
         report(build(&repository, start, Some(&code)));
     }
     Ok(())
@@ -378,6 +388,8 @@ struct Code {
     scan: Scan,
     /// Names that nothing in the repository reads.
     unread: BTreeSet<String>,
+    /// What envsift can change about the problems, once that is known.
+    changes: Vec<fix::Fix>,
 }
 
 fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Project {
@@ -423,7 +435,8 @@ fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Pr
     // A repository can have env files for tests or tools that no app loads.
     let has_none = project.apps.iter().all(|app| app.files.is_empty());
     project.is_new = has_none && (0..project.apps.len()).any(is_open);
-    project.problems = problems(inventory, &project);
+    let changes = code.map_or(&[][..], |code| code.changes.as_slice());
+    project.problems = problems(inventory, &project, changes);
     project
 }
 
@@ -595,16 +608,16 @@ fn place(file: &str, line: usize) -> Place {
     }
 }
 
-fn problems(inventory: &Inventory, project: &Project) -> Vec<Problem> {
+fn problems(inventory: &Inventory, project: &Project, changes: &[fix::Fix]) -> Vec<Problem> {
     let mut problems = not_set_up(project);
     if !project.is_new {
         for variable in &project.variables {
             problems.extend(missing(project, variable));
         }
-        problems.extend(not_in_turbo(project));
+        problems.extend(not_in_turbo(project, changes));
     }
     for finding in &Facts::of_env_files(inventory).findings(now_unix()) {
-        let mut problem = from_finding(finding, project);
+        let mut problem = from_finding(finding, project, changes);
         if finding.kind == FindingKind::LiveKeyInDev && is_publishable(inventory, finding) {
             if let Some(problem) = &mut problem {
                 problem.severity = Severity::Low;
@@ -613,8 +626,9 @@ fn problems(inventory: &Inventory, project: &Project) -> Vec<Problem> {
         }
         problems.extend(problem);
     }
-    problems.extend(undocumented(project));
-    problems.extend(unused(project));
+    problems.extend(misspelled(project, changes));
+    problems.extend(undocumented(project, changes));
+    problems.extend(unused(project, changes));
     problems.extend(not_read(inventory));
     problems.sort_by_key(|problem| problem.severity);
     problems
@@ -704,8 +718,20 @@ fn readers(project: &Project, apps: &BTreeSet<usize>) -> String {
     }
 }
 
+/// The change of a kind that `is_wanted`, or something else to do as long as there is none.
+fn change_or(
+    changes: &[fix::Fix],
+    kind: FixKind,
+    is_wanted: impl Fn(&fix::Fix) -> bool,
+    other: Fix,
+) -> Fix {
+    let mut changes = changes.iter();
+    let change = changes.find(|change| change.kind == kind && is_wanted(change));
+    change.map_or(other, |change| Fix::Change(Box::new(change.clone())))
+}
+
 /// Variables that have a value, but that turbo keeps from the tasks that read them.
-fn not_in_turbo(project: &Project) -> Vec<Problem> {
+fn not_in_turbo(project: &Project, changes: &[fix::Fix]) -> Vec<Problem> {
     let mut problems = Vec::new();
     for (position, app) in project.apps.iter().enumerate() {
         let hidden = project.variables.iter().filter(|variable| {
@@ -715,16 +741,21 @@ fn not_in_turbo(project: &Project) -> Vec<Problem> {
             })
         });
         let names: Vec<&str> = hidden.map(|variable| variable.name.as_str()).collect();
-        if names.is_empty() {
+        let Some(first) = names.first() else {
             continue;
-        }
+        };
         let config = ["turbo.json", "turbo.jsonc"].into_iter();
         let mut config = config.filter(|file| project.root.join(file).is_file());
         problems.push(Problem {
             severity: Severity::Medium,
             what: title(&names),
             why: format!("turbo.json hides {} from {}", them(&names), app.label),
-            fix: Fix::Edit(place(config.next().unwrap_or("turbo.json"), 1)),
+            fix: change_or(
+                changes,
+                FixKind::Turbo,
+                |change| change.names.iter().any(|name| name == first),
+                Fix::Edit(place(config.next().unwrap_or("turbo.json"), 1)),
+            ),
             apps: BTreeSet::from([position]),
         });
     }
@@ -744,7 +775,7 @@ fn them(names: &[&str]) -> &'static str {
     if names.len() == 1 { "it" } else { "them" }
 }
 
-fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
+fn from_finding(finding: &Finding, project: &Project, changes: &[fix::Fix]) -> Option<Problem> {
     let name = finding.variable.clone().unwrap_or_default();
     let file = finding.file.clone().unwrap_or_default();
     let place = place(&file, finding.line.unwrap_or(1));
@@ -790,15 +821,21 @@ fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
         FindingKind::CommittedEnvFile if finding.severity > Severity::High => (
             file.clone(),
             "not ignored by git".to_owned(),
-            Fix::Ignore { file: file.clone() },
+            // It is about every such file at once.
+            change_or(
+                changes,
+                FixKind::Gitignore,
+                |_| true,
+                Fix::Edit(self::place(".gitignore", 1)),
+            ),
         ),
         FindingKind::CommittedEnvFile => (
             file.clone(),
             "in git, so everybody with access has it".to_owned(),
             Fix::Run(&["panic"]),
         ),
-        // Found without the core, see `missing`, `not_in_turbo`, `undocumented` and `unused`; the
-        // others belong to reports.
+        // Found without the core, see `missing`, `not_in_turbo`, `misspelled`, `undocumented` and
+        // `unused`; the others belong to reports.
         FindingKind::MissingInExample
         | FindingKind::MissingInTurbo
         | FindingKind::Misspelled
@@ -824,8 +861,28 @@ fn lower_first(text: &str) -> String {
     first.into_iter().chain(chars).collect()
 }
 
+/// Names in env files that nothing reads and that look like one that is missing.
+fn misspelled(project: &Project, changes: &[fix::Fix]) -> Vec<Problem> {
+    let changes = changes.iter().filter(|it| it.kind == FixKind::Rename);
+    let problems = changes.filter_map(|change| {
+        let [name, meant] = change.names.as_slice() else {
+            return None;
+        };
+        let apps = project.apps.iter().enumerate();
+        let apps = apps.filter(|(_, app)| app.loads(&change.file));
+        Some(Problem {
+            severity: Severity::Medium,
+            what: name.clone(),
+            why: format!("looks like a misspelled {meant}"),
+            fix: Fix::Change(Box::new(change.clone())),
+            apps: apps.map(|(position, _)| position).collect(),
+        })
+    });
+    problems.collect()
+}
+
 /// Names that code reads and that belong in a template, one problem per template.
-fn undocumented(project: &Project) -> Vec<Problem> {
+fn undocumented(project: &Project, changes: &[fix::Fix]) -> Vec<Problem> {
     // Template -> names and the apps that read them.
     let mut found: BTreeMap<&str, (Vec<&str>, BTreeSet<usize>)> = BTreeMap::new();
     for variable in &project.variables {
@@ -841,18 +898,23 @@ fn undocumented(project: &Project) -> Vec<Problem> {
             severity: Severity::Low,
             what: title(&names),
             why: format!("not in {file}"),
-            fix: Fix::Document {
-                file: file.to_owned(),
-                names: names.into_iter().map(str::to_owned).collect(),
-            },
+            fix: change_or(
+                changes,
+                FixKind::Example,
+                |change| change.file == file,
+                Fix::List(Filter::Undocumented),
+            ),
             apps,
         })
         .collect()
 }
 
-/// Names in env files and templates that nothing reads.
-fn unused(project: &Project) -> Option<Problem> {
-    let variables = project.variables.iter().filter(|it| it.is_unused);
+/// Names in env files and templates that nothing reads, without the misspelled ones.
+fn unused(project: &Project, changes: &[fix::Fix]) -> Option<Problem> {
+    let renamed = changes.iter().filter(|it| it.kind == FixKind::Rename);
+    let renamed: Vec<&String> = renamed.filter_map(|it| it.names.first()).collect();
+    let variables = project.variables.iter();
+    let variables = variables.filter(|it| it.is_unused && !renamed.contains(&&it.name));
     let names: Vec<&str> = variables.map(|it| it.name.as_str()).collect();
     if names.is_empty() {
         return None;
@@ -1003,12 +1065,32 @@ pub mod tests {
             );
         };
         is_there("STRIPE_SECRET_KEY", &|fix| matches!(fix, Fix::Look { .. }));
-        is_there("STRIPE_SECRET_KEY", &|fix| matches!(fix, Fix::Edit(_)));
+        is_there(
+            "STRIPE_SECRET_KEY",
+            &|fix| matches!(fix, Fix::Change(it) if it.kind == FixKind::Turbo),
+        );
         is_there("NEXT_PUBLIC_API_URL +1 more", &|fix| {
             let names = ["NEXT_PUBLIC_API_URL", "SESSION_SECRET"];
-            matches!(fix, Fix::Document { names: found, .. } if *found == names)
+            matches!(fix, Fix::Change(it) if it.kind == FixKind::Example && it.names == names)
         });
         is_there("OLD_FLAG", &|fix| *fix == Fix::List(Filter::Unused));
+    }
+
+    #[test]
+    fn finds_misspelled_names() {
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
+            ("a.js", "connect(process.env.DATABASE_URL)\n"),
+            (".env", "DATABSE_URL=postgres://localhost/a\n"),
+        ]);
+        let problems = project.problems.iter();
+        let problems: Vec<&Problem> = problems.filter(|it| it.what == "DATABSE_URL").collect();
+        let [problem] = problems.as_slice() else {
+            panic!("{problems:?}");
+        };
+        assert_eq!(problem.why, "looks like a misspelled DATABASE_URL");
+        assert_eq!(problem.fix.label(), "rename");
+        assert_eq!(problem.apps, BTreeSet::from([0]));
     }
 
     const WEB: &[(&str, &str)] = &[

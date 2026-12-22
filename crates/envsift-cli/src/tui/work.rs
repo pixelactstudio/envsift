@@ -17,6 +17,7 @@ use envsift_core::envfiles::in_git_repo;
 use envsift_core::parser::parse;
 use envsift_core::schema;
 use envsift_core::time::now_unix;
+use envsift_core::trace::Access;
 use zeroize::Zeroizing;
 
 use super::app::{Effect, Msg};
@@ -31,16 +32,16 @@ use crate::broker::policy::{self, FolderPolicy};
 use crate::broker::setup;
 use crate::commands::Context;
 use crate::commands::exposed::{new_fingerprinter, scan_options};
+use crate::commands::fix;
 use crate::commands::report::browser;
 use crate::commands::setup::random_value;
 use crate::commands::trace::live::{Live, Update};
-use crate::commands::trace::{TraceArgs, accept};
+use crate::commands::trace::{DEFAULT_ALLOW_FILE, TraceArgs, accept};
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::ops::exposed::{self, Exposed};
-use crate::share::files::{read_optional, write_private, write_public};
+use crate::share::files::{is_in_project, read_optional, write_private};
 use crate::share::{gitignore, merge};
-use crate::ui::plural;
 
 /// How often a traced command is asked for news.
 const FOLLOW: Duration = Duration::from_millis(60);
@@ -156,12 +157,9 @@ impl Work {
             Effect::Save { file, name, value } => {
                 self.send(move || Msg::Done(save(&root, &file, name, value.0)));
             }
-            Effect::Document { file, names } => {
-                self.send(move || Msg::Done(document(&root, &file, names)));
-            }
-            Effect::Ignore { file } => self.send(move || {
-                let ignored = gitignore::ensure_ignored(&root, &file);
-                Msg::Done(ignored.map(|_| (format!("git ignores `{file}` now"), true)))
+            Effect::Change(change) => self.send(move || {
+                let done = fix::apply(&root, &change);
+                Msg::Done(done.map(|()| (format!("Done: {}", change.title), true)))
             }),
             Effect::Browse(url) => self.send(move || Msg::Done(browse(&url))),
             Effect::Answer { id, decision } => {
@@ -190,8 +188,8 @@ impl Work {
                 }
             }
             Effect::Allow { accesses, folder } => self.send(move || {
-                accept(&root.join(folder), &accesses)
-                    .map_or_else(failed, |_| Msg::Trace(trace::News::Allowed))
+                allow(&root, &folder, &accesses)
+                    .map_or_else(failed, |()| Msg::Trace(trace::News::Allowed))
             }),
             Effect::FindLeaks => {
                 let sender = self.sender.clone();
@@ -450,8 +448,35 @@ fn propose(root: &Path, name: &str, example: Option<&str>) -> Result<Zeroizing<S
     random_value(item).map_err(|error| CliError::failed("generate", error.to_string()))
 }
 
+/// Refuses to write through a link that leads out of the repository: whoever made the repository
+/// chose where it leads. `envsift setup` can ask about it, a box in the app cannot show enough.
+fn check_link(root: &Path, file: &Path) -> Result<(), CliError> {
+    if is_in_project(root, &root.join(file)) {
+        return Ok(());
+    }
+    let file = file.display();
+    Err(
+        CliError::failed("outside", format!("{file} leads out of this project"))
+            .next_step("nothing was written; change that file in your editor"),
+    )
+}
+
+/// Adds what packages did in a folder to its allow file.
+fn allow(root: &Path, folder: &str, accesses: &[Access]) -> Result<(), CliError> {
+    let file = Path::new(folder).join(DEFAULT_ALLOW_FILE);
+    // The check can only follow a folder that exists. This does not go through a link.
+    if let Some(folder) = root.join(&file).parent() {
+        fs::create_dir_all(folder)
+            .map_err(|error| CliError::io("could not create a folder for the allow file", error))?;
+    }
+    check_link(root, &file)?;
+    accept(&root.join(folder), accesses)?;
+    Ok(())
+}
+
 /// Writes one value. The rest of the file stays as it is, and git does not get a new file.
 fn save(root: &Path, file: &str, name: String, value: Zeroizing<String>) -> Report {
+    check_link(root, Path::new(file))?;
     let path = root.join(file);
     let old = Zeroizing::new(read_optional(&path)?.unwrap_or_default());
     let done = format!("Saved `{name}` in {file}");
@@ -461,20 +486,6 @@ fn save(root: &Path, file: &str, name: String, value: Zeroizing<String>) -> Repo
     }
     write_private(&path, text.as_bytes())?;
     Ok((done, true))
-}
-
-/// Adds names without a value to a template.
-fn document(root: &Path, file: &str, names: Vec<String>) -> Report {
-    let path = root.join(file);
-    let old = read_optional(&path)?.unwrap_or_default();
-    let known = parse(&old);
-    let names = names.into_iter().filter(|name| known.get(name).is_none());
-    let new: Vec<(String, Zeroizing<String>)> =
-        names.map(|name| (name, Zeroizing::default())).collect();
-    let text = merge::apply(&old, &new)?;
-    write_public(&path, text.as_bytes())?;
-    let count = plural(new.len(), "name");
-    Ok((format!("Added {count} to {file}"), true))
 }
 
 /// Opens a web page, or says its address when there is no browser here.
@@ -556,6 +567,7 @@ mod tests {
     use super::*;
     use crate::config::Paths;
     use crate::output::Output;
+    use crate::tui::app::Secret;
 
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -608,13 +620,29 @@ mod tests {
         assert!(read(&dir, ".gitignore").contains("/.env\n"));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn adds_names_to_a_template_once() {
-        let dir = project(&[(".env.example", "A=\n")]);
-        let names = ["A", "B"].map(str::to_owned).to_vec();
-        let (text, _) = document(dir.path(), ".env.example", names).unwrap();
-        assert_eq!(text, "Added 1 name to .env.example");
-        assert_eq!(read(&dir, ".env.example"), "A=\nB=\n");
+    fn never_writes_through_a_link_that_leads_out() {
+        use std::os::unix::fs::symlink;
+        let own = project(&[("notes", "mine\n"), ("folder/packages.toml", "mine\n")]);
+        let dir = project(&[("shared/.env", "A=1\n")]);
+        let root = dir.path();
+        symlink(own.path().join("notes"), root.join(".env")).unwrap();
+        symlink(own.path().join("folder"), root.join(".envsift")).unwrap();
+        fs::create_dir(root.join("web")).unwrap();
+        symlink("../shared/.env", root.join("web/.env")).unwrap();
+
+        let error = save(root, ".env", "A".into(), value("2")).unwrap_err();
+        assert_eq!(error.message(), ".env leads out of this project");
+        assert!(allow(root, "", &[]).is_err());
+        assert_eq!(read(&own, "notes"), "mine\n");
+        assert_eq!(read(&own, "folder/packages.toml"), "mine\n");
+        // One file for several apps is common.
+        save(root, "web/.env", "A".into(), value("2")).unwrap();
+        assert_eq!(read(&dir, "shared/.env"), "A=2\n");
+        // The first time there is no folder yet.
+        allow(root, "web", &[]).unwrap();
+        assert!(root.join("web").join(DEFAULT_ALLOW_FILE).exists());
     }
 
     #[test]
@@ -635,7 +663,7 @@ mod tests {
 
     #[test]
     fn effects_wait_for_the_repository() {
-        let dir = project(&[(".env.example", "A=\n")]);
+        let dir = project(&[(".env", "A=1\n")]);
         let own = tempfile::tempdir().unwrap();
         let ctx = Context {
             output: Output::plain(),
@@ -648,9 +676,10 @@ mod tests {
         let (sender, inbox) = mpsc::channel();
         let person = Arc::new(Person::for_tests());
         let mut work = Work::new(&ctx, person, sender, Arc::default());
-        work.start(Effect::Document {
-            file: ".env.example".to_owned(),
-            names: vec!["B".to_owned()],
+        work.start(Effect::Save {
+            file: ".env".to_owned(),
+            name: "A".to_owned(),
+            value: Secret(value("2")),
         });
         // Nor can it take back what agents may use in a project that it does not know.
         work.start(Effect::Revoke);
@@ -659,11 +688,11 @@ mod tests {
         work.found(dir.path());
         loop {
             let msg = inbox.recv_timeout(Duration::from_secs(30)).unwrap();
-            if matches!(msg, Msg::Done(Ok((text, _))) if text == "Added 1 name to .env.example") {
+            if matches!(msg, Msg::Done(Ok((text, _))) if text == "Saved `A` in .env") {
                 break;
             }
         }
-        assert_eq!(read(&dir, ".env.example"), "A=\nB=\n");
+        assert_eq!(read(&dir, ".env"), "A=2\n");
     }
 
     #[test]
