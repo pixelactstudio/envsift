@@ -312,7 +312,7 @@
     {
       "name": "guard install",
       "usage": "envsift guard install",
-      "summary": "Install git hooks that block committing secrets, and announce new variables after a pull.",
+      "summary": "Install git hooks that block committing and pushing secrets, and announce new variables after a pull.",
       "example": "envsift guard install",
       "group": "protect"
     },
@@ -339,7 +339,7 @@
     },
     {
       "name": "guard run",
-      "usage": "envsift guard run <pre-commit|post-merge|post-checkout>",
+      "usage": "envsift guard run <pre-commit|commit-msg|pre-push|post-merge|post-checkout>",
       "summary": "Run one hook by hand. The installed hooks call this.",
       "example": "envsift guard run pre-commit",
       "group": "protect"

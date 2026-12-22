@@ -1,5 +1,5 @@
-//! `envsift guard`: installing hooks next to existing ones, and the pre-commit and post-merge
-//! checks against temporary git repositories.
+//! `envsift guard`: installing hooks next to existing ones, and the pre-commit, commit-msg,
+//! pre-push and post-merge checks against temporary git repositories.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -36,6 +36,9 @@ fn chains_an_existing_hook_and_uninstalls_only_its_block() {
     assert!(chained.ends_with("echo existing hook\nexit 0\n"));
     let merge = fs::read_to_string(hooks.join("post-merge")).unwrap();
     assert!(merge.contains("envsift guard run post-merge"));
+    for hook in ["commit-msg", "pre-push"] {
+        assert!(hooks.join(hook).exists(), "{hook}");
+    }
 
     let (again, _) = guard(&sandbox, &repo, &["install"], 0);
     assert!(again.contains("already installed"), "{again}");
@@ -45,8 +48,9 @@ fn chains_an_existing_hook_and_uninstalls_only_its_block() {
     guard(&sandbox, &repo, &["uninstall"], 0);
     let restored = fs::read_to_string(hooks.join("pre-commit")).unwrap();
     assert_eq!(restored, existing);
-    assert!(!hooks.join("post-merge").exists());
-    assert!(!hooks.join("post-checkout").exists());
+    for hook in ["commit-msg", "pre-push", "post-merge", "post-checkout"] {
+        assert!(!hooks.join(hook).exists(), "{hook}");
+    }
 }
 
 #[test]
@@ -73,9 +77,155 @@ fn prints_lefthook_config_instead_of_writing_files() {
     write(&repo.join("lefthook.yml"), "pre-push:\n  commands: {}\n");
     let (stdout, stderr) = guard(&sandbox, &repo, &["install"], 0);
     assert!(stderr.contains("lefthook"), "{stderr}");
-    let expected = "run: envsift guard run pre-commit";
-    assert!(stdout.contains(expected), "{stdout}");
+    let pushed = "run: envsift guard run pre-push {1}\n      use_stdin: true";
+    for expected in ["run: envsift guard run pre-commit", pushed] {
+        assert!(stdout.contains(expected), "{expected}: {stdout}");
+    }
     assert!(!repo.join(".git").join("hooks").join("pre-commit").exists());
+}
+
+#[test]
+fn prints_pre_commit_framework_config_instead_of_writing_files() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("api");
+    write(&repo.join(".pre-commit-config.yaml"), "repos: []\n");
+    let (stdout, stderr) = guard(&sandbox, &repo, &["install"], 0);
+    assert!(stderr.contains("uses pre-commit"), "{stderr}");
+    let entries = [
+        "entry: envsift guard run pre-push",
+        "stages: [commit-msg]",
+        "--hook-type pre-push",
+    ];
+    for expected in entries {
+        assert!(stdout.contains(expected), "{expected}: {stdout}");
+    }
+    assert!(!repo.join(".git").join("hooks").join("pre-commit").exists());
+}
+
+#[test]
+fn commit_msg_blocks_a_secret_in_the_message() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let key = stripe_live();
+    let file = sandbox.work.join("message");
+    write(&file, &format!("rotate\n\nthe old key was {key}\n"));
+    let path = file.to_str().unwrap();
+    let (stdout, stderr) = guard(&sandbox, &repo, &["run", "commit-msg", path], 1);
+    let expected = "commit message:3: Stripe live secret key";
+    assert!(stderr.contains(expected), "{stderr}");
+    assert!(!stderr.contains(&key) && !stdout.contains(&key));
+    // What `commit --verbose` shows below the line is not part of the message.
+    let scissors = "# ------------------------ >8 ------------------------";
+    write(&file, &format!("rotate\n{scissors}\n+{key}\n"));
+    guard(&sandbox, &repo, &["run", "commit-msg", path], 0);
+}
+
+/// Checks a push of HEAD to origin, as the pre-commit framework describes it.
+fn check_push(sandbox: &Sandbox, repo: &Path, code: i32) -> String {
+    let mut command = sandbox.envsift(repo);
+    command
+        .args(["guard", "run", "pre-push"])
+        .env("PRE_COMMIT_LOCAL_BRANCH", "HEAD")
+        .env("PRE_COMMIT_REMOTE_NAME", "origin");
+    run(&mut command, code).1
+}
+
+#[test]
+fn pre_push_checks_every_commit_the_remote_lacks() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    sandbox.git(&repo, &["remote", "add", "origin", "../nowhere.git"]);
+    write(&repo.join("app.js"), "const a = 1;\n");
+    commit_all(&sandbox, &repo, "base");
+    let key = stripe_live();
+    let source = format!("const key = \"{key}\";\n");
+    let pay = repo.join("pay.ts");
+    write(&pay, &source);
+    commit_all(&sandbox, &repo, "add");
+    let added = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    // Neither removing it nor adding it again keeps the first commit from being sent.
+    fs::remove_file(&pay).unwrap();
+    commit_all(&sandbox, &repo, "remove");
+    write(&pay, &source);
+    commit_all(&sandbox, &repo, "again");
+    let stderr = check_push(&sandbox, &repo, 1);
+    assert_eq!(stderr.matches("pay.ts:1:").count(), 1, "{stderr}");
+    let commit = format!("in commit {}", &added[..7]);
+    assert!(stderr.contains(&commit), "{stderr}");
+    assert!(!stderr.contains(&key), "{stderr}");
+    // What the remote has is not checked again.
+    sandbox.git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    write(&repo.join("app.js"), "const a = 2;\n");
+    commit_all(&sandbox, &repo, "change");
+    check_push(&sandbox, &repo, 0);
+}
+
+#[test]
+fn pre_push_of_a_merge_reports_only_what_the_merge_adds() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    sandbox.git(&repo, &["remote", "add", "origin", "../nowhere.git"]);
+    write(&repo.join("app.js"), "const a = 1;\n");
+    commit_all(&sandbox, &repo, "base");
+    // A branch that the remote has already, secret and all.
+    sandbox.git(&repo, &["checkout", "-q", "-b", "other"]);
+    let leak = format!("const key = \"{}\";\n", stripe_live());
+    write(&repo.join("leak.js"), &leak);
+    commit_all(&sandbox, &repo, "leak");
+    sandbox.git(&repo, &["update-ref", "refs/remotes/origin/other", "HEAD"]);
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    write(&repo.join("app.js"), "const a = 2;\n");
+    commit_all(&sandbox, &repo, "change");
+    sandbox.git(&repo, &["merge", "-q", "--no-ff", "-m", "merge", "other"]);
+    check_push(&sandbox, &repo, 0);
+
+    write(&repo.join("app.js"), &format!("const a = 2;\n{leak}"));
+    sandbox.git(&repo, &["add", "app.js"]);
+    sandbox.git(&repo, &["commit", "-q", "--amend", "--no-edit"]);
+    let stderr = check_push(&sandbox, &repo, 1);
+    assert!(stderr.contains("app.js:2:"), "{stderr}");
+    assert!(!stderr.contains("leak.js"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_installed_hooks_check_messages_and_pushes() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    sandbox.git(&sandbox.work, &["init", "-q", "--bare", "remote.git"]);
+    sandbox.git(&repo, &["remote", "add", "origin", "../remote.git"]);
+    write(&repo.join("app.js"), "const a = 1;\n");
+    commit_all(&sandbox, &repo, "base");
+    guard(&sandbox, &repo, &["install"], 0);
+    // What follows the block in the hook gets the refs that git gave it.
+    let hook = repo.join(".git").join("hooks").join("pre-push");
+    let script = fs::read_to_string(&hook).unwrap();
+    fs::write(&hook, format!("{script}cat > \"$0.refs\"\n")).unwrap();
+
+    let key = stripe_live();
+    let message = format!("pay with {key}");
+    let args = ["commit", "--allow-empty", "-m", &message];
+    let (committed, stderr) = git_with_hooks(&sandbox, &repo, &args);
+    assert!(!committed, "{stderr}");
+    assert!(stderr.contains("commit message:1:"), "{stderr}");
+    assert!(!stderr.contains(&key), "{stderr}");
+
+    let push = ["push", "origin", "main"];
+    let (pushed, stderr) = git_with_hooks(&sandbox, &repo, &push);
+    assert!(pushed, "{stderr}");
+    let refs = fs::read_to_string(hook.with_extension("refs")).unwrap();
+    assert!(refs.contains("refs/heads/main"), "{refs}");
+
+    write(&repo.join("pay.ts"), &format!("const key = \"{key}\";\n"));
+    sandbox.git(&repo, &["add", "pay.ts"]);
+    sandbox.git(&repo, &["commit", "-q", "--no-verify", "-m", "pay"]);
+    let (pushed, stderr) = git_with_hooks(&sandbox, &repo, &push);
+    assert!(!pushed, "{stderr}");
+    assert!(stderr.contains("pay.ts:1:"), "{stderr}");
+    assert!(stderr.contains("in commit "), "{stderr}");
+    let forced = ["push", "--no-verify", "origin", "main"];
+    let (pushed, stderr) = git_with_hooks(&sandbox, &repo, &forced);
+    assert!(pushed, "{stderr}");
 }
 
 #[test]
@@ -427,9 +577,9 @@ fn pre_commit_is_not_widened_by_the_environment() {
     run(&mut command, 0);
 }
 
-/// Commits through the installed hook, which finds `envsift` on PATH.
+/// Runs git with the installed hooks, which find `envsift` on PATH.
 #[cfg(unix)]
-fn commit_with_hook(sandbox: &Sandbox, repo: &Path, args: &[&str]) -> (bool, String) {
+fn git_with_hooks(sandbox: &Sandbox, repo: &Path, args: &[&str]) -> (bool, String) {
     let envsift = Path::new(env!("CARGO_BIN_EXE_envsift"));
     let folder = envsift.parent().unwrap().display();
     let path = format!("{folder}:{}", std::env::var("PATH").unwrap());
@@ -437,7 +587,7 @@ fn commit_with_hook(sandbox: &Sandbox, repo: &Path, args: &[&str]) -> (bool, Str
         .current_dir(repo)
         .args(["-c", "user.name=Test Author"])
         .args(["-c", "user.email=author@example.com"])
-        .args(["-c", "commit.gpgsign=false", "commit", "-m", "change"])
+        .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .env("PATH", path)
         .env("HOME", &sandbox.home)
@@ -465,8 +615,9 @@ fn the_hook_checks_what_commit_a_and_commit_path_commit() {
     let changed = format!("const a = 1;\nconst key = \"{}\";\n", stripe_live());
     write(&repo.join("app.js"), &changed);
     // Nothing is staged: git gives the hook an index of its own.
-    for args in [["-a"], ["app.js"]] {
-        let (committed, stderr) = commit_with_hook(&sandbox, &repo, &args);
+    for what in ["-a", "app.js"] {
+        let args = ["commit", "-m", "change", what];
+        let (committed, stderr) = git_with_hooks(&sandbox, &repo, &args);
         assert!(!committed, "{stderr}");
         assert!(stderr.contains("app.js:2:"), "{stderr}");
     }
@@ -521,6 +672,35 @@ fn a_merge_reports_only_what_it_adds() {
     let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
     assert!(stderr.contains("app.js:2:"), "{stderr}");
     assert!(!stderr.contains("leak.js"), "{stderr}");
+}
+
+/// In a sparse partial clone, a merge brings changes whose contents git never downloaded, and
+/// envsift fetches nothing.
+#[test]
+fn a_merge_needs_no_contents_of_the_other_side() {
+    let sandbox = Sandbox::new();
+    let server = sandbox.repo("server");
+    write(&server.join("app").join("a.js"), "const a = 1;\n");
+    write(&server.join("lib").join("b.js"), "const b = 1;\n");
+    commit_all(&sandbox, &server, "base");
+    for setting in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+        sandbox.git(&server, &["config", setting, "true"]);
+    }
+    let clone = ["clone", "-q", "--no-local", "--filter=blob:none", "--sparse"];
+    let clone = [&clone[..], &["server", "app"]].concat();
+    sandbox.git(&sandbox.work, &clone);
+    let repo = sandbox.work.join("app");
+    sandbox.git(&repo, &["sparse-checkout", "set", "app"]);
+    write(&server.join("lib").join("b.js"), "const b = 2;\n");
+    commit_all(&sandbox, &server, "theirs");
+    write(&repo.join("app").join("a.js"), "const a = 2;\n");
+    commit_all(&sandbox, &repo, "mine");
+    sandbox.git(&repo, &["fetch", "-q", "origin"]);
+    // The summary of a merge would download what it lists.
+    let merge = ["-c", "merge.stat=false", "merge", "-q", "--no-ff"];
+    let merge = [&merge[..], &["--no-commit", "origin/main"]].concat();
+    sandbox.git(&repo, &merge);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
 }
 
 #[test]
@@ -607,6 +787,7 @@ fn runs_no_command_that_the_config_of_the_repository_names() {
     sandbox.git(&repo, &["config", "core.fsmonitor", &monitor]);
     guard(&sandbox, &repo, &["run", "pre-commit"], 0);
     guard(&sandbox, &repo, &["scan"], 1);
+    check_push(&sandbox, &repo, 1);
     let mut command = sandbox.envsift(&repo);
     command.args(["panic", "--yes"]);
     run(&mut command, 1);

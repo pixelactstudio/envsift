@@ -1,17 +1,19 @@
 //! `envsift guard`: git hooks that block committed secrets.
 
 use std::fs;
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 
 use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
+use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ops::allow;
 use crate::ops::git::Git;
 use crate::ops::hooks::{self, HOOK_NAMES, Install};
-use crate::ops::staged::{self, Checked, Issue};
+use crate::ops::staged::{self, Checked, Issue, Update};
 use crate::output::Output;
 use crate::ui::{Callout, Page, Spinner, Text, Tone, dim, location, mark, marked, plural};
 
@@ -26,6 +28,9 @@ const LEFTHOOK_FILES: &[&str] = &[
     ".lefthook.yaml",
 ];
 
+/// The config file of the pre-commit framework.
+const PRE_COMMIT_FILE: &str = ".pre-commit-config.yaml";
+
 /// Arguments for `envsift guard`.
 #[derive(Debug, Clone, Args)]
 pub struct GuardArgs {
@@ -38,6 +43,10 @@ pub struct GuardArgs {
 pub enum Hook {
     /// Block staged `.env` files and live secrets.
     PreCommit,
+    /// Block secrets in a commit message.
+    CommitMsg,
+    /// Block a push of commits that add secrets.
+    PrePush,
     /// Report new variables after a pull.
     PostMerge,
     /// Report new variables after switching branches.
@@ -96,6 +105,8 @@ enum Target {
     Directory(PathBuf, &'static str),
     /// Lefthook manages the hooks; print config instead of writing files.
     Lefthook(String),
+    /// The pre-commit framework manages the hooks; print config instead of writing files.
+    PreCommitFramework,
 }
 
 /// Runs `envsift guard`.
@@ -109,10 +120,9 @@ pub fn run(ctx: &Context, args: &GuardArgs) -> CommandResult {
         }
         GuardCommand::Run { hook, args } => match hook {
             Hook::PreCommit => pre_commit(ctx),
-            // The third argument is 1 for a branch checkout and 0 for a file checkout.
-            Hook::PostCheckout if args.get(2).is_some_and(|flag| flag == "0") => {
-                Ok(ExitStatus::Success)
-            }
+            Hook::CommitMsg => commit_msg(ctx, args),
+            Hook::PrePush => pre_push(ctx, args),
+            Hook::PostCheckout if is_file_checkout(args) => Ok(ExitStatus::Success),
             Hook::PostMerge | Hook::PostCheckout => post_update(ctx),
         },
     }
@@ -132,8 +142,16 @@ fn target(git: &Git) -> Result<Target, CliError> {
             return Ok(Target::Directory(top.join(path), "core.hooksPath"));
         }
     }
+    if top.join(PRE_COMMIT_FILE).is_file() {
+        return Ok(Target::PreCommitFramework);
+    }
+    Ok(Target::Directory(git_hooks(git)?, "git hooks"))
+}
+
+/// The folder git looks for hooks in when nothing else is set.
+fn git_hooks(git: &Git) -> Result<PathBuf, CliError> {
     let hooks = git.text(&["rev-parse", "--git-path", "hooks"])?;
-    Ok(Target::Directory(top.join(hooks.trim()), "git hooks"))
+    Ok(git.dir().join(hooks.trim()))
 }
 
 fn install(ctx: &Context) -> CommandResult {
@@ -141,6 +159,10 @@ fn install(ctx: &Context) -> CommandResult {
     let (directory, kind) = match target(&git)? {
         Target::Lefthook(file) => {
             print_lefthook(ctx.output, &file);
+            return Ok(ExitStatus::Success);
+        }
+        Target::PreCommitFramework => {
+            print_pre_commit_framework(ctx.output);
             return Ok(ExitStatus::Success);
         }
         Target::Directory(directory, kind) => (directory, kind),
@@ -173,8 +195,8 @@ fn install(ctx: &Context) -> CommandResult {
             }
             Install::NotShell => {
                 let message = format!(
-                    "{hook}: {shown} is not a shell script. Add this command to it yourself: \
-                     envsift guard run {hook}"
+                    "{hook}: {shown} is not a shell script. Make it run `envsift guard run \
+                     {hook}` with the same arguments and input."
                 );
                 ctx.output.warn(&message);
                 continue;
@@ -192,6 +214,12 @@ fn uninstall(ctx: &Context) -> CommandResult {
             let message = format!("Remove the envsift commands from {file} yourself.");
             ctx.output.warn(&message);
             return Ok(ExitStatus::Success);
+        }
+        Target::PreCommitFramework => {
+            let message = format!("Remove the envsift hooks from {PRE_COMMIT_FILE} yourself.");
+            ctx.output.warn(&message);
+            // Installed before the repository moved to pre-commit.
+            git_hooks(&git)?
         }
         Target::Directory(directory, _) => directory,
     };
@@ -259,50 +287,181 @@ fn print_lefthook(output: Output, file: &str) {
     ));
     output.line("");
     for hook in HOOK_NAMES {
-        let run = if hook == "pre-commit" {
-            format!("envsift guard run {hook}")
+        // `{0}` is all that git passes to the hook, `{1}` the first of it.
+        let run = match hook {
+            "pre-commit" => format!("envsift guard run {hook}"),
+            "commit-msg" | "pre-push" => format!("envsift guard run {hook} {{1}}"),
+            _ => format!("envsift guard run {hook} {{0}}"),
+        };
+        let stdin = if hook == "pre-push" {
+            "\n      use_stdin: true"
         } else {
-            format!("envsift guard run {hook} {{0}}")
+            ""
         };
         output.line(&format!(
-            "{hook}:\n  commands:\n    envsift:\n      run: {run}"
+            "{hook}:\n  commands:\n    envsift:\n      run: {run}{stdin}"
         ));
     }
     output.line("");
     output.line("Then run `lefthook install`.");
 }
 
-fn pre_commit(ctx: &Context) -> CommandResult {
-    let git = Git::toplevel(&ctx.root)?;
-    let checked = staged::check_staged(&git).map_err(unchecked)?;
-    let found = !checked.blocked.is_empty() || !checked.warnings.is_empty();
-    if ctx.output.is_json() {
-        ctx.output.json(&checked)?;
-    } else if found {
-        if ctx.output.is_quiet() && !checked.blocked.is_empty() {
-            ctx.output.error("envsift guard blocked this commit");
-        }
-        // Hooks talk on stderr.
-        let mut page = issues(&checked, git.dir());
-        let agent = refuse_agents("skip the check").is_err();
-        page.add(commit_advice(&checked, agent));
-        left_out(&mut page, &checked);
-        ctx.output.aside(&page);
-    } else if !checked.skipped.is_empty() || checked.allowed > 0 {
-        let mut page = Page::new();
-        left_out(&mut page, &checked);
-        ctx.output.aside(&page);
+fn print_pre_commit_framework(output: Output) {
+    output.warn(&format!(
+        "This repository uses pre-commit. Add this under `repos:` in {PRE_COMMIT_FILE}:"
+    ));
+    output.line("");
+    output.line("  - repo: local\n    hooks:");
+    for hook in HOOK_NAMES {
+        let id = if hook == "pre-commit" {
+            "envsift".to_owned()
+        } else {
+            format!("envsift-{hook}")
+        };
+        // pre-commit hands a `commit-msg` hook the file that holds the message.
+        let files = if hook == "commit-msg" {
+            ""
+        } else {
+            "\n        pass_filenames: false"
+        };
+        // Without `verbose`, pre-commit shows nothing of a hook that passes.
+        output.line(&format!(
+            "      - id: {id}\n        name: envsift guard ({hook})\n        \
+             entry: envsift guard run {hook}\n        language: system\n        \
+             stages: [{hook}]\n        always_run: true\n        verbose: true{files}"
+        ));
     }
-    Ok(status(&checked))
+    output.line("");
+    let types = HOOK_NAMES.map(|hook| format!("--hook-type {hook}"));
+    let types = types.join(" ");
+    output.line(&format!("Then run `pre-commit install {types}`."));
 }
 
-/// A commit that cannot be checked is stopped, and the message says how to go on.
-fn unchecked(error: CliError) -> CliError {
+fn pre_commit(ctx: &Context) -> CommandResult {
+    let git = Git::toplevel(&ctx.root)?;
+    let checked = staged::check_staged(&git).map_err(|error| {
+        let step = "The commit was not checked. Look over `git diff --cached`, then use \
+                    `git commit --no-verify`.";
+        unchecked(error, step)
+    })?;
+    report(ctx, &git, &checked, "blocked this commit", commit_advice)
+}
+
+fn commit_msg(ctx: &Context, args: &[String]) -> CommandResult {
+    let Some(file) = args.first() else {
+        let message = "give the file that holds the message, as git does";
+        return Err(CliError::Usage(message.to_owned()));
+    };
+    let git = Git::toplevel(&ctx.root)?;
+    let checked = staged::check_message(&git, &ctx.root.join(file)).map_err(|error| {
+        let step = "The message was not checked. `git commit --no-verify` commits all the same.";
+        unchecked(error, step)
+    })?;
+    let stopped = "blocked this commit message";
+    report(ctx, &git, &checked, stopped, message_advice)
+}
+
+fn pre_push(ctx: &Context, args: &[String]) -> CommandResult {
+    let git = Git::toplevel(&ctx.root)?;
+    let checked = pushed(args)
+        .and_then(|(updates, remote)| {
+            staged::check_pushed(&git, &updates, remote.as_deref())
+        })
+        .map_err(|error| {
+            let step = "The push was not checked. `git push --no-verify` sends it all the same.";
+            unchecked(error, step)
+        })?;
+    report(ctx, &git, &checked, "stopped this push", push_advice)
+}
+
+/// What a push sends and to which remote. Git says it on stdin, pre-commit in the environment.
+fn pushed(args: &[String]) -> Result<(Vec<Update>, Option<String>), CliError> {
+    if let Some(branch) = process_env("PRE_COMMIT_LOCAL_BRANCH") {
+        // Both are unset when all of a branch is new to the remote.
+        let update = Update {
+            local: process_env("PRE_COMMIT_TO_REF").unwrap_or(branch),
+            remote: process_env("PRE_COMMIT_FROM_REF"),
+        };
+        return Ok((vec![update], process_env("PRE_COMMIT_REMOTE_NAME")));
+    }
+    let remote = args.first().cloned();
+    let mut stdin = io::stdin();
+    // Run by hand: what the current branch would send.
+    if stdin.is_terminal() {
+        let head = Update {
+            local: "HEAD".to_owned(),
+            remote: None,
+        };
+        return Ok((vec![head], remote));
+    }
+    let mut input = String::new();
+    stdin
+        .read_to_string(&mut input)
+        .map_err(|error| CliError::io("could not read what is pushed", error))?;
+    Ok((updates(&input), remote))
+}
+
+/// The lines git hands `pre-push`: `<local ref> <local id> <remote ref> <remote id>`.
+fn updates(input: &str) -> Vec<Update> {
+    // An id of zeros stands for none: the ref is deleted, or new on the remote.
+    let id = |id: &str| (!id.bytes().all(|byte| byte == b'0')).then(|| id.to_owned());
+    let lines = input.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let &[_, local, _, remote] = fields.as_slice() else {
+            return None;
+        };
+        Some(Update {
+            local: id(local)?,
+            remote: id(remote),
+        })
+    });
+    lines.collect()
+}
+
+/// Git's third argument to `post-checkout` is 0 for a checkout of files, which pre-commit says
+/// in the environment.
+fn is_file_checkout(args: &[String]) -> bool {
+    let flag = args.get(2).cloned();
+    let flag = flag.or_else(|| process_env("PRE_COMMIT_CHECKOUT_TYPE"));
+    flag.as_deref() == Some("0")
+}
+
+/// Prints what a hook that checks found. The exit status is what makes git stop.
+fn report(
+    ctx: &Context,
+    git: &Git,
+    checked: &Checked,
+    stopped: &str,
+    advice: fn(&Checked, bool) -> Callout,
+) -> CommandResult {
+    let found = !checked.blocked.is_empty() || !checked.warnings.is_empty();
+    let unsaid = !checked.skipped.is_empty() || checked.commits_not_checked > 0;
+    if ctx.output.is_json() {
+        ctx.output.json(checked)?;
+    } else if found {
+        if ctx.output.is_quiet() && !checked.blocked.is_empty() {
+            ctx.output.error(&format!("envsift guard {stopped}"));
+        }
+        // Hooks talk on stderr.
+        let mut page = issues(checked, git.dir());
+        let agent = refuse_agents("skip the check").is_err();
+        page.add(advice(checked, agent));
+        left_out(&mut page, checked);
+        ctx.output.aside(&page);
+    } else if unsaid || checked.allowed > 0 {
+        let mut page = Page::new();
+        left_out(&mut page, checked);
+        ctx.output.aside(&page);
+    }
+    Ok(status(checked))
+}
+
+/// What cannot be checked is stopped, and the message says how to go on.
+fn unchecked(error: CliError, person: &str) -> CliError {
     let step = if refuse_agents("skip the check").is_err() {
-        "The commit was not checked, so it was stopped. Tell the person you work for."
+        "It was not checked, so it was stopped. Tell the person you work for."
     } else {
-        "The commit was not checked. Look over `git diff --cached`, then use \
-         `git commit --no-verify`."
+        person
     };
     error.next_step(step)
 }
@@ -382,6 +541,12 @@ fn left_out(page: &mut Page, checked: &Checked) {
         let line = format!("Not checked, binary, too large or unreadable: {paths}, {first}{more}.");
         page.line(dim(line));
     }
+    if checked.commits_not_checked > 0 {
+        let older = plural(checked.commits_not_checked, "older commit");
+        let newest = staged::MAX_PUSHED;
+        let line = format!("Only the newest {newest} commits were checked, not {older}.");
+        page.line(dim(line));
+    }
 }
 
 fn scan(ctx: &Context, path: Option<&Path>) -> CommandResult {
@@ -453,7 +618,11 @@ fn issues(checked: &Checked, top: &Path) -> Page {
 
 fn describe(issue: &Issue, tone: Tone, top: &Path) -> Text {
     let place = match issue.line {
-        Some(line) => location(top, &issue.path, line),
+        // No link for an older commit or a message: it would not lead to that line.
+        Some(line) if issue.commit.is_none() && top.join(&issue.path).is_file() => {
+            location(top, &issue.path, line)
+        }
+        Some(line) => Text::from(format!("{}:{line}", issue.path)),
         None => Text::from(&issue.path),
     };
     let mut text = mark(tone) + " " + place + ": " + issue.label.as_str();
@@ -462,6 +631,10 @@ fn describe(issue: &Issue, tone: Tone, top: &Path) -> Text {
     }
     if let Some(used) = &issue.used_in {
         text += dim(format!("  copy of {used}"));
+    }
+    if let Some(commit) = &issue.commit {
+        let short = commit.get(..7).unwrap_or(commit);
+        text += dim(format!("  in commit {short}"));
     }
     text
 }
@@ -487,6 +660,47 @@ fn commit_advice(checked: &Checked, agent: bool) -> Callout {
          on the line silences it, and `git commit --no-verify` skips the check once."
     };
     Callout::new(Tone::Bad, "envsift guard blocked this commit")
+        .detail(marked(fix))
+        .detail(marked(skip))
+}
+
+/// What to do about a commit message.
+fn message_advice(checked: &Checked, agent: bool) -> Callout {
+    if checked.blocked.is_empty() {
+        return commit_advice(checked, agent);
+    }
+    let skip = if agent {
+        "If it holds no secret, ask the person you work for to look at it. Only they can let \
+         it through."
+    } else {
+        "A false positive? `envsift:allow` on the line silences it, and `git commit \
+         --no-verify` skips the check once."
+    };
+    Callout::new(Tone::Bad, "envsift guard blocked this commit message")
+        .detail(marked("Take the secret out of the message and commit again."))
+        .detail(marked(skip))
+}
+
+/// What to do about a push.
+fn push_advice(checked: &Checked, agent: bool) -> Callout {
+    if checked.blocked.is_empty() {
+        let how = if agent {
+            "Tell the person you work for about the lines above."
+        } else {
+            "Check the lines above."
+        };
+        return Callout::new(Tone::Warn, "envsift guard let this push through").detail(how);
+    }
+    let fix = "A new commit that deletes it is not enough: take it out of the commit that \
+               added it (`git commit --amend` or `git rebase -i`), then push. Rotate it if it \
+               has left this machine.";
+    let skip = if agent {
+        "If it holds no secret, ask the person you work for to look at it. Only they can let \
+         it through."
+    } else {
+        "Rotated already, or no secret? `git push --no-verify` skips the check once."
+    };
+    Callout::new(Tone::Bad, "envsift guard stopped this push")
         .detail(marked(fix))
         .detail(marked(skip))
 }
@@ -541,6 +755,7 @@ mod tests {
             label: "env file with real values".to_owned(),
             masked: None,
             used_in: None,
+            commit: None,
             rule: "env-file".to_owned(),
             fingerprint: String::new(),
         };
@@ -556,6 +771,26 @@ mod tests {
         issue.masked = Some("sk_l••••9F2".to_owned());
         let expected = "✗ src/a.ts:3: Stripe live secret key (sk_l••••9F2)\n";
         assert_eq!(line(&issue), expected);
+        issue.commit = Some("1a2b3c4d5e".to_owned());
+        let expected = "✗ src/a.ts:3: Stripe live secret key (sk_l••••9F2)  in commit 1a2b3c4\n";
+        assert_eq!(line(&issue), expected);
+    }
+
+    #[test]
+    fn reads_the_refs_git_hands_pre_push() {
+        let none = "0".repeat(40);
+        let input = format!(
+            "refs/heads/a 111 refs/heads/a 222\nrefs/heads/b 333 refs/heads/b {none}\n\
+             (delete) {none} refs/heads/c 444\n\n"
+        );
+        let update = |local: &str, remote: Option<&str>| Update {
+            local: local.to_owned(),
+            remote: remote.map(str::to_owned),
+        };
+        assert_eq!(
+            updates(&input),
+            [update("111", Some("222")), update("333", None)]
+        );
     }
 
     #[test]
@@ -574,18 +809,21 @@ mod tests {
             label: "x".to_owned(),
             masked: None,
             used_in: None,
+            commit: None,
             rule: "x".to_owned(),
             fingerprint: String::new(),
         });
-        let text = |agent| {
-            let mut page = Page::new();
-            page.add(commit_advice(&checked, agent));
-            page.to_plain(80)
-        };
-        let agent = text(true);
-        assert!(!agent.contains("--no-verify"), "{agent}");
-        assert!(!agent.contains("envsift:allow"), "{agent}");
-        assert!(text(false).contains("--no-verify"));
+        for advice in [commit_advice, message_advice, push_advice] {
+            let text = |agent| {
+                let mut page = Page::new();
+                page.add(advice(&checked, agent));
+                page.to_plain(80)
+            };
+            let agent = text(true);
+            assert!(!agent.contains("--no-verify"), "{agent}");
+            assert!(!agent.contains("envsift:allow"), "{agent}");
+            assert!(text(false).contains("--no-verify"));
+        }
     }
 
     #[test]
