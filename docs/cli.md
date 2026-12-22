@@ -31,7 +31,28 @@ These flags work with every command, before or after the command name:
 | `-V`, `--version` | Print the version.                                           |
 
 Data goes to stdout and messages (warnings, hints, errors) go to stderr, so `--json` output can
-be piped safely.
+be piped safely. Piped output is never shortened; in a terminal tables fit its width.
+
+With `--json` an error is a JSON document too, next to the message on stderr:
+
+```json
+{
+  "error": {
+    "exitCode": 2,
+    "kind": "usage",
+    "message": "`envsift scan` has no option `--detials`",
+    "next": "did you mean `--details`?",
+    "usage": "envsift scan [OPTIONS]",
+    "why": null
+  }
+}
+```
+
+`kind` is stable, so scripts can rely on it. `why`, `next` and `usage` are `null` when there is
+nothing to add.
+
+Names and paths from a repository are shown with control and invisible characters escaped, for
+example `\u{1b}`.
 
 | Code  | Meaning                                                                         |
 | ----- | ------------------------------------------------------------------------------- |
@@ -56,12 +77,13 @@ Lists every env var mention in code and config: JS/TS (`process.env`, `import.me
 `Bun.env`, `Deno.env`, t3-env), Python, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell,
 Dockerfiles, Compose files, GitHub Actions workflows, `wrangler.toml`, `fly.toml`, Kubernetes
 manifests, `netlify.toml` and `vercel.json`. The walk respects `.gitignore` and skips
-dependency and build folders. Each variable is shown with its number of uses, where it runs
-(client, server, build, config) and where it is first seen.
+dependency and build folders. Each variable is shown with where it runs (client, server, build,
+config), its number of uses and where it is first seen. In terminals with link support a click on
+a location opens the file.
 
-| Flag        | Effect                               |
-| ----------- | ------------------------------------ |
-| `--details` | List every usage under its variable. |
+| Flag        | Effect                                                    |
+| ----------- | --------------------------------------------------------- |
+| `--details` | List every usage under its variable instead of the table. |
 
 Exit codes: 0, or 2 when the root is not a directory.
 
@@ -686,7 +708,9 @@ envsift completions zsh > "${fpath[1]}/_envsift"
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `ENVSIFT_TELEMETRY`                                                                            | `0`, `false`, `off` or `no` turns telemetry off.                                                     |
 | `DO_NOT_TRACK`                                                                                 | Any non-empty value other than `0`/`false`/`off`/`no` turns telemetry off.                           |
-| `NO_COLOR`                                                                                     | Disables colors.                                                                                     |
+| `NO_COLOR`                                                                                     | Any non-empty value disables colors, like `--no-color`.                                              |
+| `CLICOLOR_FORCE`                                                                               | Any non-empty value keeps colors in a pipe, for example for `less -R`.                               |
+| `COLUMNS`                                                                                      | Width to use when stdout is not a terminal.                                                          |
 | `ENVSIFT_CONFIG_DIR`                                                                           | Config directory (telemetry settings, envsift identity).                                             |
 | `ENVSIFT_STATE_DIR`                                                                            | State directory (agent audit log, grants).                                                           |
 | `ENVSIFT_IDENTITY`                                                                             | Default key for decryption (`open`, `team`, `run`, `exec`, `mask`, `setup`).                         |
