@@ -286,26 +286,30 @@ fn decrypt(
 ) -> Result<(Terms, Zeroizing<Vec<u8>>), CliError> {
     let header = payload.header.as_ref();
     let identities = identities::load(ctx, args.identity.as_deref())?;
-    let (terms, content) = payload.open(&identities).map_err(|error| match error {
-        Error::NoMatchingKey => {
-            let users = header.map(|header| header.to.join(", "));
-            let made_for = users.map_or_else(String::new, |users| {
-                format!("it was made for the keys that {users} had on GitHub; ")
-            });
-            CliError::failed("no_matching_key", "none of your keys opens this")
+    let (terms, content) =
+        payload.open(&identities).map_err(|error| match error {
+            Error::NoMatchingKey => {
+                let users = header.map(|header| header.to.join(", "));
+                let made_for = users.map_or_else(String::new, |users| {
+                    format!("it was made for the keys that {users} had on GitHub; ")
+                });
+                CliError::failed("no_matching_key", "none of your keys opens this")
                 .why(format!("{made_for}tried {}", identities.labels().join(", ")))
                 .next_step(
                     "pass another private key with `-i`, or run `envsift key publish` and ask for \
                      a new link",
                 )
-        }
-        other => other.into(),
-    })?;
+            }
+            other => other.into(),
+        })?;
     if let Some(expires) = terms.expires.filter(|at| *at <= time::now_unix()) {
         let sender = header.and_then(|header| header.from.as_deref());
         return Err(CliError::failed(
             "expired",
-            format!("this expired on {}", moment(&time::iso8601_from_unix(expires))),
+            format!(
+                "this expired on {}",
+                moment(&time::iso8601_from_unix(expires))
+            ),
         )
         .why("the sender set an end date for it")
         .next_step(format!(

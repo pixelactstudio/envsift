@@ -132,11 +132,7 @@ test("shows the note of a link and refuses one that expired", async ({
     ({ expires }) => expires !== undefined && expires * 1000 < Date.now()
   )
 
-  const plaintext = await openAndDecrypt(
-    page,
-    fragment(noted?.link ?? ""),
-    key
-  )
+  const plaintext = await openAndDecrypt(page, fragment(noted?.link ?? ""), key)
   await expect(plaintext).toHaveValue(SHARED.text)
   await expect(page.getByText(noted?.note ?? "missing")).toBeVisible()
 

@@ -100,7 +100,10 @@ fn opens_old_links_and_refuses_expired_ones() {
     for link in shared["links"].as_array().unwrap() {
         let made = &link["made"];
         let opened = setup.open(&[link["link"].as_str().unwrap()]);
-        if link["expires"].as_u64().is_some_and(|at| at < 2_000_000_000) {
+        if link["expires"]
+            .as_u64()
+            .is_some_and(|at| at < 2_000_000_000)
+        {
             refused += 1;
             assert_eq!(opened.status.code(), Some(3), "{made}");
             assert_eq!(stdout(&opened), "", "{made}");
@@ -132,7 +135,11 @@ fn sends_only_the_chosen_variables() {
     // The whole file has its comments, and the preview says so.
     let whole = setup.run(&["send", "--to", "bob"]);
     let shown = stderr(&whole);
-    for expected in ["3 variables from .env", "API_KEY, DB_URL, DB_NAME", "SHA256:"] {
+    for expected in [
+        "3 variables from .env",
+        "API_KEY, DB_URL, DB_NAME",
+        "SHA256:",
+    ] {
         assert!(shown.contains(expected), "{expected}: {shown}");
     }
     assert!(shown.contains("Comments go along"), "{shown}");
@@ -233,7 +240,10 @@ fn merges_a_part_and_keeps_the_file_out_of_git() {
 #[test]
 fn merges_into_the_file_of_an_app() {
     let setup = Setup::new();
-    setup.write("package.json", r#"{"private":true,"workspaces":["apps/*"]}"#);
+    setup.write(
+        "package.json",
+        r#"{"private":true,"workspaces":["apps/*"]}"#,
+    );
     setup.write(
         "apps/web/package.json",
         r#"{"name":"web","scripts":{"dev":"next dev"},"dependencies":{"next":"16.0.0"}}"#,

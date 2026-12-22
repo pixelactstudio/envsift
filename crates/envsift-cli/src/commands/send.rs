@@ -47,7 +47,12 @@ pub struct SendArgs {
     pub input: Option<String>,
 
     /// GitHub username of a recipient. Repeat for more recipients, or separate them with commas.
-    #[arg(long = "to", value_name = "USER", required = true, value_delimiter = ',')]
+    #[arg(
+        long = "to",
+        value_name = "USER",
+        required = true,
+        value_delimiter = ','
+    )]
     pub recipients: Vec<String>,
 
     /// Which variables to send.
@@ -571,7 +576,10 @@ mod tests {
     #[test]
     fn tells_env_files_from_single_values() {
         let env = content("A=1\nB=2\nA=3\n");
-        assert_eq!((env.kind(), env.count().as_str()), (PayloadKind::Env, "2 variables"));
+        assert_eq!(
+            (env.kind(), env.count().as_str()),
+            (PayloadKind::Env, "2 variables")
+        );
         assert_eq!(content("just a token").kind(), PayloadKind::Value);
     }
 
@@ -581,10 +589,19 @@ mod tests {
             except: vec!["B".into()],
             ..Selection::default()
         };
-        let env = content("# API_KEY=old\nA=1 # one\nB=2\n").selected(&select).unwrap();
-        assert_eq!((env.text.as_str(), env.names.as_slice()), ("A=1\n", &["A".to_owned()][..]));
+        let env = content("# API_KEY=old\nA=1 # one\nB=2\n")
+            .selected(&select)
+            .unwrap();
+        assert_eq!(
+            (env.text.as_str(), env.names.as_slice()),
+            ("A=1\n", &["A".to_owned()][..])
+        );
         assert!(content("just a token").selected(&select).is_err());
-        assert!(content("just a token").selected(&Selection::default()).is_ok());
+        assert!(
+            content("just a token")
+                .selected(&Selection::default())
+                .is_ok()
+        );
     }
 
     #[test]
