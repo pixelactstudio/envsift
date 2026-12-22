@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -17,8 +18,10 @@ use envsift_core::parser::parse;
 use envsift_core::trace::{EventKind, Runtime, TraceEvent};
 use serde::Deserialize;
 
-/// How often the pipe is read.
-const POLL: Duration = Duration::from_millis(50);
+/// The pipe is read again after `BUSY` when something came, and after twice as long each time
+/// nothing did, up to `IDLE`. Deno waits while the pipe is full, so a fixed pause slows it down.
+const BUSY: Duration = Duration::from_millis(1);
+const IDLE: Duration = Duration::from_millis(50);
 /// Reads of the pipe between two writes of the trace, and at the end.
 const READS: usize = 64;
 const LAST_READS: usize = 4096;
@@ -26,6 +29,7 @@ const LAST_READS: usize = 4096;
 /// Deno's record of one run, collected until this is dropped.
 pub struct Audit {
     pipe: PathBuf,
+    keeper: Option<Child>,
     done: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
 }
@@ -60,6 +64,7 @@ impl Audit {
             move || collect(audit, trace, &root, &done)
         });
         Ok(Some(Self {
+            keeper: keeper(&pipe).ok(),
             pipe,
             done,
             reader: Some(reader),
@@ -86,8 +91,31 @@ impl Drop for Audit {
         if let Some(reader) = self.reader.take() {
             let _ended = reader.join();
         }
+        // Killed, not left to see its input end: it would put `/dev/null` where the pipe is.
+        if let Some(mut keeper) = self.keeper.take() {
+            let _killed = keeper.kill();
+            let _ended = keeper.wait();
+        }
         let _removed = fs::remove_file(&self.pipe);
     }
+}
+
+/// A Deno process that starts after envsift was killed would wait for ever for a reader of the
+/// pipe. This shell sees that envsift is gone, however it went, because its input ends. It then
+/// puts `/dev/null` in the pipe's place.
+#[cfg(unix)]
+fn keeper(pipe: &Path) -> io::Result<Child> {
+    use std::process::{Command, Stdio};
+
+    // Ctrl-C reaches it too, while envsift still reads the pipe.
+    let script = "trap '' HUP INT QUIT TERM; read -r _; ln -sf /dev/null \"$1\"";
+    Command::new("/bin/sh")
+        .args(["-c", script, "sh"])
+        .arg(pipe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
 }
 
 /// Reads the pipe until `done`, and writes the trace events of what comes.
@@ -95,9 +123,11 @@ fn collect(mut audit: impl Read, mut trace: impl Write, root: &Path, done: &Atom
     let mut log = Log::new(root);
     let mut pending = Vec::new();
     let mut chunk = vec![0; 16 * 1024];
+    let mut pause = IDLE;
     loop {
         let last = done.load(Ordering::SeqCst);
         let reads = if last { LAST_READS } else { READS };
+        let held = pending.len();
         // The pipe makes no reader wait: an error means that nothing is there.
         for _ in 0..reads {
             match audit.read(&mut chunk) {
@@ -105,6 +135,11 @@ fn collect(mut audit: impl Read, mut trace: impl Write, root: &Path, done: &Atom
                 _ => break,
             }
         }
+        pause = if pending.len() > held {
+            BUSY
+        } else {
+            IDLE.min(pause * 2)
+        };
         let newline = pending.iter().rposition(|&byte| byte == b'\n');
         let end = newline.map_or(0, |at| at + 1);
         let mut lines = log.events(&String::from_utf8_lossy(&pending[..end]));
@@ -117,7 +152,7 @@ fn collect(mut audit: impl Read, mut trace: impl Write, root: &Path, done: &Atom
         if last {
             break;
         }
-        thread::sleep(POLL);
+        thread::sleep(pause);
     }
 }
 
@@ -342,6 +377,9 @@ fn decode(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::time::Instant;
+
     use envsift_core::trace::parse_jsonl;
 
     use super::*;
@@ -410,5 +448,50 @@ mod tests {
         let kinds: Vec<_> = events.iter().map(|it| it.kind).collect();
         assert_eq!(kinds, [EventKind::Start, EventKind::Read, EventKind::Read]);
         assert!(!pipe.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leaves_no_pipe_to_wait_for_once_envsift_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace = dir.path().join("trace.jsonl");
+        fs::write(&trace, "").unwrap();
+        let mut audit = Audit::start(dir.path(), &trace, dir.path())
+            .unwrap()
+            .unwrap();
+        let pipe = PathBuf::from(&audit.env()[0].1);
+        let mut keeper = audit.keeper.take().unwrap();
+        // Its input ends when envsift does, also by `kill -9`.
+        drop(keeper.stdin.take());
+        assert!(keeper.wait().unwrap().success());
+        assert_eq!(fs::read_link(&pipe).unwrap(), Path::new("/dev/null"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_leave_deno_waiting_on_a_full_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace = dir.path().join("trace.jsonl");
+        fs::write(&trace, "").unwrap();
+        let audit = Audit::start(dir.path(), &trace, dir.path())
+            .unwrap()
+            .unwrap();
+        let mut pipe = fs::OpenOptions::new()
+            .write(true)
+            .open(&audit.env()[0].1)
+            .unwrap();
+        let frame = "f".repeat(4 * 1024);
+        let line = format!("{{\"permission\":\"env\",\"stack\":[\"{frame}\"]}}\n");
+        let mut waited = Duration::ZERO;
+        // As Deno writes: a record, then a moment of its own work.
+        for _ in 0..1000 {
+            let started = Instant::now();
+            pipe.write_all(line.as_bytes()).unwrap();
+            waited += started.elapsed();
+            thread::sleep(Duration::from_millis(1));
+        }
+        // With 50 ms between two reads, whatever came, the writes wait for about 2 s.
+        assert!(waited < Duration::from_secs(1), "{waited:?}");
+        drop(audit);
     }
 }
