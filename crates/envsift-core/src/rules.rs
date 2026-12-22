@@ -2,8 +2,7 @@
 //!
 //! The rules live in `packages/rules/secret-rules.json`. A [`RegexSet`] of each rule's keywords
 //! runs first, so only rules whose keywords appear in the text run their full pattern. Each
-//! pattern is compiled once, on first use: a short command needs only a few of them, and compiling
-//! all would take most of its time.
+//! pattern is compiled once, on first use: a short command needs only a few of them.
 
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, OnceLock};
