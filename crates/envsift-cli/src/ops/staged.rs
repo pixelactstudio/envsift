@@ -20,7 +20,7 @@ use super::ai::MEDIA;
 use super::allow::{self, AllowList};
 use super::detect::{
     self, ALLOW_MARKER, DATABASE_RULE, Found, GOOGLE_KEY_RULE, JWT_RULE, Jwt, Names,
-    PRIVATE_KEY_RULE,
+    PRIVATE_KEY_RULE, SERVICE_ACCOUNT_RULE,
 };
 use super::exposed::masked;
 use super::git::{Git, nul_fields};
@@ -366,7 +366,7 @@ fn weigh(found: &Found, path: &str, written: &str, text: &str) -> Option<Level> 
         })
     };
     match detection.rule_id.as_deref() {
-        Some(PRIVATE_KEY_RULE) => block_if(true),
+        Some(PRIVATE_KEY_RULE | SERVICE_ACCOUNT_RULE) => block_if(true),
         Some(JWT_RULE) => match detect::jwt_state(&found.value) {
             Jwt::Usable => block_if(true),
             Jwt::Expired | Jwt::Example => None,

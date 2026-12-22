@@ -18,6 +18,13 @@ use regex::Regex;
 /// A line containing this marker is never reported.
 pub const ALLOW_MARKER: &str = "envsift:allow";
 
+/// Id of the Google service account rule. It matches the `type` line of a key file, which is a
+/// secret only with the private key that follows.
+pub const SERVICE_ACCOUNT_RULE: &str = "google-service-account";
+
+/// How many lines of a key file may come before its private key.
+const LINES_TO_KEY: usize = 10;
+
 /// Id of the PEM private key rule. Its match is only the `BEGIN` line, so the whole block is
 /// used as the value.
 pub const PRIVATE_KEY_RULE: &str = "private-key";
@@ -118,6 +125,7 @@ const DESCRIBING: &[&str] = &[
     "AGE",
     "AT",
     "DIR",
+    "DOMAIN",
     "ENABLED",
     "ENDPOINT",
     "ENV",
@@ -127,6 +135,7 @@ const DESCRIBING: &[&str] = &[
     "FIELD",
     "FILE",
     "HEADER",
+    "HINT",
     "HOST",
     "ID",
     "IDS",
@@ -144,6 +153,8 @@ const DESCRIBING: &[&str] = &[
     "PREFIX",
     "REGEX",
     "REQUIRED",
+    "SCOPE",
+    "SCOPES",
     "SUFFIX",
     "TTL",
     "TYPE",
@@ -232,7 +243,10 @@ impl Detection {
 
     /// Whether this is a private key (displayed without any of its characters).
     pub fn is_private_key(&self) -> bool {
-        self.rule_id.as_deref() == Some(PRIVATE_KEY_RULE)
+        matches!(
+            self.rule_id.as_deref(),
+            Some(PRIVATE_KEY_RULE | SERVICE_ACCOUNT_RULE)
+        )
     }
 }
 
@@ -646,9 +660,9 @@ fn holds_secret(assignment: &Assignment<'_>) -> bool {
         && !describes_secret(&name)
         && !is_public_name(&name)
         && assignment.value.is_ascii()
-        // A number, or the default of `${VAR:-default}` and other options.
+        // A number, an option or the default of `${VAR:-default}`, or the rest of `Token::Name`.
         && assignment.value.parse::<f64>().is_err()
-        && !assignment.value.starts_with('-')
+        && !assignment.value.starts_with(['-', ':'])
         && !is_encrypted(assignment.value)
         && plausible_credential(assignment.value)
         && is_distinctive(assignment.value)
@@ -766,13 +780,18 @@ fn push(found: &mut Vec<Found>, detection: Detection, value: &str, key: Option<&
 }
 
 /// A private key match is only its `BEGIN` line: the value is the whole block. Code and
-/// templates often hold the line without a key, which is dropped.
+/// templates often hold the line, or the `type` of a key file, without a key: those are dropped.
 pub(super) fn fill_pem_blocks(lines: &[&str], found: &mut Vec<Found>) {
     found.retain_mut(|item| {
         if !item.detection.is_private_key() {
             return true;
         }
-        item.value = pem_block(lines.get(item.line - 1..).unwrap_or_default());
+        let from = lines.get(item.line - 1..).unwrap_or_default();
+        let begin = from
+            .iter()
+            .take(LINES_TO_KEY)
+            .position(|line| line.contains("PRIVATE KEY"));
+        item.value = begin.map(|at| pem_block(&from[at..])).unwrap_or_default();
         has_key_body(&item.value)
     });
 }
@@ -919,6 +938,10 @@ mod tests {
             "NEXT_PUBLIC_MAPS_KEY=AbcdefghMapsQrst",
             "password: \"Enter your password\"",
             "token = user.profile.token",
+            "const HOP_TOKEN_DOMAIN = \"gateway-hop-v1\"",
+            "const MEDIA_TOKEN_HINT = \"@@@tracedMedia\"",
+            "const TOKEN_SCOPE = \"https://ai.azure.test/.default\"",
+            "case JsonToken::WHITESPACE:",
         ] {
             assert_eq!(values(line, Names::Settings).len(), 0, "{line}");
         }
@@ -1009,6 +1032,24 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(!found[0].detection.live);
         assert!(found[0].detection.test);
+    }
+
+    #[test]
+    fn counts_a_service_account_only_with_its_key() {
+        let begin = format!("-----BEGIN {} KEY-----", "PRIVATE");
+        let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj".repeat(2);
+        let head = "{\n  \"type\": \"service_account\",\n  \"project_id\": \"demo\",\n";
+        let key = format!("{begin}\\n{body}\\n-----END PRIVATE KEY-----\\n");
+        let file = format!("{head}  \"private_key\": \"{key}\"\n}}\n");
+        let found = scan_text(&file, Names::Settings);
+        assert_eq!(found.len(), 2);
+        for item in found {
+            assert!(item.detection.is_private_key());
+            assert!(item.value.contains(&body));
+        }
+        let form = "placeholder='{\"type\": \"service_account\", ...}'\n";
+        let form = format!("{head}  \"private_key\": \"<private_key>\"\n}}\n{form}");
+        assert_eq!(scan_text(&form, Names::Settings).len(), 0);
     }
 
     #[test]

@@ -376,12 +376,13 @@ impl Collector {
                     .find_named(&entry.key, value)
                     .into_iter()
                     .find(|found| detect::is_real(found.rule, &value[found.start..found.end]))?;
-                let secret = if hit.rule.id == PRIVATE_KEY_RULE {
+                let detection = Detection::from_rule(hit.rule);
+                let secret = if detection.is_private_key() {
                     value
                 } else {
                     &value[hit.start..hit.end]
                 };
-                Some((Detection::from_rule(hit.rule), secret.to_owned()))
+                Some((detection, secret.to_owned()))
             });
             if let Some((detection, value)) = secret {
                 let location = self.location(Source::EnvFile, path, Some(entry.line));
