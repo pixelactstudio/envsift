@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::findings::{Finding, FindingKind};
 use envsift_core::fingerprint::Fingerprinter;
-use envsift_core::redact::mask;
+use envsift_core::redact::{MASK, mask};
 use envsift_core::report::{Machine, MachineFinding, Score};
 use envsift_core::rules::Severity;
 use serde::Serialize;
@@ -61,10 +61,14 @@ pub enum Source {
     ServiceAccount,
     /// Another downloaded export that holds keys.
     Download,
-    /// A chat, log or file copy of an AI coding tool.
+    /// A chat of an AI coding tool.
     AiChat,
+    /// A log or a copy of a file that an AI coding tool keeps, outside its chats.
+    AiCache,
     /// A config or saved approval of an AI coding tool.
     AiConfig,
+    /// VS Code's local history of edited files.
+    EditorHistory,
     /// Clipboard history.
     Clipboard,
 }
@@ -88,7 +92,9 @@ impl Source {
             Self::ServiceAccount => "service-account",
             Self::Download => "download",
             Self::AiChat => "ai-chat",
+            Self::AiCache => "ai-cache",
             Self::AiConfig => "ai-config",
+            Self::EditorHistory => "editor-history",
             Self::Clipboard => "clipboard",
         }
     }
@@ -111,7 +117,9 @@ impl Source {
             Self::ServiceAccount => FIX_SERVICE_ACCOUNT,
             Self::Download => FIX_DOWNLOAD,
             Self::AiChat => FIX_AI_CHAT,
+            Self::AiCache => FIX_AI_CACHE,
             Self::AiConfig => FIX_AI_CONFIG,
+            Self::EditorHistory => FIX_EDITOR_HISTORY,
             Self::Clipboard => FIX_CLIPBOARD,
         }
     }
@@ -130,6 +138,9 @@ const FIX_TERRAFORM: &str = "Keep state in an encrypted remote backend, and pass
                              TF_VAR_ variables.";
 const FIX_DOWNLOAD: &str = "Delete the downloaded file, or move the key into a password manager.";
 const FIX_AI_CHAT: &str = "Rotate it, then delete the chat: the model provider has received it.";
+const FIX_AI_CACHE: &str = "Delete the tool's copy or log: it keeps the value on disk.";
+const FIX_EDITOR_HISTORY: &str = "Delete the copy from VS Code's local history (Timeline view), \
+                                  or turn off workbench.localHistory for secret files.";
 const FIX_AI_CONFIG: &str = "Refer to an environment variable in the tool's config instead, or \
                              delete the saved approval.";
 const FIX_CLIPBOARD: &str = "Clear your clipboard history.";
@@ -203,9 +214,10 @@ pub struct Exposure {
 }
 
 impl Exposure {
-    /// The AI tools that hold it.
+    /// The AI tools whose chats hold it, so their model providers have received it.
     pub fn seen_by(&self) -> BTreeSet<Tool> {
-        let seen = self.locations.iter().filter_map(|at| at.seen.as_ref());
+        let chats = self.locations.iter().filter(|at| at.source == Source::AiChat);
+        let seen = chats.filter_map(|at| at.seen.as_ref());
         seen.map(|seen| seen.tool).collect()
     }
 }
@@ -232,7 +244,7 @@ pub struct ScanOptions {
     pub history: bool,
     /// Only look at what AI tools hold.
     pub ai_only: bool,
-    /// Where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` moved tool folders.
+    /// Where `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` moved tool folders.
     pub overrides: Overrides,
 }
 
@@ -262,7 +274,7 @@ pub struct AiSummary {
     pub files: usize,
     /// Their size.
     pub bytes: u64,
-    /// Compressed stores that could not be read.
+    /// Stores in a format envsift cannot read, so they are not checked.
     pub unreadable: Vec<String>,
 }
 
@@ -386,11 +398,15 @@ pub fn scan_with(
 }
 
 fn ai_hit(hit: AiHit, home: &Path) -> Hit {
-    let source = match &hit.seen {
+    let source = match hit.seen.as_ref().map(|seen| (seen.tool, seen.how)) {
         None => Source::Clipboard,
-        Some(seen) if matches!(seen.how, How::Config | How::Approval) => Source::AiConfig,
+        Some((Tool::VsCode, _)) => Source::EditorHistory,
+        Some((_, How::Config | How::Approval)) => Source::AiConfig,
+        Some((_, How::FileCopy | How::Local)) => Source::AiCache,
         Some(_) => Source::AiChat,
     };
+    // VS Code's history is no AI tool's.
+    let seen = hit.seen.filter(|_| source != Source::EditorHistory);
     Hit {
         detection: hit.found.detection,
         value: hit.found.value,
@@ -398,13 +414,14 @@ fn ai_hit(hit: AiHit, home: &Path) -> Hit {
             source,
             path: display_path(&hit.path, home),
             line: hit.line,
-            seen: hit.seen,
+            seen,
         },
     }
 }
 
 fn ai_summary(discovery: &Discovery, home: &Path) -> AiSummary {
-    let theirs = || discovery.files.iter().filter(|file| file.tool.is_some());
+    let ai = |tool: Option<Tool>| tool.is_some_and(|tool| tool != Tool::VsCode);
+    let theirs = || discovery.files.iter().filter(move |file| ai(file.tool));
     let tools: BTreeSet<Tool> = theirs().filter_map(|file| file.tool).collect();
     let unreadable = discovery.unreadable.iter();
     AiSummary {
@@ -449,6 +466,7 @@ pub fn group(
             exposure.label.clone_from(&detection.label);
             exposure.provider.clone_from(&detection.provider);
             exposure.revoke_url.clone_from(&detection.revoke_url);
+            exposure.masked = masked(detection, &hit.value);
         }
         exposure.severity = exposure.severity.min(detection.severity);
         let fix = hit.location.source.fix().to_owned();
@@ -487,10 +505,13 @@ fn action(exposure: &Exposure) -> String {
     first.map_or_else(String::new, |at| at.source.fix().to_owned())
 }
 
-/// The masked form of a secret for display. Private keys show no characters at all.
+/// The masked form of a secret for display. Private keys and values that no provider rule
+/// knows, which are mostly passwords, show no characters at all.
 pub fn masked(detection: &Detection, value: &str) -> String {
     if detection.is_private_key() {
         "(private key)".to_owned()
+    } else if detection.rule_id.is_none() {
+        MASK.to_owned()
     } else {
         mask(value)
     }
@@ -559,9 +580,10 @@ mod tests {
         let fingerprinter = Fingerprinter::with_salt(&[3; SALT_LEN]);
         let cred = Detection::credential("Credential (token)");
         let mut stripe = Detection::credential("Stripe live secret key");
+        stripe.rule_id = Some("stripe-live-secret".to_owned());
         stripe.provider = Some("Stripe".to_owned());
         stripe.severity = Severity::Critical;
-        let value = "0123456789abcdefXYZ";
+        let value = "0123456789abcdefgXYZ";
         let hits = vec![
             hit(value, Source::ShellHistory, "~/.zsh_history", cred.clone()),
             hit(value, Source::EnvFile, "~/code/a/.env", stripe),

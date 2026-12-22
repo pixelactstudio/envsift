@@ -18,6 +18,7 @@ use tiny_http::{Header, Request, Response, Server};
 use super::exposed::{new_fingerprinter, scan_options};
 use super::scan::{plural, report_error};
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
 use crate::error::{CliError, ExitStatus};
 use crate::ops;
 use crate::report_page::REPORT_HTML;
@@ -71,6 +72,8 @@ pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
         .tool_version(env!("CARGO_PKG_VERSION"))
         .fingerprinter(fingerprinter.clone());
     if args.machine {
+        // The report names every place a secret lies on this machine.
+        refuse_agents("add the secrets of this machine to a report")?;
         let options = scan_options(&ctx.root, &[], None, true)?;
         let exposed = ops::exposed::scan(&options, &fingerprinter);
         builder = builder

@@ -1,14 +1,17 @@
 //! `envsift exposed`: find secrets exposed on this machine.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use envsift_core::fingerprint::Fingerprinter;
 use envsift_core::rules::Severity;
+use serde::Serialize;
 
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ops::ai::{Overrides, Tool};
@@ -22,6 +25,10 @@ use crate::ui::{Callout, Page, Spinner, Text, Tone, accent, badge, dim, plural, 
 
 /// Places shown for one secret.
 const SHOWN_PLACES: usize = 6;
+
+const AGENT_NOTE: &str = "envsift tells an AI agent how many secrets there are, not where. A \
+                          person can see the places by running `envsift exposed` in their own \
+                          terminal.";
 
 /// Arguments for `envsift exposed`.
 #[derive(Debug, Clone, Args)]
@@ -50,7 +57,15 @@ pub fn run(ctx: &Context, args: &ExposedArgs) -> CommandResult {
     options.ai_only = args.ai;
     let fingerprinter = new_fingerprinter()?;
     let result = collect(ctx.output, &options, &fingerprinter);
-    if ctx.output.is_json() {
+    // The places are a map of the secrets on this machine, which no agent gets.
+    if refuse_agents("show where secrets are").is_err() {
+        let summary = Summary::of(&result);
+        if ctx.output.is_json() {
+            ctx.output.json(&summary)?;
+        } else {
+            ctx.output.page(&summary.page());
+        }
+    } else if ctx.output.is_json() {
         ctx.output.json(&result)?;
     } else {
         ctx.output.page(&page(&result, args.ai));
@@ -92,6 +107,7 @@ pub fn scan_options(
     let overrides = Overrides {
         claude: moved("CLAUDE_CONFIG_DIR"),
         codex: moved("CODEX_HOME"),
+        copilot: moved("COPILOT_HOME"),
     };
     let Some(home) = home_dir(home) else {
         let message = format!("could not find the home directory; set {HOME_ENV}");
@@ -136,6 +152,58 @@ pub fn new_fingerprinter() -> Result<Fingerprinter, CliError> {
     Fingerprinter::new().map_err(|error| failed("fingerprint", error.to_string()))
 }
 
+/// What an agent is told: how many, never where.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Summary {
+    secrets: usize,
+    seen_by_ai: usize,
+    /// Places by kind, such as `shell-history`.
+    places: BTreeMap<&'static str, usize>,
+    severities: BTreeMap<&'static str, usize>,
+    unreadable_ai_stores: usize,
+    note: &'static str,
+}
+
+impl Summary {
+    fn of(result: &Exposed) -> Self {
+        let mut kinds = BTreeMap::new();
+        let mut severities = BTreeMap::new();
+        for exposure in &result.exposures {
+            *severities.entry(exposure.severity.as_str()).or_insert(0) += 1;
+            for location in &exposure.locations {
+                *kinds.entry(location.source.as_str()).or_insert(0) += 1;
+            }
+        }
+        let seen = result.exposures.iter().filter(|item| seen_by_ai(item));
+        Self {
+            secrets: result.exposures.len(),
+            seen_by_ai: seen.count(),
+            places: kinds,
+            severities,
+            unreadable_ai_stores: result.ai.unreadable.len(),
+            note: AGENT_NOTE,
+        }
+    }
+
+    fn page(&self) -> Page {
+        let mut page = Page::new();
+        if self.secrets == 0 {
+            page.add(Callout::new(Tone::Good, "No exposed secrets found"));
+        } else {
+            let secrets = plural(self.secrets, "secret");
+            let title = format!("{secrets} exposed on this machine");
+            let seen = format!("Seen by AI chats: {}.", self.seen_by_ai);
+            page.add(Callout::new(Tone::Bad, &title).detail(seen));
+        }
+        for (kind, count) in &self.places {
+            page.line(format!("{kind}: {}", places(*count)));
+        }
+        page.line(dim(AGENT_NOTE));
+        page
+    }
+}
+
 fn page(result: &Exposed, ai_only: bool) -> Page {
     let mut page = Page::new();
     let seen = result
@@ -167,8 +235,9 @@ fn page(result: &Exposed, ai_only: bool) -> Page {
         )));
     }
     if let Some(first) = result.ai.unreadable.first() {
-        let stores = plural(result.ai.unreadable.len(), "compressed AI store");
-        page.line(dim(format!("Not read: {stores}, such as {first}.")));
+        let stores = plural(result.ai.unreadable.len(), "AI store");
+        let line = format!("Cannot be read, so not checked: {stores}, such as {first}.");
+        page.line(dim(line));
     }
     page
 }
@@ -197,6 +266,15 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
         callout.detail(format!(
             "Still in your env files: {live}. Rotate those first."
         ))
+    } else if kept(result) > 0 {
+        let secrets = plural(kept(result), "secret");
+        let detail = format!("{secrets} in configs, logs and file copies the tools keep.");
+        Callout::new(Tone::Warn, "No secrets found in your AI chats")
+            .detail(read)
+            .detail(detail)
+    } else if !ai.unreadable.is_empty() {
+        Callout::new(Tone::Warn, "No secrets found in what could be read")
+            .detail("Some AI stores cannot be read, so they are not checked.")
     } else if ai.files == 0 {
         let looked = "Looked for Claude Code, Codex, Cursor, Gemini CLI, Copilot and others.";
         Callout::new(Tone::Dim, "No AI tool files found").detail(looked)
@@ -205,6 +283,15 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
             .detail(read)
             .detail("Tools change their formats, so this is not proof.")
     }
+}
+
+/// Secrets that AI tools keep outside their chats.
+fn kept(result: &Exposed) -> usize {
+    let outside = |at: &Location| matches!(at.source, Source::AiConfig | Source::AiCache);
+    let exposures = result.exposures.iter();
+    exposures
+        .filter(|item| item.locations.iter().any(outside))
+        .count()
 }
 
 /// `3 KB`, `12 MB`, `1.4 GB`.
@@ -277,7 +364,9 @@ fn place_lines(locations: &[Location]) -> Vec<Text> {
             let project = seen.project.as_deref();
             let project = project.and_then(|path| path.rsplit(['/', '\\']).next());
             let project = project.map_or_else(String::new, |name| format!(" in {name}"));
-            let how = seen.how.phrase(seen.file.as_deref());
+            let file = seen.file.as_deref();
+            let file = file.map(|file| inside(file, seen.project.as_deref()));
+            let how = seen.how.phrase(file);
             (
                 seen.date.as_deref(),
                 format!("{}{project}: {how}", seen.tool.name()),
@@ -316,6 +405,13 @@ fn place_lines(locations: &[Location]) -> Vec<Text> {
     chats.chain(files).collect()
 }
 
+/// `src/.env` for a file of the chat's project, else the whole path.
+fn inside<'a>(file: &'a str, project: Option<&str>) -> &'a str {
+    let rest = project.and_then(|project| file.strip_prefix(project));
+    let rest = rest.and_then(|rest| rest.strip_prefix(['/', '\\']));
+    rest.unwrap_or(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +428,13 @@ mod tests {
         let options = scan_options(&app, &[], Some(base.clone()), true).unwrap();
         assert_eq!(options.roots, vec![code]);
         assert_eq!(options.home, base);
+    }
+
+    #[test]
+    fn shortens_files_of_the_project() {
+        assert_eq!(inside("/w/shop/.env", Some("/w/shop")), ".env");
+        assert_eq!(inside("/w/shopping/.env", Some("/w/shop")), "/w/shopping/.env");
+        assert_eq!(inside("/etc/x", None), "/etc/x");
     }
 
     #[test]

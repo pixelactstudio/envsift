@@ -181,3 +181,34 @@ fn reads_profiles_and_stored_logins() {
     let expected = ["database-login", "docker-config", "shell-profile"];
     assert_eq!(found, expected, "{stdout}");
 }
+
+#[test]
+fn an_agent_gets_counts_and_no_places() {
+    let sandbox = Sandbox::new();
+    let history = format!("export STRIPE_KEY={}\n", stripe_live());
+    sandbox.home_file(".bash_history", &history);
+    let mut command = sandbox.envsift(&sandbox.work);
+    command.args(["exposed", "--json"]);
+    command
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+    let (stdout, stderr) = run(&mut command, 1);
+    assert!(!stdout.contains("bash_history") && !stderr.contains("bash_history"));
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(result["secrets"], 1, "{stdout}");
+    assert_eq!(result["places"]["shell-history"], 1, "{stdout}");
+}
+
+#[test]
+fn vs_code_local_history_is_no_ai_chat() {
+    let sandbox = Sandbox::new();
+    let copy = format!("KEY={}\n", stripe_live());
+    sandbox.home_file(".config/Code/User/History/1a/b.env", &copy);
+    let (stdout, _) = exposed(&sandbox, &["--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let location = &result["exposures"][0]["locations"][0];
+    assert_eq!(location["source"], "editor-history", "{stdout}");
+    assert!(location["tool"].is_null(), "{stdout}");
+    let (stdout, _) = exposed(&sandbox, &["--ai"], 0);
+    assert!(stdout.contains("No AI tool files found"), "{stdout}");
+}
