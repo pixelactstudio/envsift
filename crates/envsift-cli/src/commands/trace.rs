@@ -13,7 +13,7 @@ mod print;
 mod versions;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -103,6 +103,9 @@ pub struct TraceData {
     /// The allow file that was read, if there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_file: Option<String>,
+    /// Whether the run could be checked: a hook saw the program, or an install ran no script.
+    #[serde(skip)]
+    pub traced: bool,
     /// What the run did.
     #[serde(flatten)]
     pub summary: TraceSummary,
@@ -166,7 +169,7 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
     }
 
     // A run that was not hooked proves nothing, so it is neither checked nor saved.
-    let traced = summary.hooked > 0;
+    let traced = summary.hooked > 0 || (summary.managers > 0 && installs(&args.command));
     let allow_file = allow
         .is_some()
         .then(|| allow_name(args).display().to_string());
@@ -201,6 +204,7 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
         check,
         saved,
         allow_file,
+        traced,
         summary,
     })
 }
@@ -331,7 +335,24 @@ fn suggest(ctx: &Context, args: &TraceArgs, flag: &str) -> String {
 /// Whether the run was to be checked or saved, and nothing in it was traced.
 fn nothing_to_check(args: &TraceArgs, data: &TraceData) -> bool {
     let must_trace = args.check.is_some() || args.save.is_some();
-    data.exit_code == 0 && must_trace && data.summary.hooked == 0
+    data.exit_code == 0 && must_trace && !data.traced
+}
+
+/// Whether `command` only installs packages. Their install scripts are all there is to check,
+/// and a run of the package manager that started none is clean.
+fn installs(command: &[String]) -> bool {
+    let mut words = command.iter().map(String::as_str);
+    let program = Path::new(words.next().unwrap_or_default()).file_stem();
+    let verb = words.find(|word| !word.starts_with('-'));
+    match program.and_then(OsStr::to_str).unwrap_or_default() {
+        "npm" => matches!(
+            verb,
+            Some("install" | "i" | "ci" | "add" | "rebuild" | "update")
+        ),
+        "pnpm" => matches!(verb, Some("install" | "i" | "add" | "rebuild" | "update")),
+        "yarn" => matches!(verb, None | Some("install" | "add" | "rebuild" | "up")),
+        _ => false,
+    }
 }
 
 /// The command's exit code wins; then a run that could not be checked, then violations.
@@ -466,6 +487,19 @@ mod tests {
         let mut unused = ["DB_HOST", "DB_USER", "OLD"].map(str::to_owned).to_vec();
         keep_expanded(&mut unused, &env_names(dir.path()).expands);
         assert_eq!(unused, ["OLD"]);
+    }
+
+    #[test]
+    fn knows_commands_that_only_install() {
+        let command = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let install = ["npm ci", "npm i x.tgz", "pnpm add x", "yarn"];
+        for line in install {
+            assert!(installs(&command(line)), "{line}");
+        }
+        let other = ["npm test", "npm run build", "pnpm dev", "node i.js"];
+        for line in other {
+            assert!(!installs(&command(line)), "{line}");
+        }
     }
 
     #[test]

@@ -69,7 +69,10 @@ pub fn page(data: &TraceData, view: &View) -> Page {
         verdict(data, view, &mut page);
         page.end_section();
         page.line(headline(summary));
-        if data.exit_code != 0 {
+        // 128 + SIGINT: someone stopped a server, which is how those end.
+        if data.exit_code == 130 {
+            page.line(dim("Stopped with Ctrl-C."));
+        } else if data.exit_code != 0 {
             let code = data.exit_code;
             let text = format!(" The command failed (exit code {code}): parts may not have run.");
             page.line(mark(Tone::Warn) + text);
@@ -93,7 +96,7 @@ pub fn page(data: &TraceData, view: &View) -> Page {
 /// The part that `--quiet` still shows: what failed a check.
 pub fn failures(data: &TraceData, view: &View) -> Page {
     let mut page = Page::new();
-    let failed = |check: &&Check| data.summary.hooked > 0 && !check.violations.is_empty();
+    let failed = |check: &&Check| data.traced && !check.violations.is_empty();
     if let Some(check) = data.check.as_ref().filter(failed) {
         checked(check, view, &mut page);
     }
@@ -103,7 +106,7 @@ pub fn failures(data: &TraceData, view: &View) -> Page {
 /// The most important part: how the check or the save went, or what needs a look.
 fn verdict(data: &TraceData, view: &View, page: &mut Page) {
     // Without a hook nothing was checked; saying "nothing new" would be wrong.
-    if data.summary.hooked == 0 {
+    if !data.traced {
         return;
     }
     if let Some(check) = &data.check {
@@ -423,6 +426,7 @@ mod tests {
             check: None,
             saved: None,
             allow_file: None,
+            traced: summary.hooked > 0,
             summary,
         }
     }
@@ -533,6 +537,10 @@ mod tests {
                      ┃   node_modules/fake-pkg/index.js:3\n";
         assert!(text.contains(found), "{text}");
         assert!(text.contains("The command failed (exit code 2)"), "{text}");
+        data.exit_code = 130;
+        let stopped = page(&data, &view()).to_plain(80);
+        assert!(stopped.contains("Stopped with Ctrl-C."), "{stopped}");
+        assert!(!stopped.contains("failed"), "{stopped}");
         let verbose = View {
             verbose: true,
             ..view()

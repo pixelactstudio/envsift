@@ -59,7 +59,15 @@ const ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=(.*)$/
 // Bundlers such as webpack name the module an `eval` came from in its source URL.
 const BUNDLER_URL = /^webpack(?:-internal)?:/
 // Names Node.js gives code that has no file: `vm` scripts and worker strings.
-const UNNAMED = new Set(["evalmachine.<anonymous>", "[worker eval]"])
+const UNNAMED = new Set([
+  "evalmachine.<anonymous>",
+  "[worker eval]",
+  "[worker eval]-wrapper",
+])
+// Tells a worker that runs a string where it was started: a string has no file.
+const STARTED_AT = "ENVSIFT_TRACE_STARTED_AT"
+// In such a worker, the place its own code counts as.
+let startedAt
 // Reading it shows every variable.
 const ENVIRON = /^\/proc\/(?:self|\d+)\/environ$/
 const SHELLS = new Set([
@@ -193,6 +201,9 @@ function internalFrame(file, via) {
 function siteLocation(site) {
   const file = site.getFileName?.()
   if (file) {
+    if (startedAt && (UNNAMED.has(file) || file.startsWith("data:"))) {
+      return startedAt
+    }
     return UNNAMED.has(file) ? null : { file, line: site.getLineNumber?.() }
   }
   if (!site.isEval?.()) {
@@ -718,17 +729,29 @@ function patchChildProcess(recorder) {
   }
 }
 
-function patchWorkers(recorder) {
+// `env` is what a worker gets a copy of when it is given none.
+function patchWorkers(recorder, env) {
   const { Worker, SHARE_ENV } = workerThreads
   workerThreads.Worker = class EnvsiftWorker extends Worker {
     constructor(file, options) {
-      super(file, options)
       // A worker that runs a file gets this hook and is traced like any code.
       // One that runs a string, or has its own env or flags, may not.
-      const env = options?.env !== SHARE_ENV ? options?.env : undefined
       const string = options?.eval || String(file).startsWith("data:")
-      if (string || env || options?.execArgv) {
-        noteStart(recorder, () => "worker", env)
+      const shared = options?.env === SHARE_ENV
+      const own = shared ? undefined : options?.env
+      let given = options
+      if (string && !shared) {
+        const at = captureCaller(STARTERS)
+        if (at.file) {
+          const place = JSON.stringify([at.file, at.line])
+          // Copying `process.env` itself would count as the package listing it.
+          const base = own && own !== process.env ? own : env
+          given = { ...options, env: { ...base, [STARTED_AT]: place } }
+        }
+      }
+      super(file, given)
+      if (string || own || options?.execArgv) {
+        noteStart(recorder, () => "worker", own)
       }
     }
   }
@@ -773,6 +796,14 @@ function start(traceFile, projectRoot, stub) {
     makeRoomInNext(stub)
   }
   const recorder = createRecorder(traceFile)
+  const passed = process.env[STARTED_AT]
+  if (passed && !workerThreads.isMainThread) {
+    const [from, line] = JSON.parse(passed)
+    // A bundler's name for a module is not a path.
+    const full = from.includes("://") ? from : path.resolve(root, from)
+    startedAt = { file: full, line }
+    delete process.env[STARTED_AT]
+  }
   // The script tells a package manager's own process apart.
   const main = process.argv[1]
   const file = main ? displayFile(realPath(main)) : undefined
@@ -780,12 +811,13 @@ function start(traceFile, projectRoot, stub) {
   for (const loaded of envFileArgs(process.execArgv)) {
     noteEnvFile(recorder, loaded, { by: "node" })
   }
-  const proxy = createEnvProxy(process.env, recorder)
+  const env = process.env
+  const proxy = createEnvProxy(env, recorder)
   replaceProcessEnv(proxy)
   patchFs(recorder)
   patchLoadEnvFile(recorder)
   patchChildProcess(recorder)
-  patchWorkers(recorder)
+  patchWorkers(recorder, env)
   // ESM named imports of Node.js modules only see the patches after this.
   syncBuiltinESMExports()
   setInterval(recorder.flush, FLUSH_INTERVAL_MS).unref()

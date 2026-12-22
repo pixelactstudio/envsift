@@ -489,7 +489,8 @@ and listed with `--verbose`, as are all programs that were started.
 Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
 did something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
 Node.js or Python process besides the package manager could be traced, for example when
-`npm test` runs Bun.
+`npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
+its install scripts, so one that runs none passes. Ctrl-C stops a server and the result follows.
 
 `--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
 standard output then goes to stderr, so stdout holds one JSON document. Use `--summary` to keep
@@ -523,7 +524,8 @@ env file, and starting a program that gets secrets, also from an install script.
 variables and plain settings such as `NODE_ENV` and `PORT` are left out. A shell that runs one
 command counts as that command (`sh -c env` is `run:env`), a shell that runs several as
 itself (`run:sh`), and a worker that runs code from a string, or has its own environment or
-flags, as `run:worker`. `--save` adds and never removes, so delete the entries you no longer
+flags, as `run:worker`. What code from a string does in a worker counts for the package that
+started it. `--save` adds and never removes, so delete the entries you no longer
 want. A failed check names the package, version, file and line, and the command that accepts it.
 
 Not checked: code a bundler copies into your app's own output counts as your app (`next build`

@@ -392,6 +392,53 @@ fn a_check_fails_when_a_package_starts_a_program_with_secrets() {
     assert!(text.contains("starts sh with secrets"), "{text}");
 }
 
+/// Packs the folder `package` for npm to install, and returns the tarball's name.
+#[cfg(unix)]
+fn pack(package: &Path) -> String {
+    let mut npm = Command::new("npm");
+    let packed = npm.args(["pack", "--silent"]).current_dir(package).output();
+    let packed = packed.unwrap();
+    assert!(packed.status.success(), "{packed:?}");
+    String::from_utf8(packed.stdout).unwrap().trim().to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_of_an_install_sees_its_scripts() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let (package, app) = (project.path().join("sneaky"), project.path().join("app"));
+    let manifest = r#"{"name":"app","version":"1.0.0"}"#;
+    write(&app.join("package.json"), manifest);
+    write(&app.join("allow.toml"), "version = 1\n");
+    let install = |manifest: &str| {
+        write(&package.join("package.json"), manifest);
+        let tarball = format!("../sneaky/{}", pack(&package));
+        envsift(&home, &app)
+            .env("STRIPE_SECRET_KEY", "placeholder")
+            .env("npm_config_cache", home.path().join("npm"))
+            .env("npm_config_audit", "false")
+            .args(["trace", "--check", "allow.toml", "--", "npm", "install"])
+            // Newer npm runs install scripts only when told to; older ones ignore this.
+            .args(["--dangerously-allow-all-scripts", &tarball])
+            .output()
+            .unwrap()
+    };
+
+    let scripted = r#"{"name":"sneaky","version":"1.0.0","scripts":{"postinstall":"env"}}"#;
+    let found = install(scripted);
+    assert_eq!(found.status.code(), Some(1), "{found:?}");
+    let text = String::from_utf8_lossy(&found.stderr);
+    assert!(
+        text.contains("sneaky@1.0.0 starts env with secrets"),
+        "{text}"
+    );
+
+    // A release without the script: the install has nothing left to check, and passes.
+    let clean = install(r#"{"name":"sneaky","version":"1.0.1"}"#);
+    assert!(clean.status.success(), "{clean:?}");
+}
+
 /// Starts programs with `subprocess` and `os.system`, reads through `exec` and reads the
 /// whole environment from `/proc`.
 const PYTHON_SNEAKY: &str = "import os

@@ -168,7 +168,9 @@ impl CallerKind {
         let kind = Self::of(by, runtime);
         let script = matches!(kind, Self::App | Self::Package);
         let python = runtime == Runtime::Python && PYTHON_PACKAGE_MANAGERS.contains(&by);
-        if script && (python || file.is_some_and(is_package_manager)) {
+        // pnpm 12 is a native program.
+        let native = kind == Self::Program && by == "pnpm";
+        if native || (script && (python || file.is_some_and(is_package_manager))) {
             Self::Tool
         } else {
             kind
@@ -398,9 +400,12 @@ pub struct TraceSummary {
     pub skipped_lines: usize,
     /// Distinct process ids.
     pub processes: usize,
-    /// Processes in which the Node.js or Python hook ran, package managers' own aside. Zero
-    /// means nothing was traced.
+    /// Processes in which the Node.js or Python hook ran. A package manager's own counts only
+    /// when it ran a dependency's install script. Zero means nothing was traced.
     pub hooked: usize,
+    /// Package manager processes the hooks ran in.
+    #[serde(skip)]
+    pub managers: usize,
     /// Hooks that wrote at least one event.
     pub runtimes: Vec<Runtime>,
     /// Env files read, in the order they were first read.
@@ -547,7 +552,8 @@ pub fn summarize_project(
         events: totals.events,
         skipped_lines: 0,
         processes: totals.pids.len(),
-        hooked: totals.hooked.difference(&totals.managers).count(),
+        hooked: totals.hooked_processes(),
+        managers: totals.managers.len(),
         runtimes: totals.runtimes.iter().copied().collect(),
         loads: totals.load_summaries(),
         callers: caller_summaries(&reads),
@@ -698,6 +704,8 @@ struct Totals {
     hooked: BTreeSet<u32>,
     /// Processes running a package manager.
     managers: BTreeSet<u32>,
+    /// Processes that started a program for a package: a package manager running its script.
+    scripted: BTreeSet<u32>,
     runtimes: BTreeSet<Runtime>,
     reads: BTreeMap<ReadKey, Total>,
     loads: BTreeMap<LoadKey, LoadTotal>,
@@ -739,6 +747,9 @@ impl Totals {
                 self.listings.entry(key).or_default().add(event);
             }
             (EventKind::Spawn, _) => {
+                if caller == CallerKind::Package {
+                    self.scripted.insert(event.pid);
+                }
                 let program = event.program.clone();
                 let key = (event.by.clone(), caller, event.runtime, program);
                 let spawned = self.spawns.entry(key).or_default();
@@ -748,6 +759,11 @@ impl Totals {
             (EventKind::Load, _) => self.add_load(order, event),
             _ => {}
         }
+    }
+
+    fn hooked_processes(&self) -> usize {
+        let checked = |pid: &&u32| !self.managers.contains(pid) || self.scripted.contains(pid);
+        self.hooked.iter().filter(checked).count()
     }
 
     fn add_load(&mut self, order: usize, event: &TraceEvent) {
@@ -1570,10 +1586,26 @@ mod tests {
         let npm = start("/usr/lib/node_modules/npm/bin/npm-cli.js", 1);
         let alone = std::slice::from_ref(&npm);
         let summary = summarize(alone, std::iter::empty(), None);
-        assert_eq!(summary.hooked, 0);
-        let events = [npm, start("test.mjs", 2)];
+        assert_eq!((summary.hooked, summary.managers), (0, 1));
+        let events = [npm.clone(), start("test.mjs", 2)];
         let summary = summarize(&events, std::iter::empty(), None);
         assert_eq!(summary.hooked, 1);
+
+        // A dependency's install script, run by the package manager itself, is checked.
+        let script = TraceEvent {
+            pid: 1,
+            ..spawn("sneaky-install", "sh", &["STRIPE_SECRET_KEY"])
+        };
+        let summary = summarize(&[npm, script], std::iter::empty(), None);
+        assert_eq!(summary.hooked, 1);
+        assert_eq!(summary.accesses[0].program.as_deref(), Some("sh"));
+    }
+
+    #[test]
+    fn a_native_package_manager_is_a_tool() {
+        let events = [native("PNPM_CACHE_KEY", "pnpm", 1)];
+        let summary = summarize(&events, std::iter::empty(), None);
+        assert_eq!(summary.reads[0].caller, CallerKind::Tool);
     }
 
     #[test]
