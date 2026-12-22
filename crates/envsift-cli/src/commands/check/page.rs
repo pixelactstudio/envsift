@@ -48,11 +48,11 @@ pub(super) fn page(outcome: &CheckOutcome, root: &Path) -> Page {
 
 fn variables(outcome: &CheckOutcome, root: &Path, page: &mut Page) {
     let missing = outcome.missing();
-    let documented = outcome.variables.len() - missing.len();
+    let others = outcome.variables.len() - missing.len();
     if missing.is_empty() {
-        let title = match documented {
+        let title = match others {
             0 => "No new variables".to_owned(),
-            count => format!("{}, all in an example file", plural(count, "new variable")),
+            count => format!("{}, none is missing", plural(count, "new variable")),
         };
         page.add(Callout::new(Tone::Good, &title));
         return;
@@ -90,9 +90,11 @@ fn variables(outcome: &CheckOutcome, root: &Path, page: &mut Page) {
             required,
         ]);
     }
-    if documented > 0 {
-        let count = plural(documented, "new variable");
-        table.footer(dim(format!("{count} more in an example file already")));
+    if others > 0 {
+        let count = plural(others, "new variable");
+        table.footer(dim(format!(
+            "{count} more in an example file already, or optional"
+        )));
     }
     page.add(table);
 }

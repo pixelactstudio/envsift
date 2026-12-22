@@ -78,7 +78,7 @@ fn serves_the_report_locally() {
     assert!(status.contains(" 200"), "{status}");
     assert_no_values(&json);
     let report: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(report["schemaVersion"], 1);
+    assert_eq!(report["schemaVersion"], 2);
 
     let (status, _) = get(&address, "/missing", &address);
     assert!(status.contains(" 404"), "{status}");

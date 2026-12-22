@@ -3,11 +3,14 @@
 //! The command comes from an agent, so it is not trusted: secrets are replaced, and characters
 //! that could change what a terminal shows are written out.
 
+use envsift_core::quote::{is_hidden, quote};
 use envsift_core::rules::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
 
 /// Shown for a secret that was typed into the command.
 const HIDDEN: &str = "[hidden]";
+/// Names of variables in one line.
+const MAX_NAMES: usize = 8;
 
 /// The whole command line, quoted like in a shell.
 pub fn command_line(argv: &[String], scrubber: &Scrubber) -> String {
@@ -38,30 +41,27 @@ pub fn shorten(text: &str, limit: usize) -> String {
     format!("{kept}… (+{} characters)", length - limit)
 }
 
+/// `A, B and 3 more`.
+pub fn names(names: &[String]) -> String {
+    let shown: Vec<&str> = names.iter().take(MAX_NAMES).map(String::as_str).collect();
+    let shown = shown.join(", ");
+    match names.len().saturating_sub(MAX_NAMES) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
 /// Replaces control characters and invisible or direction-changing characters with their code.
 pub fn printable(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        let hidden = matches!(
-            c,
-            '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
-        );
-        if c.is_control() || hidden {
+        if is_hidden(c) {
             shown.extend(c.escape_default());
         } else {
             shown.push(c);
         }
     }
     shown
-}
-
-fn quote(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
-    if !word.is_empty() && word.chars().all(plain) {
-        return word.to_owned();
-    }
-    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 /// Hides the value in `API_TOKEN=...` and `--token=...`, up to the end of the shell word.

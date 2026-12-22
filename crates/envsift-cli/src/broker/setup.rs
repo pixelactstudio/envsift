@@ -49,6 +49,7 @@ pub const DENY_RULES: &[&str] = &[
     "Bash(envsift agent grant*)",
     "Bash(envsift agent trust*)",
     "Bash(envsift agent unattended*)",
+    "Bash(envsift agent resume*)",
 ];
 
 /// Rules of earlier versions. They only covered the top folder, and they blocked templates.

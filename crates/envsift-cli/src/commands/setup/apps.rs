@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of, main_example};
 use envsift_core::parser::{Document, parse};
+use envsift_core::quote::quote_name;
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::{App, AppEnvFile, LoadReason, Workspace};
 use zeroize::Zeroizing;
@@ -25,7 +26,7 @@ use crate::share::select::matches;
 use crate::ui::{self, plural, prompt};
 
 /// The file `setup` writes when nothing says otherwise.
-const ENV: &str = ".env";
+pub(super) const ENV: &str = ".env";
 
 /// Env files for a developer's machine. The example file of another one, such as
 /// `.env.docker.example`, is only filled in when somebody names it.
@@ -92,19 +93,20 @@ pub struct Picked {
 }
 
 impl Job {
-    /// The command that sets up the same file again.
-    pub fn command(&self, ctx: &Context, args: &SetupArgs) -> String {
-        let mut command = base_command(ctx);
+    /// The command that sets up the same file again. `None` when a name in it is not safe to
+    /// copy.
+    pub fn command(&self, ctx: &Context, args: &SetupArgs) -> Option<String> {
+        let mut command = base_command(ctx)?;
         if let Some(example) = &args.example {
-            command = format!("{command} {}", example.display());
+            command = format!("{command} {}", quote_path(example)?);
         }
         if !self.apps.is_empty() {
-            command = format!("{command} --app {}", self.apps.join(","));
+            command = format!("{command} --app {}", quote_name(&self.apps.join(","))?);
         }
         if let Some(out) = &args.out {
-            command = format!("{command} --out {}", out.display());
+            command = format!("{command} --out {}", quote_path(out)?);
         }
-        command
+        Some(command)
     }
 
     /// `12 variables, not set up yet` or `10 of 12 set`.
@@ -130,17 +132,22 @@ impl Job {
     }
 }
 
-fn base_command(ctx: &Context) -> String {
+fn quote_path(path: &Path) -> Option<String> {
+    quote_name(&path.display().to_string())
+}
+
+fn base_command(ctx: &Context) -> Option<String> {
     if ctx.root == Path::new(".") {
-        "envsift setup".to_owned()
-    } else {
-        format!("envsift -C {} setup", ctx.root.display())
+        return Some("envsift setup".to_owned());
     }
+    let root = quote_path(&ctx.root)?;
+    Some(format!("envsift -C {root} setup"))
 }
 
 /// The command that sets up every app.
-pub fn all_command(ctx: &Context) -> String {
-    format!("{} --all", base_command(ctx))
+pub fn all_command(ctx: &Context) -> Option<String> {
+    let base = base_command(ctx)?;
+    Some(format!("{base} --all"))
 }
 
 /// Decides what to set up, and asks when that is not clear.
@@ -189,35 +196,6 @@ pub fn pick(ctx: &Context, args: &SetupArgs) -> Result<Picked, CliError> {
     }
     repository.add_others(&mut picked.jobs);
     Ok(picked)
-}
-
-/// The env file where values for an app belong, and the root of the repository: of the files that
-/// the app loads and that are not in git, the one that the others win over.
-pub fn env_file_of(ctx: &Context, name: &str) -> Result<(PathBuf, PathBuf), CliError> {
-    let args = SetupArgs::default();
-    let repository = Repository::read(ctx, &args)?;
-    let workspace = &repository.workspace;
-    let Some(folder) = repository.folder(name) else {
-        return Err(repository.unknown(name));
-    };
-    let app = workspace.apps.iter().find(|app| app.dir == folder);
-    let is_private = |path: &&str| {
-        let file = workspace.env_file(path);
-        file.is_some_and(|file| !file.is_example() && !file.tracked)
-    };
-    let mut loaded = app.map_or_else(Vec::new, |app| workspace.env_files_of(app, None));
-    // The strongest file comes first.
-    loaded.reverse();
-    let known = loaded.iter().map(AppEnvFile::real_path).find(is_private);
-    let file = match known {
-        Some(path) => repository.path(path),
-        None => match repository.app(name) {
-            Ok(job) => job.template.target,
-            // Without an example file.
-            Err(_) => repository.path(&join(&folder, ENV)),
-        },
-    };
-    Ok((workspace.root.clone(), file))
 }
 
 /// The example file that the person names.
@@ -301,7 +279,7 @@ fn local_name(example: &str) -> Option<&'static str> {
         .find(|known| Path::new(known) == name)
 }
 
-fn join(folder: &str, name: &str) -> String {
+pub(super) fn join(folder: &str, name: &str) -> String {
     if folder.is_empty() {
         name.to_owned()
     } else {
@@ -331,18 +309,18 @@ fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
 }
 
 /// The apps of the repository around the folder of the command.
-struct Repository<'a> {
+pub(super) struct Repository<'a> {
     ctx: &'a Context,
     args: &'a SetupArgs,
-    workspace: Workspace,
+    pub(super) workspace: Workspace,
     /// The same without the content of the env files, which makes it quick to copy.
     outline: Workspace,
     /// Folder of the command, relative to the root of the repository.
-    here: String,
+    pub(super) here: String,
 }
 
 impl<'a> Repository<'a> {
-    fn read(ctx: &'a Context, args: &'a SetupArgs) -> Result<Self, CliError> {
+    pub(super) fn read(ctx: &'a Context, args: &'a SetupArgs) -> Result<Self, CliError> {
         let workspace =
             Workspace::discover(&ctx.root).map_err(|error| CliError::Usage(error.to_string()))?;
         let mut outline = workspace.clone();
@@ -359,7 +337,7 @@ impl<'a> Repository<'a> {
         })
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
+    pub(super) fn path(&self, relative: &str) -> PathBuf {
         if relative.is_empty() {
             self.workspace.root.clone()
         } else {
@@ -423,7 +401,7 @@ impl<'a> Repository<'a> {
     }
 
     /// The app that `--app` names.
-    fn app(&self, name: &str) -> Result<Job, CliError> {
+    pub(super) fn app(&self, name: &str) -> Result<Job, CliError> {
         let Some(folder) = self.folder(name) else {
             return Err(self.unknown(name));
         };
@@ -447,7 +425,7 @@ impl<'a> Repository<'a> {
     }
 
     /// The folder `--app` means: one of an app, or one with an example file.
-    fn folder(&self, name: &str) -> Option<String> {
+    pub(super) fn folder(&self, name: &str) -> Option<String> {
         if let Some(app) = self.workspace.app(name) {
             return Some(app.dir.clone());
         }
@@ -594,7 +572,7 @@ impl<'a> Repository<'a> {
     }
 
     /// The repository as it is when there is an env file at `path`.
-    fn outline_with(&self, path: &str) -> Workspace {
+    pub(super) fn outline_with(&self, path: &str) -> Workspace {
         let mut workspace = self.outline.clone();
         let files = &mut workspace.env_files;
         if let Err(at) = files.binary_search_by(|file| file.path.as_str().cmp(path)) {
@@ -677,11 +655,13 @@ impl<'a> Repository<'a> {
 
     /// One command per app, for people and scripts that have to be told.
     fn commands(&self, jobs: &[Job]) -> String {
-        let base = base_command(self.ctx);
-        let all = format!("`{}`", all_command(self.ctx));
-        let apps = jobs.iter().take(MAX_LISTED).map(|job| {
-            let apps = job.apps.join(",");
-            format!("`{base} --app {apps}`")
+        let Some(base) = base_command(self.ctx) else {
+            return "pick them with `--app` or take `--all`".to_owned();
+        };
+        let all = format!("`{base} --all`");
+        let apps = jobs.iter().take(MAX_LISTED).filter_map(|job| {
+            let apps = quote_name(&job.apps.join(","))?;
+            Some(format!("`{base} --app {apps}`"))
         });
         let mut lines: Vec<String> = std::iter::once(all).chain(apps).collect();
         if jobs.len() > MAX_LISTED {
@@ -690,7 +670,7 @@ impl<'a> Repository<'a> {
         format!("run one of these:\n{}", lines.join("\n"))
     }
 
-    fn unknown(&self, name: &str) -> CliError {
+    pub(super) fn unknown(&self, name: &str) -> CliError {
         let error = CliError::Usage(format!("there is no app {name} in this repository"));
         let names = self.workspace.apps.iter().map(|app| self.name_of(&app.dir));
         let names: BTreeSet<String> = names.collect();

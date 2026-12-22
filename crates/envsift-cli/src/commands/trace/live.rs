@@ -15,7 +15,7 @@ use envsift_core::scrub::Scrubber;
 use envsift_core::trace;
 pub use envsift_core::trace::TraceEvent;
 
-use super::{Run, TraceArgs, TraceData, hooked_command};
+use super::{Run, TraceArgs, TraceData, deno, hooked_command};
 use crate::broker::lock::Launch;
 use crate::broker::process::{self, Finished};
 use crate::broker::values;
@@ -278,9 +278,9 @@ impl Live {
     pub fn start(ctx: &Context, args: &TraceArgs) -> Result<Self, CliError> {
         let run = Arc::new(Run::prepare(ctx, args)?);
         // Its notes about hooks would write over the app's screen, so they are left out.
-        let (command, _, _) = hooked_command(ctx, args, &run.trace_file)?;
+        let (command, _, _, audit) = hooked_command(ctx, args, &run.trace_file)?;
         let mut launch = Launch::from(command);
-        let scrubber = values::scrub_set(ctx, None, None, &[])?;
+        let scrubber = values::scrub_set(ctx, None, None, None)?;
         let (sender, updates) = mpsc::channel();
         let events = Arc::default();
         let stop = Stop::after(args.time_limit);
@@ -290,7 +290,7 @@ impl Live {
             stop: stop.clone(),
             updates: sender,
         };
-        let thread = thread::spawn(move || background.run(&mut launch, &scrubber));
+        let thread = thread::spawn(move || background.run(&mut launch, &scrubber, audit));
         Ok(Self {
             updates,
             run,
@@ -342,13 +342,18 @@ struct Background {
 }
 
 impl Background {
-    fn run(self, launch: &mut Launch, scrubber: &Scrubber) {
-        let done = self.finish(launch, scrubber);
+    fn run(self, launch: &mut Launch, scrubber: &Scrubber, audit: Option<deno::Audit>) {
+        let done = self.finish(launch, scrubber, audit);
         // Nobody listens any more when the `Live` is being dropped.
         let _sent = self.updates.send(Update::Done(Box::new(done)));
     }
 
-    fn finish(&self, launch: &mut Launch, scrubber: &Scrubber) -> Result<TraceData, CliError> {
+    fn finish(
+        &self,
+        launch: &mut Launch,
+        scrubber: &Scrubber,
+        audit: Option<deno::Audit>,
+    ) -> Result<TraceData, CliError> {
         let program = self.run.args.command.first().cloned().unwrap_or_default();
         let each = |new: Vec<TraceEvent>| {
             let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
@@ -358,6 +363,8 @@ impl Background {
         };
         let (output, errors) = (Sink(self.updates.clone()), Sink(self.updates.clone()));
         let (finished, timed_out) = follow(self.run.trace_file.clone(), each, || {
+            // Dropped with the closure, so Deno's last reads are in before the last look.
+            let _audit = audit;
             run_stoppable(launch, &program, scrubber, output, errors, &self.stop)
         })?;
         self.run.finished(finished.exit_code, timed_out)

@@ -6,32 +6,34 @@
 //! rest is optional and offered by group. Values are never printed.
 //!
 //! [`apps`] picks the files, [`plan`] decides about the values, [`session`] asks and saves,
-//! [`ask`] is the terminal, [`print`] the output and [`probe`] the `--check` flag.
+//! [`ask`] is the terminal, [`print`] the output and [`probe`] the `--check` flag. [`files`] says
+//! where `envsift open` puts the values for an app.
 
 mod apps;
 mod ask;
+mod files;
 mod plan;
 mod print;
 mod probe;
 mod session;
 mod template;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use serde_json::json;
 
-pub use self::apps::env_file_of;
 use self::apps::{Job, Picked};
 use self::ask::Terminal;
+pub use self::files::{AppFiles, Place};
 use self::plan::State;
-pub(crate) use self::plan::random_for;
+pub(crate) use self::plan::random_value;
 use self::print::SetupReport;
 use self::session::Session;
 pub use self::template::{EXAMPLE_FILE, example_file, read_schema};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
-use crate::share::files::relative;
+use crate::share::files::{check_link, is_inside, relative};
 use crate::share::gitignore;
 use crate::ui::{Page, Spinner, dim, prompt, strong};
 
@@ -108,7 +110,9 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
         let rest = more.len().saturating_sub(MAX_NAMED);
         let rest = (rest > 0).then(|| format!(" and {rest} more"));
         let what = format!("sets up {names}{} too", rest.unwrap_or_default());
-        ctx.output.next_step(&apps::all_command(ctx), &what);
+        if let Some(command) = apps::all_command(ctx) {
+            ctx.output.next_step(&command, &what);
+        }
     }
     if ctx.output.is_json() {
         // The shape follows from the flags, not from what is in the repository.
@@ -142,6 +146,17 @@ fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bo
     }
 
     let mut session = Session::new(ctx, &plan);
+    let has_blank = plan
+        .entries
+        .iter()
+        .any(|entry| !matches!(entry.state, State::Set(_)));
+    if !args.dry_run && has_blank && args.out.is_none() {
+        // Whoever names an example file also picked the folder that it is in.
+        let folder = plan.target.parent().unwrap_or(&plan.repository);
+        let is_inside = is_inside(&plan.repository, &plan.target);
+        let root: &Path = if is_inside { &plan.repository } else { folder };
+        check_link(root, &plan.target, interactive)?;
+    }
     if !args.dry_run {
         let name = relative(&plan.repository, &plan.target);
         if gitignore::is_tracked(&plan.repository, &name) {

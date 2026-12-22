@@ -166,8 +166,8 @@ pub struct ComposeFile {
 
 /// Everything `setup` found out. Holds values, so it is never serialized.
 pub struct Plan {
-    /// The command that runs this setup again.
-    pub command: String,
+    /// The command that runs this setup again, when it is safe to copy.
+    pub command: Option<String>,
     /// The app, when `--app` or `--all` picked it.
     pub app: Option<String>,
     /// The example file, for example `.env.example`.
@@ -541,8 +541,7 @@ fn propose(
         if let Some(shared) = &shared {
             return Ok(shared.clone());
         }
-        let value = Zeroizing::new(generate(spec)?);
-        let value = Zeroizing::new(format!("{prefix}{}", value.as_str()));
+        let value = with_prefix(prefix, generate(spec)?);
         Ok(found(value, Source::Generated))
     };
     if let Some((file, value)) = find_value(sources.files, &item.name) {
@@ -628,13 +627,18 @@ fn from_compose(item: &SchemaItem, sources: &Sources<'_>) -> Option<Proposal> {
         })
 }
 
-/// The generator of a well known variable, and the text its value starts with. A password is
-/// chosen by the server, so a random one only works when a compose file passes it on.
+/// The generator of a well known variable that nobody asked for. A password is chosen by the
+/// server, so a random one only works when a compose file passes it on.
 fn known_generator(item: &SchemaItem, sources: &Sources<'_>) -> Option<(Generate, &'static str)> {
-    let known = known_var(&item.name)?;
     if item.name.ends_with("PASSWORD") && !sources.compose_reads.contains(&item.name) {
         return None;
     }
+    known_spec(item)
+}
+
+/// How to make a well known variable, and the text its value starts with.
+fn known_spec(item: &SchemaItem) -> Option<(Generate, &'static str)> {
+    let known = known_var(&item.name)?;
     let spec = Generate::parse(known.generate.as_deref()?)?;
     // Laravel only accepts an APP_KEY that starts with `base64:`.
     let prefixed = known
@@ -662,13 +666,23 @@ pub fn description_for(item: &SchemaItem) -> Option<&str> {
         .or_else(|| known_var(&item.name).map(|known| known.description.as_str()))
 }
 
-/// How to make a random value for `item` when a person asks for one.
-pub fn random_for(item: &SchemaItem) -> Generate {
-    item.generate.or(item.generate_hint).unwrap_or_else(|| {
-        let known = known_var(&item.name).and_then(|known| known.generate.as_deref());
-        let spec = known.and_then(Generate::parse);
-        fitting(item, spec.unwrap_or(Generate::Hex(32)))
-    })
+/// A random value for `item`, ready to write, for a person who asks for one.
+pub fn random_value(item: &SchemaItem) -> Result<Zeroizing<String>, GenerateError> {
+    let (spec, prefix) = random_for(item);
+    Ok(with_prefix(prefix, spec.generate()?))
+}
+
+fn random_for(item: &SchemaItem) -> (Generate, &'static str) {
+    let wanted = item.generate.or(item.generate_hint);
+    wanted
+        .map(|spec| (spec, ""))
+        .or_else(|| known_spec(item))
+        .unwrap_or_else(|| (fitting(item, Generate::Hex(32)), ""))
+}
+
+fn with_prefix(prefix: &str, value: String) -> Zeroizing<String> {
+    let value = Zeroizing::new(value);
+    Zeroizing::new(format!("{prefix}{}", value.as_str()))
 }
 
 /// What the comment above the variable asks for: the command in it, else its number of characters.
@@ -892,7 +906,7 @@ mod tests {
     fn random_secrets_have_the_length_that_the_comment_asks_for() {
         let spec = |comment: &str, name: &str| {
             let schema = schema::parse(&format!("# {comment}\n{name}=\n"));
-            random_for(&schema.items[0])
+            random_for(&schema.items[0]).0
         };
         assert_eq!(
             spec("Must be 32 characters long", "ENCRYPTION_KEY"),
@@ -913,6 +927,15 @@ mod tests {
             Generate::Base64(24)
         );
         assert_eq!(spec("Signs cookies", "APP_TOKEN"), Generate::Hex(32));
+    }
+
+    #[test]
+    fn a_random_value_that_a_person_asks_for_is_ready_to_write() {
+        let schema = schema::parse("APP_KEY=\nAPP_TOKEN=\n");
+        let [key, token] = [0, 1].map(|at| random_value(&schema.items[at]).unwrap());
+        assert!(key.starts_with("base64:"), "Laravel needs the prefix");
+        assert!(schema.items[0].validate(&key).is_ok());
+        assert_eq!(token.len(), 64);
     }
 
     #[test]

@@ -73,6 +73,15 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift report", "open it in the browser"),
             ("envsift report --html report.html", "one file to share"),
+            ("envsift report --app web", "only one app"),
+        ],
+    ),
+    (
+        "fix",
+        &[
+            ("envsift fix", "shows each change and asks"),
+            ("envsift fix --yes", "makes the ones that only add names"),
+            ("envsift fix --only example,turbo", "only these kinds"),
         ],
     ),
     (
@@ -123,7 +132,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             (
                 "envsift open staging.age --merge",
-                "preview, then merge into .env",
+                "preview, then merge into your env files",
             ),
             (
                 "envsift open staging.age --app web",
@@ -146,6 +155,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     (
         "agent",
         &[
+            ("envsift agent status", "what agents can open here"),
             ("envsift agent init", "protect this project from agents"),
             (
                 "envsift agent run -- claude",

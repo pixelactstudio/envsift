@@ -58,6 +58,7 @@ From source: `cargo install --git https://github.com/pixelactstudio/envsift envs
 envsift scan                       # every env var the code and config read, with file:line
 envsift why DATABASE_URL           # which file wins, shell overrides, usages, restart hints
 envsift report                     # health report in your browser (names and shapes only)
+envsift fix                        # does what the report asks for, one change at a time
 envsift send --to octocat          # encrypt .env to a GitHub user's SSH keys, get a link
 envsift open 'https://envsift.damnlabs.com/o#v2...' --merge   # into the env files your app reads
 envsift team init && envsift team add octocat --env development
