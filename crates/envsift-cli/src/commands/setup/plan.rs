@@ -296,6 +296,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let asks_unlisted = is_from_code || !args.yes;
     let file = relative(&job.base, target);
     let known = Known {
+        is_named: !args.only.is_empty(),
         example: &example,
         file: &file,
         current: &current,
@@ -320,7 +321,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         let entry = known.entry(item)?;
         // Large repositories read hundreds of names that no example has and that nobody misses.
         let is_unlisted = unlisted.contains_key(&entry.item.name);
-        let is_shown = !args.only.is_empty() || (is_start && is_wanted(&entry.item.name));
+        let is_shown = known.is_named || (is_start && is_wanted(&entry.item.name));
         if is_shown || !is_unlisted || entry.state != State::Optional {
             entries.push(entry);
         }
@@ -345,6 +346,8 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
 
 /// Everything that decides about one variable.
 struct Known<'a> {
+    /// Whether the person named the variables with `--only`.
+    is_named: bool,
     example: &'a str,
     /// The file to write.
     file: &'a str,
@@ -377,12 +380,20 @@ impl Known<'_> {
         let example = self.example;
         let evidence = self.evidence.get(&item.name);
         let place = self.unlisted.get(&item.name);
+        let is_emptied = self.is_emptied(&item, evidence);
+        // The example has a value, and the person does not want it.
+        let is_off = is_emptied && !item.example.trim().is_empty();
         let reason = match place {
+            _ if is_off => None,
             Some(place) => unlisted_reason(place, evidence, self.ask_unlisted),
             None => needed(&item, evidence, self.ask_listed, example),
         };
         let proposal = propose(&item, reason.is_some(), &self.sources, &Generate::generate)
-            .map_err(|error| failed("generate", error.to_string()))?;
+            .map_err(|error| failed("generate", error.to_string()))?
+            .map(|it| Proposal {
+                offer: it.offer || is_off,
+                ..it
+            });
         let ready = proposal.as_ref().filter(|proposal| !proposal.offer);
         let state = match (reason, ready) {
             (Some(reason), Some(_)) => State::Ready(reason),
@@ -390,8 +401,8 @@ impl Known<'_> {
                 Some(place) => format!("{place} reads it"),
                 None => format!("{example} has a value for it"),
             }),
-            (Some(reason), None) => State::Needed(reason),
-            (None, None) => State::Optional,
+            (Some(reason), None) if !is_emptied => State::Needed(reason),
+            (_, None) => State::Optional,
         };
         let default = ready.filter(|proposal| proposal.source == Source::Default);
         Ok(Entry {
@@ -400,6 +411,20 @@ impl Known<'_> {
             state,
             proposal,
         })
+    }
+
+    /// Whether a person left the variable empty, for example to switch something off: the file has
+    /// it without a value, and nothing says that the app needs one. Whoever names it, or hands in
+    /// a value for it, wants one.
+    fn is_emptied(&self, item: &SchemaItem, evidence: Option<&Need>) -> bool {
+        let has = |values: &Values| values.iter().any(|(name, _)| *name == item.name);
+        let mut own = self.current.iter().filter(|(file, _)| file == self.file);
+        let is_given = self.sources.files.iter().any(|(_, values)| has(values))
+            || self.sources.team.is_some_and(has);
+        own.any(|(_, values)| has(values))
+            && !self.is_named
+            && !is_given
+            && needed(item, evidence, false, self.example).is_none()
     }
 }
 

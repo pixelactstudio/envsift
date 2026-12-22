@@ -1057,6 +1057,8 @@ secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRE
 random value comes first. Placeholders such as `your-api-key` are not used; a secret with a
 placeholder gets a random value when the comment or its name says how to make one. For a blank
 variable the app does not need, guesses are only suggested, because a value can switch a feature on.
+For the same reason, a variable that is in the env file without a value counts as left blank when
+nothing says that the app needs it, and a value in the example file does not come back.
 
 `.env.example` comments can carry decorators:
 
