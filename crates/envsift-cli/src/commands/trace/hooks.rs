@@ -306,7 +306,10 @@ mod tests {
 
     #[test]
     fn quotes_paths_only_when_needed() {
-        assert_eq!(node_quoted("/c/envsift-trace-1.cjs"), "/c/envsift-trace-1.cjs");
+        assert_eq!(
+            node_quoted("/c/envsift-trace-1.cjs"),
+            "/c/envsift-trace-1.cjs"
+        );
         assert_eq!(node_quoted("/a b/x.cjs"), "\"/a b/x.cjs\"");
         assert_eq!(node_quoted("/a\"b/x.cjs"), "\"/a\\\"b/x.cjs\"");
         let windows = node_quoted("C:\\x");
@@ -318,7 +321,10 @@ mod tests {
     fn appends_the_node_hook_once() {
         let stub = Path::new("/my cache/envsift-trace-0a1b0a1b0a1b0a1b.cjs");
         let flag = node_flag(stub);
-        assert_eq!(flag, "--require=\"/my cache/envsift-trace-0a1b0a1b0a1b0a1b.cjs\"");
+        assert_eq!(
+            flag,
+            "--require=\"/my cache/envsift-trace-0a1b0a1b0a1b0a1b.cjs\""
+        );
         assert_eq!(node_options(None, &flag), flag.as_str());
         let existing = OsString::from("--max-old-space-size=64");
         let combined = node_options(Some(existing), &flag);

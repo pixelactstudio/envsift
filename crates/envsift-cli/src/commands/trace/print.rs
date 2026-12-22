@@ -196,8 +196,7 @@ fn entries(accesses: &[Access], root: &Path) -> Vec<Text> {
 /// What a package's accesses add up to. Listing and opening an env file cover every read.
 fn deeds(group: &[Access]) -> String {
     let mut deeds = Vec::new();
-    let lists =
-        |a: &Access| a.variable.is_none() && a.env_file.is_none() && a.program.is_none();
+    let lists = |a: &Access| a.variable.is_none() && a.env_file.is_none() && a.program.is_none();
     if group.iter().any(lists) {
         deeds.push("lists every variable".to_owned());
     }

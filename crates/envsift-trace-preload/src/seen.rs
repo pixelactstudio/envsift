@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Names remembered. A process that reads more writes the rest every time.
-const SLOTS: usize = 4096;
+const SLOTS: usize = 2048;
 /// Slots tried before giving up on remembering a name.
 const PROBES: usize = 16;
 
