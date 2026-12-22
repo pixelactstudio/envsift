@@ -977,10 +977,16 @@ envsift panic done <VARIABLE>...
 For when an `.env` file was committed. Finds every env file (`.env*`, `*.env`, `.dev.vars*`) ever
 committed on any ref or stash, including on branches that were merged and in merge commits, lists
 the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
-(`git filter-repo`, force-push, what collaborators must do), warning first when there are stashes,
-which a rewrite can delete, then walks you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
-shallow clone lacks older commits: `panic` says so instead of calling the history clean. It never
-fetches, so for a partial clone it says how many versions it could not read, and how to get them.
+(`git filter-repo` or BFG, force-push, what collaborators must do), warning first when there are
+stashes, which the steps can delete, then walks you through a rotation checklist with revoke links.
+Progress is saved in `.envsift/panic-state.json` (gitignored). A shallow clone lacks older commits:
+`panic` says so instead of calling the history clean. It never fetches, so for a partial clone it
+says how many versions it could not read, and how to get them.
+
+The purge commands rewrite a throwaway clone next to the repository (`<name>-purge.git`), so your
+uncommitted work and env files stay where they are. When a remote has the files, the clone is of
+the remote and is force-pushed back to it: push work that is only here first, then clone again.
+When nothing was pushed, the clone is of your folder and its branches and tags are fetched back.
 
 For each file it also says, from this clone alone, which remote branches (as of the last fetch),
 tags and local branches still lead to it, which of them still have a secret in their files, and

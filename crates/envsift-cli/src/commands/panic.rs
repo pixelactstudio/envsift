@@ -4,6 +4,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use envsift_core::quote::quote_name;
 use serde::Serialize;
 
 use super::{CommandResult, Context};
@@ -89,7 +90,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     let saved = Checklist::load(git.dir());
     let mut checklist = Checklist::build(&files, saved.as_ref());
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-    let commands = purge_commands(&paths);
+    let remote = remote_of(&git, &files);
+    let purge = Purge::new(git.dir(), &paths, remote.as_deref());
 
     if ctx.output.is_json() {
         if !files.is_empty() {
@@ -97,7 +99,7 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         }
         let report = PanicReport {
             files: &files,
-            commands,
+            commands: purge.map(|purge| purge.commands).unwrap_or_default(),
             checklist: &checklist,
             shallow,
         };
@@ -124,9 +126,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     if files.iter().any(|file| file.unread > 0) {
         ctx.output.warn(PARTIAL);
     }
-    let bfg = history::bfg_command(&paths);
     let stashed = history::has_stash(&git);
-    print_purge(ctx.output, &commands, bfg.as_deref(), stashed);
+    print_purge(ctx.output, purge.as_ref(), stashed);
     checklist.save(git.dir())?;
     if !args.yes && interactive() && checklist.pending() > 0 {
         ask(ctx.output, &mut checklist, git.dir())?;
@@ -217,15 +218,90 @@ fn canonical(path: &Path) -> PathBuf {
     }
 }
 
-fn purge_commands(paths: &[String]) -> Vec<String> {
-    if paths.is_empty() {
-        return Vec::new();
+/// How to take the files out of history. A throwaway clone is rewritten: in the repository itself
+/// `git filter-repo` refuses, and forced it drops what is not committed, the env files with it.
+struct Purge {
+    /// Empty when a name is not safe in a command.
+    commands: Vec<String>,
+    /// What takes the place of the `filter-repo` line with BFG.
+    bfg: Vec<String>,
+    /// The throwaway clone, as one word of a command.
+    scratch: String,
+    /// Whether a remote has the files, which the commands then rewrite.
+    pushed: bool,
+}
+
+impl Purge {
+    /// `None` when there is nothing to remove, or no safe name for the throwaway clone.
+    fn new(top: &Path, paths: &[String], remote: Option<&str>) -> Option<Self> {
+        if paths.is_empty() {
+            return None;
+        }
+        let word = |path: &Path| quote_name(&path.display().to_string());
+        let mut name = top.file_name()?.to_os_string();
+        name.push("-purge.git");
+        let scratch = word(&top.with_file_name(name))?;
+        let bfg = history::bfg_command(paths).map(|bfg| {
+            vec![
+                format!("{bfg} --no-blob-protection {scratch}"),
+                format!("git -C {scratch} reflog expire --expire=now --all"),
+                format!("git -C {scratch} gc --prune=now --aggressive"),
+            ]
+        });
+        let filter = history::filter_repo_command(paths);
+        let filter = filter.map(|filter| format!("git -C {scratch} {filter}"));
+        // Without a `filter-repo` line, BFG's lines take its place.
+        let (rewrite, bfg) = match filter {
+            Some(filter) => (vec![filter], bfg.unwrap_or_default()),
+            None => (bfg.unwrap_or_default(), Vec::new()),
+        };
+        let (clone, take) = if let Some(remote) = remote {
+            let url = format!("\"$(git remote get-url {})\"", quote_name(remote)?);
+            let take = vec![
+                format!("git -C {scratch} push --force --all {url}"),
+                format!("git -C {scratch} push --force --tags {url}"),
+            ];
+            (format!("git clone --mirror {url} {scratch}"), take)
+        } else {
+            let refs = "\"+refs/heads/*:refs/heads/*\" \"+refs/tags/*:refs/tags/*\"";
+            let take = vec![
+                format!("git fetch --update-head-ok {scratch} {refs}"),
+                "git reset".to_owned(),
+                "git reflog expire --expire=now --all".to_owned(),
+                "git gc --prune=now".to_owned(),
+            ];
+            (format!("git clone --mirror {} {scratch}", word(top)?), take)
+        };
+        let commands = if rewrite.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(clone).chain(rewrite).chain(take).collect()
+        };
+        Some(Self {
+            commands,
+            bfg,
+            scratch,
+            pushed: remote.is_some(),
+        })
     }
-    let Some(filter) = history::filter_repo_command(paths) else {
-        return Vec::new();
-    };
-    let push = "git push --force --all && git push --force --tags";
-    vec![filter, push.to_owned()]
+}
+
+/// The remote that may have the files, if any.
+fn remote_of(git: &Git, files: &[CommittedFile]) -> Option<String> {
+    let mut pushed = files
+        .iter()
+        .flat_map(|file| &file.reach.pushed)
+        .filter(|name| !name.starts_with("refs/"));
+    if let Some((remote, _)) = pushed.find_map(|name| name.split_once('/')) {
+        return Some(remote.to_owned());
+    }
+    // A tag may have been pushed while no branch of the remote has the files.
+    if files.iter().all(|file| file.reach.tags.is_empty()) {
+        return None;
+    }
+    let remotes = git.text(&["remote"]).ok()?;
+    let origin = remotes.lines().find(|name| *name == "origin");
+    origin.or_else(|| remotes.lines().next()).map(str::to_owned)
 }
 
 /// One section per committed file: its commits and what they held.
@@ -320,16 +396,20 @@ fn names(all: &[String]) -> String {
     }
 }
 
-fn print_purge(output: Output, commands: &[String], bfg: Option<&str>, stashed: bool) {
+fn print_purge(output: Output, purge: Option<&Purge>, stashed: bool) {
     output.line("");
     // Said before the commands: what they delete does not come back.
     if stashed {
         output.warn(
-            "This repository has stashes. Rewriting history can delete them, and the clean-up \
-             after BFG does: apply or drop them first.",
+            "This repository has stashes. These steps can delete them: apply or drop them first.",
         );
     }
+    let pushed = purge.is_some_and(|purge| purge.pushed);
+    if pushed {
+        output.warn("Push work that is only here first: the commands rewrite what the remote has.");
+    }
     output.line("Remove the files from every commit (install git-filter-repo first):");
+    let commands = purge.map_or(&[][..], |purge| purge.commands.as_slice());
     if commands.is_empty() {
         output.line("    There is no command to copy: a file has a name that is not safe in one.");
     }
@@ -337,13 +417,21 @@ fn print_purge(output: Output, commands: &[String], bfg: Option<&str>, stashed: 
     for command in commands {
         output.line(&format!("    {command}"));
     }
-    if let Some(bfg) = bfg {
-        output.line("Or with BFG (matches file names anywhere):");
-        // The files that were found: a pattern like `.env*` would delete templates too.
-        output.line(&format!(
-            "    {bfg} && git reflog expire --expire=now --all"
-        ));
-        output.line("    git gc --prune=now --aggressive");
+    if let Some(purge) = purge.filter(|_| !commands.is_empty()) {
+        if !purge.bfg.is_empty() {
+            // The files that were found: a pattern like `.env*` would delete templates too.
+            output.line("Or with BFG (matches file names anywhere), for the filter-repo line:");
+            for command in &purge.bfg {
+                output.line(&format!("    {command}"));
+            }
+        }
+        let scratch = &purge.scratch;
+        let next = if pushed {
+            "Then clone the repository again and copy your env files into it"
+        } else {
+            "Your files stay as they are"
+        };
+        output.line(&format!("{next}. Delete {scratch}, and add the files to .gitignore."));
     }
     output.warn(
         "History rewrites change commit IDs: collaborators must re-clone or reset to it. \
