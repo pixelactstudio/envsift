@@ -142,5 +142,8 @@ fn platforms(outcome: &CheckOutcome, page: &mut Page) {
     for error in &outcome.drift_errors {
         page.line(mark(Tone::Warn) + " " + marked(error));
     }
+    for note in &outcome.drift_notes {
+        page.line(mark(Tone::Info) + " " + dim(note));
+    }
     page.end_section();
 }

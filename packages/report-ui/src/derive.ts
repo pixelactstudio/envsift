@@ -143,9 +143,12 @@ export function summarizeVariable(
 
   // Version 1 has no status, so it is worked out from the files and reads. In a
   // project that is not set up every name lacks a value, so that is not flagged.
+  // The code can do without an optional name.
   const { status } = variable
   const lacksValue = status
-    ? setup !== "not-set-up" && (status === "missing" || status === "partly")
+    ? setup !== "not-set-up" &&
+      !variable.optional &&
+      (status === "missing" || status === "partly")
     : (used && definedIn.length === 0) || (used && !inExample)
   const neverRead = status ? status === "unused" : !used && definedIn.length > 0
 

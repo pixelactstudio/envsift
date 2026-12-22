@@ -344,6 +344,11 @@ impl Inventory {
         named_in_code(&self.workspace.root, &[name]).remove(name)
     }
 
+    /// The same for many names at once.
+    pub fn all_named_in_code(&self, names: &[&str]) -> BTreeMap<String, Place> {
+        named_in_code(&self.workspace.root, names)
+    }
+
     /// Which of the names are used by another value, as in `URL=http://$HOST`.
     fn references_in_env_files(&self, names: &Unread<'_>) -> BTreeSet<String> {
         let files = self.workspace.env_files.iter();

@@ -127,6 +127,7 @@
           "status": {
             "enum": ["set", "partly", "missing", "automatic", "unset", "unused"]
           },
+          "optional": { "type": "boolean" },
           "apps": {
             "type": "array",
             "items": {
