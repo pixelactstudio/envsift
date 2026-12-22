@@ -34,6 +34,50 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
+/// The same for commands that read changed files or write the index. For these, the git config can
+/// also name filters and more hooks, which are turned off here. Says why when git fails.
+pub fn quiet(root: &Path, args: &[&str]) -> Result<Vec<u8>, CliError> {
+    let keys = git(root, &["config", "--null", "--name-only", "--list"])
+        .ok_or_else(|| failed("git", "could not read the git config"))?;
+    let settings = without_programs(&keys)?;
+    let output = command(root)
+        .args(settings.iter().flat_map(|setting| ["-c", setting.as_str()]))
+        .args(args)
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| CliError::io("could not run git", error))?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let command = args.first().copied().unwrap_or_default();
+    let reason = String::from_utf8_lossy(&output.stderr);
+    let reason = reason.lines().next().unwrap_or("no message").trim();
+    Err(failed("git", format!("git {command} failed: {reason}")))
+}
+
+/// The settings that turn off every filter and hook among the `keys` of a git config.
+fn without_programs(keys: &[u8]) -> Result<BTreeSet<String>, CliError> {
+    let mut settings = BTreeSet::new();
+    for key in keys.split(|byte| *byte == 0) {
+        let key = String::from_utf8_lossy(key);
+        let Some((section, _)) = key.rsplit_once('.') else {
+            continue;
+        };
+        let off: &[&str] = match section.split_once('.') {
+            Some(("filter", _)) => &["clean=", "process=", "required=false"],
+            Some(("hook", _)) => &["enabled=false"],
+            _ => continue,
+        };
+        // `git -c` cannot name these, so they would stay on.
+        if section.contains(['=', char::REPLACEMENT_CHARACTER]) {
+            let message = "rename the filter or hook with an odd name in the git config";
+            return Err(failed("git", message));
+        }
+        settings.extend(off.iter().map(|setting| format!("{section}.{setting}")));
+    }
+    Ok(settings)
+}
+
 fn git_text(root: &Path, args: &[&str]) -> Option<String> {
     let bytes = git(root, args)?;
     let text = String::from_utf8_lossy(&bytes).trim().to_owned();
@@ -135,18 +179,19 @@ fn default_base(root: &Path) -> Option<String> {
 /// Files that differ from `base` (committed, staged, unstaged and untracked), relative to `root`.
 /// Files that are gone are in the list too, and a renamed file is there with both names.
 pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
-    let keys = git(root, &["config", "--null", "--name-only", "--list"])
-        .ok_or_else(|| failed("git", "could not read the git config"))?;
-    let settings = without_programs(&keys)?;
-    let mut args: Vec<&str> = Vec::new();
-    for setting in &settings {
-        args.extend(["-c", setting.as_str()]);
-    }
-    args.extend(["diff", "--relative", "--name-only", "--no-renames"]);
-    // git would look into a submodule with the settings of that one.
-    args.extend(["--ignore-submodules", "-z", base]);
-    let diff = git(root, &args)
-        .ok_or_else(|| failed("git", format!("git diff against {base} failed")))?;
+    let diff = quiet(
+        root,
+        &[
+            "diff",
+            "--relative",
+            "--name-only",
+            "--no-renames",
+            // git would look into them with their own settings.
+            "--ignore-submodules",
+            "-z",
+            base,
+        ],
+    )?;
     let untracked =
         git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     let mut files: Vec<String> = diff
@@ -158,30 +203,6 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
     files.sort();
     files.dedup();
     Ok(files)
-}
-
-/// The settings that turn off every filter and hook among the `keys` of the git config. `git diff`
-/// reads changed files through a filter, and has hooks for its index.
-fn without_programs(keys: &[u8]) -> Result<BTreeSet<String>, CliError> {
-    let mut settings = BTreeSet::new();
-    for key in keys.split(|byte| *byte == 0) {
-        let key = String::from_utf8_lossy(key);
-        let Some((section, _)) = key.rsplit_once('.') else {
-            continue;
-        };
-        let off: &[&str] = match section.split_once('.') {
-            Some(("filter", _)) => &["clean=", "process=", "required=false"],
-            Some(("hook", _)) => &["enabled=false"],
-            _ => continue,
-        };
-        // `git -c` cannot name these, so they would stay on.
-        if section.contains(['=', char::REPLACEMENT_CHARACTER]) {
-            let message = "rename the filter or hook with an odd name in the git config";
-            return Err(failed("git", message));
-        }
-        settings.extend(off.iter().map(|setting| format!("{section}.{setting}")));
-    }
-    Ok(settings)
 }
 
 /// The text of `files` at `base`, for code and env files that existed then.

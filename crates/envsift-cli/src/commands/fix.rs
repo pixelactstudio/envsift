@@ -24,13 +24,13 @@ use serde_json::json;
 
 pub use self::edit::Change;
 use self::edit::Edit;
+use super::check::git;
 use super::project::{AppArg, Project};
 use super::scan::matches;
 use super::setup::EXAMPLE_FILE;
 use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
 use crate::error::{Advice, CliError, ExitStatus};
-use crate::ops::git::Git;
 use crate::share::files::{is_in_project, read_optional, write_private, write_public};
 use crate::share::gitignore::{git_ignores, is_tracked};
 use crate::ui::{Callout, Page, Tone, plural, prompt};
@@ -335,10 +335,9 @@ pub fn apply(root: &Path, fix: &Fix) -> Result<(), CliError> {
         }
     }
     if fix.kind == FixKind::Git {
-        let git = Git::new(root);
         // Git reads a plain name as a pattern, and one with `:` in front as an instruction.
         let file = format!(":(literal){}", fix.file);
-        git.bytes(&["rm", "--cached", "--quiet", "--", &file])?;
+        git::quiet(root, &["rm", "--cached", "--quiet", "--", &file])?;
     }
     let Some(text) = changed else {
         return Ok(());

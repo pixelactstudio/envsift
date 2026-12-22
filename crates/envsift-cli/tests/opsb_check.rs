@@ -7,6 +7,8 @@ mod opsb_common;
 #[cfg(unix)]
 use std::fs;
 
+#[cfg(unix)]
+use envsift_cli::commands::check::git;
 use mockito::{Matcher, Server};
 use opsb_common::{Project, fake_token, output, stdout};
 use serde_json::{Value, json};
@@ -270,11 +272,13 @@ fn starts_no_program_that_the_repository_names() {
     let report: Value = serde_json::from_str(&out).unwrap();
     let expected = ["INVOICES_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
     assert_eq!(names(&report), expected);
+    // What `envsift fix` runs to take a file out of git.
+    git::quiet(&project.root, &["rm", "--cached", ".env.example"]).unwrap();
     for name in ["monitor", "clean", "process", "hook", "config-hook"] {
         assert!(!started(name).exists(), "{name}");
     }
     // git alone does start them.
-    project.git(&["diff", "--name-only", "main"]);
+    project.git(&["add", ".env.example", "src"]);
     for name in ["monitor", "clean", "process"] {
         assert!(started(name).exists(), "{name}");
     }
