@@ -413,6 +413,33 @@ fn reads_utf16_and_names_files_it_does_not_check() {
     assert_eq!(report["filesChecked"], 1, "{stdout}");
 }
 
+#[cfg(unix)]
+#[test]
+fn runs_no_command_that_the_config_of_the_repository_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    write(&repo.join(".env"), &env);
+    commit_all(&sandbox, &repo, "config");
+    write(&repo.join("app.js"), "const a = 1;\n");
+    sandbox.git(&repo, &["add", "app.js"]);
+    let ran = sandbox.work.join("ran");
+    let monitor = sandbox.work.join("monitor.sh");
+    let script = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+    write(&monitor, &script);
+    fs::set_permissions(&monitor, fs::Permissions::from_mode(0o755)).unwrap();
+    let monitor = monitor.display().to_string();
+    sandbox.git(&repo, &["config", "core.fsmonitor", &monitor]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    guard(&sandbox, &repo, &["scan"], 1);
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    run(&mut command, 1);
+    assert!(!ran.exists());
+}
+
 #[test]
 fn allow_lets_one_value_through_and_only_that_one() {
     let sandbox = Sandbox::new();
