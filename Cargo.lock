@@ -1078,7 +1078,7 @@ checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "envsift-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "age",
  "aho-corasick",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "envsift-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "envsift-crypto"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "age",
  "age-core",
@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "envsift-proxy"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "aws-lc-rs",
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "envsift-trace-preload"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde_json",

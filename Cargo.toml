@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.86"
 license = "Apache-2.0"
@@ -12,9 +12,9 @@ homepage = "https://envsift.damnlabs.com"
 authors = ["Pixelact Studio"]
 
 [workspace.dependencies]
-envsift-core = { path = "crates/envsift-core", version = "0.3.1" }
-envsift-crypto = { path = "crates/envsift-crypto", version = "0.3.1" }
-envsift-proxy = { path = "crates/envsift-proxy", version = "0.3.1" }
+envsift-core = { path = "crates/envsift-core", version = "0.4.0" }
+envsift-crypto = { path = "crates/envsift-crypto", version = "0.4.0" }
+envsift-proxy = { path = "crates/envsift-proxy", version = "0.4.0" }
 
 aho-corasick = "1.1"
 anstream = "1"
