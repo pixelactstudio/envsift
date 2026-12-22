@@ -1020,6 +1020,7 @@ version = "0.3.1"
 dependencies = [
  "age",
  "anstream 0.6.21",
+ "anstyle",
  "assert_cmd",
  "clap",
  "clap_complete",
@@ -1031,7 +1032,6 @@ dependencies = [
  "insta",
  "mockito",
  "nix 0.30.1",
- "owo-colors",
  "predicates",
  "rand_chacha 0.3.1",
  "rpassword",
@@ -1041,9 +1041,11 @@ dependencies = [
  "signal-hook",
  "ssh-key",
  "tempfile",
+ "terminal_size",
  "thiserror 2.0.21",
  "tiny_http",
  "toml 1.2.3+spec-1.1.0",
+ "unicode-width",
  "ureq",
  "uuid",
  "zeroize",
@@ -2029,12 +2031,6 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
-
-[[package]]
-name = "owo-colors"
-version = "4.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
 
 [[package]]
 name = "p256"

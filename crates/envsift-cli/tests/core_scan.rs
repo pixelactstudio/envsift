@@ -35,6 +35,29 @@ fn prints_a_table_for_the_next_app() {
 }
 
 #[test]
+fn fits_the_table_into_a_narrow_terminal() {
+    let project = fixture("next-app");
+    for width in [60, 80, 120] {
+        let mut command = envsift(&project);
+        command.arg("scan").env("COLUMNS", width.to_string());
+        let text = stdout(&mut command, 0);
+        for line in text.lines() {
+            assert!(line.chars().count() <= width, "{width}: {line}");
+        }
+    }
+}
+
+#[test]
+fn suggests_what_to_run_next_on_stderr() {
+    let project = fixture("next-app");
+    let output = envsift(&project).arg("scan").output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("envsift why STRIPE_SECRET_KEY"), "{stderr}");
+    let quiet = envsift(&project).args(["scan", "-q"]).output().unwrap();
+    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+}
+
+#[test]
 fn prints_json_for_the_vite_app() {
     let project = fixture("vite-app");
     let text = stdout(envsift(&project).args(["scan", "--json"]), 0);
@@ -45,7 +68,8 @@ fn prints_json_for_the_vite_app() {
 fn lists_every_usage_with_details() {
     let project = fixture("next-app");
     let text = stdout(envsift(&project).args(["scan", "--details"]), 0);
-    let expected = "\nSTRIPE_SECRET_KEY\n  app/api/checkout/route.ts:3  server  typescript\n  \
+    let expected = "\nSTRIPE_SECRET_KEY  2 uses\n  \
+                    app/api/checkout/route.ts:3       server  typescript\n  \
                     components/checkout-button.tsx:4  client  typescript\n";
     assert!(text.contains(expected), "{text}");
 }
@@ -104,7 +128,8 @@ fn reports_an_empty_project() {
     let mut command = envsift(&project);
     command.arg("-C").arg(&empty).arg("scan");
     let text = stdout(&mut command, 0);
-    assert_eq!(text.trim_end(), "No env var mentions found in 0 files.");
+    assert!(text.contains("No env variables found"), "{text}");
+    assert!(text.contains("Looked at 0 files."), "{text}");
 }
 
 #[test]
