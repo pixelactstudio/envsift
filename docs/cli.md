@@ -76,7 +76,8 @@ These flags work with every command, before or after the command name:
 | `-V`, `--version` | Print the version.                                           |
 
 Data goes to stdout and messages (warnings, hints, errors) go to stderr, so `--json` output can
-be piped safely. Piped output is never shortened; in a terminal tables fit its width.
+be piped safely. Piped output is never shortened; in a terminal tables fit its width. In a terminal
+whose locale is not a UTF-8 one, such as `C`, signs and lines are ASCII characters.
 
 With `--json` an error is a JSON document too, next to the message on stderr:
 

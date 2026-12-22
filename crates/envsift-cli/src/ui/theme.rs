@@ -32,6 +32,8 @@ pub struct Theme {
     depth: Depth,
     background: Background,
     links: bool,
+    /// Whether only ASCII characters arrive on the screen.
+    is_ascii: bool,
 }
 
 impl Theme {
@@ -41,6 +43,7 @@ impl Theme {
             depth: Depth::None,
             background: Background::Unknown,
             links: false,
+            is_ascii: false,
         }
     }
 
@@ -68,8 +71,13 @@ impl Theme {
         terminal: bool,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Self {
+        // A pipe takes every character.
+        let is_ascii = terminal && !shows_unicode(env);
         if !color {
-            return Self::plain();
+            return Self {
+                is_ascii,
+                ..Self::plain()
+            };
         }
         let get = |name: &str| env(name).unwrap_or_default();
         let set = |name: &str| !get(name).is_empty();
@@ -94,7 +102,31 @@ impl Theme {
             depth,
             background: background(&get("COLORFGBG")),
             links,
+            is_ascii,
         }
+    }
+
+    /// Whether signs and lines have to be ASCII characters.
+    pub(crate) fn is_ascii(self) -> bool {
+        self.is_ascii
+    }
+
+    /// A sign as this terminal shows it.
+    pub(crate) fn sign(self, sign: &'static str) -> &'static str {
+        ascii(sign).filter(|_| self.is_ascii).unwrap_or(sign)
+    }
+
+    fn readable(self, text: &str) -> String {
+        if !self.is_ascii {
+            return text.to_owned();
+        }
+        let mut readable = String::new();
+        for c in text.chars() {
+            let mut bytes = [0; 4];
+            let shown = &*c.encode_utf8(&mut bytes);
+            readable.push_str(ascii(shown).unwrap_or(shown));
+        }
+        readable
     }
 
     /// The color of a tone, if it has one.
@@ -187,13 +219,13 @@ impl Theme {
 
     fn piece(self, span: &Span) -> (String, Style) {
         let style = self.style(span.tone);
-        let shown = &span.text;
+        let shown = self.readable(&span.text);
         if span.badge && self.has_color() {
-            (shown.clone(), style.bold().invert())
+            (shown, style.bold().invert())
         } else if span.badge && shown.len() > 1 && shown.ends_with(' ') {
             (format!("[{}]", shown.trim()), style)
         } else {
-            (shown.clone(), style)
+            (shown, style)
         }
     }
 
@@ -213,6 +245,45 @@ impl Theme {
         }
         painted
     }
+}
+
+/// Whether characters outside of ASCII arrive on the screen. tmux writes `_` for them when the
+/// locale is not a UTF-8 one, so a check mark and a cross would look the same.
+fn shows_unicode(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter();
+    let mut locale = locale.filter_map(env).filter(|locale| !locale.is_empty());
+    match locale.next() {
+        Some(locale) => {
+            let locale = locale.to_ascii_lowercase();
+            locale.contains("utf-8") || locale.contains("utf8")
+        }
+        // Terminals show them without a locale too.
+        None => env("TMUX").is_none(),
+    }
+}
+
+/// The ASCII character for a sign or line that envsift draws with, always one for one. Letters of
+/// other languages stay as they are.
+pub(crate) fn ascii(symbol: &str) -> Option<&'static str> {
+    Some(match symbol {
+        "─" => "-",
+        "│" | "├" => "|",
+        "└" => "`",
+        "╭" | "╮" | "╰" | "╯" => "+",
+        "┃" | "█" | "■" => "#",
+        "✓" | "↓" => "v",
+        "✗" | "×" => "x",
+        "›" | "→" => ">",
+        "↵" | "⏎" => "<",
+        "↑" => "^",
+        "○" => "o",
+        "…" => "~",
+        "░" | "·" => ".",
+        "•" | "●" | "◉" | "⠋" | "⠙" | "⠹" | "⠸" | "⠼" | "⠴" | "⠦" | "⠧" | "⠇" | "⠏" => {
+            "*"
+        }
+        _ => return None,
+    })
 }
 
 /// Reads `COLORFGBG`, for example `15;0`: the last number is the background color.
@@ -238,7 +309,9 @@ fn nearest(red: u8, green: u8, blue: u8) -> Ansi256Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{accent, bad, badge, dim, link, strong};
+    use crate::ui::{
+        Callout, Page, Tree, accent, bad, badge, bar, dim, link, more, score, strong,
+    };
 
     fn theme(variables: &[(&str, &str)]) -> Theme {
         Theme::detect(true, true, &|name| {
@@ -260,6 +333,50 @@ mod tests {
         let screen = [("STY", "1.pts"), ("COLORTERM", "truecolor")];
         assert_eq!(paint(&screen), "\x1b[38;5;167mx\x1b[0m");
         assert_eq!(Theme::plain().paint(&bad("x")), "x");
+    }
+
+    #[test]
+    fn the_locale_says_whether_only_ascii_arrives() {
+        let shows = |variables: &[(&str, &str)]| {
+            shows_unicode(&|name| {
+                let found = variables.iter().find(|(known, _)| *known == name);
+                found.map(|(_, value)| (*value).to_owned())
+            })
+        };
+        assert!(shows(&[]));
+        assert!(shows(&[("LANG", "de_DE.UTF-8"), ("TMUX", "/tmp/tmux")]));
+        assert!(shows(&[
+            ("LC_ALL", ""),
+            ("LC_CTYPE", "C.utf8"),
+            ("LANG", "C")
+        ]));
+        assert!(!shows(&[("LANG", "C")]));
+        assert!(!shows(&[("LC_ALL", "POSIX"), ("LANG", "de_DE.UTF-8")]));
+        assert!(!shows(&[("TMUX", "/tmp/tmux")]));
+    }
+
+    #[test]
+    fn signs_are_ascii_where_nothing_else_arrives() {
+        let mut page = Page::new();
+        for tone in [Tone::Good, Tone::Bad, Tone::Warn, Tone::Dim, Tone::Info] {
+            page.add(Callout::new(tone, "title").detail("why").next_step("envsift", "what"));
+        }
+        let mut tree = Tree::new("root");
+        let mut branch = Tree::new("a");
+        branch.push(Tree::new("deep"));
+        tree.push(branch);
+        tree.push(Tree::new("b"));
+        page.add(tree);
+        page.line(bar(3, 5, Tone::Good) + " " + score(80));
+        page.line(more(3, "use --all"));
+        page.line(Text::from("sk_l••••abc in caf\u{e9}/…/.env"));
+        let locale = |name: &str| (name == "LANG").then(|| "C".to_owned());
+        let shown = page.render(Theme::detect(false, true, &locale), 60);
+        assert!(shown.contains("sk_l****abc in caf\u{e9}/~/.env"), "{shown}");
+        assert!(shown.replace('\u{e9}', "e").is_ascii(), "{shown}");
+        let piped = page.render(Theme::detect(false, false, &locale), 60);
+        assert_eq!(piped, page.to_plain(60));
+        assert_eq!(shown.lines().count(), piped.lines().count());
     }
 
     #[test]

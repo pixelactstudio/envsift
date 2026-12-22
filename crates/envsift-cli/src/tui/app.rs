@@ -246,7 +246,7 @@ struct Notice {
 
 /// The whole app.
 pub struct App {
-    pub look: Look,
+    look: Look,
     /// Name of the repository.
     name: String,
     branch: Option<String>,

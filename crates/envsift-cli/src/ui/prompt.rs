@@ -87,7 +87,7 @@ fn look(theme: Theme) -> RenderConfig<'static> {
     let bad = sheet(theme, Tone::Bad);
     RenderConfig {
         prompt_prefix: Styled::new("?").with_style_sheet(accent),
-        answered_prompt_prefix: Styled::new("✓").with_style_sheet(accent),
+        answered_prompt_prefix: Styled::new(theme.sign("✓")).with_style_sheet(accent),
         prompt: sheet(theme, Tone::Strong),
         default_value: dim,
         placeholder: dim,
@@ -95,13 +95,13 @@ fn look(theme: Theme) -> RenderConfig<'static> {
         answer: accent,
         canceled_prompt_indicator: Styled::new("cancelled").with_style_sheet(dim),
         error_message: ErrorMessageRenderConfig::empty()
-            .with_prefix(Styled::new("✗").with_style_sheet(bad))
+            .with_prefix(Styled::new(theme.sign("✗")).with_style_sheet(bad))
             .with_message(bad),
-        highlighted_option_prefix: Styled::new("›").with_style_sheet(accent),
-        scroll_up_prefix: Styled::new("↑").with_style_sheet(dim),
-        scroll_down_prefix: Styled::new("↓").with_style_sheet(dim),
-        selected_checkbox: Styled::new("◉").with_style_sheet(accent),
-        unselected_checkbox: Styled::new("○").with_style_sheet(dim),
+        highlighted_option_prefix: Styled::new(theme.sign("›")).with_style_sheet(accent),
+        scroll_up_prefix: Styled::new(theme.sign("↑")).with_style_sheet(dim),
+        scroll_down_prefix: Styled::new(theme.sign("↓")).with_style_sheet(dim),
+        selected_checkbox: Styled::new(theme.sign("◉")).with_style_sheet(accent),
+        unselected_checkbox: Styled::new(theme.sign("○")).with_style_sheet(dim),
         selected_option: Some(accent),
         ..RenderConfig::empty()
     }
