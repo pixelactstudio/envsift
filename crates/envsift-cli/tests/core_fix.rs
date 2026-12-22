@@ -1,0 +1,230 @@
+//! `envsift fix`: what it plans, what it changes and what it leaves to a person.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod opsb_common;
+
+use std::fs;
+use std::path::PathBuf;
+
+use envsift_cli::commands::Context;
+use envsift_cli::commands::fix::{Filter, Fix, FixKind, apply, plan};
+use envsift_cli::commands::project::{AppArg, Project as Repository};
+use envsift_cli::config::Paths;
+use envsift_cli::output::Output;
+use opsb_common::{Project, describe, fake_token, stdout};
+use serde_json::Value;
+
+/// Two apps with something wrong of each kind. Returns the value that must stay secret.
+fn broken() -> (Project, String) {
+    let project = Project::empty();
+    let token = fake_token("sk_live_");
+    project.write(
+        "package.json",
+        r#"{ "name": "acme", "private": true, "workspaces": ["apps/*"] }"#,
+    );
+    let turbo = "{\n  // Shared by all apps\n  \"globalEnv\": [\n    \"API_KEY\",\n    \
+                 \"WEB_ORIGIN\"\n  ]\n}\n";
+    project.write("turbo.json", turbo);
+    project.write(
+        "apps/web/package.json",
+        r#"{ "name": "web", "scripts": { "start": "next start" },
+            "dependencies": { "next": "15" } }"#,
+    );
+    let code = "process.env.WEB_ORIGIN;\nprocess.env.STRIPE_SECRET_KEY;\n";
+    project.write("apps/web/lib/env.ts", code);
+    let env = format!("# Mine\nexport WEB_ORGIN={token} # {token}\n");
+    project.write("apps/web/.env", &env);
+    project.write("apps/web/.env.example", "WEB_ORIGIN=\n# Gone\nOLD_KEY=\n");
+    project.write(
+        "apps/api/package.json",
+        r#"{ "name": "api", "scripts": { "start": "node index.js" } }"#,
+    );
+    project.write("apps/api/index.js", "process.env.API_KEY;\n");
+    project.write("apps/api/.env.example", "API_KEY=\n");
+    project.write("apps/api/.env", &format!("API_KEY={token}\n"));
+    project.write(".gitignore", "node_modules");
+    project.git(&["init", "--quiet", "--initial-branch=main"]);
+    project.git(&["add", "apps/api"]);
+    (project, token)
+}
+
+fn planned(project: &Project, only: &[FixKind]) -> (PathBuf, Vec<Fix>) {
+    let ctx = Context {
+        output: Output::plain(),
+        paths: Paths {
+            config: project.config(),
+            state: project.config().join("state"),
+        },
+        root: project.root.clone(),
+    };
+    let repository = Repository::read(&ctx, &AppArg::default()).unwrap();
+    let filter = Filter {
+        names: Vec::new(),
+        only: only.to_vec(),
+    };
+    let fixes = plan(&repository, &filter).unwrap();
+    (repository.inventory.workspace.root.clone(), fixes)
+}
+
+fn titles(fixes: &[Fix]) -> Vec<&str> {
+    fixes.iter().map(|fix| fix.title.as_str()).collect()
+}
+
+#[test]
+fn plans_one_change_for_each_problem_without_values() {
+    let (project, token) = broken();
+    let (_, fixes) = planned(&project, &[]);
+    let expected = [
+        "Add 1 name to apps/web/.env.example",
+        "Keep apps/web/.env out of git",
+        "Add 1 name to `globalEnv` in turbo.json",
+        "Take apps/api/.env out of git and keep it here",
+        "Rename WEB_ORGIN to WEB_ORIGIN in apps/web/.env",
+        "Remove 1 name from apps/web/.env.example",
+    ];
+    assert_eq!(titles(&fixes), expected);
+    let safe: Vec<bool> = fixes.iter().map(|fix| fix.is_safe).collect();
+    assert_eq!(safe, [true, true, true, false, false, false]);
+    let json = serde_json::to_string(&fixes).unwrap();
+    assert!(!json.contains(&token), "{json}");
+    assert!(json.contains("WEB_ORGIN=…"), "{json}");
+}
+
+#[test]
+fn yes_only_makes_the_changes_that_add_names() {
+    let (project, token) = broken();
+    let env = project.read("apps/web/.env");
+    let output = project.envsift().args(["fix", "--yes"]).output().unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains(&token), "{text}");
+    let left = String::from_utf8(output.stderr).unwrap();
+    assert!(left.contains("3 changes need a person"), "{left}");
+
+    let example = project.read("apps/web/.env.example");
+    let start = "WEB_ORIGIN=\n# Gone\nOLD_KEY=\n\n";
+    assert!(example.starts_with(start), "{example}");
+    assert!(example.ends_with("\nSTRIPE_SECRET_KEY=\n"), "{example}");
+    let ignored = "node_modules\n/apps/web/.env\n";
+    assert_eq!(project.read(".gitignore"), ignored);
+    let turbo = project.read("turbo.json");
+    let list = "// Shared by all apps\n  \"globalEnv\": [\n    \"API_KEY\",\n    \
+                \"STRIPE_SECRET_KEY\",\n    \"WEB_ORIGIN\"\n  ]";
+    assert!(turbo.contains(list), "{turbo}");
+    assert_eq!(project.read("apps/web/.env"), env);
+    let tracked = project.git(&["ls-files", "apps/api/.env"]);
+    assert_eq!(tracked, "apps/api/.env\n");
+
+    // Doing it again finds nothing more to add.
+    let text = stdout(project.envsift().args(["fix", "--yes", "--json"]), 0);
+    let output: Value = serde_json::from_str(&text).unwrap();
+    let fixes = output["fixes"].as_array().unwrap();
+    assert_eq!(fixes.len(), 3, "{text}");
+    assert!(fixes.iter().all(|fix| fix["done"] == false), "{text}");
+}
+
+#[test]
+fn a_dry_run_changes_nothing() {
+    let (project, token) = broken();
+    let files = [".gitignore", "turbo.json", "apps/web/.env.example"];
+    let before: Vec<String> = files.iter().map(|file| project.read(file)).collect();
+    let mut command = project.envsift();
+    command.args(["fix", "--dry-run"]).env("COLUMNS", "80");
+    let text = stdout(&mut command, 0);
+    assert!(!text.contains(&token), "{text}");
+    assert!(text.contains("+ STRIPE_SECRET_KEY="), "{text}");
+    assert!(text.contains("- WEB_ORGIN=…"), "{text}");
+    assert!(text.contains("$ git rm --cached apps/api/.env"), "{text}");
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
+    let after: Vec<String> = files.iter().map(|file| project.read(file)).collect();
+    assert_eq!(after, before);
+
+    let args = ["fix", "stripe", "--dry-run", "--json"];
+    let text = stdout(project.envsift().args(args), 0);
+    let output: Value = serde_json::from_str(&text).unwrap();
+    let fixes = output["fixes"].as_array().unwrap();
+    let kinds: Vec<&Value> = fixes.iter().map(|fix| &fix["kind"]).collect();
+    assert_eq!(kinds, ["example", "turbo"]);
+}
+
+#[test]
+fn a_person_can_make_the_other_changes() {
+    let (project, token) = broken();
+    let kinds = [FixKind::Git, FixKind::Rename, FixKind::Stale];
+    let (root, fixes) = planned(&project, &kinds);
+    assert_eq!(fixes.len(), 3);
+    for fix in &fixes {
+        apply(&root, fix).unwrap();
+    }
+    // The file is still here, git only forgot it.
+    let env = format!("API_KEY={token}\n");
+    assert_eq!(project.read("apps/api/.env"), env);
+    assert_eq!(project.git(&["ls-files", "apps/api/.env"]), "");
+    assert!(project.read(".gitignore").ends_with("\n/apps/api/.env\n"));
+    let env = format!("# Mine\nexport WEB_ORIGIN={token} # {token}\n");
+    assert_eq!(project.read("apps/web/.env"), env);
+    assert_eq!(project.read("apps/web/.env.example"), "WEB_ORIGIN=\n");
+}
+
+#[test]
+fn agents_may_only_add_names() {
+    let (project, _) = broken();
+    let env = project.read("apps/web/.env");
+    let mut command = project.envsift();
+    command.env("AI_AGENT", "test").args(["fix", "--yes"]);
+    stdout(&mut command, 0);
+    assert!(project.read("turbo.json").contains("STRIPE_SECRET_KEY"));
+    assert_eq!(project.read("apps/web/.env"), env);
+}
+
+#[test]
+fn leaves_a_file_alone_that_changed_since_the_plan() {
+    let (project, _) = broken();
+    let (root, fixes) = planned(&project, &[FixKind::Rename, FixKind::Example]);
+    let [example, rename] = fixes.as_slice() else {
+        panic!("{:?}", titles(&fixes));
+    };
+
+    // Somebody gave the variable another value. That is not what a person said yes to.
+    let changed = "# Mine\nexport WEB_ORGIN=another\n";
+    project.write("apps/web/.env", changed);
+    let error = apply(&root, rename).unwrap_err();
+    assert_eq!(error.kind(), "changed");
+    assert!(error.message().contains("apps/web/.env has changed"));
+    assert_eq!(project.read("apps/web/.env"), changed);
+
+    // Somebody else added the name already.
+    let added = "WEB_ORIGIN=\nSTRIPE_SECRET_KEY=\n";
+    project.write("apps/web/.env.example", added);
+    assert_eq!(apply(&root, example).unwrap_err().kind(), "changed");
+    assert_eq!(project.read("apps/web/.env.example"), added);
+
+    // Other lines may change.
+    let (root, fixes) = planned(&project, &[FixKind::Rename]);
+    project.write("apps/web/.env", &format!("NEW=1\n{changed}"));
+    apply(&root, &fixes[0]).unwrap();
+    let expected = "NEW=1\n# Mine\nexport WEB_ORIGIN=another\n";
+    assert_eq!(project.read("apps/web/.env"), expected);
+}
+
+#[test]
+fn makes_the_first_example_file() {
+    let project = Project::empty();
+    let code = "process.env.API_KEY;\nprocess.env.SITE_URL;\n";
+    project.write("src/app.js", code);
+    project.write(".gitignore", ".env*\n");
+    project.git(&["init", "--quiet"]);
+    let (root, fixes) = planned(&project, &[]);
+    assert_eq!(titles(&fixes), ["Create .env.example with 2 names"]);
+    let warning = fixes[0].warning.as_deref().unwrap();
+    assert!(warning.contains("`!.env.example`"), "{warning}");
+    apply(&root, &fixes[0]).unwrap();
+    let text = fs::read_to_string(root.join(".env.example")).unwrap();
+    assert!(text.contains("API_KEY=\n"), "{text}");
+    assert!(text.contains("SITE_URL=\n"), "{text}");
+    let (_, fixes) = planned(&project, &[]);
+    assert_eq!(titles(&fixes), [""; 0]);
+}
