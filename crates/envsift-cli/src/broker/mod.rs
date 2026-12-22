@@ -34,6 +34,8 @@ pub mod mcp;
 pub mod pause;
 pub mod policy;
 pub mod process;
+#[cfg(unix)]
+pub mod screen;
 pub mod seal;
 pub mod setup;
 pub mod status;

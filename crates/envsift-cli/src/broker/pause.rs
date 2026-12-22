@@ -10,7 +10,7 @@ use std::path::Path;
 use envsift_core::time::{iso_from_unix, now_unix};
 
 use super::caller::{Caller, Person};
-use super::display::printable;
+use super::display::{ago, printable};
 use crate::error::CliError;
 use crate::share::failed;
 use crate::share::files::write_private;
@@ -26,6 +26,12 @@ pub fn since(state: &Path) -> Option<String> {
         // A file that cannot be read is there.
         Err(_) => Some(String::new()),
     }
+}
+
+/// `A person paused all agents 3 min ago.` for what [`since`] returns.
+pub fn text(since: &str) -> String {
+    let text = format!("A person paused all agents {}", ago(since, now_unix()));
+    text.trim_end().to_owned() + "."
 }
 
 /// Refuses everything from now on that is not started by a person or by a job without one. Only a

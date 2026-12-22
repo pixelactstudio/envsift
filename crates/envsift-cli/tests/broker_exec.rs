@@ -149,7 +149,8 @@ fn a_person_opens_production_for_some_minutes() {
     assert!(project.grant_file("production").is_none(), "{shown}");
     let (code, shown) = project.in_terminal(&grant, "y\n");
     assert_eq!(code, Some(0), "{shown}");
-    assert!(shown.contains("Agents can use production until"), "{shown}");
+    let answer = "Agents can use production for 5 minutes.";
+    assert!(shown.contains(answer), "{shown}");
 
     for mut agent in [project.envsift(), project.agent()] {
         let (stdout, stderr) = run_expecting(agent.args(PRODUCTION), 0);
@@ -206,6 +207,53 @@ fn people_can_ask_for_raw_output() {
     let (stdout, stderr) = run_expecting(project.envsift().args(raw), 3);
     assert!(stderr.contains("a person has to do this"), "{stderr}");
     assert_eq!(stdout, "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_sees_a_terminal_where_a_person_does() {
+    let project = Project::empty();
+    let token = secret("token", 32);
+    project.write(".env", &format!("API_TOKEN={token}\n"));
+    project.write(
+        "look.sh",
+        "for n in 0 1 2; do test -t $n && echo \"$n is a terminal\" >&2; done\n\
+         echo \"token=$API_TOKEN\"\n",
+    );
+    let line = format!("'{}' exec -- sh look.sh", env!("CARGO_BIN_EXE_envsift"));
+    for (rest, terminals) in [
+        ("", "012"),
+        ("| cat", "02"),
+        ("2> errors; cat errors", "01"),
+    ] {
+        let (_, shown) = project.shell_in_terminal(&format!("{line} {rest}"), "", |_| {});
+        for n in ["0", "1", "2"] {
+            let is_there = shown.contains(&format!("{n} is a terminal"));
+            assert_eq!(is_there, terminals.contains(n), "{rest}: {shown}");
+        }
+        assert!(shown.contains("token=[API_TOKEN]"), "{rest}: {shown}");
+        assert_hidden(&shown, &[&token]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_ends_when_envsift_is_killed() {
+    let project = Project::empty();
+    project.write(".env", "GREETING=hello\n");
+    // The shell goes on after a write that fails.
+    project.write(
+        "server.sh",
+        "echo $$ > pid; kill -KILL $PPID; while :; do echo line; sleep 0.1; done\n",
+    );
+    let line = format!(
+        "'{}' exec -- sh server.sh; sleep 2; \
+         grep -qs 'State:.[RSD]' /proc/$(cat pid)/status && echo still there; echo looked",
+        env!("CARGO_BIN_EXE_envsift")
+    );
+    let (_, shown) = project.shell_in_terminal(&line, "", |_| {});
+    assert!(shown.contains("looked"), "{shown}");
+    assert!(!shown.contains("still there"), "{shown}");
 }
 
 #[cfg(target_os = "linux")]
