@@ -41,6 +41,20 @@ const APP_KEYS = [
   { key: "q", does: "quit" },
 ]
 
+// A browser may end a line between the two hyphens of a flag.
+function keepFlags(text: string) {
+  const parts = text.split(/(\[?--[a-z][\w-]*\]?)/)
+  return parts.map((part, index) =>
+    index % 2 === 1 ? (
+      <span key={index} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    )
+  )
+}
+
 function CommandCard({ command }: { command: CliCommand }) {
   return (
     <article
@@ -49,14 +63,14 @@ function CommandCard({ command }: { command: CliCommand }) {
     >
       <h3 className="font-mono font-medium">envsift {command.name}</h3>
       <p className="mt-2 text-sm/relaxed text-muted-foreground">
-        {command.summary}
+        {keepFlags(command.summary)}
       </p>
       <pre className="mt-3 border bg-muted p-3 text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
-        <code>{command.usage}</code>
+        <code>{keepFlags(command.usage)}</code>
       </pre>
       <p className="mt-3 text-xs text-muted-foreground">Example</p>
       <pre className="mt-3 border bg-muted p-3 text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
-        <code>$ {command.example}</code>
+        <code>$ {keepFlags(command.example)}</code>
       </pre>
     </article>
   )
