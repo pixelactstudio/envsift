@@ -177,7 +177,7 @@ By default it serves the report on `127.0.0.1` (random port) until you press Ctr
 | `--trace <FILE>`     | Merge a runtime trace recorded with `envsift trace`.     |
 
 Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written or the server cannot
-start.
+start. `--machine` names the places where secrets lie, so an AI agent is refused it.
 
 `--json`: prints the full report (schema in `packages/rules/report.schema.json`) and exits
 without serving. A JSON file you write with `--json-file` can be opened on
@@ -529,15 +529,20 @@ envsift exposed [--ai] [--roots <DIR>...] [--no-history]
 ```
 
 Has your AI already seen your secrets? A read-only, offline scan of this machine that answers
-that and finds the other places secrets lie around. Values are only ever shown masked.
+that and finds the other places secrets lie around. Values are only ever shown masked: of a key in
+a provider's format, at most its first four and last three characters; of a password or a private
+key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
 Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
 Aider, Continue, Zed, Cline and Roo Code, in your home folder and your projects. For each secret
 it says which tool holds it, the project, the date, how it got there (you typed it, the agent
 read a file, a command printed it) and whether an env file of yours still holds the same value.
-Tools change their formats, so finding nothing is not proof. Compressed stores are named as not
-read.
+It says a model provider has received a secret only when it is in a chat; what a tool keeps in
+configs, logs and file copies is listed apart. VS Code's local history is no AI tool's and only
+shows in the full scan. Tools change their formats, so finding nothing is not proof. Stores that
+cannot be read (compressed ones, Windsurf's chat files) are named, so they do not count as
+checked.
 
 **The rest.** Shell profiles, shell and database client histories, cloud and package manager
 configs (`~/.aws/credentials`, `~/.npmrc`, `gh`, Terraform, gcloud, Azure, Stripe, Vercel,
@@ -547,7 +552,11 @@ files under your code folders and linked git worktrees, downloads, and clipboard
 
 Keys are recognised by their provider format, by the name they are assigned to and by being a
 copy of a value in one of your env files, also when encoded. Fake keys made by envsift are not
-reported.
+reported, nor are sample keys such as `AKIAIOSFODNN7EXAMPLE`.
+
+**AI agents.** When an AI agent runs `exposed`, it gets counts by kind of place and severity, and
+no paths, lines, hosts or masked values: a list of places would be a map to your secrets. A person
+sees everything in their own terminal.
 
 | Flag               | Effect                                                                                                                                                     |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -555,12 +564,12 @@ reported.
 | `--roots <DIR>...` | Folders to search for `.env` files. Default: the project folder plus `~/code`, `~/projects`, `~/dev`, `~/src`, `~/Developer` and `~/work` when they exist. |
 | `--no-history`     | Skip shell history files.                                                                                                                                  |
 
-`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured. Exit codes: 0 when nothing is found, 1 when
-something is.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
+found, 1 when something is.
 
 `--json`: `{ score, exposures, files, roots, ai, fakes }`. Each exposure has `locations`
 (`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`, `file`), `inUse`
-and `action`.
+and `action`. For an agent: `{ secrets, seenByAi, places, severities, unreadableAiStores, note }`.
 
 ```sh
 envsift exposed --ai
@@ -572,6 +581,7 @@ envsift exposed --ai
 envsift guard install
 envsift guard uninstall
 envsift guard scan [PATH]
+envsift guard allow <PATH[:LINE]>... [--reason <TEXT>]
 envsift guard run <pre-commit|post-merge|post-checkout>
 ```
 
@@ -580,13 +590,21 @@ Git hooks that keep secrets out of commits. `install` writes `pre-commit`, `post
 `.husky/` or `core.hooksPath` when you use them, and prints config to paste when Lefthook manages
 your hooks. `uninstall` removes only what envsift installed.
 
-- `pre-commit` checks the lines the commit adds. It **blocks** staged `.env*` files (except
-  `.example`, `.sample`, `.template` and `.envsift/*`), live provider keys, private keys,
-  database URLs with a password for a remote host, Google API keys, JSON web tokens, generated
-  values assigned to secret names, and **any value copied from a local env file**, also encoded.
-  It **warns**, and lets the commit through, about what it is not sure of: ordinary-looking
-  passwords, test folders, public browser keys. Add `envsift:allow` to a line for a false
-  positive, or skip the check once with `git commit --no-verify`.
+- `pre-commit` checks the lines the commit adds; in a merge, only those new against both sides.
+  It **blocks** live provider keys, private keys, database URLs with a strong password for a
+  remote host, Google API keys and JSON web tokens that are not public or sample ones, and a
+  **copy of a secret from a local env file**, also encoded. A staged env file is judged by what it
+  holds: blocked when it has a secret, a warning when it has only settings, and nothing when it is
+  encrypted (dotenvx). It **warns**, and lets the commit through, about what it is not sure of:
+  values that only their name marks as secret, copies of other generated values, private keys,
+  tokens and database URLs in tests or documentation, and public browser keys. In lock files,
+  translations and vendored code only provider keys and env copies count; sample keys and ids are
+  left alone. UTF-16 files are read; files it cannot check (binary, or over 10 MB) are named.
+- A false positive: `envsift guard allow <path>:<line>` writes it to `.guard-allow` with a
+  fingerprint of the value, so that the same value in that file is let through and a new one is
+  not. Commit the file. `envsift:allow` on a line works too, also in env files. `git commit
+  --no-verify` skips the check once. An AI agent cannot run `guard allow`, and when its commit is
+  blocked it is told to ask the person instead.
 - `post-merge` and `post-checkout` print variables that `.env.example` or the team files gained
   and your local `.env` lacks.
 
@@ -594,7 +612,7 @@ your hooks. `uninstall` removes only what envsift installed.
 below `PATH`.
 
 Exit codes: 0; `guard run pre-commit` and `guard scan` exit 1 when something is blocked.
-`--json`: `{ blocked, warnings, filesChecked }`.
+`--json`: `{ blocked, warnings, filesChecked, allowed, skipped }`.
 
 ```sh
 envsift guard install

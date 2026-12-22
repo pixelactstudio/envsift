@@ -243,6 +243,8 @@ time-limited human decision.
 - **Silent use of production or live keys.** They need a person, and the agent cannot answer for
   that person by passing a flag, editing the policy, writing a grant file, opening a terminal of
   its own, playing the MCP client or claiming to be a CI job.
+- **A map of your secrets.** `envsift exposed` tells an agent how many secrets this machine holds
+  and of which kind, never where. `report --machine` and `guard allow` are refused to it.
 - **Untraceable use.** The audit log records which environment and which variables each run
   received.
 
