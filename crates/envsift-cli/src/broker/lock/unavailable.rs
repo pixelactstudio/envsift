@@ -1,25 +1,33 @@
 //! Systems without a lock. Nothing here pretends to be one.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use zeroize::Zeroizing;
+
 use super::Launch;
+use crate::broker::GUIDE;
 use crate::commands::{CommandResult, Context};
-use crate::error::CliError;
+use crate::error::{CliError, ExitStatus};
 use crate::share::failed;
-use crate::share::files::write_private;
+use crate::share::files::{read_optional, write_private};
 
 /// Refuses: this system has no lock yet.
 pub fn run(_ctx: &Context, _command: &[String]) -> CommandResult {
+    check().map(|()| ExitStatus::Success)
+}
+
+/// Says why there is no lock.
+pub fn check() -> Result<(), CliError> {
     Err(failed(
         "lock_unavailable",
         "envsift cannot lock programs in on this system yet",
     )
-    .next_step(
-        "run the agent in a Linux container or virtual machine, or see `docs/agents.md` for \
-             what protects your values without the lock",
-    ))
+    .next_step(format!(
+        "run the agent in a Linux container or virtual machine; {GUIDE} says what protects your \
+         values without the lock"
+    )))
 }
 
 /// There are no helper processes without a lock.
@@ -70,7 +78,16 @@ pub fn command_in(_lock: u32) -> Option<u32> {
     None
 }
 
-/// Writes an env file that has a new value in it.
-pub fn write_env_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    write_private(path, bytes)
+/// Changes the text of an env file, or makes one.
+pub fn change_env_file(
+    path: &Path,
+    change: impl FnOnce(&str) -> Result<Zeroizing<String>, CliError>,
+) -> Result<(), CliError> {
+    let text = read_optional(path)?.unwrap_or_default();
+    write_private(path, change(&text)?.as_bytes())
+}
+
+/// Reads an env file whose values a locked agent wants to use.
+pub fn read_env_file(_path: &Path) -> Result<Option<(PathBuf, Zeroizing<String>)>, CliError> {
+    Ok(None)
 }

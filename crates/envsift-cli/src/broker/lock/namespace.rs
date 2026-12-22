@@ -12,10 +12,13 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use rustix::io::Errno;
 use rustix::mount::mount_bind;
 use rustix::thread::{LinkNameSpaceType, move_into_link_name_space};
 
+use super::find::{Identity, identity};
 use super::owner::owner_of;
 use super::{HELPER, own_program};
 
@@ -58,6 +61,22 @@ impl Entered {
         namespace_of(self.first).is_some()
     }
 
+    /// Ends everything in the lock at once: the kernel stops all that descends from its first
+    /// process.
+    pub fn stop(&self) {
+        let top = i32::try_from(self.top).map(Pid::from_raw);
+        // It can have ended by now.
+        let _stopped = top.map(|top| kill(top, Signal::SIGKILL));
+    }
+
+    /// Whether a program in the lock has a file open in a way that shows what is written to it
+    /// later, whatever its path shows.
+    pub fn has_open(&self, file: Identity) -> bool {
+        let mut processes = descendants(self.top);
+        processes.push(self.top);
+        processes.into_iter().any(|pid| has_open(pid, file))
+    }
+
     /// Covers files for the command and what shares its view.
     pub fn cover(&self, covers: &[Cover]) -> io::Result<()> {
         cover_in(&self.owner, &self.mount, covers)
@@ -81,6 +100,33 @@ impl Entered {
         }
         Ok(())
     }
+}
+
+fn has_open(pid: u32, file: Identity) -> bool {
+    let process = PathBuf::from(format!("/proc/{pid}"));
+    let entries = |folder: PathBuf| fs::read_dir(folder).into_iter().flatten().flatten();
+    // A thread can have a table of open files of its own.
+    let is_open = entries(process.join("task")).any(|thread| {
+        entries(thread.path().join("fd")).any(|open| {
+            let info = thread.path().join("fdinfo").join(open.file_name());
+            let is_it = fs::metadata(open.path()).is_ok_and(|open| identity(&open) == file);
+            is_it || holds_files(&fs::read_to_string(info).unwrap_or_default())
+        })
+    });
+    // Mapped into memory, where it stays without being open.
+    let maps = fs::read_to_string(process.join("maps")).unwrap_or_default();
+    is_open || maps.lines().any(|line| mapped_file(line) == Some(file.1))
+}
+
+/// Whether a socket has open files in it that nobody has received yet, from `/proc/<pid>/fdinfo`.
+fn holds_files(info: &str) -> bool {
+    let count = info.lines().find_map(|line| line.strip_prefix("scm_fds:"));
+    count.is_some_and(|count| count.trim() != "0")
+}
+
+/// The inode in a line of `/proc/<pid>/maps`.
+fn mapped_file(line: &str) -> Option<u64> {
+    line.split_whitespace().nth(4)?.parse().ok()
 }
 
 /// Which mount namespace a process has. `None` when it is gone.
@@ -201,6 +247,16 @@ mod tests {
         assert_eq!(namespace_of(sleep), namespace_of(std::process::id()));
 
         assert_eq!(command_in(shell.id()), None);
+
+        let open = File::open("/dev/null").unwrap();
+        let file = identity(&open.metadata().unwrap());
+        assert!(has_open(std::process::id(), file));
+        assert!(has_open(
+            shell.id(),
+            identity(&fs::metadata("/bin/sh").unwrap())
+        ));
+        assert!(!has_open(shell.id(), identity(&fs::metadata("/").unwrap())));
+        assert!(holds_files("pos:\t0\nscm_fds:\t1\n") && !holds_files("scm_fds:\t0\n"));
 
         let mut kill = Command::new("kill");
         assert!(kill.arg(sleep.to_string()).status().unwrap().success());

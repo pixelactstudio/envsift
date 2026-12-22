@@ -197,7 +197,7 @@ fn record(state: &Path) -> PathBuf {
 }
 
 /// Whether a person switched unattended runs on for this machine.
-fn is_on(state: &Path) -> bool {
+pub fn is_on(state: &Path) -> bool {
     let path = record(state);
     path.is_file()
         && Seal::open(state).is_ok_and(|seal| seal.read::<SwitchedOn>(&path, RECORD).is_some())

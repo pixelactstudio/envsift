@@ -59,15 +59,23 @@ impl Target {
             format!("{}:{}", self.host, self.port)
         }
     }
+}
 
-    /// Reads the host of an `https://` address, or a full host name by itself. The port is 443
-    /// when there is none.
-    pub fn from_address(address: &str) -> Option<Self> {
-        let address = address.trim();
-        let rest = address.strip_prefix("https://").unwrap_or(address);
-        let authority = rest.split(['/', '?', '#']).next()?;
-        Self::parse(authority, 443).filter(|target| target.host.contains('.'))
+/// The host in an address, or in a full host name by itself, as [`HostPattern`] reads it. An
+/// `http://` address only counts on this machine: anywhere else others could read the key.
+pub fn host_in(address: &str) -> Option<String> {
+    let address = address.trim();
+    let (is_plain, rest) = match address.strip_prefix("http://") {
+        Some(rest) => (true, rest),
+        None => (false, address.strip_prefix("https://").unwrap_or(address)),
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let target = Target::parse(authority, if is_plain { 80 } else { 443 })?;
+    if is_plain {
+        let is_here = is_local_name(&target.host);
+        return is_here.then(|| format!("http://{}", target.authority()));
     }
+    target.host.contains('.').then(|| target.to_string())
 }
 
 impl fmt::Display for Target {
@@ -210,23 +218,27 @@ mod tests {
 
     #[test]
     fn reads_the_host_of_an_address() {
-        let read = |text| Target::from_address(text).map(|target| target.to_string());
-        assert_eq!(
-            read("https://ab.supabase.co/x"),
-            Some("ab.supabase.co".to_owned())
-        );
-        assert_eq!(
-            read("https://ab.test:8443?x"),
-            Some("ab.test:8443".to_owned())
-        );
-        assert_eq!(
-            read("shop.myshopify.com"),
-            Some("shop.myshopify.com".to_owned())
-        );
-        assert_eq!(read("http://ab.supabase.co"), None);
-        assert_eq!(read("shop"), None);
-        assert_eq!(read("*.myshopify.com"), None);
-        assert_eq!(read("https://user:pw@evil.test"), None);
+        for (address, host) in [
+            ("https://ab.supabase.co/x", "ab.supabase.co"),
+            ("https://ab.test:8443?x", "ab.test:8443"),
+            ("shop.myshopify.com", "shop.myshopify.com"),
+            ("http://127.0.0.1:54321/rest", "http://127.0.0.1:54321"),
+            ("http://localhost", "http://localhost:80"),
+            ("http://[::1]:54321", "http://[::1]:54321"),
+        ] {
+            assert_eq!(host_in(address).as_deref(), Some(host));
+            assert!(HostPattern::parse(host).is_some(), "{host}");
+        }
+        for address in [
+            "",
+            "http://ab.supabase.co",
+            "shop",
+            "*.myshopify.com",
+            "https://user:pw@evil.test",
+            "http://localhost@evil.test",
+        ] {
+            assert_eq!(host_in(address), None, "{address}");
+        }
     }
 
     #[test]
