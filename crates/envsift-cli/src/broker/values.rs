@@ -620,7 +620,10 @@ fn filled_in(workspace: &Workspace) -> team_env::Values {
     // `loaded`; `mask` needs the other modes when it should hide what an app made of them.
     for app in &workspace.apps {
         let loaded = workspace.load_of(app, None, &process_env);
-        for (name, value) in loaded.values.iter().filter(|(name, _)| names.contains(name.as_str()))
+        for (name, value) in loaded
+            .values
+            .iter()
+            .filter(|(name, _)| names.contains(name.as_str()))
         {
             // The scrubber decides by the name, and this can be a secret with another one.
             let sources = loaded.sources_of(name);
@@ -966,7 +969,11 @@ mod tests {
         };
         let mut variables = loaded.variables.iter();
         let mixed = variables.find(|it| it.name == "MIXED").unwrap();
-        assert_eq!(mixed.value.as_str(), "ab12-ef56", "Next takes $cd34 for a reference");
+        assert_eq!(
+            mixed.value.as_str(),
+            "ab12-ef56",
+            "Next takes $cd34 for a reference"
+        );
         assert_eq!(mixed.shape().kind, ShapeKind::Secret);
         assert_eq!(shape_of("NOTE"), shape_of("DB_PASSWORD"));
         assert_eq!(shape_of("AUTH").kind, ShapeKind::Secret);
@@ -1014,7 +1021,11 @@ mod tests {
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
         // The scrubber hides those with the name of a secret.
-        for pair in [("TOKEN", "x1-y2"), ("TOKEN", "<x1-y2>"), ("NOTE", "<x1-y2>")] {
+        for pair in [
+            ("TOKEN", "x1-y2"),
+            ("TOKEN", "<x1-y2>"),
+            ("NOTE", "<x1-y2>"),
+        ] {
             assert!(found.contains(&pair), "{pair:?} is not in {found:?}");
         }
         assert!(found.iter().all(|(name, _)| *name != "B"));

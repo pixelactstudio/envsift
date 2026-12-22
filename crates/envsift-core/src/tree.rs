@@ -484,7 +484,7 @@ mod tests {
         let (_dir, root) = repository();
         let code = code_files(&root, &ScanOptions::default());
         assert_eq!(code.files, walked_by_ignore(&root));
-        assert!(code.unreadable.is_empty());
+        assert_eq!(code.unreadable, []);
         for (path, is_there) in [
             ("a.js", true),
             ("Makefile", true),
@@ -517,18 +517,22 @@ mod tests {
         for path in [".ignore", "repo/sub/.ignore"] {
             fs::remove_file(dir.path().join(path)).unwrap();
         }
+        let git = |folder: &str, args: &[&str]| {
+            let mut git = crate::git::command(&root.join(folder));
+            // Not what the person ignores everywhere.
+            git.args(["-c", "core.excludesFile="]).args(args);
+            let output = git.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let folders = ["", "module/"];
+        // Both first, so that each one only lists its own files.
+        for folder in folders {
+            git(folder, &["init", "-q"]);
+        }
         let mut expected = Vec::new();
-        for folder in ["", "module/"] {
-            let git = |args: &[&str]| {
-                let mut git = crate::git::command(&root.join(folder));
-                // Not what the person ignores everywhere.
-                git.args(["-c", "core.excludesFile="]).args(args);
-                let output = git.output().unwrap();
-                assert!(output.status.success(), "{output:?}");
-                String::from_utf8(output.stdout).unwrap()
-            };
-            git(&["init", "-q"]);
-            let files = git(&["ls-files", "--others", "--exclude-standard"]);
+        for folder in folders {
+            let files = git(folder, &["ls-files", "--others", "--exclude-standard"]);
             expected.extend(files.lines().map(|path| format!("{folder}{path}")));
         }
         expected.retain(|path| is_code(path) && !path.starts_with("node_modules/"));
@@ -581,6 +585,7 @@ mod tests {
             found.sort_unstable();
             assert!(found.into_iter().eq(0..1000), "{threads}");
         }
-        assert!(in_parallel(&[], 0, |path| Some(path.len())).is_empty());
+        let nothing = in_parallel(&[], 0, |path| Some(path.len()));
+        assert_eq!(nothing, [0; 0]);
     }
 }

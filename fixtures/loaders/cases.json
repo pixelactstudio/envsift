@@ -992,8 +992,7 @@
         ":-}": ["expo", "ruby-dotenv", "godotenv"],
         "${NO:-}": ["dotenv", "phpdotenv"]
       }
-    },
-    "differs": ["expo"]
+    }
   },
   {
     "files": {".env": "V=${NO:-a}}\n"},
@@ -1263,8 +1262,7 @@
         "$Ldb": ["python-dotenv"],
         "$Ldb${NO:-}": ["phpdotenv"]
       }
-    },
-    "differs": ["expo"]
+    }
   },
   {
     "files": {".env": "H=db\nE=\nV=\\\\$$${H:+p} \nL=later\n"},

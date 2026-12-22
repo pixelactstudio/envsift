@@ -105,7 +105,11 @@ impl Release {
                 names(&self.left_out)
             ));
         }
-        notes.extend(self.values.unclear().map(|unclear| capitalized(&unclear) + "."));
+        notes.extend(
+            self.values
+                .unclear()
+                .map(|unclear| capitalized(&unclear) + "."),
+        );
         notes
     }
 
@@ -598,7 +602,9 @@ mod tests {
         let env = format!("{env}STRIPE_SECRET_KEY={key}\n");
         let (_dir, ctx, mut release) = released(&[NEXT, (".env", &env)], &["true"]);
         let copies = ["AUTH", "FALLBACK", "LINK", "NOTE"];
-        let mut faked = copies.map(|name| format!("{name} (from STRIPE_SECRET_KEY)")).to_vec();
+        let mut faked = copies
+            .map(|name| format!("{name} (from STRIPE_SECRET_KEY)"))
+            .to_vec();
         faked.push("STRIPE_SECRET_KEY".into());
         assert_eq!(release.question.fake, faked);
         assert_eq!(release.question.real, Vec::<String>::new());

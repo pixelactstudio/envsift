@@ -131,7 +131,12 @@ pub fn load(loader: Loader, files: &[&Document], shell: Shell<'_>) -> Loaded {
     for file in files {
         // What an earlier file set is in the process now, so this one finds it there.
         let process = |name: &str| {
-            let set = || found.values.get(name).map(|value| value.as_str().to_owned());
+            let set = || {
+                found
+                    .values
+                    .get(name)
+                    .map(|value| value.as_str().to_owned())
+            };
             shell(name).or_else(set)
         };
         let lines = if loader.reads_objects() {
@@ -837,7 +842,12 @@ mod tests {
     fn knows_what_went_into_a_value() {
         let shell = BTreeMap::from([("H".to_owned(), "from-$shell-xyz".to_owned())]);
         for loader in ALL {
-            for secret in ["ab12-cd34-xyz", "'ab$cd-xyz'", "ab\\$cd-xyz", "\"ab$$cd-xyz\""] {
+            for secret in [
+                "ab12-cd34-xyz",
+                "'ab$cd-xyz'",
+                "ab\\$cd-xyz",
+                "\"ab$$cd-xyz\"",
+            ] {
                 for form in [
                     "${S}",
                     "<$S>",

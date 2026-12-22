@@ -219,7 +219,10 @@ fn knows_which_library_reads_a_file() {
         ("web/next.config.js", ""),
         ("page/package.json", r#"{"devDependencies": {"vite": "8"}}"#),
         ("page/index.html", ""),
-        ("tested/package.json", r#"{"devDependencies": {"vite": "8"}}"#),
+        (
+            "tested/package.json",
+            r#"{"devDependencies": {"vite": "8"}}"#,
+        ),
         ("tested/Dockerfile", ""),
         ("worker/package.json", r#"{"name": "worker"}"#),
         ("worker/wrangler.toml", "name = \"worker\"\n"),
