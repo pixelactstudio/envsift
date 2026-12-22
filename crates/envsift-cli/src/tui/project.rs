@@ -213,7 +213,6 @@ impl Variable {
     pub fn is_missing(&self) -> bool {
         self.apps.keys().any(|app| self.cell(*app) == Cell::Missing)
     }
-
 }
 
 /// Something that needs attention.
@@ -697,10 +696,7 @@ fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
     let name = finding.variable.clone().unwrap_or_default();
     let file = finding.file.clone().unwrap_or_default();
     let place = place(&file, finding.line.unwrap_or(1));
-    let app = project
-        .apps
-        .iter()
-        .position(|app| app.loads(&file));
+    let app = project.apps.iter().position(|app| app.loads(&file));
     let (what, why, fix) = match finding.kind {
         FindingKind::PublicSecret => (
             name.clone(),
@@ -915,7 +911,9 @@ pub mod tests {
         assert_eq!(labels, ["root", "api", "web"]);
         let (web, api) = (app(&project, "web"), app(&project, "api"));
         let key = variable(&project, "STRIPE_SECRET_KEY");
-        assert!(matches!(key.cell(web), Cell::Set(value) if value.place.file == "apps/web/.env.local"));
+        assert!(
+            matches!(key.cell(web), Cell::Set(value) if value.place.file == "apps/web/.env.local")
+        );
         assert_eq!(key.cell(api), Cell::None);
         assert!(key.secret);
         let url = variable(&project, "DATABASE_URL");
@@ -993,13 +991,20 @@ pub mod tests {
         assert_eq!(project.problems[0].what, "web is not set up yet");
         assert_eq!(project.problems[0].fix, Fix::SetUp { app: Some(web) });
         let mut problems = project.problems.iter();
-        assert!(problems.all(|it| it.what != "ONE"), "{:?}", project.problems);
+        assert!(
+            problems.all(|it| it.what != "ONE"),
+            "{:?}",
+            project.problems
+        );
     }
 
     #[test]
     fn what_something_else_sets_is_not_missing() {
         let (_dir, project) = read_files(&[
-            ("package.json", r#"{"scripts":{"dev":"next dev"},"dependencies":{"next":"15"}}"#),
+            (
+                "package.json",
+                r#"{"scripts":{"dev":"next dev"},"dependencies":{"next":"15"}}"#,
+            ),
             ("env.ts", "use(process.env.NODE_ENV, process.env.OTHER)\n"),
         ]);
         let node = variable(&project, "NODE_ENV");
