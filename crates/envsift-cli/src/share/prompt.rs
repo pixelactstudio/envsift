@@ -44,7 +44,7 @@ pub fn confirm(question: &str, yes: bool) -> Result<bool, CliError> {
 pub fn choose(question: &str, options: Vec<String>) -> Result<Vec<usize>, CliError> {
     let answer = MultiSelect::new(question, options)
         .with_page_size(ROWS)
-        .with_help_message("space: pick · →: all · enter: go on · type to search")
+        .with_help_message("space: pick · enter: go on · type to search")
         .with_validator(is_picked)
         .with_formatter(&|picked| format!("{} picked", picked.len()))
         .raw_prompt();

@@ -1,65 +1,19 @@
-//! `envsift setup` in a real terminal: answer, stop, resume, go back. Python's `pty` module is
-//! the terminal.
+//! `envsift setup` in a real terminal: answer, stop, resume, go back, and what it says about
+//! values that look wrong.
 
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
 mod opsb_common;
+mod terminal;
 
+use std::net::TcpListener;
 use std::process::Output;
 
 use opsb_common::{Project, describe};
 
-/// Runs `argv[1]` in a pseudo terminal. The other arguments are pairs: text to wait for, and
-/// what to type then. Prints everything the terminal showed and exits like the command.
-const DRIVER: &str = r#"
-import fcntl, os, pty, select, struct, sys, termios, time
-
-command, steps = sys.argv[1].split(), sys.argv[2:]
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp(command[0], command)
-fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
-shown, seen, deadline = b"", 0, time.time() + 40
-while time.time() < deadline:
-    if steps and steps[0].encode() in shown[seen:]:
-        seen = len(shown)
-        time.sleep(0.2)
-        os.write(fd, steps[1].encode())
-        steps = steps[2:]
-    if select.select([fd], [], [], 0.05)[0]:
-        try:
-            data = os.read(fd, 65536)
-        except OSError:
-            break
-        if not data:
-            break
-        shown += data
-else:
-    os.kill(pid, 9)
-sys.stdout.buffer.write(shown)
-sys.stdout.flush()
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if not steps else 99)
-"#;
-
 fn in_terminal(project: &Project, args: &str, steps: &[(&str, &str)]) -> Output {
-    let envsift = project.envsift();
-    let mut python = std::process::Command::new("python3");
-    python
-        .args(["-c", DRIVER])
-        .arg(format!("{} {args}", env!("CARGO_BIN_EXE_envsift")))
-        .current_dir(&project.root)
-        .env("TERM", "xterm-256color");
-    for (name, value) in envsift.get_envs() {
-        match value {
-            Some(value) => python.env(name, value),
-            None => python.env_remove(name),
-        };
-    }
-    for (wait, send) in steps {
-        python.args([wait, send]);
-    }
-    python.output().unwrap()
+    terminal::in_terminal(project.envsift().args(args.split(' ')), steps)
 }
 
 #[test]
@@ -138,4 +92,76 @@ fn answers_are_saved_and_the_next_run_goes_on() {
         "{env}"
     );
     assert_eq!(env.lines().last().unwrap().len(), "MAIL_TOKEN=".len() + 64);
+}
+
+#[test]
+fn points_out_values_that_look_wrong() {
+    let project = Project::empty();
+    project.write(
+        ".env.example",
+        "STRIPE_SECRET_KEY=\n# @type=url\nCALLBACK=\n",
+    );
+    let stripe = |kind: &str| format!("{kind}_{}", "0123456789abcdef".repeat(2));
+    let publishable = stripe("pk_test");
+    let typed = format!("{publishable}\r");
+    let run = in_terminal(
+        &project,
+        "setup",
+        &[
+            ("[1/2] STRIPE_SECRET_KEY", typed.as_str()),
+            ("this looks like a Stripe test publishable key", "\r"),
+            ("[2/2] CALLBACK", "nope\r"),
+            (
+                "expected a URL",
+                "\u{7f}\u{7f}\u{7f}\u{7f}https://shop.example/back\r",
+            ),
+        ],
+    );
+    let screen = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert!(!screen.contains(&publishable), "{screen}");
+    // Enter again takes the value: a provider may change what its keys look like.
+    assert_eq!(
+        project.read(".env"),
+        format!("STRIPE_SECRET_KEY={publishable}\nCALLBACK=https://shop.example/back\n")
+    );
+
+    let live = stripe("sk_live");
+    let typed = format!("{live}\r");
+    let run = in_terminal(
+        &project,
+        "setup --only STRIPE_SECRET_KEY",
+        &[
+            ("[1/1] STRIPE_SECRET_KEY", typed.as_str()),
+            ("this key works on live data", "\r"),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert!(project.read(".env").contains(&live));
+}
+
+#[test]
+fn offers_to_check_local_services() {
+    let project = Project::empty();
+    let unused = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = unused.local_addr().unwrap();
+    drop(unused);
+    let url = format!("postgres://shop:shop@{address}/shop");
+    project.write(".env.example", &format!("DATABASE_URL={url}\n"));
+    let answers = |check: &str| {
+        let steps = [
+            ("Write these to .env?", "\r"),
+            ("Check that the databases and services", check),
+        ];
+        let run = in_terminal(&project, "setup", &steps);
+        std::fs::remove_file(project.root.join(".env")).unwrap();
+        run
+    };
+    let declined = answers("n\r");
+    assert_eq!(declined.status.code(), Some(0), "{}", describe(&declined));
+    let checked = answers("\r");
+    assert_eq!(checked.status.code(), Some(1), "{}", describe(&checked));
+    let screen = String::from_utf8_lossy(&checked.stdout);
+    let silent = format!("nothing answers on {address}");
+    assert!(screen.contains(&silent), "{screen}");
 }

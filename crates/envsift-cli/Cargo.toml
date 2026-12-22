@@ -31,6 +31,7 @@ hmac = { workspace = true }
 inquire = { workspace = true }
 ratatui-core = { workspace = true }
 ratatui-crossterm = { workspace = true }
+regex = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -48,6 +49,11 @@ zeroize = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
 signal-hook = { workspace = true }
+
+# The lock (`envsift agent run`).
+[target.'cfg(target_os = "linux")'.dependencies]
+ignore = { workspace = true }
+rustix = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 ctrlc = { workspace = true }

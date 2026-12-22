@@ -329,11 +329,12 @@ jobs:
         with:
           frozen-lockfile: ${{ env.LOCKFILE_STRICT }}
 
-      - name: Install age
+      - name: Install age and bubblewrap
         run: |
           sudo apt-get update
-          sudo apt-get install -y age
+          sudo apt-get install -y age bubblewrap
           age --version
+          bwrap --version
           git --version
           node --version
           python3 --version
@@ -359,6 +360,25 @@ jobs:
 
       - name: System tests
         run: cargo nextest run --workspace --profile ci -E 'binary(/^system_/)'
+
+      - name: Show what AppArmor refused
+        if: failure()
+        run: |
+          sudo aa-status | grep -i -A2 -B2 -E 'bwrap|unpriv' || true
+          bwrap --dev-bind / / --dev /dev cat /proc/self/attr/current || true
+          sudo dmesg | grep 'apparmor="DENIED"' | tail -n 30 || true
+
+      # Ubuntu takes every right from what bubblewrap starts. On other systems a program in the
+      # lock can make namespaces of its own, which is more to hold against.
+      - name: Lock tests without Ubuntu's rules
+        if: ${{ !cancelled() }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser --remove /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          bwrap --dev-bind / / unshare --user --map-root-user --mount true
+          cargo nextest run -p envsift-cli --profile ci --test system_lock
 
       - name: Strip the binary for hands-on testing
         if: ${{ !cancelled() && hashFiles('target/debug/envsift') != '' }}

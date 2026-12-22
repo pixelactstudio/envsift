@@ -5,10 +5,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::{RngCore, SeedableRng};
+use serde_json::Value;
 use ssh_key::LineEnding;
 use ssh_key::private::Ed25519Keypair;
 
@@ -108,4 +109,80 @@ pub fn git_repo() -> tempfile::TempDir {
         .unwrap();
     assert!(status.success());
     dir
+}
+
+/// Bob, his key on a mock GitHub, and a git repository to send from and to open in.
+pub struct Setup {
+    /// Home and config folder.
+    pub config: tempfile::TempDir,
+    /// The repository.
+    pub work: tempfile::TempDir,
+    /// The mock GitHub.
+    pub server: mockito::ServerGuard,
+    /// The key that `open` uses.
+    pub bob: TestKey,
+    _mocks: Vec<mockito::Mock>,
+}
+
+impl Setup {
+    /// An empty repository and a key for bob.
+    pub fn new() -> Self {
+        let config = tempfile::tempdir().unwrap();
+        let mut server = mockito::Server::new();
+        let bob = ed25519_key(2, config.path(), "bob");
+        Self {
+            _mocks: mock_user(&mut server, "bob", &[&bob.public]),
+            work: git_repo(),
+            config,
+            server,
+            bob,
+        }
+    }
+
+    /// Writes a file of the repository.
+    pub fn write(&self, name: &str, text: &str) {
+        let path = self.work.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Reads a file of the repository.
+    pub fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.work.path().join(name)).unwrap()
+    }
+
+    /// `envsift` in the repository.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = envsift(self.config.path(), &self.server.url());
+        command.args(args).current_dir(self.work.path());
+        command
+    }
+
+    /// Runs [`Setup::command`].
+    pub fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// `envsift send --to bob` with more arguments. Returns the JSON report.
+    pub fn send(&self, args: &[&str]) -> Value {
+        let output = self.run(&[&["send", "--to", "bob", "--json"][..], args].concat());
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// `envsift open` with the key of bob.
+    pub fn open(&self, args: &[&str]) -> Output {
+        let key = self.bob.private.to_str().unwrap();
+        self.run(&[&["open", "-i", key][..], args].concat())
+    }
+}
+
+/// What a command wrote to stderr.
+pub fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// What a command wrote to stdout.
+pub fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }

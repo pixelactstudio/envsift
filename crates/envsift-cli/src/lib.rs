@@ -25,7 +25,7 @@ use clap::FromArgMatches;
 use clap::error::ErrorKind;
 
 use crate::cli::{Cli, GlobalArgs, help};
-use crate::commands::Context;
+use crate::commands::{CommandResult, Context};
 use crate::config::{Paths, process_env};
 use crate::error::{CliError, EXIT_OK};
 use crate::output::Output;
@@ -34,6 +34,9 @@ use crate::telemetry::{CommandEvent, EXIT_WAIT, Endpoint, HttpTransport};
 /// Parses the arguments, runs the command, records telemetry and returns the exit code.
 pub fn run() -> ExitCode {
     let mut args: Vec<OsString> = std::env::args_os().collect();
+    if let Some(code) = broker::lock::helper(&args) {
+        return code;
+    }
     // Read before parsing, so that help and usage errors follow them too.
     if has_flag(&args, "--no-color") {
         anstream::ColorChoice::Never.write_global();
@@ -66,7 +69,12 @@ pub fn run() -> ExitCode {
 
     let started = Instant::now();
     let result = check_folder(cli.global.directory.as_deref())
+        .and_then(|()| broker::lock::start_work())
         .and_then(|()| commands::dispatch(&cli.command, &ctx));
+    if broker::lock::is_inside() {
+        // The settings outside, also "no telemetry", cannot be trusted to be visible in here.
+        return finish(output, result);
+    }
     let event = CommandEvent {
         command: cli.command.name(),
         error_kind: result.as_ref().err().map(CliError::kind),
@@ -81,21 +89,26 @@ pub fn run() -> ExitCode {
         |notice| output.warn(notice),
     );
 
+    let code = finish(output, result);
+    if let Some(pending) = pending {
+        pending.wait(EXIT_WAIT);
+    }
+    code
+}
+
+/// Prints the error of a command, if there is one, and returns the exit code.
+fn finish(output: Output, result: CommandResult) -> ExitCode {
     let result = result.and_then(|status| match output::take_write_error() {
         Some(error) => Err(error),
         None => Ok(status),
     });
-    let code = match result {
+    ExitCode::from(match result {
         Ok(status) => status.code(),
         Err(error) => {
             output.failure(&error);
             error.exit_code()
         }
-    };
-    if let Some(pending) = pending {
-        pending.wait(EXIT_WAIT);
-    }
-    ExitCode::from(code)
+    })
 }
 
 fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {

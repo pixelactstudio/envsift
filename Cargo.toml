@@ -42,6 +42,16 @@ ratatui-crossterm = { version = "0.1", default-features = false, features = [
 regex = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rustix = { version = "1.1", features = [
+  "event",
+  "fs",
+  "mount",
+  "net",
+  "process",
+  "pty",
+  "termios",
+  "thread",
+] }
 signal-hook = "0.3"
 terminal_size = "0.4"
 thiserror = "2"

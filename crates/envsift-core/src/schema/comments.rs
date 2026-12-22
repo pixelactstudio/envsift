@@ -119,7 +119,7 @@ fn required(text: &str) -> Option<bool> {
 }
 
 /// How a comment says to make a value.
-fn generator(text: &str) -> Option<Generate> {
+pub(super) fn generator(text: &str) -> Option<Generate> {
     let spec = if let Some(found) = OPENSSL.captures(text) {
         format!("{}:{}", &found[1], &found[2])
     } else if let Some(found) = NODE.captures(text) {

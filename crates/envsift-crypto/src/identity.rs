@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use crate::encoding::b64_encode_no_pad;
 use crate::error::{Error, Result};
 use crate::keys::PublicKey;
+use crate::seal::needs_passphrase;
 use crate::time::now_iso8601;
 
 /// Asks for the passphrase of a key. Receives a short prompt such as
@@ -83,6 +84,14 @@ impl Identities {
             .collect()
     }
 
+    /// Labels and public keys of the identities. Keys in the old PEM format do not say which
+    /// public key they belong to.
+    pub fn labeled_keys(&self) -> impl Iterator<Item = (&str, Option<&PublicKey>)> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.label.as_str(), entry.public.as_ref()))
+    }
+
     /// Public keys of the identities, when known.
     pub fn public_keys(&self) -> Vec<PublicKey> {
         let mut keys: Vec<PublicKey> = Vec::new();
@@ -127,7 +136,11 @@ impl Identities {
         }
         Err(invalid(
             label,
-            "not an SSH private key or envsift identity (public keys cannot decrypt)",
+            if needs_passphrase(text.as_bytes()) {
+                "it is a backup; `envsift key restore` brings the key back"
+            } else {
+                "not an SSH private key or envsift identity (public keys cannot decrypt)"
+            },
         ))
     }
 

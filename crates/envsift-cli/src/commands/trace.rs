@@ -30,6 +30,7 @@ use self::hooks::Native;
 use super::{CommandResult, Context};
 
 use crate::broker::caller::Person;
+use crate::broker::lock::Launch;
 use crate::broker::{process, values};
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
@@ -235,10 +236,11 @@ fn trace_command(ctx: &Context, args: &TraceArgs, trace_file: &Path) -> Result<u
     }
     // The command reads the project's secrets itself, so they are hidden like `exec` does.
     let scrubber = values::scrub_set(ctx, None, None, &[])?;
+    let mut launch = Launch::from(command);
     let finished = if output.is_json() {
-        process::run_streaming_to(&mut command, program, &scrubber, io::stderr())?
+        process::run_streaming_to(&mut launch, program, &scrubber, io::stderr())?
     } else {
-        process::run_streaming(&mut command, program, &scrubber)?
+        process::run_streaming(&mut launch, program, &scrubber)?
     };
     Ok(finished.exit_code)
 }
