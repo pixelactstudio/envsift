@@ -5,11 +5,11 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use envsift_core::time::{iso_from_unix, now_unix};
 use serde::{Deserialize, Serialize};
 
+use super::git::Git;
 use super::history::CommittedFile;
 use crate::error::CliError;
 use crate::share::files::{read_optional, write_public};
@@ -111,18 +111,9 @@ impl Checklist {
 
 /// Adds the state file to `.gitignore` unless git already ignores it.
 fn ensure_ignored(root: &Path) -> Result<(), CliError> {
-    let ignored = Command::new("git")
-        // A command that the config of the repository names, which must not run here.
-        .args(["-c", "core.fsmonitor=false"])
-        .arg("-C")
-        .arg(root)
-        .args(["check-ignore", "-q", "--no-index", "--", STATE_PATH])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if ignored {
+    // The command succeeds when git ignores the file.
+    let args = ["check-ignore", "-q", "--no-index", "--", STATE_PATH];
+    if Git::new(root).optional(&args).is_some() {
         return Ok(());
     }
     let path = root.join(".gitignore");

@@ -610,9 +610,11 @@ fn runs_no_command_that_the_config_of_the_repository_names() {
     let mut command = sandbox.envsift(&repo);
     command.args(["panic", "--yes"]);
     run(&mut command, 1);
-    // 1 when it finds something, which is not what is asked here.
-    let output = sandbox.envsift(&repo).arg("exposed").output().unwrap();
-    assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+    // 1 when they find something, which is not what is asked here.
+    for args in [&["exposed"][..], &["check", "--base", "HEAD"][..]] {
+        let output = sandbox.envsift(&repo).args(args).output().unwrap();
+        assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+    }
     assert!(!ran.exists());
 }
 
