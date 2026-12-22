@@ -155,7 +155,7 @@ anything: `envsift scan 'STRIPE_*'`.
 
 | Flag                | Effect                                                                      |
 | ------------------- | --------------------------------------------------------------------------- |
-| `--missing`         | Only what code reads but nothing sets.                                      |
+| `--missing`         | Only what code reads and needs, but nothing sets.                           |
 | `--unused`          | Only what env files and example files list but nothing reads.               |
 | `--undocumented`    | Only what no example file or team file lists for the apps that read it.     |
 | `--client`          | Only what code in the browser reads.                                        |
@@ -164,18 +164,27 @@ anything: `envsift scan 'STRIPE_*'`.
 | `--app <NAME\|DIR>` | Only one app, by package name or folder. Inside an app this is the default. |
 
 Variables that the system, a platform or a tool sets, such as `NODE_ENV` or `VERCEL_URL`, are never
-missing or undocumented. A name that a schema calls optional or gives a default is not undocumented
-either: an empty line for it in an env file would take the place of the default. A name that a
-library may read by itself, such as `AWS_REGION`, that appears anywhere in the code, or whose env
-file only goes to containers (`env_file` in a Compose file) is never unused.
+missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, that
+appears anywhere in the code, or whose env file only goes to containers (`env_file` in a Compose
+file) is never unused.
+
+A name is optional, and so neither missing nor undocumented, when a schema calls it optional or has a
+default for it, or when every read of it in the app has a default next to it, such as
+`process.env.PORT ?? "3000"`, `os.getenv("PORT", "3000")`, `ENV.fetch("PORT", 3000)`,
+`env::var("PORT").unwrap_or(...)`, `${PORT:-3000}` in a shell script or a Compose file, and the same
+in PHP, Kotlin, C# and Elixir. One read without a default still needs the name, and an empty text,
+`null` or `undefined` is no default. An empty line in an env file would take the place of the
+default, so no command asks for one.
 
 Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
 `--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
-status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, neededBy,
-scope, contexts, usages }], hidden: { tests, ci }, unreadable: [{ file, reason }] }`. `status` is
-`set`, `partly` (not every app that reads it gets a value), `missing`, `automatic`, `unset` (only
-config, scripts, tests or CI mention it) or `unused`. `app` is a folder, `.` for the root.
+status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, optional,
+neededBy, scope, contexts, usages }], hidden: { tests, ci }, unreadable: [{ file, reason }] }`.
+`status` is `set`, `partly` (not every app that reads it gets a value), `missing`, `automatic`,
+`unset` (only config, scripts, tests or CI mention it) or `unused`. It is about the value only, so
+an `optional` name can be `missing`. `documented` is false when an example file should list the name
+and none does. `app` is a folder, `.` for the root.
 `source`, `setIn`, `documentedIn` and `neededBy` hold `{ file, line }`.
 
 ```sh
@@ -201,7 +210,8 @@ Symfony, Rails, Django, Flask, FastAPI and more), files that code or config name
 - what goes wrong: an empty line that hides a value, a shell variable that wins over the file, a
   value cut at `#`, `$NAME` that is not filled in, browser code that cannot see the variable, a
   secret with a prefix that sends it to the browser, a variable that Turborepo does not pass on,
-- where code reads it, where the app stops without it, and similar names for a typing mistake.
+- where code reads it, where the app stops without it or has a default, and similar names for a
+  typing mistake.
 
 Values are never shown, also not in part. You see what they look like, for example
 `Stripe key [test]` or `Postgres URL on localhost`.
@@ -216,11 +226,12 @@ Exit codes: 0 when every app that reads the variable in its own code gets a valu
 not, 2 for a usage error.
 
 `--json`: `{ root, variables: [{ variable, verdict, setBy, suggestions, apps, otherApps, usedIn,
-namedIn, neededBy, documentedIn, publicPrefix, secretLike, known }] }`. `verdict` is `set`,
-`partly`, `missing`, `automatic` or `unknown`. Each entry of `apps` is `{ app, name, framework,
-frameworkName, mode, direct, source, line, shape, shell, files, hints }`. `source` is `shell`, the
-path of a file or `null`. The `status` of a file is `used`, `overridden`, `unset`, `other-mode` (with
-`modes`), `other-app` (with `apps`) or `not-loaded`.
+namedIn, neededBy, optionalBy, documentedIn, publicPrefix, secretLike, known }] }`. `verdict` is
+`set`, `partly`, `missing`, `automatic` or `unknown`. `neededBy` is where the app stops without the
+variable, `optionalBy` is where a schema calls it optional or where the code has a default. Each
+entry of `apps` is `{ app, name, framework, frameworkName, mode, direct, source, line, shape, shell,
+files, hints }`. `source` is `shell`, the path of a file or `null`. The `status` of a file is `used`,
+`overridden`, `unset`, `other-mode` (with `modes`), `other-app` (with `apps`) or `not-loaded`.
 
 ```sh
 envsift why NEXT_PUBLIC_API_URL --mode production
@@ -914,7 +925,8 @@ example file, except tests and examples.
 
 **What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
 check at the top of a file that stops the app, zod, valibot, envalid, yup, Joi and pydantic
-schemas, `ENV.fetch`, `${NAME:?}` in a Compose file); and the words in the example file ("optional",
+schemas, `ENV.fetch`, `${NAME:?}` in a Compose file, or a default next to every read, which makes a
+variable optional); and the words in the example file ("optional",
 a heading such as "REQUIRED"). If nothing says so and only a few variables are blank, it asks for
 all of them.
 
@@ -1023,7 +1035,7 @@ pull request's base branch, or `origin`'s default branch) and reports:
 - variables that code starts to read and that no example file (`.env.example`, `.env.schema`) or
   team file lists, with the example file they belong in and whether the app stops without them. In a
   repository with several apps that is the file of the app that reads them. A variable that moved
-  to another file is not new, and one that a schema calls optional or gives a default can stay out.
+  to another file is not new, and an optional one (see [`envsift scan`](#envsift-scan)) can stay out.
 - names in example files that lost their last reader, or were added without one. They are a warning
   and do not fail the check.
 - new variables that `turbo.json` does not list for an app that reads them, as a warning.
