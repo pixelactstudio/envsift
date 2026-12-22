@@ -172,6 +172,29 @@ fn apps_that_share_a_file_are_set_up_once() {
 }
 
 #[test]
+fn values_go_into_the_file_that_the_code_names() {
+    let project = Project::empty();
+    project.write("package.json", r#"{ "workspaces": ["apps/*"] }"#);
+    project.write(
+        "apps/api/package.json",
+        r#"{ "name": "api", "dependencies": { "dotenv": "17" } }"#,
+    );
+    project.write(
+        "apps/api/server.js",
+        "require('dotenv').config({ path: '../../.env' });\n\
+         if (!process.env.API_TOKEN) throw new Error('API_TOKEN');\n",
+    );
+    let file = || report(&project, &["setup", "--app", "api", "--dry-run"], 0)["file"].clone();
+    // There is no env file yet, and nothing would read one in the folder of the app.
+    assert_eq!(file(), json!(".env"));
+    project.write("apps/api/.env.example", "API_TOKEN=\n");
+    assert_eq!(file(), json!(".env"));
+
+    project.write("apps/api/main.js", "require('dotenv').config();\n");
+    assert_eq!(file(), json!("apps/api/.env"));
+}
+
+#[test]
 fn says_what_there_is_to_pick_from() {
     let project = monorepo();
     let stderr = errors(&project, &["setup", "--yes"], 0);

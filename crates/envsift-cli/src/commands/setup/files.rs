@@ -283,6 +283,10 @@ fn place_of_new(
     }
     match repository.with_example(folder) {
         Ok(Some(job)) => job.place,
-        _ => place_in(repository, app.as_slice(), &join(folder, ENV)),
+        _ => {
+            let elsewhere = app.and_then(App::file_elsewhere);
+            let path = elsewhere.map_or_else(|| join(folder, ENV), str::to_owned);
+            place_in(repository, app.as_slice(), &path)
+        }
     }
 }

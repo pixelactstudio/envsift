@@ -595,7 +595,9 @@ impl<'a> Repository<'a> {
         let home = example.directory();
         let own = local_name(example.file_name()).unwrap_or(ENV);
         let candidates = [join(home, own), join(home, ENV), join(folder, ENV)];
-        let found = candidates.into_iter().find_map(|path| {
+        let elsewhere = apps.iter().filter_map(|app| app.file_elsewhere());
+        let elsewhere = elsewhere.map(str::to_owned);
+        let found = candidates.into_iter().chain(elsewhere).find_map(|path| {
             let workspace = self.outline_with(&path);
             let loaded = apps
                 .iter()
