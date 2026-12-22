@@ -1,0 +1,25 @@
+---
+source: crates/envsift-cli/src/ui/mod.rs
+expression: gallery().to_plain(60)
+---
+┃ ✗ STRIPE_SECRET_KEY is in git history
+┃ Anyone who can read the repository can use it. Rotate it
+┃ first, then remove the file from history.
+┃ → envsift panic  see what to rotate
+
+Needs attention  3 variables
+  Variable           First seen
+  STRIPE_SECRET_KEY  packages/…/lib/server.ts:31
+  DATABASE_URL       packages/prisma/index.ts:7
+  and 12 more (add --all)
+
+STRIPE_SECRET_KEY
+  Value   sk_l••••d20 [live]
+  Read    18 places, for example
+          packages/app-store/stripepayment/lib/server.ts
+  Health  ████████████████░░░░ 82/100
+
+  apps/web
+  ├─ .env.local:3 wins
+  │  └─ linked to ../../.env
+  └─ .env:12 overridden

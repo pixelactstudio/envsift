@@ -14,9 +14,11 @@ authors = ["Pixelact Studio"]
 [workspace.dependencies]
 envsift-core = { path = "crates/envsift-core", version = "0.3.1" }
 envsift-crypto = { path = "crates/envsift-crypto", version = "0.3.1" }
+envsift-proxy = { path = "crates/envsift-proxy", version = "0.3.1" }
 
 aho-corasick = "1.1"
-anstream = "0.6"
+anstream = "1"
+anstyle = "1"
 clap = { version = "4.5", features = ["derive", "wrap_help"] }
 clap_complete = "4.5"
 ctrlc = "3.4"
@@ -32,13 +34,14 @@ nix = { version = "0.30", default-features = false, features = [
   "process",
   "signal",
 ] }
-owo-colors = "4"
 regex = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.3"
+terminal_size = "0.4"
 thiserror = "2"
 tiny_http = "0.12"
+unicode-width = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = { version = "0.11", default-features = false }
@@ -60,6 +63,18 @@ ssh-key = { version = "0.6.7", default-features = false, features = [
 ] }
 toml = "1"
 zeroize = "1.8"
+
+# Fake keys proxy. aws-lc-rs is the TLS library ureq already brings in.
+aws-lc-rs = { version = "1.16", default-features = false, features = [
+  "aws-lc-sys",
+] }
+httparse = "1.10"
+rustls = { version = "0.23", default-features = false, features = [
+  "aws_lc_rs",
+  "std",
+  "tls12",
+] }
+webpki-root-certs = "1"
 
 # Test-only
 assert_cmd = "2"
