@@ -988,6 +988,21 @@ fn shows_what_keeps_agents_from_the_values() {
 }
 
 #[test]
+fn looks_at_the_agents_again_after_a_run_and_a_changed_file() {
+    let look = Some(Effect::LookAtAgents);
+    let mut driver = Driver::opened(Theme::plain());
+    // The work looks by itself when it knows the repository.
+    assert_eq!(driver.receive(Msg::Reading), None);
+    driver.receive(Msg::Project(shop()));
+    assert_eq!(driver.receive(Msg::Reading), look);
+    assert_eq!(driver.receive(log()), None);
+    assert_eq!(driver.receive(asked("k3f9a", "node app.js")), None);
+    let run = entry("node pay.js", 0, Outcome::Ran, Some(0));
+    let logged = happened(approvals::Event::Logged(run));
+    assert_eq!(driver.receive(logged), look);
+}
+
+#[test]
 fn a_run_says_what_became_of_its_keys() {
     let mut driver = driver();
     let mut run = entry("node pay.js", 60, Outcome::Ran, Some(0));
