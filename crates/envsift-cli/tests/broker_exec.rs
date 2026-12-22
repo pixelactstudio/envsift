@@ -256,9 +256,19 @@ fn the_policy_beside_a_shared_file_counts() {
 
     project.write(policy, "[environments.development]\nallow = \"deny\"\n");
     let refused = "does not allow the use of development values";
+    let status = |app: &str| -> serde_json::Value {
+        let mut status = project.envsift();
+        status.current_dir(project.root.join(app));
+        let (stdout, _) = run_expecting(status.args(["agent", "status", "--json"]), 0);
+        serde_json::from_str(&stdout).unwrap()
+    };
     for app in ["jobs", "web"] {
         let (_, stderr) = run(app, 3);
         assert!(stderr.contains(refused), "{app}: {stderr}");
+        let status = status(app);
+        assert_eq!(status["environments"][0]["name"], "development");
+        assert_eq!(status["environments"][0]["allow"], "deny", "{app}");
+        assert_eq!(status["real"], serde_json::json!([]), "{app}");
         let describe = ("env_describe", serde_json::json!({ "app": app }));
         let (results, _) = project.mcp(&[describe]);
         let text = results[0]["content"][0]["text"].as_str().unwrap();

@@ -557,17 +557,30 @@ pub fn in_force(ctx: &Context) -> Result<Policy, CliError> {
 /// [`in_force`] for the values of `files`. An app can load the file of another folder, through a
 /// link or a compose file, and then the rules of that folder count too. Warns about those only.
 pub fn in_force_for(ctx: &Context, files: &[PathBuf]) -> Result<Policy, CliError> {
-    let state = &ctx.paths.state;
-    let mut found = folders(state, &ctx.root)?;
+    let own = folders(&ctx.paths.state, &ctx.root)?;
+    let others = folders_beside(&ctx.paths.state, &own, files)?;
+    for folder in &others {
+        warn_about_untrusted(ctx, folder);
+    }
+    Ok(FolderPolicy::combine([own, others].concat()))
+}
+
+/// The policy files that apply to `files`, without those in `known`.
+pub fn folders_beside(
+    state: &Path,
+    known: &[FolderPolicy],
+    files: &[PathBuf],
+) -> Result<Vec<FolderPolicy>, CliError> {
+    let mut found: Vec<FolderPolicy> = Vec::new();
     for folder in files.iter().filter_map(|file| file.parent()) {
         for policy in folders(state, folder)? {
-            if found.iter().all(|known| known.folder != policy.folder) {
-                warn_about_untrusted(ctx, &policy);
+            let mut all = known.iter().chain(&found);
+            if all.all(|known| known.folder != policy.folder) {
                 found.push(policy);
             }
         }
     }
-    Ok(FolderPolicy::combine(found))
+    Ok(found)
 }
 
 fn warn_about_untrusted(ctx: &Context, folder: &FolderPolicy) {
