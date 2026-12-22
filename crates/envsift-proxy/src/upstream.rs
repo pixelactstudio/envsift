@@ -22,16 +22,73 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Where systems keep their trusted certificates, for the ones a company added.
 ///
 /// Fixed paths on purpose. `SSL_CERT_FILE` would let whoever starts the command choose who may
-/// receive the real keys.
-const SYSTEM_BUNDLES: [&str; 5] = [
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-    "/etc/ssl/ca-bundle.pem",
-    "/etc/ssl/cert.pem",
-];
+/// receive the real keys. On Windows these paths are folders that every user can create.
+const SYSTEM_BUNDLES: &[&str] = if cfg!(unix) {
+    &[
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ]
+} else {
+    &[]
+};
 
-/// The certificates servers are checked against: Mozilla's list and the system's own.
+/// Certificates that an administrator of this Mac trusts for TLS, also through a device
+/// management profile. The user's own trust settings do not count, because they can be changed
+/// without administrator rights.
+#[cfg(target_os = "macos")]
+fn administrator_roots() -> Vec<CertificateDer<'static>> {
+    use security_framework::trust_settings::{
+        Domain, TrustSettings, TrustSettingsForCertificate as Trust,
+    };
+
+    let settings = TrustSettings::new(Domain::Admin);
+    let Ok(certificates) = settings.iter() else {
+        return Vec::new();
+    };
+    certificates
+        .filter(|certificate| {
+            // No particular setting means that the certificate is trusted.
+            let trust = settings.tls_trust_settings_for_certificate(certificate);
+            matches!(trust, Ok(None | Some(Trust::TrustRoot | Trust::TrustAsRoot)))
+        })
+        .map(|certificate| CertificateDer::from(certificate.to_der()))
+        .collect()
+}
+
+/// Certificates that this Windows machine trusts for TLS, also through a group policy. The
+/// user's own list does not count, because it can be changed without administrator rights.
+#[cfg(windows)]
+fn administrator_roots() -> Vec<CertificateDer<'static>> {
+    use schannel::cert_context::ValidUses;
+    use schannel::cert_store::CertStore;
+
+    const SERVER_AUTHENTICATION: &str = "1.3.6.1.5.5.7.3.1";
+    let Ok(store) = CertStore::open_local_machine("ROOT") else {
+        return Vec::new();
+    };
+    store
+        .certs()
+        .filter(|certificate| match certificate.valid_uses() {
+            Ok(ValidUses::All) => true,
+            Ok(ValidUses::Oids(uses)) => uses.iter().any(|usage| usage == SERVER_AUTHENTICATION),
+            Err(_) => false,
+        })
+        .filter(|certificate| certificate.is_time_valid().unwrap_or(false))
+        .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
+        .collect()
+}
+
+/// Everywhere else the list is a file.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn administrator_roots() -> Vec<CertificateDer<'static>> {
+    Vec::new()
+}
+
+/// The certificates servers are checked against: Mozilla's list and the system's own. Changing
+/// the latter takes administrator rights.
 pub fn trusted_roots() -> Vec<CertificateDer<'static>> {
     let system = SYSTEM_BUNDLES
         .iter()
@@ -43,6 +100,7 @@ pub fn trusted_roots() -> Vec<CertificateDer<'static>> {
         .iter()
         .cloned()
         .chain(system.into_iter().flatten().flatten())
+        .chain(administrator_roots())
         .filter(|certificate| seen.insert(certificate.clone()))
         .collect()
 }
@@ -158,6 +216,22 @@ mod tests {
         let distinct: HashSet<_> = roots.iter().collect();
         assert_eq!(distinct.len(), roots.len());
         Upstream::new(&roots, Vec::new()).unwrap();
+    }
+
+    /// Every Windows machine comes with a few.
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_list_of_the_machine() {
+        assert_ne!(administrator_roots().len(), 0);
+    }
+
+    /// There may be none, but asking has to work.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_the_settings_of_the_administrator() {
+        for certificate in administrator_roots() {
+            assert_ne!(certificate.len(), 0);
+        }
     }
 
     #[test]
