@@ -3,24 +3,32 @@
 //! Without a terminal (CI, pipes) confirmations fail with a usage error that points at `--yes`,
 //! and passphrases come from `ENVSIFT_SSH_PASSPHRASE`.
 
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
 use envsift_crypto::identity::PassphrasePrompt;
 use inquire::list_option::ListOption;
 use inquire::validator::Validation;
 use inquire::{CustomUserError, MultiSelect};
+use ratatui_crossterm::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
+use ratatui_crossterm::crossterm::{execute, terminal};
 use zeroize::Zeroizing;
 
 use crate::config::process_env;
 use crate::error::CliError;
-use crate::ui::prompt;
+use crate::ui::{Theme, accent, dim, prompt, strong};
 
 /// Environment variable with the passphrase of an SSH key, for non-interactive use.
 pub const PASSPHRASE_ENV: &str = "ENVSIFT_SSH_PASSPHRASE";
 
 /// Options shown at once.
 const ROWS: usize = 12;
+
+/// The next key of a paste comes sooner than this, one from a person later.
+const PASTE_PAUSE: Duration = Duration::from_millis(50);
 
 /// Whether stdin is a terminal.
 pub fn interactive() -> bool {
@@ -61,6 +69,76 @@ fn is_picked(picked: &[ListOption<&String>]) -> Result<Validation, CustomUserErr
     } else {
         Validation::Valid
     })
+}
+
+/// Asks to paste something long, and shows only how long it is. A terminal cuts a line that it
+/// reads itself at 4096 characters or fewer, and the other prompts look at the whole text again for
+/// every character.
+pub fn pasted(question: &str) -> Result<Zeroizing<String>, CliError> {
+    let failed = |error| CliError::io("reading the answer", error);
+    let mut stderr = io::stderr();
+    let theme = Theme::stderr();
+    let asked = accent("?") + " " + strong(question) + " ";
+    write!(stderr, "{}", theme.paint(&asked)).map_err(failed)?;
+    let raw = RawMode::start().map_err(failed)?;
+    let text = read_paste(|length| {
+        let length = dim(format!("{length} characters "));
+        write!(io::stderr(), "{}", theme.paint(&length))
+    });
+    drop(raw);
+    writeln!(stderr).map_err(failed)?;
+    text.map_err(failed)?
+        .ok_or_else(|| CliError::failed("cancelled", "cancelled"))
+}
+
+/// Reads keys up to Enter. `None` when the person stopped. `on_paste` gets the length so far.
+fn read_paste(on_paste: impl Fn(usize) -> io::Result<()>) -> io::Result<Option<Zeroizing<String>>> {
+    let mut text = Zeroizing::new(String::new());
+    loop {
+        let key = match event::read()? {
+            Event::Paste(pasted) => {
+                text.push_str(&Zeroizing::new(pasted));
+                on_paste(text.chars().count())?;
+                continue;
+            }
+            Event::Key(key) if key.kind == KeyEventKind::Press => key,
+            _ => continue,
+        };
+        // AltGr is Ctrl and Alt on Windows.
+        let is_control =
+            key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => return Ok(None),
+            KeyCode::Char('c' | 'd') if is_control => return Ok(None),
+            KeyCode::Char(c) if !is_control => text.push(c),
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            // A line break in the middle of a paste, from a terminal that does not mark pastes.
+            KeyCode::Enter if event::poll(PASTE_PAUSE)? => {}
+            KeyCode::Enter if !text.is_empty() => return Ok(Some(text)),
+            _ => {}
+        }
+    }
+}
+
+/// The terminal hands over every key and shows none, until this is dropped.
+struct RawMode;
+
+impl RawMode {
+    fn start() -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        // An old Windows console cannot mark pastes.
+        let _marked = execute!(io::stderr(), EnableBracketedPaste);
+        Ok(Self)
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _marked = execute!(io::stderr(), DisableBracketedPaste);
+        let _restored = terminal::disable_raw_mode();
+    }
 }
 
 /// Reads a value: a hidden prompt on a terminal, otherwise all of stdin without the final

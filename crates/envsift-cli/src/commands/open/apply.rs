@@ -7,7 +7,7 @@ use envsift_core::parser::parse;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::{keep_out_of_git, not_env};
+use super::{Signature, keep_out_of_git, not_env};
 use crate::commands::Context;
 use crate::commands::setup::{AppFiles, Place};
 use crate::error::CliError;
@@ -21,6 +21,9 @@ use crate::ui::{Page, Text, Tone, dim, plural, prompt};
 const NEW_ONLY: &str = "Only add the new ones";
 const CHOOSE: &str = "Choose which ones";
 const STOP: &str = "Stop, write nothing";
+
+/// Most names in a question.
+const MAX_NAMED: usize = 4;
 
 /// Names and values.
 pub type Values = Vec<(String, Zeroizing<String>)>;
@@ -149,6 +152,7 @@ pub fn merge_into(
     ctx: &Context,
     files: &AppFiles,
     mut parts: Vec<Part>,
+    signature: Signature,
     yes: bool,
 ) -> Result<Vec<Written>, CliError> {
     if !ctx.output.is_json() {
@@ -162,7 +166,10 @@ pub fn merge_into(
         return Ok(Vec::new());
     }
     spare_public_files(ctx, &mut parts, yes)?;
-    let picked = pick_changes(&parts, yes)?;
+    let mut picked = pick_changes(&parts, yes)?;
+    if signature != Signature::Verified {
+        keep_unless_sure(ctx, &parts, &mut picked, signature, yes)?;
+    }
     if picked.is_empty() {
         note(ctx.output, "Nothing written.");
         return Ok(Vec::new());
@@ -314,6 +321,42 @@ fn spare_public_files(ctx: &Context, parts: &mut [Part], yes: bool) -> Result<()
                 "take the file out of git with `git rm --cached`, or {ask}"
             )),
     )
+}
+
+/// Asks once more before values that are there get replaced by ones that anybody can have sent. The
+/// new ones stay picked.
+fn keep_unless_sure(
+    ctx: &Context,
+    parts: &[Part],
+    picked: &mut Vec<String>,
+    signature: Signature,
+    yes: bool,
+) -> Result<(), CliError> {
+    let replaced = |name: &String| parts.iter().any(|part| part.plan.changed.contains(name));
+    let names: Vec<String> = picked
+        .iter()
+        .filter(|name| replaced(name))
+        .cloned()
+        .collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let why = if signature == Signature::Unsigned {
+        "Nobody signed this"
+    } else {
+        "The signature could not be checked"
+    };
+    let what = if names.len() > MAX_NAMED {
+        format!("the {} values that you have", names.len())
+    } else {
+        format!("your value of {}", names.join(", "))
+    };
+    if yes {
+        ctx.output.warn(&format!("{why}. It replaces {what}."));
+    } else if !prompt::confirm(&format!("{why}. Replace {what}?"), false)? {
+        picked.retain(|name| !names.contains(name));
+    }
+    Ok(())
 }
 
 /// Asks which changes to make. `yes` makes all of them.

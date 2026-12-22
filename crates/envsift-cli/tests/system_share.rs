@@ -93,7 +93,12 @@ fn open_asks_where_the_values_go() {
     assert!(setup.read(".gitignore").contains("/.env\n"));
 
     // What is left is one change, and `--merge` goes straight to it.
-    let merge = [("Merge into .env?", "\r")];
+    let sure = "Nobody signed this. Replace your value of DB_URL?";
+    let merge = [("Merge into .env?", "\r"), (sure, "\r")];
+    let (code, screen) = open(&setup, &[link, "--merge"], &merge);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(setup.read(".env").starts_with("DB_URL=old # mine\n"));
+    let merge = [("Merge into .env?", "\r"), (sure, "y\r")];
     let (code, screen) = open(&setup, &[link, "--merge"], &merge);
     assert_eq!(code, Some(0), "{screen}");
     assert!(setup.read(".env").starts_with("DB_URL=new # mine\n"));
@@ -103,6 +108,7 @@ fn open_asks_where_the_values_go() {
         ("Merge into other.env?", "Choose\r"),
         ("space: pick", "DB_URL"),
         ("DB_URL", " \r"),
+        (sure, "y\r"),
     ];
     let (code, screen) = open(&setup, &[link, "--merge", "other.env"], &choose);
     assert_eq!(code, Some(0), "{screen}");
@@ -127,7 +133,11 @@ fn open_asks_before_it_writes_where_others_can_read_or_choose() {
     assert_eq!(code, Some(0), "{screen}");
     assert!(screen.contains("Nothing written."), "{screen}");
     assert_eq!(setup.read(".env"), "TOKEN=old\n");
-    let yes = [(question, "y\r"), ("Merge into .env?", "\r")];
+    let yes = [
+        (question, "y\r"),
+        ("Merge into .env?", "\r"),
+        ("Replace your value of TOKEN?", "y\r"),
+    ];
     let (code, screen) = open(&setup, &[link, "--merge"], &yes);
     assert_eq!(code, Some(0), "{screen}");
     assert_eq!(setup.read(".env"), "TOKEN=not-a-real-token\n");
@@ -151,6 +161,100 @@ fn open_asks_before_it_writes_where_others_can_read_or_choose() {
     assert!(screen.contains("shared.env"), "{screen}");
     let text = fs::read_to_string(&shared).unwrap();
     assert_eq!(text, "TOKEN=not-a-real-token\n");
+}
+
+/// An env file that makes a link longer than a line that a terminal reads itself.
+fn long_values() -> String {
+    let mut state = 7_u64;
+    let mut word = || {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        format!("{state:016x}")
+    };
+    let lines = (0..200).map(|at| format!("V{at}={}{}{}\n", word(), word(), word()));
+    lines.collect()
+}
+
+#[test]
+fn a_long_link_becomes_a_file_or_is_pasted() {
+    let setup = Setup::new();
+    setup.write(".env", &long_values());
+    let args = ["send", "--to", "bob"];
+    let all = ("Which variables do you want to send?", "\r");
+    let question = "too many for some chats";
+    let (code, screen) = in_terminal(&setup, &args, &[all, (question, "\r")]);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(!screen.contains("/o#v2."), "{screen}");
+    let opened = setup.open(&["env.envsift"]);
+    assert_eq!(stdout(&opened), long_values());
+
+    let link = setup.send(&[])["link"].as_str().unwrap().to_owned();
+    assert!(link.len() > 5000, "{}", link.len());
+    let place = "What do you want to do with 200 variables?";
+    let paste = format!("\u{1b}[200~{link}\n\u{1b}[201~");
+    let shown = format!("{} characters", link.len() + 1);
+    let steps = [("Paste the link", paste.as_str()), (&shown, "\r"), (place, "Show\r")];
+    let (code, screen) = open(&setup, &[], &steps);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(screen.contains("V199="), "{screen}");
+    assert!(!screen.contains("/o#v2."), "the link stays hidden: {screen}");
+
+    // A terminal that does not mark a paste, and a chat that broke the link.
+    let (start, end) = link.split_at(3000);
+    let typed = format!("{start}\r{end}\r");
+    let steps = [("Paste the link", typed.as_str()), (place, "Stop\r")];
+    let (code, screen) = open(&setup, &[], &steps);
+    assert_eq!(code, Some(0), "{screen}");
+    let (code, screen) = open(&setup, &[], &[("Paste the link", "\u{3}")]);
+    assert_eq!(code, Some(3), "{screen}");
+}
+
+#[test]
+fn the_ssh_agent_signs() {
+    let mut setup = Setup::new();
+    setup.write(".env", VALUES);
+    let alice = common::ed25519_key(1, setup.config.path(), "alice");
+    fs::set_permissions(&alice.private, fs::Permissions::from_mode(0o600)).unwrap();
+    let _alice = common::mock_user(&mut setup.server, "alice", &[&alice.public]);
+    let send = setup.command(&["send", "--to", "bob", "--json", "--from", "alice"]);
+    // The agent ends with the command that it starts.
+    let mut agent = std::process::Command::new("ssh-agent");
+    agent
+        .args(["sh", "-c", "ssh-add -q \"$0\" && exec \"$@\""])
+        .arg(&alice.private)
+        .arg(send.get_program())
+        .args(send.get_args())
+        .current_dir(setup.work.path());
+    for (name, value) in send.get_envs() {
+        match value {
+            Some(value) => agent.env(name, value),
+            None => agent.env_remove(name),
+        };
+    }
+    let sent = agent.output().unwrap();
+    assert!(sent.status.success(), "{}", stderr(&sent));
+    let report: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(report["signed"], true, "{}", stderr(&sent));
+    let opened = setup.open(&[report["link"].as_str().unwrap()]);
+    assert!(stderr(&opened).contains("Signed by alice"));
+}
+
+#[test]
+fn a_first_key_is_only_made_for_those_who_need_it() {
+    let setup = Setup::new();
+    let identity = setup.config.path().join("identity.txt");
+    fs::create_dir(setup.config.path().join(".ssh")).unwrap();
+    common::ed25519_key(1, &setup.config.path().join(".ssh"), "id_ed25519");
+    let question = "Make a separate key for secrets anyway?";
+    let (code, screen) = in_terminal(&setup, &["key"], &[(question, "\r")]);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(screen.contains("envsift key check"), "{screen}");
+    assert!(!identity.exists());
+    let (code, screen) = in_terminal(&setup, &["key"], &[(question, "y\r")]);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(identity.exists());
+    // Now there is nothing left to ask.
+    let (code, screen) = in_terminal(&setup, &["key"], &[]);
+    assert_eq!(code, Some(0), "{screen}");
 }
 
 #[test]

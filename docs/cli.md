@@ -263,7 +263,8 @@ envsift report --html envsift-report.html
 
 ```text
 envsift send [FILE|-] --to <USER>... [--only <NAME>...] [--except <NAME>...] [--expires <TIME>]
-             [--note <TEXT>] [--sign] [-i <FILE>] [--out <FILE>] [--print-link] [--from <USER>] [-y]
+             [--note <TEXT>] [--sign | --no-sign] [-i <FILE>] [--out <FILE>] [--print-link]
+             [--from <USER>] [-y]
 ```
 
 Encrypts an env file (default `.env`, or stdin with `-`) to GitHub users. Recipient keys are
@@ -276,22 +277,31 @@ Before it encrypts, envsift shows the names of the variables that go out and the
 every key that can open them. It warns about keys that work on live data and about secrets in
 comments. In a terminal it asks whether to send all variables, some of them, or nothing.
 
+**Recipients see who sent it.** envsift signs with your SSH key when that asks you nothing: the key
+has no passphrase or is in the ssh agent, and it is on your GitHub profile, where recipients check
+the signature. The link also holds your GitHub name, the names of the recipients, the time and the
+number of variables, which whoever has the link can read.
+
+A link with more than 2,000 characters does not fit into one message of some chats. In a terminal
+envsift offers to write `env.envsift` instead, a file to attach.
+
 This command talks to the GitHub API to fetch public keys. The plaintext never leaves your
 machine.
 
-| Flag                      | Effect                                                                                                                      |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients, or separate them with commas.                      |
-| `--only <NAME>`           | Send only these variables, without the comments around them. `*` matches any text (`STRIPE_*`).                             |
-| `--except <NAME>`         | Send all variables but these, without the comments around them.                                                             |
-| `--expires <TIME>`        | Stop showing the values after this time: `30m`, `12h`, `7d` or `2w`.                                                        |
-| `--note <TEXT>`           | A message for the recipients, encrypted like the values.                                                                    |
-| `--sign`                  | Sign the payload with your SSH key so recipients can check it came from you.                                                |
-| `-i`, `--identity <FILE>` | SSH key used for `--sign`. Default: `~/.ssh/id_ed25519`.                                                                    |
-| `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                     |
-| `--print-link`            | Print the link even when writing a file.                                                                                    |
-| `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER` or `git config github.user`. Needed for `--sign`. |
-| `-y`, `--yes`             | Send every variable without asking.                                                                                         |
+| Flag                      | Effect                                                                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients, or separate them with commas.                       |
+| `--only <NAME>`           | Send only these variables, without the comments around them. `*` matches any text (`STRIPE_*`).                              |
+| `--except <NAME>`         | Send all variables but these, without the comments around them.                                                              |
+| `--expires <TIME>`        | Stop showing the values after this time: `30m`, `12h`, `7d` or `2w`.                                                         |
+| `--note <TEXT>`           | A message for the recipients, encrypted like the values.                                                                     |
+| `--sign`                  | Sign, also when the SSH key needs its passphrase.                                                                            |
+| `--no-sign`               | Do not sign.                                                                                                                 |
+| `-i`, `--identity <FILE>` | SSH key to sign with. Default: the one in `~/.ssh` or in the ssh agent that is on your GitHub profile.                       |
+| `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                      |
+| `--print-link`            | Print the link even when writing a file.                                                                                     |
+| `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER`, `git config github.user`, or the account of `gh`. |
+| `-y`, `--yes`             | Send every variable without asking.                                                                                          |
 
 There is no server that could delete a link, so `--expires` is a request and not a lock: from that
 time on, `envsift open` and the website refuse to show the values, but whoever has a key and kept
@@ -304,7 +314,7 @@ those versions made still open.
 Exit codes: 0, 2 for bad input (such as `--sign` without a username), 3 for lookup or
 encryption errors.
 
-`--json`: `{ to, recipients, kind, vars, names, signed, expiresAt, link, out }`.
+`--json`: `{ to, recipients, kind, vars, names, from, signed, expiresAt, link, out }`.
 
 ```sh
 envsift send .env.staging --to octocat,hubot --only 'STRIPE_*' --expires 7d
@@ -313,13 +323,19 @@ envsift send .env.staging --to octocat,hubot --only 'STRIPE_*' --expires 7d
 ### `envsift open`
 
 ```text
-envsift open <LINK|FILE> [-i <FILE>] [--print | --write <FILE> | --merge [FILE] | --app <NAME>]
+envsift open [LINK|FILE|-] [-i <FILE>] [--print | --write <FILE> | --merge [FILE] | --app <NAME>]
              [--only <NAME>...] [--except <NAME>...] [-y]
 ```
 
 Decrypts a link, a `.envsift` file or a raw `.age` file. Signed payloads are checked against the
 sender's GitHub keys before anything is decrypted. In a terminal envsift asks what to do with
 variables; otherwise the text is printed to stdout.
+
+Run `envsift open` alone to paste the link. Then it is not in the history of your shell, and it can
+have any length. Without a terminal the link or file comes from stdin.
+
+envsift says when nobody signed a link. Before `--merge` replaces a value that you have with one
+from such a link, it asks once more.
 
 `--merge` puts every variable into the env file that your app takes it from: the file that wins in
 the load order, which `envsift why` shows, and `.env` or the file you set up for new ones. It shows,
@@ -377,14 +393,14 @@ Your envsift key opens what people send you. You need one when your SSH key cann
 files (hardware keys, ECDSA keys), when you have no SSH key on GitHub, or when you want a separate
 key for secrets.
 
-| Command       | What it does                                                                                                                                                     |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have and the other keys on this machine that open what people send you.             |
-| `key show`    | Print only the public key.                                                                                                                                       |
-| `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips). |
-| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own, and which of them are on this machine.                                |
-| `key backup`  | Write a copy of the private key that only a passphrase opens. Asks for the passphrase, or makes one.                                                             |
-| `key restore` | Put the key from a backup, or from a copy of `identity.txt`, in its place.                                                                                       |
+| Command       | What it does                                                                                                                                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have and the other keys on this machine that open what people send you. Asks first when your SSH key can already do the same. |
+| `key show`    | Print only the public key.                                                                                                                                                                                 |
+| `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips).                                           |
+| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own, and which of them are on this machine.                                                                          |
+| `key backup`  | Write a copy of the private key that only a passphrase opens. Asks for the passphrase, or makes one.                                                                                                       |
+| `key restore` | Put the key from a backup, or from a copy of `identity.txt`, in its place.                                                                                                                                 |
 
 `--force` makes a new key. The old one is kept next to it as `identity.old-1.txt`, and `envsift
 open` still uses it for what was sent to it. `key restore` keeps a key that it replaces in the same

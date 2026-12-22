@@ -5,7 +5,7 @@
 //! `.envsift` file, or a raw `.age` file that `age -d` can read. Before anything is encrypted the
 //! person sees which variables go out and to which keys, and can leave some out.
 
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,9 +14,8 @@ use envsift_core::envfiles::{environment_of, is_env_file_name};
 use envsift_core::parser::parse;
 use envsift_core::rules::rules;
 use envsift_crypto::github::{GitHub, KeySource, lookup_user};
-use envsift_crypto::keys::{PublicKey, parse_keys};
-use envsift_crypto::send::{Header, Payload, PayloadKind, Terms};
-use envsift_crypto::sign::SigningKey;
+use envsift_crypto::keys::PublicKey;
+use envsift_crypto::send::{Header, LINK_PREFIX, Payload, PayloadKind, Terms};
 use envsift_crypto::{seal, time};
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -26,10 +25,10 @@ use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{resolve, shown, write_public};
-use crate::share::identities::default_signing_key;
-use crate::share::prompt::{choose, passphrase_prompt};
+use crate::share::prompt::choose;
 use crate::share::select::{Selection, assignments};
-use crate::share::{github_user, is_cut_key, live_keys, moment};
+use crate::share::signer::{self, Signer};
+use crate::share::{github_login, is_cut_key, live_keys, moment};
 use crate::ui::{Column, Page, Pairs, Table, Text, dim, plural, prompt, strong};
 
 /// The longest message Discord takes, which has the lowest limit of the common chats.
@@ -38,6 +37,11 @@ const CHAT_LIMIT: usize = 2000;
 /// Answers to which variables to send.
 const CHOOSE: &str = "Choose which ones";
 const STOP: &str = "Stop, encrypt nothing";
+
+/// The file that a long link becomes, and the answers to that question.
+const ATTACHMENT: &str = "env.envsift";
+const AS_FILE: &str = "Write env.envsift, a file to attach";
+const AS_LINK: &str = "Print the link";
 
 /// Arguments for `envsift send`.
 #[derive(Debug, Clone, Args)]
@@ -67,11 +71,16 @@ pub struct SendArgs {
     #[arg(long, value_name = "TEXT")]
     pub note: Option<String>,
 
-    /// Sign the payload with your SSH key.
+    /// Sign with your SSH key, also when that needs its passphrase. Without this it is signed when
+    /// nothing has to be asked and the key is on your GitHub profile.
     #[arg(long)]
     pub sign: bool,
 
-    /// SSH key used for `--sign` (default: ~/.ssh/id_ed25519).
+    /// Do not sign.
+    #[arg(long, conflicts_with = "sign")]
+    pub no_sign: bool,
+
+    /// SSH key to sign with (default: the one in ~/.ssh or in the ssh agent).
     #[arg(short, long, value_name = "FILE")]
     pub identity: Option<PathBuf>,
 
@@ -83,8 +92,8 @@ pub struct SendArgs {
     #[arg(long)]
     pub print_link: bool,
 
-    /// Your GitHub username, shown to recipients (default: ENVSIFT_GITHUB_USER or
-    /// `git config github.user`). Needed for `--sign`.
+    /// Your GitHub username, shown to recipients (default: ENVSIFT_GITHUB_USER,
+    /// `git config github.user`, or the account of the GitHub CLI).
     #[arg(long, value_name = "USER")]
     pub from: Option<String>,
 
@@ -193,6 +202,42 @@ struct RecipientReport {
     fingerprint: String,
 }
 
+/// Who the recipients see as the sender.
+struct Sender {
+    from: Option<String>,
+    signer: Option<Signer>,
+}
+
+impl Sender {
+    fn find(ctx: &Context, args: &SendArgs) -> Result<Self, CliError> {
+        let named = args.from.as_deref();
+        let named = named.map(|user| user.trim().trim_start_matches('@').to_owned());
+        let from = named.or_else(github_login);
+        let signer = match &from {
+            // A raw age file has no room for a signature.
+            _ if args.no_sign || is_raw(args) => None,
+            Some(from) => signer::find(ctx, args.identity.as_deref(), from, args.sign)?,
+            None if args.sign => {
+                return Err(CliError::Usage(
+                    "--sign needs your GitHub username so that recipients can check it".into(),
+                )
+                .next_step("pass `--from <USER>`, or sign in once with `gh auth login`"));
+            }
+            None => None,
+        };
+        Ok(Self { from, signer })
+    }
+
+    /// `octocat, signed with ~/.ssh/id_ed25519`.
+    fn describe(&self) -> Text {
+        match (&self.from, &self.signer) {
+            (None, _) => dim("not given; `--from <USER>` adds your GitHub name"),
+            (Some(from), None) => strong(from) + dim(", not signed"),
+            (Some(from), Some(signer)) => strong(from) + dim(format!(", signed with {}", signer.place)),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SendReport {
@@ -202,6 +247,8 @@ struct SendReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     vars: Option<usize>,
     names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
     signed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<String>,
@@ -231,8 +278,9 @@ pub fn run(ctx: &Context, args: &SendArgs) -> CommandResult {
         note: args.note.clone(),
     };
     let expires_at = terms.expires.map(time::iso8601_from_unix);
+    let sender = Sender::find(ctx, args)?;
 
-    preview(ctx, args, &content, &report, expires_at.as_deref());
+    preview(ctx, args, &content, &report, &sender, expires_at.as_deref());
     if can_choose(ctx, args, &content) {
         let question = "Which variables do you want to send?";
         let all = format!("All {}", content.names.len());
@@ -250,15 +298,22 @@ pub fn run(ctx: &Context, args: &SendArgs) -> CommandResult {
         }
     }
 
-    let payload = encrypt(ctx, args, &content, &recipients, &users, &terms)?;
-    if let Some(path) = &out {
-        write_payload(path, &payload)?;
-    }
+    let payload = encrypt(ctx, args, &content, &recipients, &users, &terms, &sender)?;
     let link = if out.is_none() || args.print_link {
         Some(payload.to_link()?)
     } else {
         None
     };
+    let file = match (&out, &link) {
+        (None, Some(link)) => offer_file(ctx, args, link)?,
+        _ => None,
+    };
+    let link = link.filter(|_| file.is_none());
+    let out = out.or(file);
+    if let Some(path) = &out {
+        write_payload(path, &payload)?;
+    }
+    let header = payload.header.as_ref();
 
     if ctx.output.is_json() {
         ctx.output.json(&SendReport {
@@ -267,7 +322,8 @@ pub fn run(ctx: &Context, args: &SendArgs) -> CommandResult {
             kind: content.kind(),
             vars: Some(content.names.len()).filter(|count| *count > 0),
             names: content.names,
-            signed: args.sign,
+            from: header.and_then(|header| header.from.clone()),
+            signed: header.is_some_and(|header| header.sig.is_some()),
             expires_at,
             link,
             out: out.map(|path| path.display().to_string()),
@@ -285,8 +341,24 @@ pub fn run(ctx: &Context, args: &SendArgs) -> CommandResult {
     if let Some(link) = &link {
         ctx.output.line(link);
     }
-    explain(ctx, link.as_deref(), expires_at.as_deref());
+    explain(ctx, link.as_deref(), out.as_deref(), expires_at.as_deref());
     Ok(ExitStatus::Success)
+}
+
+/// Offers a file when the link is too long for many chats. Returns where to write it.
+fn offer_file(ctx: &Context, args: &SendArgs, link: &str) -> Result<Option<PathBuf>, CliError> {
+    let path = resolve(ctx, Path::new(ATTACHMENT));
+    let has_reader = prompt::interactive() && io::stdout().is_terminal();
+    let is_asked = has_reader && !args.yes && !ctx.output.is_json() && !ctx.output.is_quiet();
+    if link.len() <= CHAT_LIMIT || !is_asked || path.symlink_metadata().is_ok() {
+        return Ok(None);
+    }
+    let question = format!(
+        "The link has {} characters, too many for some chats. What do you want?",
+        link.len()
+    );
+    let answer = prompt::select(&question, vec![AS_FILE, AS_LINK])?;
+    Ok((answer == AS_FILE).then_some(path))
 }
 
 /// Stops before a key goes out of which the recipient would only get the first line.
@@ -348,6 +420,7 @@ fn preview(
     args: &SendArgs,
     content: &Content,
     recipients: &[RecipientReport],
+    sender: &Sender,
     expires_at: Option<&str>,
 ) {
     let mut page = Page::new();
@@ -368,6 +441,9 @@ fn preview(
     page.add(table);
     page.end_section();
     let mut rows = Pairs::new();
+    if !is_raw(args) {
+        rows.row("From", sender.describe());
+    }
     if let Some(note) = &args.note {
         rows.row("Note", note);
     }
@@ -399,12 +475,19 @@ fn preview(
     }
 }
 
-/// Says how the link is opened and what its end date does.
-fn explain(ctx: &Context, link: Option<&str>, expires_at: Option<&str>) {
+/// Says how the link or the file is opened and what its end date does.
+fn explain(ctx: &Context, link: Option<&str>, file: Option<&Path>, expires_at: Option<&str>) {
     let out = ctx.output;
+    if let Some(file) = file {
+        let page = LINK_PREFIX.trim_end_matches('#');
+        out.hint(&format!(
+            "Attach {} to a message. It opens on {page} or with `envsift open <file>`.",
+            shown(file)
+        ));
+    }
     if let Some(link) = link {
         out.hint("The secret is in the part after #, which browsers never send to a server.");
-        out.hint("It opens in the browser or with `envsift open <link>`.");
+        out.hint("It opens in the browser, or with `envsift open`, which asks for the link.");
         if link.len() > CHAT_LIMIT {
             out.hint(&format!(
                 "The link has {} characters, more than some chats take in one message. \
@@ -430,9 +513,10 @@ fn encrypt(
     recipients: &[PublicKey],
     users: &[String],
     terms: &Terms,
+    sender: &Sender,
 ) -> Result<Payload, CliError> {
     let text = content.text.as_bytes();
-    let mut payload = if args.out.as_deref().is_some_and(is_age_path) {
+    let mut payload = if is_raw(args) {
         Payload {
             packed: false,
             header: None,
@@ -443,19 +527,16 @@ fn encrypt(
     };
     let mut header = Header::new(users.to_vec(), content.kind(), time::now_iso8601());
     header.vars = Some(content.names.len()).filter(|count| *count > 0);
-    header.from = args.from.clone().or_else(github_user);
-    if args.sign {
-        let Some(from) = header.from.clone() else {
-            return Err(CliError::Usage(
-                "--sign needs your GitHub username so recipients can check it: pass --from <USER> \
-                 or set ENVSIFT_GITHUB_USER"
-                    .into(),
-            ));
-        };
-        let signer = load_signer(ctx, args.identity.as_deref())?;
-        let github = GitHub::from_env(&process_env);
-        warn_if_key_not_on_github(ctx, &github, &from, signer.public_key());
-        header.set_signature(&signer.sign(&payload.age)?);
+    header.from.clone_from(&sender.from);
+    if let Some(signer) = &sender.signer {
+        match signer.sign(&payload.age) {
+            Ok(signature) => header.set_signature(&signature),
+            Err(error) if args.sign => return Err(error),
+            Err(error) => {
+                let reason = error.message();
+                ctx.output.warn(&format!("Not signed: {reason}."));
+            },
+        }
     }
     payload.header = Some(header);
     Ok(payload)
@@ -555,41 +636,9 @@ fn find_recipients(
     Ok((recipients, report))
 }
 
-fn load_signer(ctx: &Context, identity: Option<&Path>) -> Result<SigningKey, CliError> {
-    let path = identity
-        .map(|path| resolve(ctx, path))
-        .or_else(default_signing_key)
-        .ok_or_else(|| CliError::Usage("pass -i <ssh key> to sign".into()))?;
-    let pem = std::fs::read_to_string(&path)
-        .map(Zeroizing::new)
-        .map_err(|error| CliError::io(format!("reading {}", path.display()), error))?;
-    let label = path.display().to_string();
-    Ok(SigningKey::from_openssh(
-        &pem,
-        &label,
-        &passphrase_prompt(),
-    )?)
-}
-
-/// Recipients check signatures against the sender's GitHub keys, so warn early when the
-/// signing key is not one of them. Lookup failures are only shown with `--verbose`.
-fn warn_if_key_not_on_github(ctx: &Context, source: &dyn KeySource, from: &str, key: &PublicKey) {
-    match source.ssh_keys(from) {
-        Ok(lines) => {
-            let keys = parse_keys(lines.iter().map(String::as_str)).keys;
-            if !keys.contains(key) {
-                ctx.output.warn(&format!(
-                    "your signing key {} is not on github.com/{from}.keys, so recipients will \
-                     see an invalid signature",
-                    key.fingerprint()
-                ));
-            }
-        }
-        Err(error) => {
-            ctx.output
-                .detail(&format!("could not check your GitHub keys: {error}"));
-        }
-    }
+/// Whether the output is an age file without a header.
+fn is_raw(args: &SendArgs) -> bool {
+    args.out.as_deref().is_some_and(is_age_path)
 }
 
 fn is_age_path(path: &Path) -> bool {

@@ -10,7 +10,9 @@ pub mod identities;
 pub mod merge;
 pub mod prompt;
 pub mod select;
+pub mod signer;
 pub mod team_env;
+pub mod tools;
 
 use envsift_core::rules::rules;
 use envsift_core::shape::KeyMode;
@@ -59,6 +61,11 @@ pub fn github_user() -> Option<String> {
     let user = String::from_utf8(output.stdout).ok()?;
     let user = user.trim();
     (!user.is_empty()).then(|| user.to_owned())
+}
+
+/// The same, else the account that the GitHub CLI is signed in to.
+pub fn github_login() -> Option<String> {
+    github_user().or_else(tools::gh_user)
 }
 
 /// The names of keys that work on live data, for example at a payment provider.
