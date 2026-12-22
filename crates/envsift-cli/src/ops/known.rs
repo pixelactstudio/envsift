@@ -10,6 +10,7 @@ use envsift_core::envfiles::environment_of;
 use envsift_core::parser::parse;
 use envsift_core::rules::rules;
 use envsift_core::scrub::encoded_forms;
+use regex::bytes::RegexSet;
 use zeroize::Zeroizing;
 
 use super::detect::{self, ALLOW_MARKER, Detection, EnvUse, Found, Names};
@@ -269,13 +270,21 @@ pub struct Searcher {
     rule_words: Option<AhoCorasick>,
     /// Words of secret-looking names, in any case.
     name_words: Option<AhoCorasick>,
+    /// The rules that no word stands for, such as the one for Discord bot tokens.
+    wordless: Option<RegexSet>,
 }
 
 impl Searcher {
     /// A searcher for these env values.
     pub fn new(known: KnownValues) -> Self {
         let keywords = rules().rules.iter().flat_map(|rule| &rule.keywords);
-        let keywords = keywords.map(String::as_str).chain(["key-"]);
+        let keywords = keywords.map(String::as_str);
+        // A rule with variable names only counts next to one of them, which the names find.
+        let wordless = rules()
+            .rules
+            .iter()
+            .filter(|rule| rule.keywords.is_empty() && rule.names.is_empty());
+        let wordless = RegexSet::new(wordless.map(|rule| &rule.pattern)).ok();
         let names = [
             "bearer",
             "credential",
@@ -291,21 +300,27 @@ impl Searcher {
             known,
             rule_words: AhoCorasick::new(keywords).ok(),
             name_words: any_case.build(names).ok(),
+            wordless,
         }
     }
 
     /// Whether `bytes` can hold a secret. Cheap, to skip most of a large file.
     pub fn might_hold(&self, bytes: &[u8]) -> bool {
-        self.has_words(bytes) || self.known.is_match(bytes)
+        self.might_match(bytes) || self.known.is_match(bytes)
     }
 
     /// Whether a rule or a secret-looking name can match in `bytes`.
-    fn has_words(&self, bytes: &[u8]) -> bool {
+    fn might_match(&self, bytes: &[u8]) -> bool {
         let words = [&self.rule_words, &self.name_words];
-        words
+        let worded = words
             .into_iter()
             .flatten()
-            .any(|words| words.is_match(bytes))
+            .any(|words| words.is_match(bytes));
+        worded
+            || self
+                .wordless
+                .as_ref()
+                .is_some_and(|rules| rules.is_match(bytes))
     }
 
     /// Secrets in `text`: what the rules and names find line by line, and every copy of an env
@@ -315,7 +330,7 @@ impl Searcher {
         let mut found = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             // Env values are looked for once, over the whole text, in `add_copies`.
-            if !line.contains(ALLOW_MARKER) && self.has_words(line.as_bytes()) {
+            if !line.contains(ALLOW_MARKER) && self.might_match(line.as_bytes()) {
                 detect::scan_line(line, index + 1, names, &mut found);
             }
         }
@@ -461,6 +476,19 @@ mod tests {
         assert_eq!(found[1].value, session());
         let allowed = format!("x = \"{}\" // envsift:allow\n", password());
         assert_eq!(searcher.find(&allowed, Names::Source).len(), 0);
+    }
+
+    #[test]
+    fn finds_keys_that_no_word_stands_for() {
+        let searcher = Searcher::new(KnownValues::default());
+        let [head, tail] = ["x7Qp".repeat(6), "Zn9Cj".repeat(6)];
+        let mailgun = "0123456789abcdef".repeat(2);
+        for code in [
+            format!("client.login(\"M{head}.Cl2FMQ.{tail}\");"),
+            format!("send(\"{mailgun}-1a2b3c4d-5e6f7a8b\")"),
+        ] {
+            assert_eq!(searcher.find(&code, Names::Source).len(), 1, "{code}");
+        }
     }
 
     #[test]
