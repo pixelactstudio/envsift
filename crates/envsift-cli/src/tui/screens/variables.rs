@@ -658,7 +658,7 @@ fn describe(value: &Value) -> Text {
     }
     let mut text = dim("••••••••  ");
     match shape.mode {
-        Some(KeyMode::Live) => text += badge(Tone::Bad, "live") + " ",
+        Some(KeyMode::Live) => text += badge(live(value), "live") + " ",
         Some(KeyMode::Test) => text += badge(Tone::Good, "test") + " ",
         None => {}
     }
@@ -675,6 +675,15 @@ fn describe(value: &Value) -> Text {
         text += warn(format!(", valid until {}", end.get(..10).unwrap_or(end)));
     }
     text
+}
+
+/// The tone of a live key: bad only when it must stay secret.
+fn live(value: &Value) -> Tone {
+    if value.is_secret {
+        Tone::Bad
+    } else {
+        Tone::Warn
+    }
 }
 
 /// The kind of a value in a word or two.
@@ -924,7 +933,7 @@ fn busiest(project: &Project, count: usize) -> Vec<usize> {
 fn short(value: &Value, is_secret: bool) -> Text {
     let shape = &value.shape;
     match shape.mode {
-        Some(KeyMode::Live) => bad("live key"),
+        Some(KeyMode::Live) => Text::toned(live(value), "live key"),
         Some(KeyMode::Test) => good("test key"),
         None if shape.kind == ShapeKind::Empty => warn("empty"),
         None if is_secret && matches!(shape.kind, ShapeKind::Text | ShapeKind::Hex) => {
@@ -939,7 +948,7 @@ fn state(cell: Cell<'_>) -> Text {
     match cell {
         Cell::None => Text::new(),
         Cell::Set(value) => match value.shape.mode {
-            Some(KeyMode::Live) => bad("live"),
+            Some(KeyMode::Live) => Text::toned(live(value), "live"),
             Some(KeyMode::Test) => good("test"),
             None => good("✓"),
         },

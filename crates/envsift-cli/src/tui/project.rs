@@ -168,6 +168,8 @@ pub enum Read {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Value {
     pub shape: Shape,
+    /// Whether it must stay secret. A publishable key does not have to, also a live one.
+    pub is_secret: bool,
     pub place: Place,
     /// Other files the app loads that set it too, but lose.
     pub overridden: Vec<String>,
@@ -232,11 +234,16 @@ pub struct Problem {
 impl Problem {
     /// The tone of its mark.
     pub fn tone(&self) -> Tone {
-        match self.severity {
-            Severity::Critical | Severity::High => Tone::Bad,
-            Severity::Medium | Severity::Low => Tone::Warn,
-            Severity::Info => Tone::Dim,
-        }
+        tone(self.severity)
+    }
+}
+
+/// The tone of a mark for something this bad.
+pub fn tone(severity: Severity) -> Tone {
+    match severity {
+        Severity::Critical | Severity::High => Tone::Bad,
+        Severity::Medium | Severity::Low => Tone::Warn,
+        Severity::Info => Tone::Dim,
     }
 }
 
@@ -502,6 +509,7 @@ impl Variables {
             let in_app = self.get(&entry.key).apps.entry(position).or_default();
             in_app.value = Some(Value {
                 shape: shape(&entry.key, &entry.value),
+                is_secret: is_secret_like(&entry.key, &entry.value),
                 place: place(
                     found.file.link_to.as_ref().unwrap_or(&found.file.path),
                     entry.line,
@@ -596,13 +604,28 @@ fn problems(inventory: &Inventory, project: &Project) -> Vec<Problem> {
     };
     let findings = findings::compute(&input);
     for finding in &findings {
-        problems.extend(from_finding(finding, project));
+        let mut problem = from_finding(finding, project);
+        if finding.kind == FindingKind::LiveKeyInDev && is_publishable(inventory, finding) {
+            if let Some(problem) = &mut problem {
+                problem.severity = Severity::Low;
+                problem.why = format!("public, but {}", problem.why);
+            }
+        }
+        problems.extend(problem);
     }
     problems.extend(undocumented(project));
     problems.extend(unused(project));
     problems.extend(not_read(inventory));
     problems.sort_by_key(|problem| problem.severity);
     problems
+}
+
+/// Whether the value that a finding is about may be public.
+fn is_publishable(inventory: &Inventory, finding: &Finding) -> bool {
+    let mut files = inventory.workspace.env_files.iter();
+    let file = files.find(|file| Some(&file.path) == finding.file.as_ref());
+    let entry = file.and_then(|file| file.document.get(finding.variable.as_deref()?));
+    entry.is_some_and(|entry| !is_secret_like(&entry.key, &entry.value))
 }
 
 /// One line for everything that has no value yet, instead of one per variable.
@@ -656,7 +679,7 @@ fn missing(project: &Project, variable: &Variable) -> Option<Problem> {
     Some(Problem {
         severity: Severity::Critical,
         what: variable.name.clone(),
-        why: "the app does not start without it".to_owned(),
+        why: format!("{} not start without it", readers(project, &apps)),
         fix: if can_generate {
             Fix::Generate { name, app }
         } else {
@@ -664,6 +687,21 @@ fn missing(project: &Project, variable: &Variable) -> Option<Problem> {
         },
         apps,
     })
+}
+
+/// `web does`, `web and api do`, or `the app does` when there is only one.
+fn readers(project: &Project, apps: &BTreeSet<usize>) -> String {
+    if project.apps.iter().filter(|app| app.is_app).count() < 2 {
+        return "the app does".to_owned();
+    }
+    let names = apps.iter().map(|app| project.apps[*app].label.as_str());
+    let names: Vec<&str> = names.collect();
+    match names.as_slice() {
+        [name] => format!("{name} does"),
+        [first, second] => format!("{first} and {second} do"),
+        [first, others @ ..] => format!("{first} and {} more do", others.len()),
+        [] => "the app does".to_owned(),
+    }
 }
 
 /// Variables that have a value, but that turbo keeps from the tasks that read them.
@@ -1014,6 +1052,56 @@ pub mod tests {
             "{:?}",
             project.problems
         );
+    }
+
+    #[test]
+    fn a_live_key_for_browsers_is_no_leak() {
+        let live = |prefix: &str| format!("{prefix}_{}_{}", "live", "FAKE0000000000000000");
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"dependencies":{"next":"15"}}"#),
+            (
+                ".env.local",
+                &format!("NEXT_PUBLIC_STRIPE_KEY={}\nSTRIPE_KEY={}\n", live("pk"), live("sk")),
+            ),
+            (
+                "pay.ts",
+                "use(process.env.NEXT_PUBLIC_STRIPE_KEY, process.env.STRIPE_KEY)\n",
+            ),
+        ]);
+        let tone = |name: &str| {
+            let mut problems = project.problems.iter();
+            let problem = problems.find(|it| it.what == name && it.why.contains("live"));
+            problem.unwrap().tone()
+        };
+        assert_eq!(tone("NEXT_PUBLIC_STRIPE_KEY"), Tone::Warn);
+        assert_eq!(tone("STRIPE_KEY"), Tone::Bad);
+        let is_secret = |name: &str| match variable(&project, name).cell(0) {
+            Cell::Set(value) => value.is_secret,
+            other => panic!("{other:?}"),
+        };
+        assert!(!is_secret("NEXT_PUBLIC_STRIPE_KEY"));
+        assert!(is_secret("STRIPE_KEY"));
+    }
+
+    #[test]
+    fn names_the_apps_that_do_not_start() {
+        let mut files = WEB.to_vec();
+        files.push(("apps/web/.env", "TWO=2\n"));
+        let why = |files: &[(&str, &str)]| {
+            let project = read_files(files).1;
+            let mut problems = project.problems.into_iter();
+            problems.find(|it| it.what == "ONE").unwrap().why
+        };
+        assert_eq!(why(&files), "the app does not start without it");
+        files.extend([
+            (
+                "apps/api/package.json",
+                r#"{"name":"api","scripts":{"start":"node index.js"}}"#,
+            ),
+            ("apps/api/index.js", "use(process.env.THREE)\n"),
+            ("apps/api/.env", "THREE=3\n"),
+        ]);
+        assert_eq!(why(&files), "web does not start without it");
     }
 
     #[test]
