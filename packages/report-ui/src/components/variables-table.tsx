@@ -1,8 +1,13 @@
-import { Fragment, useId, useMemo, useState } from "react"
+import { Fragment, useDeferredValue, useId, useMemo, useState } from "react"
 import type { KeyboardEvent, RefObject } from "react"
 
 import type { VariableSummary } from "../derive"
-import { countByFilter, filterVariables, VARIABLE_FILTERS } from "../filters"
+import {
+  countByFilter,
+  DEFAULT_QUERY,
+  filterVariables,
+  VARIABLE_FILTERS,
+} from "../filters"
 import type { VariableFilter, VariableQuery, VariableSort } from "../filters"
 import { location, plural } from "../format"
 import type { EnvFile, PerFileEntry } from "../report"
@@ -165,10 +170,13 @@ export function VariablesTable({
   const searchId = useId()
   const sortId = useId()
   const counts = useMemo(() => countByFilter(summaries), [summaries])
+  // Keeps typing responsive with hundreds of rows.
+  const deferredQuery = useDeferredValue(query)
   const rows = useMemo(
-    () => filterVariables(summaries, query),
-    [summaries, query]
+    () => filterVariables(summaries, deferredQuery),
+    [summaries, deferredQuery]
   )
+  const filtering = query.search !== "" || query.filters.length > 0
 
   function toggleFilter(filter: VariableFilter) {
     const filters = query.filters.includes(filter)
@@ -179,7 +187,8 @@ export function VariablesTable({
 
   return (
     <div className="esr-variables">
-      <div className="esr-toolbar">
+      <h2 className="esr-sr-only">Variables</h2>
+      <div className="esr-toolbar esr-no-print">
         <label className="esr-search" htmlFor={searchId}>
           <SearchIcon />
           <span className="esr-sr-only">Search variables</span>
@@ -235,13 +244,33 @@ export function VariablesTable({
 
       <p className="esr-muted esr-result-count" aria-live="polite">
         Showing {rows.length} of {plural(summaries.length, "variable")}
+        {filtering ? (
+          <button
+            type="button"
+            className="esr-link esr-no-print"
+            onClick={() =>
+              onQueryChange({ ...DEFAULT_QUERY, sort: query.sort })
+            }
+          >
+            Clear filters
+          </button>
+        ) : null}
       </p>
 
       {rows.length === 0 ? (
-        <EmptyState>No variables match these filters.</EmptyState>
+        <EmptyState>
+          {filtering
+            ? "No variables match these filters."
+            : "This report has no variables."}
+        </EmptyState>
       ) : (
-        <div className="esr-table-wrap">
-          <table className="esr-table">
+        <div
+          className="esr-table-wrap"
+          role="region"
+          aria-label="Variable list"
+          tabIndex={0}
+        >
+          <table className="esr-table esr-variables-table">
             <thead>
               <tr>
                 <th scope="col">Variable</th>
@@ -280,14 +309,14 @@ export function VariablesTable({
                         </button>
                         <VariableBadges summary={summary} />
                       </th>
-                      <td>
+                      <td data-label="Shape">
                         {summary.shape ? (
                           <code className="esr-shape">{summary.shape}</code>
                         ) : (
                           <span className="esr-muted">unknown</span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Defined in">
                         {summary.definedIn.length > 0 ? (
                           <span className="esr-files">
                             {summary.definedIn.map((path) => (
@@ -298,7 +327,7 @@ export function VariablesTable({
                           <span className="esr-muted">nowhere</span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Read in">
                         {firstUsage ? (
                           <span className="esr-files">
                             <code>

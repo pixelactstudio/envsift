@@ -15,6 +15,7 @@ import {
 import { useToolCompletion } from "@/lib/analytics"
 import { parseEnv } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
+import { plural } from "@/lib/utils"
 
 export const Route = createFileRoute("/validator")({
   head: () =>
@@ -56,7 +57,7 @@ function ValidatorPage() {
           fileCount={1}
           id="validator-input"
           label="ENV file"
-          description={`${document.entries.length} valid variables detected`}
+          description={`${plural(document.entries.length, "valid variable")} detected`}
           value={source}
           onChange={setSource}
         />
@@ -65,9 +66,11 @@ function ValidatorPage() {
             <CardTitle className="flex flex-wrap items-center gap-2">
               Validation results
               <Badge variant={errors.length ? "destructive" : "outline"}>
-                {errors.length} errors
+                {plural(errors.length, "error")}
               </Badge>
-              <Badge variant="secondary">{warnings.length} warnings</Badge>
+              <Badge variant="secondary">
+                {plural(warnings.length, "warning")}
+              </Badge>
             </CardTitle>
             <CardDescription>
               Errors are invalid ENV syntax. Warnings flag values that may be

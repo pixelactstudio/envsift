@@ -1,14 +1,16 @@
+import { readFileSync } from "node:fs"
+
 import { expect, test } from "@playwright/test"
 import type { Page } from "@playwright/test"
-import { generateTestKey, mockGitHub } from "./support/keys"
+import { generateTestKey, mockGitHub, testKeyFrom } from "./support/keys"
 import type { TestKey } from "./support/keys"
 
 const USER = "octocat"
-const HANDOVER_ENV = [
-  "STRIPE_SECRET_KEY=e2e-value",
-  "OPENAI_API_KEY=e2e-value",
-  "PORT=3000",
-].join("\n")
+// Made like the removed handover page made links: age to an ssh-ed25519 key.
+const OLD_LINK = readFileSync(
+  new URL("../fixtures/handover-link.txt", import.meta.url),
+  "utf8"
+).trim()
 
 async function addRecipient(page: Page, tool: string) {
   await page.locator(`#${tool}-recipient`).fill(USER)
@@ -34,7 +36,7 @@ async function openAndDecrypt(page: Page, fragment: string, key: TestKey) {
 }
 
 test("share routes load with a privacy note", async ({ page }) => {
-  for (const path of ["/send", "/o", "/request", "/handover"]) {
+  for (const path of ["/send", "/o", "/request"]) {
     await page.goto(path)
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible()
     await expect(page.locator("#privacy-note")).toBeVisible()
@@ -91,20 +93,33 @@ test("a request is filled in and the answers open", async ({
   await expect(plaintext).toHaveValue(/API_TOKEN=e2e-answer/)
 })
 
-test("handover builds a checklist and an encrypted link", async ({ page }) => {
-  const key = generateTestKey()
-  await mockGitHub(page, { [USER]: key })
+test("a link made with the removed handover page still opens", async ({
+  page,
+}) => {
+  const fragment = OLD_LINK.slice(OLD_LINK.indexOf("#"))
+  const key = testKeyFrom("envsift e2e old share link")
 
+  const plaintext = await openAndDecrypt(page, fragment, key)
+  await expect(plaintext).toHaveValue(
+    'API_URL=https://api.example.test\nGREETING="hello from an old link"'
+  )
+})
+
+test("an old link can also be pasted", async ({ page }) => {
+  await page.goto("/o")
+  await page.waitForLoadState("networkidle")
+
+  await page.locator("#open-source").fill(OLD_LINK)
+  await page.getByRole("button", { name: "Open", exact: true }).click()
+
+  await expect(page.getByText("an .env file (2 variables)")).toBeVisible()
+})
+
+test("the removed handover page leads to send", async ({ page }) => {
   await page.goto("/handover")
-  await page.locator("#handover-project").fill("Acme")
-  await page.locator("#handover-source").fill(HANDOVER_ENV)
 
-  const checklist = page.locator("#handover-checklist")
-  await expect(checklist).toHaveValue(/Stripe/)
-  await expect(checklist).toHaveValue(/OpenAI/)
-  await expect(checklist).not.toHaveValue(/e2e-value/)
-
-  await addRecipient(page, "handover")
-  await page.getByRole("button", { name: "Encrypt for the client" }).click()
-  await expect(page.locator("#handover-link")).toHaveValue(/#v1\./)
+  await expect(page).toHaveURL(/\/send$/)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Send an encrypted .env"
+  )
 })

@@ -226,6 +226,8 @@ mod tests {
         assert!(write_private(dir.path(), b"A=1\n").is_err());
     }
 
+    /// Windows does not move a file over one that is open, so there it is written in place.
+    #[cfg(unix)]
     #[test]
     fn never_empties_the_old_file() {
         let dir = tempfile::tempdir().unwrap();

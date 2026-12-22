@@ -130,6 +130,7 @@ function OpenPage() {
   const [source, setSource] = useState("")
   const [link, setLink] = useState("")
   const [payload, setPayload] = useState<ParsedPayload>()
+  const [loading, setLoading] = useState(false)
   const [payloadError, setPayloadError] = useState("")
   const [signature, setSignature] = useState<Signature>({ status: "unsigned" })
   const [keyText, setKeyText] = useState("")
@@ -171,7 +172,10 @@ function OpenPage() {
     function fromHash() {
       const hash = readHash()
       if (hash.startsWith("v1.")) {
-        void load(hash, `${SITE_CONFIG.url}/o#${hash}`)
+        setLoading(true)
+        void load(hash, `${SITE_CONFIG.url}/o#${hash}`).finally(() =>
+          setLoading(false)
+        )
       }
     }
     fromHash()
@@ -188,6 +192,20 @@ function OpenPage() {
     if (!file) return
     const bytes = new Uint8Array(await file.arrayBuffer())
     await load(bytes, "")
+  }
+
+  useEffect(() => {
+    if (plaintext !== undefined) {
+      document.getElementById("open-plaintext")?.focus()
+    }
+  }, [plaintext])
+
+  function openAnother() {
+    setPayload(undefined)
+    setPlaintext(undefined)
+    setLink("")
+    // Otherwise a reload opens the old payload again.
+    window.history.replaceState(null, "", window.location.pathname)
   }
 
   async function decrypt() {
@@ -220,6 +238,7 @@ function OpenPage() {
       if (isCryptoError(caught, "passphrase_required")) {
         setNeedsPassphrase(true)
         setError("This key has a passphrase. Enter it below.")
+        document.getElementById("open-passphrase")?.focus()
         return
       }
       setError(errorMessage(caught, "The payload could not be decrypted."))
@@ -271,7 +290,11 @@ function OpenPage() {
         <li>Your private key is parsed in memory and cleared after use.</li>
       </PrivacyNote>
 
-      {!payload ? (
+      {loading && !payload ? (
+        <p className="text-sm text-muted-foreground" role="status">
+          Reading the link…
+        </p>
+      ) : !payload ? (
         <Card className="min-w-0">
           <CardHeader>
             <CardTitle>
@@ -298,10 +321,11 @@ function OpenPage() {
               >
                 Open
               </Button>
-              <label className="flex cursor-pointer items-center gap-2 border border-dashed border-border px-3 py-2 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground">
+              <label className="flex cursor-pointer items-center gap-2 border border-dashed border-border px-3 py-2 text-xs text-muted-foreground transition-colors focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/50 hover:border-foreground/30 hover:text-foreground">
                 <FileUpIcon className="size-4" />
                 <span>Load a .envsift or .age file</span>
-                <Input
+                {/* Input's own width and padding would undo sr-only. */}
+                <input
                   type="file"
                   accept=".envsift,.age,.txt"
                   className="sr-only"
@@ -332,11 +356,7 @@ function OpenPage() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => {
-                    setPayload(undefined)
-                    setPlaintext(undefined)
-                    setLink("")
-                  }}
+                  onClick={openAnother}
                 >
                   Open another
                 </Button>
@@ -372,9 +392,12 @@ function OpenPage() {
                       Verified · {shortFingerprint(signature.fingerprint)}
                     </Badge>
                   ) : signature.status === "invalid" ? (
-                    <Badge variant="destructive" title={signature.reason}>
-                      Not verified
-                    </Badge>
+                    <>
+                      <Badge variant="destructive">Not verified</Badge>
+                      <p className="mt-1 text-muted-foreground">
+                        {signature.reason}
+                      </p>
+                    </>
                   ) : signature.status === "checking" ? (
                     <Badge variant="outline">Checking…</Badge>
                   ) : (
@@ -403,13 +426,18 @@ function OpenPage() {
                 fileCount={1}
                 id="open-key"
                 label="Your private key"
-                description="For example ~/.ssh/id_ed25519, or an envsift age identity."
+                description="For example ~/.ssh/id_ed25519, or an envsift age identity. The .ssh folder is hidden: press Cmd+Shift+. (macOS) or Ctrl+H (Linux) in the file picker."
                 placeholder={KEY_PLACEHOLDER}
-                accept="*"
                 value={keyText}
                 onChange={setKeyText}
               />
-              <div className="flex flex-wrap items-center gap-2">
+              <form
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void decrypt()
+                }}
+              >
                 <Input
                   id="open-passphrase"
                   type="password"
@@ -424,15 +452,11 @@ function OpenPage() {
                   autoComplete="off"
                   className="max-w-64"
                 />
-                <Button
-                  type="button"
-                  disabled={busy || !keyText.trim()}
-                  onClick={() => void decrypt()}
-                >
+                <Button type="submit" disabled={busy || !keyText.trim()}>
                   <LockKeyholeOpenIcon data-icon="inline-start" />
                   {busy ? "Decrypting…" : "Decrypt here"}
                 </Button>
-              </div>
+              </form>
               {error ? (
                 <p role="alert" className="text-xs text-destructive">
                   {error}

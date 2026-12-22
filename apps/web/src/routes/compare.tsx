@@ -32,6 +32,7 @@ import { copyText } from "@/lib/clipboard"
 import { compareManyEnvs, formatEnv, parseEnv } from "@envsift/core"
 import type { EnvEntry } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
+import { plural } from "@/lib/utils"
 
 type CompareFile = { id: number; name: string; content: string }
 type CompareRow = { key: string; entries: Array<EnvEntry | undefined> }
@@ -189,8 +190,8 @@ function ComparePage() {
     >
       <div className="mb-4 flex items-center justify-between gap-4">
         <p className="text-xs text-muted-foreground">
-          {files.length} environments · {comparison.rows.length} unique
-          variables
+          {plural(files.length, "environment")} ·{" "}
+          {plural(comparison.rows.length, "unique variable")}
         </p>
         <Button type="button" variant="outline" size="sm" onClick={addFile}>
           <PlusIcon data-icon="inline-start" />
@@ -206,7 +207,7 @@ function ComparePage() {
             key={file.id}
             id={`compare-${file.id}`}
             label={file.name}
-            description={`${documents[index].entries.length} variables · ${documents[index].issues.length} findings`}
+            description={`${plural(documents[index].entries.length, "variable")} · ${plural(documents[index].issues.length, "finding")}`}
             value={file.content}
             onChange={(content) => updateFile(file.id, { content })}
             onFileLoad={(name) => updateFile(file.id, { name })}
@@ -227,7 +228,9 @@ function ComparePage() {
                 </Button>
               ) : null
             }
-            placeholder="# Paste or load an ENV file\nDATABASE_URL=...\nAPI_URL=..."
+            placeholder={
+              "# Paste or load an ENV file\nDATABASE_URL=...\nAPI_URL=..."
+            }
           />
         ))}
       </div>
@@ -267,14 +270,16 @@ function ComparePage() {
                   <Badge variant="secondary">{comparison.missing.length}</Badge>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {files.map((file, index) => (
-                    <CopyButton
-                      tool="compare"
-                      key={file.id}
-                      text={formatEnv(comparison.missingByFile[index])}
-                      label={`Copy ${comparison.missingByFile[index].length} for ${file.name}`}
-                    />
-                  ))}
+                  {files.map((file, index) =>
+                    comparison.missingByFile[index].length ? (
+                      <CopyButton
+                        tool="compare"
+                        key={file.id}
+                        text={formatEnv(comparison.missingByFile[index])}
+                        label={`Copy ${comparison.missingByFile[index].length} for ${file.name}`}
+                      />
+                    ) : null
+                  )}
                 </div>
                 <ComparisonTable
                   rows={comparison.missing}

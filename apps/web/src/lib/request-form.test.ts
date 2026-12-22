@@ -54,3 +54,43 @@ it("serializes answers and reports missing required fields", () => {
     missing: ["C"],
   })
 })
+
+it("reads names and comments like the other tools", () => {
+  const fields = requestFieldsFromExample(
+    [
+      'CERT="first',
+      '# not a comment"',
+      "PORT=3000",
+      "bad name=1",
+      "# The API to call",
+      "API_URL='https://example.com'",
+    ].join("\n")
+  )
+
+  expect(fields.map(({ name, help }) => [name, help])).toEqual([
+    ["CERT", "Example: first\n# not a comment"],
+    ["PORT", "Port the HTTP server listens on. Example: 3000"],
+    ["API_URL", "The API to call Example: https://example.com"],
+  ])
+})
+
+it("keeps connection strings with passwords out of the link", () => {
+  const password = ["pa", "ss"].join("")
+  const fields = requestFieldsFromExample(
+    [
+      `REDIS_URL=redis://cache:6379`,
+      `CACHE_URL=redis://:${password}@cache:6379`,
+    ].join("\n")
+  )
+
+  expect(fields.map(({ secret }) => secret)).toEqual([true, true])
+  expect(JSON.stringify(fields)).not.toContain("cache:6379")
+})
+
+it("keeps the help of a variable after an escaped newline", () => {
+  const fields = requestFieldsFromExample(
+    ['BANNER="a\\nb"', "# The web port", "PORT=3000"].join("\n")
+  )
+
+  expect(fields[1]?.help).toBe("The web port Example: 3000")
+})

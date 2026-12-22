@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { LockIcon } from "lucide-react"
 
@@ -17,6 +17,7 @@ import { SITE_CONFIG } from "@/constants/site"
 import { countBucket, useAnalytics, variableCountBucket } from "@/lib/analytics"
 import { seoHead } from "@/lib/seo"
 import { analyticsErrorCode, errorMessage, loadCrypto } from "@/lib/share"
+import { plural } from "@/lib/utils"
 import { parseEnv } from "@envsift/core"
 
 export const Route = createFileRoute("/send")({
@@ -31,7 +32,6 @@ export const Route = createFileRoute("/send")({
 })
 
 const OPEN_COMMAND = "envsift open '<link or file>'"
-const AGE_COMMAND = "age -d -i ~/.ssh/id_ed25519 env.age"
 
 type Kind = "env" | "value"
 
@@ -49,8 +49,18 @@ function SendPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [result, setResult] = useState<Result>()
+  const resultRef = useRef<HTMLDivElement>(null)
   const recipients = recipientsOf(entries)
   const variables = kind === "env" ? parseEnv(source).entries.length : 1
+  const filename = kind === "env" ? "env" : "secret"
+  let hint = `${plural(recipients.length, "key")} will be able to open it.`
+  if (!recipients.length) hint = "Add at least one recipient to encrypt."
+  if (!source.trim()) hint = "Paste what you want to send."
+
+  // On a phone the result appears below the fold.
+  useEffect(() => {
+    resultRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+  }, [result])
 
   function update(next: () => void) {
     next()
@@ -146,19 +156,18 @@ function SendPage() {
           <LockIcon data-icon="inline-start" />
           {busy ? "Encrypting…" : "Encrypt"}
         </Button>
-        <p className="text-xs text-muted-foreground">
-          {recipients.length
-            ? `${recipients.length} key${recipients.length === 1 ? "" : "s"} will be able to open it.`
-            : "Add at least one recipient to encrypt."}
-        </p>
+        <p className="text-xs text-muted-foreground">{hint}</p>
       </div>
       {error ? (
         <p role="alert" className="mt-3 text-xs text-destructive">
           {error}
         </p>
       ) : null}
+      <p className="sr-only" role="status">
+        {result ? "Encrypted. The link is below." : ""}
+      </p>
       {result ? (
-        <div className="mt-4">
+        <div className="mt-4" ref={resultRef}>
           <ShareResult
             tool="send"
             id="send-link"
@@ -167,12 +176,14 @@ function SendPage() {
             link={result.link}
             file={result.file}
             age={result.age}
-            filename={kind === "env" ? "env" : "secret"}
+            filename={filename}
           >
             <div className="grid gap-1 text-xs text-muted-foreground">
               <p>Recipients can also open it in a terminal:</p>
               <code className="font-mono text-foreground">{OPEN_COMMAND}</code>
-              <code className="font-mono text-foreground">{AGE_COMMAND}</code>
+              <code className="font-mono text-foreground">
+                age -d -i ~/.ssh/id_ed25519 {filename}.age
+              </code>
             </div>
           </ShareResult>
         </div>
