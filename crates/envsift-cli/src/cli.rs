@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 
 use crate::commands::{
-    agent, chaos, check, completions, drift, exec, exposed, guard, init, mask, mcp, open, panic,
+    agent, chaos, check, completions, drift, exec, exposed, guard, key, mask, mcp, open, panic,
     report, scan, send, setup, team, telemetry, trace, why,
 };
 
@@ -60,8 +60,11 @@ pub enum Command {
     Send(send::SendArgs),
     /// Decrypt a link or file sent with `envsift send`.
     Open(open::OpenArgs),
-    /// Create an envsift identity for keys that cannot decrypt age files.
-    Init(init::InitArgs),
+    /// Create, show or publish your envsift key, which opens what people send you.
+    Key(key::KeyArgs),
+    /// The old name of `key`.
+    #[command(hide = true)]
+    Init(key::InitArgs),
     /// Share encrypted env files with your team in the repository.
     Team(team::TeamArgs),
     /// Let AI agents use secrets without reading them.
@@ -81,7 +84,7 @@ pub enum Command {
     Guard(guard::GuardArgs),
     /// Recover from a committed `.env` file.
     Panic(panic::PanicArgs),
-    /// Fill in `.env` from `.env.example`, compose services and team values.
+    /// Fill in `.env` from `.env.example`: asks only for what the app needs.
     Setup(setup::SetupArgs),
     /// Compare variable names on hosting platforms with your project.
     Drift(drift::DriftArgs),
@@ -104,7 +107,8 @@ impl Command {
             Self::Report(_) => "report",
             Self::Send(_) => "send",
             Self::Open(_) => "open",
-            Self::Init(_) => "init",
+            Self::Key(args) => args.name(),
+            Self::Init(_) => "key",
             Self::Team(args) => args.command.name(),
             Self::Agent(args) => args.command.name(),
             Self::Exec(_) => "exec",
@@ -140,6 +144,9 @@ mod tests {
         let args = ["envsift", "team", "add", "octocat"];
         let cli = Cli::try_parse_from(args).unwrap();
         assert_eq!(cli.command.name(), "team add");
+        let name = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.name();
+        assert_eq!(name(&["envsift", "key", "publish", "--yes"]), "key publish");
+        assert_eq!(name(&["envsift", "init", "--force"]), "key");
     }
 
     #[test]

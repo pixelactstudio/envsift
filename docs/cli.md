@@ -7,7 +7,7 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 - [Global flags and exit codes](#global-flags-and-exit-codes)
 - [Env files](#env-files)
 - [Understand](#understand): `scan`, `why`, `report`
-- [Share](#share): `send`, `open`, `init`
+- [Share](#share): `send`, `open`, `key`
 - [Team](#team): `team`, `run`
 - [AI agents](#ai-agents): `agent`, `exec`, `mcp`, `mask`
 - [Runtime](#runtime): `trace`
@@ -195,7 +195,7 @@ envsift send [FILE|-] --to <USER>... [--sign] [-i <FILE>] [--out <FILE>] [--prin
 
 Encrypts an env file (default `.env`, or stdin with `-`) to GitHub users. Recipient keys are
 the `ssh-ed25519` and `ssh-rsa` keys on their GitHub profile, plus an age key from a public gist
-file named `envsift.pub` (see `init`). envsift shows each recipient's key fingerprints before it
+file named `envsift.pub` (see `key`). envsift shows each recipient's key fingerprints before it
 encrypts. The output is a link whose payload sits after the `#`, which browsers never send to a
 server; `--out` writes a `.envsift` file instead, or a raw age file when the name ends in `.age`
 (`age -d -i ~/.ssh/id_ed25519` can open it).
@@ -251,27 +251,41 @@ Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or de
 envsift open ./from-octocat.envsift --merge .env
 ```
 
-### `envsift init`
+### `envsift key`
 
 ```text
-envsift init [--force]
+envsift key [--force]
+envsift key show
+envsift key publish [-y]
+envsift key check <USER>
 ```
 
-Creates an envsift age identity in the config directory (`identity.txt`) for keys that cannot
-decrypt age files (hardware keys, ECDSA keys) or if you want a separate key for secrets. It
-prints the public key and the `gh gist create` command that publishes it as `envsift.pub`, where
-`envsift send --to <you>` finds it. Running it again shows the existing key.
+Your envsift key opens what people send you. You need one when your SSH key cannot decrypt age
+files (hardware keys, ECDSA keys), when you have no SSH key on GitHub, or when you want a separate
+key for secrets.
 
-| Flag      | Effect                                                               |
-| --------- | -------------------------------------------------------------------- |
-| `--force` | Replace an existing identity. Payloads sent to the old key are lost. |
+| Command       | What it does                                                                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have.                                                                               |
+| `key show`    | Print only the public key.                                                                                                                                       |
+| `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips). |
+| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to.                                                                                                 |
 
-Exit codes: 0, 3 on errors.
+`--force` makes a new key. The old one is kept next to it as `identity.old-1.txt`, because
+whatever was sent to it can only be opened with it.
 
-`--json`: `{ path, publicKey, created }`.
+`envsift init` is the old name of this command and still works. To set a project up, use
+[`envsift setup`](#envsift-setup).
+
+Exit codes: 0, 2 for bad input, 3 on errors (no key yet, `gh` missing or signed out, a user without
+keys).
+
+`--json`: `key` and `key show` print `{ path, publicKey, created, previous }`, `key publish`
+`{ user, publicKey, published, alreadyPublished, url, otherKeys }`, `key check`
+`{ user, keys: [{ type, fingerprint, source }], warnings }`.
 
 ```sh
-envsift init
+envsift key publish
 ```
 
 ## Team
@@ -532,18 +546,55 @@ envsift panic --file .env.production
 ### `envsift setup`
 
 ```text
-envsift setup [-y] [--env <NAME>] [-i <FILE>]
+envsift setup [EXAMPLE] [--out <FILE>] [-y | --dry-run] [--only <NAME>] [--from <FILE>] [--check]
+              [--env <NAME>] [-i <FILE>]
 ```
 
-Fills in `.env` from `.env.example` (and `.env.schema`). For every variable `.env` does not have
-yet it proposes a value from, in order: team mode, a Compose service (Postgres, MySQL, Redis,
-Mongo, RabbitMQ, MinIO, Mailpit and others, using their ports and credentials), a generator, or
-the example's default. It asks for the rest, with hidden input for secrets. Existing lines are
-never changed, and `.env` is kept out of git. Values are never printed.
+Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what the app needs:
 
-`.env.example` comments can carry decorators: `@required`, `@optional`, `@sensitive`,
-`@type=<type>` (such as `url`, `port`, `email`), `@docs <url>`, `@pattern <regex>`,
-`@generate hex:N|base64:N|uuid` and `@from compose:<service>`.
+1. It lists the values that need no answer and writes them after one question.
+2. It asks for the values the app needs to start, with a link to get each one.
+3. It offers the other blank variables by group. Skip them if you like.
+
+Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
+While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
+random secret.
+
+Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
+value in the file while `setup` asks for it, that value stays and the question comes again. The file
+is replaced in one step, so a full disk or a crash leaves the old one. `.env` is kept out of git,
+and values in `.env.local`, `.env.development` and `.env.development.local` count as set.
+Passwords and other secrets are never printed.
+
+**What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
+check at the top of a file that stops the app, zod, valibot, envalid, yup, Joi and pydantic
+schemas, `ENV.fetch`, `${NAME:?}` in a Compose file); and the words in the example file ("optional",
+a heading such as "REQUIRED"). If nothing says so and only a few variables are blank, it asks for
+all of them.
+
+**Where values come from**, in order: `--from` files, team mode, `@from compose:<service>`,
+`@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
+Compose service that fits the name and publishes its port, and a random value for well known
+secrets. Placeholders such as `your-api-key` are not used; a secret with a placeholder gets a random
+value when the comment or its name says how to make one. For a blank variable the app does not need,
+guesses are only suggested, because a value can switch a feature on.
+
+`.env.example` comments can carry decorators:
+
+| Decorator                                                         | Meaning                                                                                                |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `@required`, `@optional`                                          | Whether the app needs it. Without either, a decorated file means `@required`.                          |
+| `@sensitive`, `@public`                                           | Whether typing is hidden. Guessed from the name otherwise.                                             |
+| `@type=<type>`                                                    | `url`, `port`, `email`, `number`, `integer`, `boolean`, `uuid`, `hex`, `base64`, `json`, `enum(a, b)`. |
+| `@pattern <regex>`                                                | What the whole value has to match. Takes the rest of the line.                                         |
+| `@docs <url>`                                                     | Where to get a value. Any link in the comment works too.                                               |
+| `@generate hex:N`, `base64:N` or `uuid`                           | Make a random value.                                                                                   |
+| `@from compose:<service>`                                         | Take the address or credentials of a Compose service.                                                  |
+| `@defaultRequired`, `@defaultSensitive` before the first variable | Defaults for the whole file.                                                                           |
+
+Other tags, such as `@see`, are left alone. `.env.schema` files written for Varlock work too: types
+with options, `@docs(...)`, `@required=forEnv(dev)`, `@defaultRequired=infer`, and values computed by
+functions, which are not asked for.
 
 ```sh
 # @required @sensitive @from compose:db
@@ -551,18 +602,29 @@ DATABASE_URL=
 SESSION_SECRET= # @generate hex:32
 ```
 
-| Flag                      | Effect                                                                     |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `-y`, `--yes`             | Accept suggestions without prompting; fail when a required value has none. |
-| `--env <NAME>`            | Team environment to take values from. Default: `development`.              |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity that opens team values.                        |
+| Flag                      | Effect                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `EXAMPLE`                 | Another example file, such as `.env.dev.example`.                                                          |
+| `--out <FILE>`            | File to write. Default: `.env`, or the name of `EXAMPLE` without `.example`.                               |
+| `-y`, `--yes`             | Write every value that needs no answer, and list the ones still needed.                                    |
+| `--dry-run`               | Show what would be written and what is still needed. Changes nothing.                                      |
+| `--only <NAME>`           | Only these variables, also when they have a value. Separate names with commas; `*` matches any text.       |
+| `--from <FILE>`           | Take values from another env file on this machine. Repeat it for more files.                               |
+| `--check`                 | Check that the databases and services in the file answer. Only connects to this machine and sends nothing. |
+| `--env <NAME>`            | Team environment to take values from. Default: `development`.                                              |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity that opens team values.                                                        |
 
-Exit codes: 0; 2 for bad input; 3 when `--yes` leaves a required value empty.
+Exit codes: 0; 1 when a value the app needs is still missing or `--check` finds a service that does
+not answer; 2 for bad input; 3 for errors.
 
-`--json`: `{ file, filled: [{ name, source }], skipped, kept, written }`.
+`--json`: `{ example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
+reason, section, docs }], skipped, gitignoreUpdated, checks }`. `source` is `file:<path>`, `team`,
+`compose:<service>`, `generated`, `default` or `input`.
 
 ```sh
-envsift setup --yes
+envsift setup --dry-run
+envsift setup --yes --from ../old-checkout/.env
+envsift setup --only "STRIPE_*"
 ```
 
 ### `envsift drift`

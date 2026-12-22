@@ -1,4 +1,4 @@
-//! Helpers shared by `send`, `open`, `init`, `team`, `run` and the secret broker: prompts,
+//! Helpers shared by `send`, `open`, `key`, `team`, `run` and the secret broker: prompts,
 //! identities, merging into `.env` files, `.gitignore` upkeep, revoke hints, decrypting team
 //! environments and running child processes.
 

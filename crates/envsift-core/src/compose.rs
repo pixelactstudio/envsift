@@ -14,8 +14,15 @@ use std::fmt;
 use serde::Serialize;
 use yaml_rust2::{Yaml, YamlLoader};
 
-/// Compose file names, in the order Docker Compose looks for them.
+use crate::schema::split_url;
+
+/// Compose file names. Files made for local development come first, then the names Docker Compose
+/// looks for, in its order.
 pub const COMPOSE_FILES: &[&str] = &[
+    "compose.dev.yaml",
+    "compose.dev.yml",
+    "docker-compose.dev.yaml",
+    "docker-compose.dev.yml",
     "compose.yaml",
     "compose.yml",
     "docker-compose.yaml",
@@ -149,13 +156,27 @@ impl Service {
         names.iter().find_map(|name| self.env(name))
     }
 
-    /// Host port that reaches `container`: the published port, else `container` itself.
-    pub fn host_port(&self, container: u16) -> u16 {
+    /// Port on this machine that reaches `container`, when the service publishes it.
+    pub fn published_port(&self, container: u16) -> Option<u16> {
         self.ports
             .iter()
             .find(|port| port.container == container)
             .and_then(|port| port.host)
-            .unwrap_or(container)
+    }
+
+    /// Host port that reaches `container`: the published port, else `container` itself.
+    pub fn host_port(&self, container: u16) -> u16 {
+        self.published_port(container).unwrap_or(container)
+    }
+
+    /// Whether the service or its database is named after `word`, such as `analytics-db` for
+    /// `ANALYTICS`.
+    fn is_named(&self, word: &str) -> bool {
+        let database = ["POSTGRES_DB", "MYSQL_DATABASE", "MARIADB_DATABASE"];
+        std::iter::once(self.name.as_str())
+            .chain(self.env_any(&database))
+            .flat_map(|name| name.split(|c: char| !c.is_ascii_alphanumeric()))
+            .any(|part| part.eq_ignore_ascii_case(word))
     }
 
     /// How to reach the service from the host, for recognised services.
@@ -286,6 +307,17 @@ impl Connection {
             }
             ServiceKind::Minio => format!("http://{address}"),
             ServiceKind::Mailpit => format!("smtp://{address}"),
+        }
+    }
+
+    fn part(&self, part: Part) -> Option<String> {
+        match part {
+            Part::Url => Some(self.url()),
+            Part::Host => Some(self.host.clone()),
+            Part::Port => Some(self.port.to_string()),
+            Part::User => self.user.clone(),
+            Part::Password => self.password.clone(),
+            Part::Database => self.database.clone(),
         }
     }
 
@@ -535,6 +567,15 @@ pub struct Proposal {
     pub service: String,
 }
 
+impl Proposal {
+    fn new(value: String, service: &Service) -> Self {
+        Self {
+            value,
+            service: service.name.clone(),
+        }
+    }
+}
+
 /// Which part of a connection a variable name asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -546,52 +587,125 @@ enum Part {
     Database,
 }
 
-/// Suggests a value for `name` from the services. With `from` (`@from compose:<service>`) only
-/// that service is used; otherwise the service is picked by words in the name (`DATABASE`,
-/// `REDIS`, `SMTP`, ...).
+/// Suggests a value for `name` from the services.
+///
+/// With `from` (`@from compose:<service>`) only that service is used. Otherwise this is a guess
+/// from the words in the name (`DATABASE`, `REDIS`, `SMTP`, ...), so it is strict: every word has
+/// to fit the service (`INSIGHTS_DATABASE_URL` is some other database), and an address is only
+/// suggested when the service publishes its port, because the app cannot reach it otherwise.
 pub fn propose(name: &str, services: &[Service], from: Option<&str>) -> Option<Proposal> {
     let upper = name.to_ascii_uppercase();
-    let candidates: Vec<&Service> = match from {
-        Some(wanted) => services
-            .iter()
-            .filter(|service| service.name == wanted)
-            .collect(),
-        None => services.iter().collect(),
-    };
-    // A variable with the same name as a service setting, for example POSTGRES_PASSWORD.
-    if let Some((service, value)) = candidates
-        .iter()
-        .find_map(|service| service.env(&upper).map(|value| (service, value)))
-    {
-        return Some(Proposal {
-            value: value.to_owned(),
-            service: service.name.clone(),
+    if let Some(wanted) = from {
+        let service = services.iter().find(|service| service.name == wanted)?;
+        let value = service.env(&upper).map(str::to_owned);
+        let value = value.or_else(|| {
+            let part = part_for(&upper).unwrap_or(Part::Url);
+            service.connection()?.part(part)
         });
+        return value.map(|value| Proposal::new(value, service));
     }
-    let service = if from.is_some() {
-        *candidates.first()?
-    } else {
-        kinds_for(&upper).into_iter().find_map(|kind| {
-            candidates
-                .iter()
-                .find(|service| service.kind == Some(kind))
-                .copied()
-        })?
-    };
+    // A variable with the same name as a service setting, for example POSTGRES_PASSWORD.
+    let setting = services.iter().find_map(|service| {
+        let value = service.env(&upper)?;
+        (!is_network_address(value, services)).then(|| Proposal::new(value.to_owned(), service))
+    });
+    if setting.is_some() {
+        return setting;
+    }
+    let part = part_for(&upper)?;
+    let service = guess_service(&upper, services)?;
     let connection = service.connection()?;
-    let part = part_for(&upper).or(from.map(|_| Part::Url))?;
-    let value = match part {
-        Part::Url => Some(connection.url()),
-        Part::Host => Some(connection.host.clone()),
-        Part::Port => Some(connection.port.to_string()),
-        Part::User => connection.user.clone(),
-        Part::Password => connection.password.clone(),
-        Part::Database => connection.database.clone(),
-    }?;
-    Some(Proposal {
-        value,
-        service: service.name.clone(),
+    let needs_port = matches!(part, Part::Url | Part::Host | Part::Port);
+    if needs_port {
+        service.published_port(connection.kind.default_port())?;
+    }
+    connection
+        .part(part)
+        .map(|value| Proposal::new(value, service))
+}
+
+/// Whether a setting is the address of another service, as only other containers can use it
+/// (`DATABASE_URL: postgres://db:5432/app`).
+fn is_network_address(value: &str, services: &[Service]) -> bool {
+    let host = split_url(value).map_or(value, |url| url.host);
+    services.iter().any(|service| service.name == host)
+}
+
+/// The service a variable name points at: the first one of the right kind where every other word
+/// of the name is generic or part of the service's own name.
+fn guess_service<'a>(name: &str, services: &'a [Service]) -> Option<&'a Service> {
+    let special: Vec<&str> = name
+        .split('_')
+        .filter(|word| !word.is_empty() && !GENERIC_WORDS.contains(word))
+        .collect();
+    kinds_for(name).into_iter().find_map(|kind| {
+        services
+            .iter()
+            .filter(|service| service.kind == Some(kind))
+            .find(|service| special.iter().all(|word| service.is_named(word)))
     })
+}
+
+/// Words in a variable name that say what it is, not which service it is for.
+const GENERIC_WORDS: &[&str] = &[
+    "ACCESS",
+    "AMQP",
+    "BROKER",
+    "CACHE",
+    "CONNECTION",
+    "DATABASE",
+    "DB",
+    "DBNAME",
+    "DEFAULT",
+    "DEV",
+    "DIRECT",
+    "DSN",
+    "EMAIL",
+    "ENDPOINT",
+    "HOST",
+    "HOSTNAME",
+    "ID",
+    "KEY",
+    "LOCAL",
+    "MAIL",
+    "MAILER",
+    "MAIN",
+    "MARIADB",
+    "MINIO",
+    "MONGO",
+    "MONGODB",
+    "MYSQL",
+    "NAME",
+    "PASS",
+    "PASSWORD",
+    "PG",
+    "PGSQL",
+    "POOLED",
+    "PORT",
+    "POSTGRES",
+    "POSTGRESQL",
+    "PRIMARY",
+    "PRISMA",
+    "QUEUE",
+    "RABBIT",
+    "RABBITMQ",
+    "REDIS",
+    "ROOT",
+    "S3",
+    "SECRET",
+    "SERVER",
+    "SMTP",
+    "STRING",
+    "URI",
+    "URL",
+    "USER",
+    "USERNAME",
+    "VALKEY",
+];
+
+/// Whether a variable name points at a database, cache, queue, storage or mail service.
+pub fn names_a_service(name: &str) -> bool {
+    !kinds_for(&name.to_ascii_uppercase()).is_empty()
 }
 
 /// Service kinds a variable name points at, best match first.
@@ -692,6 +806,7 @@ services:
     environment:
       - MARIADB_ROOT_PASSWORD=root
       - MARIADB_DATABASE=legacy
+    ports: ["3306:3306"]
   queue:
     image: rabbitmq:3-management
     ports:
@@ -702,6 +817,7 @@ services:
     command: server /data
     environment:
       MINIO_ROOT_USER: ${MINIO_USER}
+    ports: ["9000:9000"]
   mail:
     image: axllent/mailpit
     ports:
@@ -821,6 +937,48 @@ services:
         assert_eq!(proposed("SMTP_PORT", None).as_deref(), Some("1026"));
         assert_eq!(proposed("STRIPE_SECRET_KEY", None), None);
         assert_eq!(proposed("DB_SSL", None), None);
+    }
+
+    #[test]
+    fn guesses_only_what_fits() {
+        // Other databases, not the one in the compose file.
+        for name in [
+            "INSIGHTS_DATABASE_URL",
+            "SAML_DATABASE_URL",
+            "TEST_DATABASE_URL",
+        ] {
+            assert_eq!(proposed(name, None), None, "{name}");
+        }
+        // Not a connection setting at all.
+        for name in ["MAIL_FROM_NAME", "S3_BUCKET_NAME", "DATABASE_CHUNK_SIZE"] {
+            assert_eq!(proposed(name, None), None, "{name}");
+        }
+        assert!(proposed("DATABASE_DIRECT_URL", None).is_some());
+        // The words that are left over name the service or its database.
+        assert!(proposed("SHOP_DATABASE_URL", None).is_some());
+        assert_eq!(
+            proposed("LEGACY_MYSQL_URL", None).as_deref(),
+            Some("mysql://root:root@localhost:3306/legacy")
+        );
+        // `mongo` publishes no port, so an app outside Docker cannot reach it.
+        assert_eq!(proposed("MONGO_URL", None), None);
+        assert_eq!(proposed("MONGO_USER", None).as_deref(), Some("root"));
+    }
+
+    #[test]
+    fn ignores_addresses_inside_the_docker_network() {
+        let text = "services:\n  web:\n    build: .\n    environment:\n      \
+                    DATABASE_URL: postgres://app@db:5432/app\n      DB_HOST: db\n      \
+                    LOG_LEVEL: debug\n  db:\n    image: postgres:17\n    ports: ['5433:5432']\n";
+        let services = parse(text, &no_env).unwrap();
+        let value = |name| propose(name, &services, None).map(|proposal| proposal.value);
+        let database = value("DATABASE_URL");
+        assert_eq!(
+            database.as_deref(),
+            Some("postgres://postgres@localhost:5433/postgres")
+        );
+        assert_eq!(value("DB_HOST").as_deref(), Some("localhost"));
+        assert_eq!(value("LOG_LEVEL").as_deref(), Some("debug"));
     }
 
     #[test]

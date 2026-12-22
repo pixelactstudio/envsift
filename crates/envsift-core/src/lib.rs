@@ -23,6 +23,7 @@
 //! - [`redact::mask`] shortens a value for display, for example `sk_l••••9F2`.
 //! - [`schema::parse`] reads `.env.example` decorators; [`compose::parse`] reads compose services
 //!   and [`compose::propose`] suggests local connection values from them.
+//! - [`needs::find`] tells which variables the code needs to start.
 //! - [`scrub::Scrubber`] replaces secret values and their encodings in streamed output.
 //!
 //! No function in this crate sends data anywhere, and nothing it returns for display or for a
@@ -37,6 +38,7 @@ pub mod expand;
 pub mod findings;
 pub mod fingerprint;
 pub mod frameworks;
+pub mod needs;
 pub mod parser;
 pub mod project;
 pub mod redact;

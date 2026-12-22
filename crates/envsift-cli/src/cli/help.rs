@@ -27,7 +27,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Understand",
         &["scan", "why", "report", "check", "drift", "fix", "trace"],
     ),
-    ("Share", &["send", "open", "key", "init", "team"]),
+    ("Share", &["send", "open", "key", "team"]),
     ("AI agents", &["agent", "exec", "run", "mask", "mcp"]),
     ("Protect", &["exposed", "guard", "panic"]),
     ("Set up", &["setup", "completions", "telemetry"]),
@@ -105,6 +105,13 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         )],
     ),
     (
+        "key",
+        &[
+            ("envsift key", "create your key, or show it"),
+            ("envsift key publish", "let people send to your username"),
+        ],
+    ),
+    (
         "agent",
         &[
             ("envsift agent init", "protect this project from agents"),
@@ -143,8 +150,9 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     (
         "setup",
         &[
-            ("envsift setup", "ask for what is missing"),
-            ("envsift setup --yes", "take suggested values, for scripts"),
+            ("envsift setup", "ask for what the app needs"),
+            ("envsift setup --dry-run", "look first, change nothing"),
+            ("envsift setup --yes", "write what needs no answer"),
         ],
     ),
 ];

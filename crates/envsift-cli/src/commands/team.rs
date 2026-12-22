@@ -267,7 +267,7 @@ fn init(ctx: &Context, identity: Option<&Path>, env: &str, user: Option<&str>) -
             return Err(failed(
                 "no_keys",
                 "none of your keys has a known public key; pass --user <GitHub username> \
-                 or use an envsift identity (`envsift init`)",
+                 or use an envsift identity (`envsift key`)",
             ));
         }
         let name = local_member_name();
