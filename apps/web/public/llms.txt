@@ -6,7 +6,7 @@ The website processes all pasted and local file content inside the user's browse
 
 ## AI agents
 
-- [Use EnvSift with AI agents](https://envsift.damnlabs.com/agents): Let Claude Code, Codex or Cursor run commands with fake API keys and hidden secrets, with approvals for live keys and production, and what this cannot stop.
+- [Use EnvSift with AI agents](https://envsift.damnlabs.com/agents): Let Claude Code, Codex or Cursor run commands with fake keys for known services and hidden secrets, with approvals for live keys and production, and what this cannot stop.
 - Set up in a project with `envsift agent init`; run commands with `envsift exec -- <command>` or the MCP server `envsift mcp` (tools env_describe, env_missing, run_with_env, request_value).
 
 ## Tools

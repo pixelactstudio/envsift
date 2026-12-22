@@ -46,7 +46,7 @@
     {
       "name": "exec",
       "usage": "envsift exec [--env <name>] [--identity <file>] [--raw] [--fake-keys] -- <command>",
-      "summary": "Run a command with your env values. Agents get fake API keys, and the real ones only go into requests to the right host. Secrets in the output are replaced with [NAME]. envsift run is another name.",
+      "summary": "Run a command with your env values. Agents get fake keys for the services EnvSift knows, and the real ones only go into requests to the right host. Secrets in the output are replaced with [NAME]. envsift run is another name.",
       "example": "envsift exec -- npm test",
       "group": "agents"
     },
