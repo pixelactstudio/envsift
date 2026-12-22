@@ -1,0 +1,398 @@
+use super::*;
+
+fn write(root: &Path, path: &str, text: &str) {
+    let full = root.join(path);
+    fs::create_dir_all(full.parent().unwrap()).unwrap();
+    fs::write(full, text).unwrap();
+}
+
+fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        write(dir.path(), path, text);
+    }
+    dir
+}
+
+fn workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Workspace) {
+    let dir = project(files);
+    let workspace = Workspace::discover(dir.path()).unwrap();
+    (dir, workspace)
+}
+
+fn loaded(workspace: &Workspace, app: &str) -> Vec<String> {
+    let app = workspace.app(app).unwrap();
+    app.env_files.iter().map(|file| file.path.clone()).collect()
+}
+
+fn dirs(workspace: &Workspace, is_app: bool) -> Vec<&str> {
+    let apps = workspace.apps.iter().filter(|app| app.is_app == is_app);
+    apps.map(|app| app.dir.as_str()).collect()
+}
+
+/// The parts of cal.com that decide which env files its apps load.
+const MONOREPO: &[(&str, &str)] = &[
+    ("turbo.json", "{}"),
+    ("yarn.lock", ""),
+    (
+        "docker-compose.yml",
+        "services:\n  app:\n    build:\n      context: .\n    env_file: .env\n",
+    ),
+    (
+        "package.json",
+        r#"{"name": "monorepo", "private": true, "workspaces": ["apps/*", "packages/*"],
+            "scripts": {"dev": "turbo run dev", "start": "turbo run start"}}"#,
+    ),
+    (".env", "DATABASE_URL=postgres://localhost/app\nPORT=1\n"),
+    (".env.example", "DATABASE_URL=\n"),
+    (".env.appStore.example", "STRIPE_KEY=\n"),
+    (
+        "apps/web/package.json",
+        r#"{"name": "@acme/web", "scripts": {"start": "next start"},
+            "dependencies": {"next": "15", "@acme/ui": "*", "@acme/db": "*"},
+            "devDependencies": {"dotenv": "16"}}"#,
+    ),
+    (
+        "apps/web/next.config.ts",
+        "import { config as dotenvConfig } from \"dotenv\";\n\n\
+         dotenvConfig({ path: \"../../.env\" });\nexport default {};\n",
+    ),
+    ("apps/web/test/.env.test.example", "A=\n"),
+    (
+        "apps/api/v2/package.json",
+        r#"{"name": "@acme/api-v2", "scripts": {"start": "nest start"},
+            "dependencies": {"@nestjs/core": "11", "dotenv": "16", "@acme/db": "*"}}"#,
+    ),
+    ("apps/api/v2/src/main.ts", "import \"dotenv/config\";\n"),
+    ("apps/api/v2/.env", "PORT=2\n"),
+    ("apps/api/v2/.env.example", "PORT=\n"),
+    (
+        "packages/ui/package.json",
+        r#"{"name": "@acme/ui", "exports": {".": "./index.ts"},
+            "peerDependencies": {"next": "15"}}"#,
+    ),
+    (
+        "packages/db/package.json",
+        r#"{"name": "@acme/db", "dependencies": {"@acme/config": "*"}}"#,
+    ),
+    ("packages/config/package.json", r#"{"name": "@acme/config"}"#),
+    ("packages/cli/templates/next/package.json", r#"{"name": "template"}"#),
+    ("packages/cli/templates/next/next.config.js", ""),
+];
+
+#[test]
+fn finds_the_apps_of_a_monorepo() {
+    let (_dir, workspace) = workspace(MONOREPO);
+    assert_eq!(workspace.kind, Some(WorkspaceKind::Turborepo));
+    assert_eq!(dirs(&workspace, true), ["apps/api/v2", "apps/web"]);
+    let libraries = ["", "packages/config", "packages/db", "packages/ui"];
+    assert_eq!(dirs(&workspace, false), libraries);
+
+    let framework = |app: &str| workspace.app(app).unwrap().framework.map(|it| it.id.as_str());
+    assert_eq!(framework("web"), Some("next"));
+    assert_eq!(framework("api/v2"), Some("nestjs"));
+    // Neither a compose file at the root nor a peer dependency makes a framework.
+    assert_eq!(framework("."), None);
+    assert_eq!(framework("packages/ui"), None);
+
+    let web = workspace.app("@acme/web").unwrap();
+    assert_eq!(web.uses, ["packages/config", "packages/db", "packages/ui"]);
+}
+
+#[test]
+fn knows_which_env_files_each_app_loads() {
+    let (_dir, workspace) = workspace(MONOREPO);
+    let web = workspace.app("web").unwrap();
+    let expected = AppEnvFile {
+        path: ".env".to_owned(),
+        reason: LoadReason::Code {
+            file: "apps/web/next.config.ts".to_owned(),
+        },
+        link_to: None,
+    };
+    assert_eq!(web.env_files, [expected]);
+    assert_eq!(loaded(&workspace, "api/v2"), ["apps/api/v2/.env"]);
+    assert_eq!(loaded(&workspace, "."), [".env"]);
+    assert_eq!(loaded(&workspace, "packages/ui"), Vec::<String>::new());
+
+    assert_eq!(web.example.as_deref(), Some(".env.example"));
+    let api = workspace.app("api-v2").unwrap();
+    assert_eq!(api.example.as_deref(), Some("apps/api/v2/.env.example"));
+
+    let value = |app: &App| {
+        let port = workspace.variables_of(app, None).pop().unwrap();
+        (port.entry.value.as_str().to_owned(), port.file.path.clone())
+    };
+    assert_eq!(value(web), ("1".to_owned(), ".env".to_owned()));
+    let own = ("2".to_owned(), "apps/api/v2/.env".to_owned());
+    assert_eq!(value(api), own);
+}
+
+#[test]
+fn starts_anywhere_in_the_repository() {
+    let dir = project(MONOREPO);
+    let inside = dir.path().join("apps/web/src/lib");
+    fs::create_dir_all(&inside).unwrap();
+    let workspace = Workspace::discover(&inside).unwrap();
+    assert_eq!(workspace.root, canonical(dir.path()));
+    assert_eq!(workspace.app_at(&inside).unwrap().dir, "apps/web");
+    // At the root, commands look at every app.
+    assert!(workspace.app_at(dir.path()).is_none());
+    let file = workspace.app_for_path("packages/db/src/index.ts").unwrap();
+    assert_eq!(file.dir, "packages/db");
+    assert_eq!(workspace.app_for_path("README.md").unwrap().dir, "");
+    assert!(workspace.app("nope").is_none());
+
+    // A repository counts as the root also without a workspace tool.
+    let plain = project(&[
+        ("api/go.mod", "module x\n"),
+        ("api/main.go", "package main\n"),
+        ("web/index.html", ""),
+        ("web/vite.config.ts", ""),
+        ("web/package.json", r#"{"name": "web", "devDependencies": {"vite": "7"}}"#),
+    ]);
+    fs::create_dir(plain.path().join(".git")).unwrap();
+    let workspace = Workspace::discover(&plain.path().join("web")).unwrap();
+    assert_eq!(workspace.root, canonical(plain.path()));
+    assert_eq!(workspace.kind, None);
+    assert_eq!(dirs(&workspace, true), ["api", "web"]);
+}
+
+#[test]
+fn a_single_project_is_one_app() {
+    let (dir, workspace) = workspace(&[
+        ("package.json", r#"{"name": "shop", "dependencies": {"next": "15"}}"#),
+        ("compose.yaml", "services: {}\n"),
+        (".env", "A=1\nB=${A}2\n"),
+        (".env.local", "A=3\n"),
+        (".env.production", "A=4\n"),
+    ]);
+    let app = workspace.app_at(dir.path()).unwrap();
+    assert_eq!((app.name.as_str(), app.dir.as_str()), ("shop", ""));
+    assert_eq!(app.framework.unwrap().id, "next");
+    assert_eq!(loaded(&workspace, "shop"), [".env.local", ".env"]);
+    let production = workspace.env_files_of(app, Some("production"));
+    let paths: Vec<&str> = production.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, [".env.local", ".env.production", ".env"]);
+
+    let variables = workspace.variables_of(app, None);
+    assert_eq!(variables[0].file.path, ".env.local");
+    assert_eq!(variables[0].overridden[0].path, ".env");
+    let values = workspace.values_of(app, None, &|_| None);
+    assert_eq!(values[1].1.as_str(), "32");
+}
+
+#[test]
+fn a_compose_stack_is_an_app_when_nothing_else_is_there() {
+    let (_dir, workspace) = workspace(&[
+        ("api/pyproject.toml", "[project]\nname = \"api\"\n"),
+        ("api/app.py", "from dotenv import load_dotenv\n\nload_dotenv()\n"),
+        ("docker/.env", "TAG=1\n"),
+        ("docker/envs/db.env", "PASSWORD=x\n"),
+        ("docker/envs/web.env", "URL=x\n"),
+        (
+            "docker/compose.yaml",
+            "x-shared: &shared\n  env_file:\n    - path: ./envs/db.env\n      required: false\n\
+             services:\n  api:\n    <<: *shared\n    build: ../api\n  web:\n    image: web\n    \
+             env_file: [./envs/web.env, ./envs/missing.env]\n",
+        ),
+        ("web/requirements.txt", "flask\n"),
+    ]);
+    assert_eq!(dirs(&workspace, true), ["api", "docker"]);
+    let docker = workspace.app("docker").unwrap();
+    assert_eq!(docker.framework.unwrap().id, "docker-compose");
+    let expected = ["docker/.env", "docker/envs/web.env"];
+    assert_eq!(loaded(&workspace, "docker"), expected);
+    // The api service is built from the api folder.
+    assert_eq!(loaded(&workspace, "api"), ["docker/envs/db.env"]);
+}
+
+#[test]
+fn reads_scripts() {
+    let (_dir, workspace) = workspace(&[
+        (
+            "package.json",
+            r#"{"workspaces": ["*"], "scripts": {"dev": "dotenv -e .env.shared.env -- turbo dev"}}"#,
+        ),
+        (".env", "A=1\n"),
+        (".env.test", "A=1\n"),
+        (".env.shared.env", "A=1\n"),
+        (
+            "web/package.json",
+            r#"{"name": "web", "dependencies": {"next": "15"}, "scripts": {
+                "dev": "CHUNK=1 dotenv -e ../.env -v X=1 -- next dev",
+                "test": "dotenv -e ../.env.test -- vitest", "start": "next start"}}"#,
+        ),
+        ("web/.env.local", "A=1\n"),
+        (
+            "worker/package.json",
+            r#"{"name": "worker", "scripts": {
+                "start": "node --env-file=.env --env-file ../.env server.js"}}"#,
+        ),
+        ("worker/.env", "A=1\n"),
+    ]);
+    let web = workspace.app("web").unwrap();
+    let reason = LoadReason::Script {
+        file: "web/package.json".to_owned(),
+        script: "dev".to_owned(),
+    };
+    assert_eq!(web.env_files[0].reason, reason);
+    let expected = [".env", ".env.shared.env", "web/.env.local"];
+    assert_eq!(loaded(&workspace, "web"), expected);
+    // Node: the last --env-file wins.
+    let expected = [".env", "worker/.env", ".env.shared.env"];
+    assert_eq!(loaded(&workspace, "worker"), expected);
+}
+
+#[test]
+fn reads_paths_in_code() {
+    let cases = [
+        ("next.config.js", "require('dotenv').config({ path: '../../.env' })"),
+        (
+            "vite.config.mts",
+            "import dotenv from 'dotenv'\n\
+             dotenv.config({ path: path.join(__dirname, '..', '..', '.env'), quiet: true })",
+        ),
+        (
+            "src/env.ts",
+            "import { config } from \"dotenv\";\nconst envPath = path.resolve(process.cwd(), \
+             \"../..\", \".env\");\nconfig({ path: envPath });",
+        ),
+        (
+            "src/config/index.ts",
+            "import 'dotenv'\nconfig({ path: fileURLToPath(new URL('../../../../.env', \
+             import.meta.url)) })",
+        ),
+        ("server.js", "process.loadEnvFile(`../../.env`)"),
+        (
+            "src/app.module.ts",
+            "ConfigModule.forRoot({\n  isGlobal: true,\n  envFilePath: ['.env.nope', \
+             '../../.env'],\n})",
+        ),
+        (
+            "src/config.ts",
+            "forRoot({\n  envFilePath: [\n    `.env.${process.env.NODE_ENV}`,\n    \
+             \"../../.env\",\n  ],\n})",
+        ),
+        ("vite.config.ts", "export default { envDir: '../..' }"),
+        ("next.config.mjs", "loadEnvConfig(process.cwd() + '/../..')"),
+        ("config.py", "class Settings:\n    env_file = \"../../.env\""),
+        ("app.py", "load_dotenv(Path(__file__).parent.parent.parent / '.env')"),
+        (
+            "main.py",
+            "load_dotenv(dotenv_path=Path(__file__).parent / '..' / '../.env')",
+        ),
+        ("src/settings.py", "BASE_DIR = 1\nread_env(os.path.join(BASE_DIR, '../../.env'))"),
+        ("manage.py", "from dotenv import load_dotenv\nload_dotenv(override=True)"),
+        ("main.go", "err := godotenv.Load(\"../../.env\")"),
+    ];
+    for (file, code) in cases {
+        let path = format!("apps/app/{file}");
+        let (_dir, workspace) = workspace(&[
+            ("apps/app/package.json", r#"{"name": "app"}"#),
+            (path.as_str(), code),
+            (".env", "A=1\n"),
+        ]);
+        assert_eq!(loaded(&workspace, "app"), [".env"], "{file}: {code}");
+    }
+}
+
+#[test]
+fn ignores_test_setup_and_unknown_paths() {
+    let (_dir, workspace) = workspace(&[
+        ("apps/app/package.json", r#"{"name": "app"}"#),
+        (
+            "apps/app/playwright.config.ts",
+            "require('dotenv').config({ path: '../../.env.e2e' })",
+        ),
+        (
+            "apps/app/index.ts",
+            "import dotenv from 'dotenv'\ndotenv.config({ path: `.env.${process.env.STAGE}` })\n\
+             dotenv.config({ path: `.env.${process.env.NODE_ENV}` })\n\
+             dotenv.config({ path: somewhere(), override: true })\nsetCookie({ path: '/' })",
+        ),
+        ("apps/app/.env.development", "A=1\n"),
+        ("apps/app/.env.prod", "A=1\n"),
+        (".env.e2e", "A=1\n"),
+    ]);
+    let expected = ["apps/app/.env.development"];
+    assert_eq!(loaded(&workspace, "app"), expected);
+}
+
+#[test]
+fn nx_loads_the_root_files_for_every_project() {
+    let (_dir, workspace) = workspace(&[
+        ("nx.json", "{}"),
+        ("package.json", "{}"),
+        (".env", "A=1\n"),
+        ("apps/shop/package.json", r#"{"name": "shop"}"#),
+        ("apps/shop/.env", "A=2\n"),
+    ]);
+    assert_eq!(loaded(&workspace, "shop"), ["apps/shop/.env", ".env"]);
+    let app = workspace.app("shop").unwrap();
+    assert_eq!(app.env_files[1].reason, LoadReason::Workspace);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_counts_once() {
+    let dir = project(MONOREPO);
+    let link = dir.path().join("packages/db/.env");
+    std::os::unix::fs::symlink("../../.env", link).unwrap();
+    let link = dir.path().join("apps/web/.env");
+    std::os::unix::fs::symlink("../../.env", link).unwrap();
+    let workspace = Workspace::discover(dir.path()).unwrap();
+    let web = workspace.app("web").unwrap();
+    assert_eq!(web.env_files.len(), 1);
+    assert_eq!(web.env_files[0].path, "apps/web/.env");
+    assert_eq!(web.env_files[0].real_path(), ".env");
+    assert_eq!(web.env_files[0].reason, LoadReason::Framework);
+    assert_eq!(loaded(&workspace, "packages/db"), ["packages/db/.env"]);
+}
+
+#[test]
+fn names_workspace_tools() {
+    let cases: [(&[(&str, &str)], Option<WorkspaceKind>); 9] = [
+        (&[("package.json", "{}")], None),
+        (&[("pnpm-workspace.yaml", "onlyBuiltDependencies: []\n")], None),
+        (
+            &[("pnpm-workspace.yaml", "packages:\n  - apps/*\n")],
+            Some(WorkspaceKind::Pnpm),
+        ),
+        (
+            &[("package.json", r#"{"workspaces": ["a"]}"#)],
+            Some(WorkspaceKind::Npm),
+        ),
+        (
+            &[("package.json", r#"{"workspaces": ["a"]}"#), ("bun.lock", "")],
+            Some(WorkspaceKind::Bun),
+        ),
+        (
+            &[("package.json", r#"{"workspaces": ["a"]}"#), ("yarn.lock", "")],
+            Some(WorkspaceKind::Yarn),
+        ),
+        (
+            &[("Cargo.toml", "[workspace]\nmembers = []\n")],
+            Some(WorkspaceKind::Cargo),
+        ),
+        (&[("go.work", "go 1.22\n")], Some(WorkspaceKind::Go)),
+        (
+            &[("pyproject.toml", "[tool.uv.workspace]\nmembers = []\n")],
+            Some(WorkspaceKind::Uv),
+        ),
+    ];
+    for (files, kind) in cases {
+        let (_dir, workspace) = workspace(files);
+        assert_eq!(workspace.kind, kind, "{files:?}");
+    }
+}
+
+#[test]
+fn rejects_missing_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    assert!(matches!(
+        Workspace::discover(&missing),
+        Err(EnvFilesError::NotADirectory(_))
+    ));
+}

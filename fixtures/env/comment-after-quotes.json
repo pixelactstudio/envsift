@@ -1,0 +1,14 @@
+{
+  "name": "comments after quoted values",
+  "input": "FLAG=\"false\" # set to \"true\" to enable\nSINGLE='abc' # it's a note\nTIGHT=\"x\"# note\nNEXT=1",
+  "expected": {
+    "entries": [
+      { "key": "FLAG", "value": "false", "line": 1 },
+      { "key": "SINGLE", "value": "abc", "line": 2 },
+      { "key": "TIGHT", "value": "x", "line": 3 },
+      { "key": "NEXT", "value": "1", "line": 4 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

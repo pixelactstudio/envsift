@@ -2,6 +2,8 @@
 
 use std::io;
 
+use envsift_core::writer::Unwritable;
+
 /// Exit code for a successful run.
 pub const EXIT_OK: u8 = 0;
 /// Exit code when a check found problems (for example `envsift check`).
@@ -95,6 +97,15 @@ impl CliError {
             Self::Io { .. } => "io",
             Self::Json(_) => "json",
             Self::Failed { kind, .. } => kind,
+        }
+    }
+}
+
+impl From<Unwritable> for CliError {
+    fn from(error: Unwritable) -> Self {
+        Self::Failed {
+            kind: "unwritable_value",
+            message: error.to_string(),
         }
     }
 }

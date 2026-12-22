@@ -15,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::{Args, ValueEnum};
+use envsift_core::parser::parse;
 use envsift_core::shape::{ShapeKind, shape};
-use envsift_crypto::dotenv;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -362,7 +362,7 @@ fn load_variables(root: &Path) -> Result<Vec<(String, String)>, CliError> {
     };
     let text = zeroize::Zeroizing::new(text);
     let mut variables: Vec<(String, String)> = Vec::new();
-    for (name, value) in dotenv::to_pairs(dotenv::parse(&text)) {
+    for (name, value) in parse(&text).into_pairs() {
         let value = process_env(&name).unwrap_or_else(|| value.as_str().to_owned());
         variables.retain(|(key, _)| *key != name);
         variables.push((name, value));

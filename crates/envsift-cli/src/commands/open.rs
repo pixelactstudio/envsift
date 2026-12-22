@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use envsift_crypto::dotenv;
+use envsift_core::parser::parse;
 use envsift_crypto::github::{GitHub, KeySource};
 use envsift_crypto::keys::parse_keys;
 use envsift_crypto::seal;
@@ -225,7 +225,7 @@ fn merge_into(
     text: &str,
     yes: bool,
 ) -> Result<Option<MergePlan>, CliError> {
-    let incoming = dotenv::to_pairs(dotenv::parse(text));
+    let incoming = parse(text).into_pairs();
     if incoming.is_empty() {
         return Err(failed(
             "not_env",
@@ -249,7 +249,7 @@ fn merge_into(
         note(ctx.output, "Nothing written.");
         return Ok(None);
     }
-    let merged = merge::apply(current, &incoming);
+    let merged = merge::apply(current, &incoming)?;
     write_private(path, merged.as_bytes())?;
     if !ctx.output.is_json() {
         ctx.output.success(&format!(

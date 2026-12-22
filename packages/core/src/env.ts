@@ -25,125 +25,150 @@ export type MergeWinner = "left" | "right" | "manual"
 export type MergeResolution = "left" | "right"
 export type DockerValueMode = "values" | "references"
 
-function assignment(line: string) {
-  const match = line.trim().match(/^(?:export\s+)?([^=]+?)\s*=(.*)$/)
+type ParsedEntry = EnvEntry & { lastLine: number }
 
-  return match ? { key: match[1].trim(), rawValue: match[2].trim() } : undefined
+const INVALID_LINE = "Expected a KEY=value assignment."
+const WHITESPACE =
+  "Leading or trailing whitespace may behave differently across runtimes."
+const COLON = "Not every tool reads KEY: value; write KEY=value."
+const NOT_PORTABLE =
+  "Shells cannot set this name; use letters, digits and underscores, and no digit first."
+const UNCLOSED_QUOTE = "The quoted value is not closed."
+const TEXT_AFTER_QUOTE = "There is text after the closing quote."
+const HASH_CUTS = "The value stops at #; put it in quotes to keep the rest."
+const DUPLICATE_KEY = "Duplicate key; the last value usually wins."
+const EMPTY_VALUE = "This variable has an empty value."
+
+/** `KEY=value` or `KEY: value` up to the value, with an optional `export` in front. */
+const ASSIGNMENT = /^\s*(?:export\s+)?([\w.-]+)(?:\s*=|(:)\s)\s*/
+
+const QUOTES = ['"', "'", "`"]
+
+function lineEnd(text: string, from: number) {
+  const end = text.indexOf("\n", from)
+  return end === -1 ? text.length : end
 }
 
-function hasClosingQuote(rawValue: string, quote: string) {
-  const value = rawValue.trimEnd()
-  if (!value.endsWith(quote)) return false
-
-  let backslashes = 0
-  for (
-    let index = value.length - 2;
-    index >= 0 && value[index] === "\\";
-    index -= 1
-  ) {
-    backslashes += 1
+/**
+ * The quote that closes the value opened at `open`: only a comment may follow it on its line.
+ * A quote after a backslash can close the value too, but a later one is preferred.
+ */
+function closingQuote(text: string, open: number) {
+  const quote = text[open]
+  const endsLine = /[^\S\n]*(?:[#\n]|$)/y
+  let found = -1
+  let at = text.indexOf(quote, open + 1)
+  while (at !== -1) {
+    endsLine.lastIndex = at + 1
+    if (endsLine.test(text)) found = at
+    if (text[at - 1] !== "\\") break
+    at = text.indexOf(quote, at + 1)
   }
-  return backslashes % 2 === 0
+  return found
 }
 
-function decodeValue(rawValue: string) {
-  if (
-    (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
-    (rawValue.startsWith("'") && rawValue.endsWith("'"))
-  ) {
-    if (rawValue.startsWith('"')) {
-      try {
-        return JSON.parse(rawValue.replaceAll("\n", "\\n")) as string
-      } catch {
-        // Dotenv quoting is looser than JSON; removing the quotes is still safe.
-      }
-    }
+/** Reads the value that starts at `start`, on a line that ends at `end`. */
+function readValue(
+  text: string,
+  start: number,
+  end: number
+): { value: string; end: number; hashCuts?: boolean; error?: string } {
+  const raw = text.slice(start, end)
+  const quote = QUOTES.find((candidate) => raw.startsWith(candidate))
+  const decode = (value: string) =>
+    quote === '"'
+      ? value.replaceAll("\\n", "\n").replaceAll("\\r", "\r")
+      : value
 
-    return rawValue.slice(1, -1)
+  const closing = quote ? closingQuote(text, start) : -1
+  if (closing !== -1) {
+    const value = decode(text.slice(start + 1, closing))
+    return { value, end: lineEnd(text, closing) }
   }
 
-  return rawValue.replace(/\s+#.*$/, "").trimEnd()
+  const hash = raw.indexOf("#")
+  const cut = (hash === -1 ? raw : raw.slice(0, hash)).trimEnd()
+  if (!quote) {
+    const hashCuts = hash !== -1 && !/\s/.test(text[start + hash - 1])
+    return { value: cut, end, hashCuts }
+  }
+
+  // The quotes do not add up. Like dotenv: take the line, without the quotes when the same
+  // one happens to end it.
+  const wrapped = cut.length > 1 && cut.endsWith(quote)
+  return {
+    value: decode(wrapped ? cut.slice(1, -1) : cut),
+    end,
+    error: raw.indexOf(quote, 1) === -1 ? UNCLOSED_QUOTE : TEXT_AFTER_QUOTE,
+  }
 }
 
-function uniqueEntries(entries: EnvEntry[]) {
-  const byKey = new Map<string, EnvEntry>()
+function uniqueEntries<Entry extends EnvEntry>(entries: Entry[]) {
+  const byKey = new Map<string, Entry>()
   entries.forEach((entry) => byKey.set(entry.key, entry))
   return [...byKey.values()]
 }
 
+/**
+ * Parses ENV text the way dotenv 16 does. The Rust parser in `crates/envsift-core` follows the
+ * same rules, and both must pass the cases in `fixtures/env`.
+ */
 export function parseEnv(source: string): EnvDocument {
-  const entries: EnvEntry[] = []
+  const { entries, issues, duplicateKeys } = parseSource(source)
+  return {
+    entries: entries.map(({ key, value, line }) => ({ key, value, line })),
+    issues,
+    duplicateKeys,
+  }
+}
+
+function parseSource(source: string) {
+  const text = source.replace(/\r\n?/g, "\n")
+  const entries: ParsedEntry[] = []
   const issues: EnvIssue[] = []
   const counts = new Map<string, number>()
-  const lines = source.split(/\r?\n/)
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const rawLine = lines[index]
-    const line = index + 1
+  let start = 0
+  let line = 1
+  while (start <= text.length) {
+    const firstEnd = lineEnd(text, start)
+    const rawLine = text.slice(start, firstEnd)
     const trimmed = rawLine.trim()
-
-    if (!trimmed || trimmed.startsWith("#")) continue
-
-    const parsed = assignment(rawLine)
-
-    if (!parsed || !ENV_KEY_PATTERN.test(parsed.key)) {
-      issues.push({
-        severity: "error",
-        line,
-        message: "Expected a portable KEY=value assignment.",
-      })
+    const isText = trimmed !== "" && !trimmed.startsWith("#")
+    const match = isText ? ASSIGNMENT.exec(rawLine) : null
+    if (!match) {
+      if (isText) {
+        issues.push({ severity: "error", line, message: INVALID_LINE })
+      }
+      start = firstEnd + 1
+      line += 1
       continue
     }
 
-    if (rawLine !== trimmed) {
-      issues.push({
-        severity: "warning",
-        line,
-        key: parsed.key,
-        message:
-          "Leading or trailing whitespace may behave differently across runtimes.",
-      })
+    const key = match[1]
+    const read = readValue(text, start + match[0].length, firstEnd)
+    const lastLine = line + text.slice(start, read.end).split("\n").length - 1
+    const count = (counts.get(key) ?? 0) + 1
+    counts.set(key, count)
+
+    if (read.error) {
+      issues.push({ severity: "error", line, key, message: read.error })
+    }
+    const warnings: Array<[boolean, string]> = [
+      [rawLine !== trimmed, WHITESPACE],
+      [match[2] === ":", COLON],
+      [!ENV_KEY_PATTERN.test(key), NOT_PORTABLE],
+      [read.hashCuts === true, HASH_CUTS],
+      [count > 1, DUPLICATE_KEY],
+      [read.value === "", EMPTY_VALUE],
+    ]
+    for (const [applies, message] of warnings) {
+      if (applies) issues.push({ severity: "warning", line, key, message })
     }
 
-    let rawValue = parsed.rawValue
-    const quote = rawValue[0]
-    if (quote === '"' || quote === "'") {
-      while (!hasClosingQuote(rawValue, quote) && index + 1 < lines.length) {
-        rawValue += `\n${lines[(index += 1)]}`
-      }
-      rawValue = rawValue.trimEnd()
-    }
-    if ((quote === '"' || quote === "'") && !hasClosingQuote(rawValue, quote)) {
-      issues.push({
-        severity: "error",
-        line,
-        key: parsed.key,
-        message: "The quoted value is not closed.",
-      })
-    }
-
-    const value = decodeValue(rawValue)
-    entries.push({ key: parsed.key, value, line })
-
-    const count = (counts.get(parsed.key) ?? 0) + 1
-    counts.set(parsed.key, count)
-    if (count > 1) {
-      issues.push({
-        severity: "warning",
-        line,
-        key: parsed.key,
-        message: "Duplicate key; the last value usually wins.",
-      })
-    }
-
-    if (!value) {
-      issues.push({
-        severity: "warning",
-        line,
-        key: parsed.key,
-        message: "This variable has an empty value.",
-      })
-    }
+    entries.push({ key, value: read.value, line, lastLine })
+    start = read.end + 1
+    line = lastLine + 1
   }
 
   const keys = new Set(entries.map(({ key }) => key))
@@ -167,6 +192,7 @@ export function parseEnv(source: string): EnvDocument {
     duplicateKeys: [...counts]
       .filter(([, count]) => count > 1)
       .map(([key]) => key),
+    lines: text.split("\n"),
   }
 }
 
@@ -242,12 +268,46 @@ export function compareManyEnvs(sources: string[]) {
   return { rows, missing, different, same, missingByFile }
 }
 
-function encodeEnvValue(value: string) {
-  return value && UNQUOTED_ENV_VALUE_PATTERN.test(value)
-    ? value
-    : value
-      ? JSON.stringify(value)
-      : ""
+/**
+ * `KEY=value` that `parseEnv`, and so dotenv, reads back unchanged. Quotes are only added when
+ * the value needs them, or when `always` is set.
+ */
+function encodeEntry(
+  { key, value }: Pick<EnvEntry, "key" | "value">,
+  always = false
+) {
+  if (!value) return `${key}=${always ? '""' : ""}`
+  if (!always && UNQUOTED_ENV_VALUE_PATTERN.test(value)) {
+    return `${key}=${value}`
+  }
+
+  // After `\` + quote dotenv may look for a later quote that closes the value. The comment has
+  // one that does not, so the value cannot run into the lines below.
+  const quoted = (quote: string, inner: string) =>
+    `${quote}${inner}${quote}${inner.endsWith("\\") ? ` #${quote}.` : ""}`
+  const escaped = value.replaceAll("\n", "\\n").replaceAll("\r", "\\r")
+  const bare = !always && !QUOTES.some((quote) => value.startsWith(quote))
+  const candidates = [
+    ...(bare && value.endsWith("\\") ? [value] : []),
+    ...(value.includes('"') ? [] : [quoted('"', escaped)]),
+    ...(value.includes("'") ? [] : [quoted("'", value)]),
+    ...(bare ? [value] : []),
+    ...(value.includes("`") ? [] : [quoted("`", value)]),
+    // Quotes inside their own kind only work in some places, so these come last.
+    quoted('"', escaped),
+    quoted("'", value),
+    quoted("`", value),
+  ]
+  const text = candidates.find((candidate) => {
+    const { entries } = parseSource(`A=${candidate}`)
+    return entries.length === 1 && entries[0].value === value
+  })
+  if (text === undefined) {
+    throw new Error(
+      `${key} cannot be written to an ENV file: it mixes quotes or backslashes with line breaks or # in a way the format cannot hold.`
+    )
+  }
+  return `${key}=${text}`
 }
 
 export function formatEnvFile(
@@ -256,7 +316,7 @@ export function formatEnvFile(
   sort = true,
   keepComments = true
 ) {
-  const document = parseEnv(source)
+  const document = parseSource(source)
   const error = document.issues.find(({ severity }) => severity === "error")
   if (error) {
     return {
@@ -269,9 +329,18 @@ export function formatEnvFile(
 
   const entries = uniqueEntries(document.entries)
   if (sort) entries.sort((a, b) => a.key.localeCompare(b.key))
-  const comments = source
-    .split(/\r?\n/)
-    .filter((line) => line.trim().startsWith("#"))
+  // Lines of a value over several lines can look like comments or blank lines.
+  const inValue = new Set(
+    document.entries.flatMap(({ line, lastLine }) =>
+      Array.from({ length: lastLine - line }, (_, index) => line + index + 1)
+    )
+  )
+  const lines = document.lines.flatMap((text, index) =>
+    inValue.has(index + 1) ? [] : [{ text, number: index + 1 }]
+  )
+  const comments = lines
+    .map(({ text }) => text)
+    .filter((text) => text.trim().startsWith("#"))
 
   const unsafe =
     quotes === "never"
@@ -288,15 +357,10 @@ export function formatEnvFile(
     }
   }
 
-  const formatEntry = ({ key, value }: EnvEntry) => {
-    const formatted =
-      quotes === "always"
-        ? JSON.stringify(value)
-        : quotes === "never"
-          ? value
-          : encodeEnvValue(value)
-    return `${key}=${formatted}`
-  }
+  const formatEntry = (entry: EnvEntry) =>
+    quotes === "never"
+      ? `${entry.key}=${entry.value}`
+      : encodeEntry(entry, quotes === "always")
   const assignments = entries.map(formatEntry)
   const output = keepComments
     ? sort
@@ -309,13 +373,12 @@ export function formatEnvFile(
           const entriesByLine = new Map(
             entries.map((entry) => [entry.line, entry])
           )
-          return source
-            .split(/\r?\n/)
-            .flatMap((line, index) => {
-              if (!line.trim() || line.trimStart().startsWith("#")) {
-                return [line.trimEnd()]
+          return lines
+            .flatMap(({ text, number }) => {
+              if (!text.trim() || text.trimStart().startsWith("#")) {
+                return [text.trimEnd()]
               }
-              const entry = entriesByLine.get(index + 1)
+              const entry = entriesByLine.get(number)
               return entry ? [formatEntry(entry)] : []
             })
             .join("\n")
@@ -335,7 +398,7 @@ export function formatEnvFile(
 export function formatEnv(entries: Array<Pick<EnvEntry, "key" | "value">>) {
   return [...entries]
     .sort((a, b) => a.key.localeCompare(b.key))
-    .map(({ key, value }) => `${key}=${encodeEnvValue(value)}`)
+    .map((entry) => encodeEntry(entry))
     .join("\n")
 }
 
@@ -347,23 +410,29 @@ export function generateExample(source: string, sort = false) {
       .join("\n")
   }
 
+  const { entries, lines } = parseSource(source)
+  const entriesByLine = new Map(entries.map((entry) => [entry.line, entry]))
   const seen = new Set<string>()
-  return source
-    .split(/\r?\n/)
-    .map((line, index) => {
-      const trimmed = line.trim()
-      if (!trimmed || trimmed.startsWith("#")) return line
-
-      const parsed = assignment(line)
-      if (!parsed || !ENV_KEY_PATTERN.test(parsed.key)) {
-        return `# Invalid line ${index + 1} omitted`
-      }
-      if (seen.has(parsed.key)) return `# Duplicate ${parsed.key} omitted`
-
-      seen.add(parsed.key)
-      return `${parsed.key}=`
-    })
-    .join("\n")
+  const output: string[] = []
+  let index = 0
+  while (index < lines.length) {
+    const line = lines[index]
+    const entry = entriesByLine.get(index + 1)
+    if (!entry) {
+      const kept = !line.trim() || line.trim().startsWith("#")
+      output.push(kept ? line : `# Invalid line ${index + 1} omitted`)
+      index += 1
+      continue
+    }
+    output.push(
+      seen.has(entry.key)
+        ? `# Duplicate ${entry.key} omitted`
+        : `${entry.key}=`
+    )
+    seen.add(entry.key)
+    index = entry.lastLine
+  }
+  return output.join("\n")
 }
 
 export function mergeEnvs(
@@ -522,6 +591,8 @@ export function convertEnvironment(
     )
   }
   if (output === "shell") {
+    const invalid = sorted.find(({ key }) => !ENV_KEY_PATTERN.test(key))
+    if (invalid) throw new Error(`Shells cannot export ${invalid.key}.`)
     return sorted
       .map(
         ({ key, value }) => `export ${key}='${value.replaceAll("'", `'"'"'`)}'`

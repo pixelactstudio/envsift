@@ -48,6 +48,8 @@ pub struct Variable {
     pub name: String,
     /// Value. Never print it.
     pub value: Zeroizing<String>,
+    /// The value as other tools read the same line, when they disagree. Hide it too.
+    pub other_reading: Option<Zeroizing<String>>,
     /// Files that define it, the one that wins first.
     pub defined_in: Vec<String>,
 }
@@ -74,10 +76,11 @@ impl EnvValues {
 
     /// A scrubber that hides every value.
     pub fn scrubber(&self) -> Result<Scrubber, CliError> {
-        let pairs = self
-            .variables
-            .iter()
-            .map(|variable| (variable.name.as_str(), variable.value.as_str()));
+        let pairs = self.variables.iter().flat_map(|variable| {
+            std::iter::once(&variable.value)
+                .chain(&variable.other_reading)
+                .map(move |value| (variable.name.as_str(), value.as_str()))
+        });
         scrubber(pairs)
     }
 }
@@ -138,6 +141,7 @@ fn from_team(env: &str, values: team_env::Values) -> EnvValues {
         let variable = Variable {
             name: name.clone(),
             value,
+            other_reading: None,
             defined_in: vec![file.clone()],
         };
         by_name.insert(name, variable);
@@ -172,7 +176,8 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
                 .and_modify(|variable| variable.defined_in.push(file.path.clone()))
                 .or_insert_with(|| Variable {
                     name: entry.key.clone(),
-                    value: Zeroizing::new(entry.value.clone()),
+                    value: entry.value.clone(),
+                    other_reading: entry.other_reading.clone(),
                     defined_in: vec![file.path.clone()],
                 });
         }
@@ -221,8 +226,10 @@ pub fn mask_pairs(ctx: &Context, identity: Option<&Path>) -> Result<team_env::Va
         if file.is_example() {
             continue;
         }
-        for entry in file.document.unique_entries() {
-            pairs.push((entry.key.clone(), Zeroizing::new(entry.value.clone())));
+        for entry in &file.document.entries {
+            for value in entry.readings() {
+                pairs.push((entry.key.clone(), Zeroizing::new(value.to_owned())));
+            }
         }
     }
     if Team::exists(&ctx.root) {

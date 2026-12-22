@@ -1,0 +1,20 @@
+{
+  "name": "an unquoted value ends at the first #",
+  "input": "CUT=abc#def\nSPACED=abc #def\nCOLOR=#fff\nNOTE=   # only a comment\nQUOTED='abc#def'",
+  "expected": {
+    "entries": [
+      { "key": "CUT", "value": "abc", "line": 1 },
+      { "key": "SPACED", "value": "abc", "line": 2 },
+      { "key": "COLOR", "value": "", "line": 3 },
+      { "key": "NOTE", "value": "", "line": 4 },
+      { "key": "QUOTED", "value": "abc#def", "line": 5 }
+    ],
+    "issues": [
+      { "severity": "warning", "line": 1, "key": "CUT" },
+      { "severity": "warning", "line": 3, "key": "COLOR" },
+      { "severity": "warning", "line": 3, "key": "COLOR" },
+      { "severity": "warning", "line": 4, "key": "NOTE" }
+    ],
+    "duplicateKeys": []
+  }
+}
