@@ -429,11 +429,17 @@ impl Agents {
 }
 
 fn no_runs() -> Vec<Text> {
-    vec![
+    let mut lines = vec![
         Text::new(),
         strong("No agent ran anything yet"),
         dim("Commands that agents run with `envsift exec` show up here, live."),
-    ]
+    ];
+    if cfg!(target_os = "linux") {
+        lines.push(Text::new());
+        lines.push(dim("Start an agent so that it cannot open env files:"));
+        lines.push(accent("→ ") + "envsift agent run -- claude");
+    }
+    lines
 }
 
 /// One run: when, what came of it, the command, how many secrets were hidden, and the project
