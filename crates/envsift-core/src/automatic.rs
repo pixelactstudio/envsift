@@ -25,19 +25,31 @@ const NAMES: &[(&str, &[&str])] = &[
             "TZ",
             "USER",
             "USERPROFILE",
+            "WAYLAND_DISPLAY",
             "XDG_CACHE_HOME",
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "XDG_STATE_HOME",
         ],
     ),
-    ("Node tools", &["NODE_ENV"]),
+    ("Node tools", &["NODE_ENV", "NODE_OPTIONS"]),
     ("Next.js", &["NEXT_PHASE", "NEXT_RUNTIME"]),
     ("npm", &["INIT_CWD"]),
     ("Python", &["VIRTUAL_ENV"]),
     (
         "test runners",
         &["JEST_WORKER_ID", "TEST_WORKER_INDEX", "VITEST"],
+    ),
+    (
+        "AI agents",
+        &[
+            "CLAUDECODE",
+            "CLAUDE_CODE_CONTAINER_ID",
+            "CLAUDE_CODE_REMOTE",
+            "CLAUDE_CODE_REMOTE_SESSION_ID",
+            "CODEX_SANDBOX",
+            "CODEX_SANDBOX_NETWORK_DISABLED",
+        ],
     ),
     (
         "CI systems",
@@ -84,6 +96,7 @@ const NAMES: &[(&str, &[&str])] = &[
             "GITHUB_WORKSPACE",
         ],
     ),
+    ("GitHub Codespaces", &["CODESPACES", "CODESPACE_NAME"]),
     (
         "Vercel",
         &[
@@ -93,6 +106,7 @@ const NAMES: &[(&str, &[&str])] = &[
             "NEXT_PUBLIC_VERCEL_TARGET_ENV",
             "NEXT_PUBLIC_VERCEL_URL",
             "VERCEL",
+            "VERCEL_AUTOMATION_BYPASS_SECRET",
             "VERCEL_BRANCH_URL",
             "VERCEL_DEPLOYMENT_ID",
             "VERCEL_ENV",
@@ -160,6 +174,7 @@ const NAMES: &[(&str, &[&str])] = &[
 
 /// The same by the start of the name.
 const PREFIXES: &[(&str, &str)] = &[
+    ("Next.js", "__NEXT_"),
     ("npm", "npm_"),
     ("GitHub Actions", "RUNNER_"),
     ("Vercel", "VERCEL_GIT_"),
@@ -274,14 +289,18 @@ mod tests {
         assert_eq!(set_by("GITHUB_SHA"), Some("GitHub Actions"));
         assert_eq!(set_by("VERCEL_GIT_COMMIT_SHA"), Some("Vercel"));
         assert_eq!(set_by("npm_package_version"), Some("npm"));
+        assert_eq!(set_by("__NEXT_ROUTER_BASEPATH"), Some("Next.js"));
+        assert_eq!(set_by("CODEX_SANDBOX"), Some("AI agents"));
         assert_eq!(set_by("CARGO_PKG_VERSION"), Some("Cargo"));
     }
 
     #[test]
     fn names_of_your_own_settings_are_not_automatic() {
         for name in [
+            "CLAUDE_CODE_OAUTH_TOKEN",
             "GITHUB_CLIENT_SECRET",
             "GITHUB_TOKEN",
+            "VERCEL_PROJECT_ID",
             "VERCEL_TOKEN",
             "FLY_API_TOKEN",
             "RAILWAY_TOKEN",

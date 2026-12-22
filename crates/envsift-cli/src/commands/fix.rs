@@ -274,8 +274,10 @@ fn say_what_is_left(ctx: &Context, args: &FixArgs, left: &[&Fix], did_ask: bool)
         ctx.output.next_step("envsift fix --yes", &what);
     }
     if left.len() > safe && !args.dry_run {
-        let count = plural(left.len() - safe, "change");
-        let note = format!("{count} need a person: run `envsift fix` in a terminal.");
+        let note = match left.len() - safe {
+            1 => "1 change needs a person: run `envsift fix` in a terminal.".to_owned(),
+            count => format!("{count} changes need a person: run `envsift fix` in a terminal."),
+        };
         ctx.output.note(&note);
     }
 }
