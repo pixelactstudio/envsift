@@ -15,7 +15,8 @@ export const APP_SCREENS = [
   },
   {
     name: "question",
-    caption: "An agent asks: the command, what it gets and which keys are fake.",
+    caption:
+      "An agent asks: the command, what it gets and which keys are fake.",
     alt: "The Agents screen asks whether Claude Code may run node scripts/refund.js with the production values. The Resend and Stripe keys would be fakes, DATABASE_URL and SENTRY_DSN real. y allows it once, t allows all of production for 15 minutes, n says no.",
   },
   {
@@ -25,7 +26,8 @@ export const APP_SCREENS = [
   },
   {
     name: "leaks",
-    caption: "Leaks: secrets outside your env files, what to rotate first on top.",
+    caption:
+      "Leaks: secrets outside your env files, what to rotate first on top.",
     alt: "The Leaks screen finds two secrets outside the env files. A live Stripe key that Claude Code has seen is still in use and marked to be rotated first, with the places where it was found. The values are masked.",
   },
 ] as const
