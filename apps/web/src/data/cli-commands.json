@@ -136,14 +136,14 @@
     },
     {
       "name": "send",
-      "usage": "envsift send [FILE|-] --to <user>... [--sign] [--identity <file>] [--out <file>] [--print-link] [--from <user>]",
+      "usage": "envsift send [FILE|-] --to <user>... [--only <name>...] [--except <name>...] [--expires <time>] [--note <text>] [--sign] [--identity <file>] [--out <file>] [--print-link] [--from <user>] [--yes]",
       "summary": "Encrypt an env file to GitHub users' SSH keys. Prints a link or writes a file.",
       "example": "envsift send .env --to octocat --sign",
       "group": "share"
     },
     {
       "name": "open",
-      "usage": "envsift open <LINK|FILE> [--identity <file>] [--print | --write <file> | --merge <file>] [--yes]",
+      "usage": "envsift open <LINK|FILE> [--identity <file>] [--print | --write <file> | --merge [file] | --app <name>] [--only <name>...] [--except <name>...] [--yes]",
       "summary": "Decrypt a link or file from envsift send with your SSH key, with a merge preview.",
       "example": "envsift open envsift.envsift --merge .env",
       "group": "share"
