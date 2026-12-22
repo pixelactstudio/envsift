@@ -109,7 +109,9 @@ function GroupCard({
       <p>
         <strong>Fix:</strong> <RichText text={group.action} />
       </p>
-      {group.command ? <CommandBlock command={group.command} /> : null}
+      {group.commands.map((command) => (
+        <CommandBlock key={command} command={command} />
+      ))}
       {group.lines ? (
         <div>
           <CopyButton

@@ -22,6 +22,9 @@ file. A `#data=` fragment (base64url of deflate-raw JSON) also works.
 Reports hold variable names, value shapes and salted fingerprints. The viewer
 never shows values.
 
+A report can come from anyone, so a command in it gets a copy button only when
+`src/command.ts` knows it and no shell can read more into it.
+
 The components are exported from `src/index.ts`. `apps/web` reuses them on
 `/report`.
 

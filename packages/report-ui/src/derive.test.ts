@@ -255,14 +255,25 @@ describe("groupFindings", () => {
         })
       )
     )
-    expect(committed[0]?.command).toBe("git rm --cached a/.env b/.env")
+    expect(committed[0]?.commands).toEqual(["git rm --cached a/.env b/.env"])
+    const quoted = groupFindings(
+      ["a", "b"].map((path) =>
+        finding(path, {
+          kind: "committed-env-file",
+          command: `git rm --cached -- '${path}/.env'`,
+        })
+      )
+    )
+    expect(quoted[0]?.commands).toEqual([
+      "git rm --cached -- 'a/.env' 'b/.env'",
+    ])
     const missing = groupFindings(
-      ["API_URL", "PORT", "API_URL"].map((name, index) =>
+      ["API_URL", "PORT", "API_URL", "A\nrm x"].map((name, index) =>
         finding(String(index), { kind: "missing-in-example", variable: name })
       )
     )
     expect(missing[0]?.lines).toBe("API_URL=\nPORT=")
-    expect(missing[0]?.command).toBeUndefined()
+    expect(missing[0]?.commands).toEqual([])
   })
 })
 

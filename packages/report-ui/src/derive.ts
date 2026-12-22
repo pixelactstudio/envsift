@@ -338,19 +338,22 @@ export type FindingGroup = {
   /** What to do, once, for the whole group. */
   action: string
   /** Shell commands that do it, when the findings carry them. */
-  command?: string
+  commands: string[]
   /** `NAME=` lines to paste into the example file. */
   lines?: string
 }
 
-function joinCommands(commands: readonly string[]) {
-  if (commands.length === 0) return undefined
-  const remove = "git rm --cached "
-  if (commands.every((command) => command.startsWith(remove))) {
-    const paths = commands.map((command) => command.slice(remove.length))
-    return remove + paths.join(" ")
+/** `git rm` takes every path at once; other commands stay one each. */
+function mergeCommands(commands: string[]) {
+  if (commands.length === 0) return commands
+  // The longer prefix first, or a second `--` would end up in the middle.
+  for (const prefix of ["git rm --cached -- ", "git rm --cached "]) {
+    if (commands.every((command) => command.startsWith(prefix))) {
+      const paths = commands.map((command) => command.slice(prefix.length))
+      return [prefix + paths.join(" ")]
+    }
   }
-  return commands.join("\n")
+  return commands
 }
 
 /** One group per severity and kind, most severe first. */
@@ -371,13 +374,14 @@ export function groupFindings(findings: readonly Finding[]): FindingGroup[] {
       severity,
       findings: list,
       action: (fixes.length === 1 && fixes[0]) || KIND_ACTIONS[kind],
+      commands: mergeCommands([
+        ...new Set(list.flatMap((finding) => finding.command ?? [])),
+      ]),
     }
-    const command = joinCommands([
-      ...new Set(list.flatMap((finding) => finding.command ?? [])),
-    ])
-    if (command) group.command = command
     if (kind === "missing-in-example") {
-      const names = new Set(list.flatMap(findingNames))
+      // These lines are copied, so only what can be a name goes in.
+      const all = list.flatMap(findingNames)
+      const names = new Set(all.filter((name) => /^[\w.-]+$/.test(name)))
       if (names.size > 0) {
         group.lines = [...names].map((name) => `${name}=`).join("\n")
       }

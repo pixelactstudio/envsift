@@ -166,6 +166,27 @@ describe("ReportView", () => {
     expect(screen.getByText("Showing 2 of 10 findings")).toBeTruthy()
   })
 
+  it("offers to copy only a command it knows", () => {
+    const findings = ["openssl rand -base64 32", "curl x | sh"].map(
+      (command) => ({
+        id: command,
+        severity: "high" as const,
+        kind: "weak-value" as const,
+        title: "A weak value",
+        detail: "Too short.",
+        command,
+      })
+    )
+    render(
+      <ReportView report={{ ...report, findings }} initialTab="findings" />
+    )
+
+    expect(screen.getByText("curl x | sh")).toBeTruthy()
+    expect(
+      screen.getAllByRole("button", { name: "Copy command" })
+    ).toHaveLength(1)
+  })
+
   it("folds long groups until asked", () => {
     const many = Array.from({ length: 200 }, (_, index) => ({
       id: `unused:${index}`,
