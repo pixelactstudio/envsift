@@ -632,7 +632,9 @@ fn starts_no_program_that_the_repository_names() {
     fs::write(&passphrase, "correct horse battery staple\n").unwrap();
     for args in [["backup", "key.age"], ["restore", "key.age"]] {
         let mut command = setup.command(&["key"]);
-        command.args(args).stdin(fs::File::open(&passphrase).unwrap());
+        command
+            .args(args)
+            .stdin(fs::File::open(&passphrase).unwrap());
         let run = command.output().unwrap();
         assert_eq!(run.status.code(), Some(0), "{args:?}: {}", stderr(&run));
         assert!(!started.exists(), "{args:?}");
