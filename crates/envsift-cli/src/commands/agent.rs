@@ -19,7 +19,7 @@ use crate::broker::policy::{self, Allow, Change, FolderPolicy, Policy};
 use crate::broker::{audit, diff, lock, pause, project_base, setup, unattended};
 use crate::error::{CliError, ExitStatus};
 use crate::share::prompt::confirm;
-use crate::share::{hint, note};
+use crate::share::{failed, hint, note};
 use crate::ui::plural;
 
 /// How long "for some minutes" is, unless `--minutes` says otherwise.
@@ -123,6 +123,14 @@ impl AgentCommand {
 
 /// Runs `envsift agent`.
 pub fn run(ctx: &Context, args: &AgentArgs) -> CommandResult {
+    use AgentCommand::{Approve, Log, Resume, Revoke};
+    // They read EnvSift's own files. The lock shows none, which looks like nothing to tell.
+    let is_hidden = matches!(args.command, Approve { .. } | Log { .. } | Resume | Revoke { .. });
+    if is_hidden && lock::is_inside() {
+        let error = failed("locked_state", "the lock hides this from programs inside");
+        let next = format!("run `envsift {}` in a terminal outside", args.command.name());
+        return Err(error.next_step(next));
+    }
     match &args.command {
         AgentCommand::Status => status::run(ctx),
         AgentCommand::Init { yes } => init(ctx, *yes),

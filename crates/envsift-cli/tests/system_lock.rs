@@ -401,6 +401,9 @@ fn envsifts_own_files_look_empty() {
          echo forged > {state}/seal.key"
     ));
     assert_hidden(&shown, &[SEAL, "the identity"]);
+    // Nothing to see is not the same as nothing there.
+    let shown = repository.locked("$envsift agent log; $envsift agent resume");
+    assert_eq!(shown.matches("the lock hides this").count(), 2, "{shown}");
     let kept = fs::read_to_string(project.state().join("seal.key")).unwrap();
     assert_eq!(kept, SEAL);
 }
