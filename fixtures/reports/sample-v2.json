@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-22T17:59:57Z",
+  "generatedAt": "2026-12-22T21:40:48Z",
   "tool": {
     "name": "envsift",
     "version": "0.3.1"
@@ -23,18 +23,19 @@
       "variables": 6,
       "withoutValue": 2,
       "score": {
-        "value": 87,
+        "value": 84,
         "grade": "B",
         "losses": [
           {
             "kind": "missing-in-turbo",
             "severity": "low",
-            "points": 5,
-            "title": "3 names not in turbo.json",
+            "points": 8,
+            "title": "4 names not in turbo.json",
             "findings": [
               "missing-in-turbo:DB_LOG",
               "missing-in-turbo:JWT_SECRET",
-              "missing-in-turbo:OPENAI_API_KEY"
+              "missing-in-turbo:OPENAI_API_KEY",
+              "missing-in-turbo:PORT"
             ],
             "command": "envsift fix --only turbo"
           },
@@ -197,17 +198,9 @@
       "variables": 1,
       "withoutValue": 1,
       "score": {
-        "value": 80,
-        "grade": "B",
+        "value": 90,
+        "grade": "A",
         "losses": [
-          {
-            "kind": "missing-in-example",
-            "severity": "low",
-            "points": 10,
-            "title": "1 name in no example file",
-            "findings": ["missing-in-example"],
-            "command": "envsift fix --only example"
-          },
           {
             "kind": "missing-in-turbo",
             "severity": "low",
@@ -282,15 +275,6 @@
     {
       "name": "AUTH_SECRET",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
         "apps/web/.env.example": {
           "present": true,
           "shape": {
@@ -299,15 +283,6 @@
             "public": false
           },
           "line": 8
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -334,7 +309,7 @@
       "perFile": {
         "apps/api/.env": {
           "present": true,
-          "fingerprint": "6c148612120d620e",
+          "fingerprint": "f2d9dec8a9209667",
           "shape": {
             "kind": "postgres-url",
             "length": 54,
@@ -353,7 +328,7 @@
         },
         "apps/web/.env": {
           "present": true,
-          "fingerprint": "6c148612120d620e",
+          "fingerprint": "f2d9dec8a9209667",
           "shape": {
             "kind": "postgres-url",
             "length": 54,
@@ -363,7 +338,7 @@
         },
         "apps/web/.env.example": {
           "present": true,
-          "fingerprint": "3b428be07fb4d0e7",
+          "fingerprint": "26e8f65a2da9e8d0",
           "shape": {
             "kind": "postgres-url",
             "length": 30,
@@ -371,12 +346,9 @@
           },
           "line": 2
         },
-        "apps/web/.env.local": {
-          "present": false
-        },
         "apps/web/.env.production": {
           "present": true,
-          "fingerprint": "9303aa97fb6d11b4",
+          "fingerprint": "8e586ef6d00387d6",
           "shape": {
             "kind": "postgres-url",
             "length": 60,
@@ -437,29 +409,7 @@
     },
     {
       "name": "DB_LOG",
-      "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
-        }
-      },
+      "perFile": {},
       "usages": [
         {
           "file": "packages/db/src/client.ts",
@@ -491,29 +441,7 @@
     },
     {
       "name": "DEPLOY_REGION",
-      "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
-        }
-      },
+      "perFile": {},
       "usages": [
         {
           "file": "packages/config/src/index.js",
@@ -538,7 +466,7 @@
       "perFile": {
         "apps/api/.env": {
           "present": true,
-          "fingerprint": "351c662a2a65d982",
+          "fingerprint": "7129d1bc727adc00",
           "shape": {
             "kind": "secret",
             "length": 8,
@@ -554,21 +482,6 @@
             "public": false
           },
           "line": 2
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -596,33 +509,15 @@
     {
       "name": "LEGACY_CHECKOUT",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
         "apps/web/.env": {
           "present": true,
-          "fingerprint": "bf1cd471c5e56c76",
+          "fingerprint": "fa16617347046e4f",
           "shape": {
             "kind": "boolean",
             "length": 4,
             "public": false
           },
           "line": 4
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [],
@@ -633,29 +528,7 @@
     },
     {
       "name": "LEGACY_REGION",
-      "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
-        }
-      },
+      "perFile": {},
       "usages": [
         {
           "file": "apps/web/src/legacy.ts",
@@ -678,33 +551,15 @@
     {
       "name": "NEXT_PUBLIC_ADMIN_SECRET",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
         "apps/web/.env.local": {
           "present": true,
-          "fingerprint": "1f195bf990747f30",
+          "fingerprint": "5e926e49ce92f65b",
           "shape": {
             "kind": "secret",
             "length": 40,
             "public": true
           },
           "line": 4
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -732,15 +587,9 @@
     {
       "name": "NEXT_PUBLIC_APP_URL",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
         "apps/web/.env": {
           "present": true,
-          "fingerprint": "dc67f80b4c264331",
+          "fingerprint": "32f562c30287a2d9",
           "shape": {
             "kind": "url",
             "length": 21,
@@ -750,22 +599,13 @@
         },
         "apps/web/.env.example": {
           "present": true,
-          "fingerprint": "dc67f80b4c264331",
+          "fingerprint": "32f562c30287a2d9",
           "shape": {
             "kind": "url",
             "length": 21,
             "public": true
           },
           "line": 9
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -792,29 +632,7 @@
     },
     {
       "name": "NEXT_PUBLIC_POSTHOG_KEY",
-      "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
-        }
-      },
+      "perFile": {},
       "usages": [
         {
           "file": "apps/web/src/app/page.tsx",
@@ -837,15 +655,6 @@
     {
       "name": "NEXT_PUBLIC_STRIPE_KEY",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
         "apps/web/.env.example": {
           "present": true,
           "shape": {
@@ -857,7 +666,7 @@
         },
         "apps/web/.env.local": {
           "present": true,
-          "fingerprint": "65aae9cdb66aea3a",
+          "fingerprint": "22de9af8756fea06",
           "shape": {
             "kind": "base64",
             "provider": "Stripe",
@@ -866,12 +675,6 @@
             "public": true
           },
           "line": 3
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -898,29 +701,7 @@
     },
     {
       "name": "NODE_ENV",
-      "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
-        }
-      },
+      "perFile": {},
       "usages": [
         {
           "file": "apps/web/src/env.ts",
@@ -942,29 +723,7 @@
     },
     {
       "name": "OPENAI_API_KEY",
-      "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
-        }
-      },
+      "perFile": {},
       "usages": [
         {
           "file": "apps/api/src/index.ts",
@@ -989,7 +748,7 @@
       "perFile": {
         "apps/api/.env": {
           "present": true,
-          "fingerprint": "04a2e558199ad561",
+          "fingerprint": "d75aa83bb2c9e206",
           "shape": {
             "kind": "number",
             "length": 4,
@@ -999,28 +758,13 @@
         },
         "apps/api/.env.example": {
           "present": true,
-          "fingerprint": "eca8631e6078c21d",
+          "fingerprint": "4eeaad9f6b9b23f5",
           "shape": {
             "kind": "number",
             "length": 4,
             "public": false
           },
           "line": 4
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -1034,6 +778,7 @@
       "public": false,
       "secretLike": false,
       "status": "set",
+      "optional": true,
       "apps": [
         {
           "app": "apps/api",
@@ -1050,7 +795,7 @@
       "perFile": {
         "apps/api/.env": {
           "present": true,
-          "fingerprint": "d6321ee65638106a",
+          "fingerprint": "105a4179b0922421",
           "shape": {
             "kind": "redis-url",
             "length": 22,
@@ -1066,18 +811,6 @@
             "public": false
           },
           "line": 3
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
         },
         "apps/worker/.env.example": {
           "present": true,
@@ -1125,24 +858,6 @@
     {
       "name": "SLACK_WEBHOOK_URL",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
         "apps/worker/.env.example": {
           "present": true,
           "shape": {
@@ -1175,15 +890,6 @@
     {
       "name": "STRIPE_SECRET_KEY",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
         "apps/web/.env.example": {
           "present": true,
           "shape": {
@@ -1195,7 +901,7 @@
         },
         "apps/web/.env.local": {
           "present": true,
-          "fingerprint": "5fd5414f157ab971",
+          "fingerprint": "ea732a50daa0f511",
           "shape": {
             "kind": "secret",
             "provider": "Stripe",
@@ -1207,7 +913,7 @@
         },
         "apps/web/.env.production": {
           "present": true,
-          "fingerprint": "ac3b24a270c98819",
+          "fingerprint": "a9246397ca685e55",
           "shape": {
             "kind": "secret",
             "provider": "Stripe",
@@ -1216,9 +922,6 @@
             "public": false
           },
           "line": 2
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -1246,15 +949,6 @@
     {
       "name": "STRIPE_WEBHOOK_SECRET",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
         "apps/web/.env.example": {
           "present": true,
           "shape": {
@@ -1263,15 +957,6 @@
             "public": false
           },
           "line": 5
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -1296,21 +981,9 @@
     {
       "name": "STRIPE_WEBHOOK_SECRT",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
-        "apps/web/.env": {
-          "present": false
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
         "apps/web/.env.local": {
           "present": true,
-          "fingerprint": "a0cb7ad12f7bba50",
+          "fingerprint": "b0aa7001de314870",
           "shape": {
             "kind": "secret",
             "provider": "Stripe",
@@ -1318,12 +991,6 @@
             "public": false
           },
           "line": 2
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [],
@@ -1335,34 +1002,16 @@
     {
       "name": "SUPABASE_SERVICE_ROLE_KEY",
       "perFile": {
-        "apps/api/.env": {
-          "present": false
-        },
-        "apps/api/.env.example": {
-          "present": false
-        },
         "apps/web/.env": {
           "present": true,
-          "fingerprint": "ce0ff4630775a05c",
+          "fingerprint": "79531d38b726e94d",
           "shape": {
             "kind": "jwt",
-            "length": 143,
+            "length": 135,
             "public": false,
-            "expiresAt": "2027-01-03T17:59:56Z"
+            "expiresAt": "2027-01-03T21:40:47Z"
           },
           "line": 3
-        },
-        "apps/web/.env.example": {
-          "present": false
-        },
-        "apps/web/.env.local": {
-          "present": false
-        },
-        "apps/web/.env.production": {
-          "present": false
-        },
-        "apps/worker/.env.example": {
-          "present": false
         }
       },
       "usages": [
@@ -1418,7 +1067,7 @@
       "severity": "medium",
       "kind": "expiring",
       "title": "SUPABASE_SERVICE_ROLE_KEY in apps/web/.env expires soon",
-      "detail": "It expires at 2027-01-03T17:59:56Z.",
+      "detail": "It expires at 2027-01-03T21:40:47Z.",
       "variable": "SUPABASE_SERVICE_ROLE_KEY",
       "apps": ["apps/web"],
       "file": "apps/web/.env",
@@ -1462,17 +1111,6 @@
       "file": "apps/api/.env",
       "line": 5,
       "fix": "Keep one assignment."
-    },
-    {
-      "id": "missing-in-example",
-      "severity": "low",
-      "kind": "missing-in-example",
-      "title": "1 name in no example file",
-      "detail": "New contributors do not know what to set.",
-      "variables": ["DEPLOY_REGION"],
-      "apps": ["packages/config"],
-      "fix": "Create .env.example with every name and no real value.",
-      "command": "envsift fix --only example"
     },
     {
       "id": "missing-in-example:apps/api/.env.example:DB_LOG",
@@ -1597,6 +1235,17 @@
       "title": "OPENAI_API_KEY is not in turbo.json",
       "detail": "Turborepo can reuse a build with an old value, and in strict mode tasks do not get it.",
       "variable": "OPENAI_API_KEY",
+      "apps": ["apps/api"],
+      "fix": "Add it to `env` of the task or to `globalEnv`.",
+      "command": "envsift fix --only turbo"
+    },
+    {
+      "id": "missing-in-turbo:PORT",
+      "severity": "low",
+      "kind": "missing-in-turbo",
+      "title": "PORT is not in turbo.json",
+      "detail": "Turborepo can reuse a build with an old value, and in strict mode tasks do not get it.",
+      "variable": "PORT",
       "apps": ["apps/api"],
       "fix": "Add it to `env` of the task or to `globalEnv`.",
       "command": "envsift fix --only turbo"
@@ -1754,12 +1403,29 @@
         "command": "envsift fix --only rename"
       },
       {
+        "kind": "missing-in-turbo",
+        "severity": "low",
+        "points": 6,
+        "title": "9 names not in turbo.json",
+        "findings": [
+          "missing-in-turbo:DB_LOG",
+          "missing-in-turbo:DEPLOY_REGION",
+          "missing-in-turbo:JWT_SECRET",
+          "missing-in-turbo:LEGACY_REGION",
+          "missing-in-turbo:OPENAI_API_KEY",
+          "missing-in-turbo:PORT",
+          "missing-in-turbo:SLACK_WEBHOOK_URL",
+          "missing-in-turbo:STRIPE_WEBHOOK_SECRET",
+          "missing-in-turbo:SUPABASE_SERVICE_ROLE_KEY"
+        ],
+        "command": "envsift fix --only turbo"
+      },
+      {
         "kind": "missing-in-example",
         "severity": "low",
-        "points": 5,
-        "title": "7 names in no example file",
+        "points": 4,
+        "title": "6 names in no example file",
         "findings": [
-          "missing-in-example",
           "missing-in-example:apps/api/.env.example:DB_LOG",
           "missing-in-example:apps/api/.env.example:OPENAI_API_KEY",
           "missing-in-example:apps/web/.env.example:LEGACY_REGION",
@@ -1768,23 +1434,6 @@
           "missing-in-example:apps/web/.env.example:SUPABASE_SERVICE_ROLE_KEY"
         ],
         "command": "envsift fix --only example"
-      },
-      {
-        "kind": "missing-in-turbo",
-        "severity": "low",
-        "points": 5,
-        "title": "8 names not in turbo.json",
-        "findings": [
-          "missing-in-turbo:DB_LOG",
-          "missing-in-turbo:DEPLOY_REGION",
-          "missing-in-turbo:JWT_SECRET",
-          "missing-in-turbo:LEGACY_REGION",
-          "missing-in-turbo:OPENAI_API_KEY",
-          "missing-in-turbo:SLACK_WEBHOOK_URL",
-          "missing-in-turbo:STRIPE_WEBHOOK_SECRET",
-          "missing-in-turbo:SUPABASE_SERVICE_ROLE_KEY"
-        ],
-        "command": "envsift fix --only turbo"
       },
       {
         "kind": "weak-value",

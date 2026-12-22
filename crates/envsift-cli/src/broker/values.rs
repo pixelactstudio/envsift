@@ -276,8 +276,17 @@ fn from_team(env: &str, values: team_env::Values) -> EnvValues {
 /// environment without a file of its own is an error: loading `.env` instead would run a
 /// production command with development values.
 pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
-    let mut workspace =
+    let workspace =
         Workspace::discover(root).map_err(|error| failed("env_files", error.to_string()))?;
+    from_workspace(workspace, root, env)
+}
+
+/// [`from_files`] when the repository around `root` was read already.
+pub(super) fn from_workspace(
+    mut workspace: Workspace,
+    root: &Path,
+    env: &str,
+) -> Result<EnvValues, CliError> {
     let here = folder_in(&workspace, root);
     let canonical = canonical_env(env);
     // A script that builds with `.env.production` must not bring it into development.

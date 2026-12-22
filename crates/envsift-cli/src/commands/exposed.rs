@@ -574,12 +574,27 @@ fn shared_advice(exposures: &[Exposure]) -> Vec<(&str, Vec<&str>)> {
     advice
 }
 
-/// `A and B`, or `A, B and 9 more`.
+/// `A and B`, or `A, B and 9 more`. A label that is there twice gets its number: `A (2) and B`.
 fn first_of(labels: &[&str]) -> String {
-    match labels {
+    let mut counted: Vec<(&str, usize)> = Vec::new();
+    for label in labels {
+        match counted.iter_mut().find(|(it, _)| it == label) {
+            Some((_, count)) => *count += 1,
+            None => counted.push((label, 1)),
+        }
+    }
+    let shown = counted.iter().map(|(label, count)| match count {
+        1 => (*label).to_owned(),
+        _ => format!("{label} ({count})"),
+    });
+    let shown: Vec<String> = shown.collect();
+    match shown.as_slice() {
         [first, second] => format!("{first} and {second}"),
-        [first, second, others @ ..] => format!("{first}, {second} and {} more", others.len()),
-        _ => labels.concat(),
+        [first, second, ..] => {
+            let others: usize = counted[2..].iter().map(|(_, count)| count).sum();
+            format!("{first}, {second} and {others} more")
+        }
+        _ => shown.concat(),
     }
 }
 
@@ -713,6 +728,15 @@ mod tests {
         let options = scan_options(&app, &[], Some(base.clone()), true).unwrap();
         assert_eq!(options.roots, vec![code]);
         assert_eq!(options.home, base);
+    }
+
+    #[test]
+    fn names_a_label_once() {
+        assert_eq!(first_of(&["A", "B"]), "A and B");
+        assert_eq!(first_of(&["A", "A"]), "A (2)");
+        assert_eq!(first_of(&["A", "B", "A"]), "A (2) and B");
+        let many = ["A", "B", "C", "D", "C"];
+        assert_eq!(first_of(&many), "A, B and 3 more");
     }
 
     #[test]

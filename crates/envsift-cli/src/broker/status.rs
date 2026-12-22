@@ -10,7 +10,7 @@ use directories::BaseDirs;
 use envsift_core::envfiles::is_env_file_name;
 use envsift_core::scrub::is_sensitive;
 use envsift_core::time::{iso_from_unix, now_unix};
-use envsift_core::workspace::{Workspace, has_project};
+use envsift_core::workspace::{App, Workspace, has_project};
 use envsift_crypto::team::{self, Team};
 use serde::Serialize;
 
@@ -122,11 +122,37 @@ pub struct Environment {
     pub because: Vec<String>,
     /// Until when agents need not ask (RFC 3339, UTC).
     pub granted_until: Option<String>,
+    /// Other apps where a command has to ask, or gets nothing, although it does not have to here.
+    /// The rest of this is about the folder that was looked at.
+    pub asks_in: Vec<AsksIn>,
+}
+
+/// An app where commands of agents have to ask.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsksIn {
+    /// Relative to the root of the repository, `.` for the root.
+    pub folder: String,
+    /// See [`Environment::because`]. Empty when the policy there says so.
+    pub because: Vec<String>,
 }
 
 impl Environment {
+    pub fn new(name: &str, allow: Allow) -> Self {
+        Self {
+            name: name.to_owned(),
+            allow,
+            because: Vec::new(),
+            granted_until: None,
+            asks_in: Vec::new(),
+        }
+    }
+
     /// Applies what the gate would find in the values of a command.
-    fn look_at(&mut self, policy: &Policy, loaded: &EnvValues, grants: &Grants) {
+    fn look_at(&mut self, policy: &Policy, loaded: &mut EnvValues, grants: &Grants) {
+        // What only some commands get does not make the others ask.
+        let all = &mut loaded.variables;
+        all.retain(|variable| policy.rule_for(variable).commands.is_empty());
         let needs = Needs::new(policy, &self.name, loaded);
         if policy.allow(&self.name) == Allow::Auto {
             let mut linked = values::linked_envs(loaded);
@@ -201,6 +227,7 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
     let loose_rules: usize = folders.iter().map(|folder| folder.untrusted().len()).sum();
     let policy = FolderPolicy::combine(folders.clone());
     let hosts = Agreed::for_base(state, &project).list();
+    let grants = Grants::for_base(state, &project);
     let since = iso_from_unix(now_unix() - RECENT);
     let mut status = Status {
         paused: pause::since(state),
@@ -216,9 +243,7 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
     // Team values need the person's key, and reading a page must not ask for it.
     if !Team::exists(&ctx.root) && policy.allow(DEFAULT_ENV) != Allow::Deny {
         let mut loaded = values::from_files(&ctx.root, DEFAULT_ENV)?;
-        // As for a command: a file of another folder brings the rules of that folder.
-        let others = policy::folders_beside(state, &folders, &loaded.real_files)?;
-        let policy = FolderPolicy::combine([folders, others].concat());
+        let policy = rules_for(state, folders, &loaded)?;
         if policy.allow(DEFAULT_ENV) != Allow::Deny {
             let fakes = Fakes::plan(&loaded.variables, &policy, &hosts);
             status.fake = fakes.names();
@@ -226,16 +251,72 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
         }
         let mut environments = status.environments.iter_mut();
         if let Some(environment) = environments.find(|it| it.name == DEFAULT_ENV) {
-            // What only some commands get does not make the others ask.
-            let all = &mut loaded.variables;
-            all.retain(|variable| policy.rule_for(variable).commands.is_empty());
-            let grants = Grants::for_base(state, &status.project);
-            environment.look_at(&policy, &loaded, &grants);
+            environment.look_at(&policy, &mut loaded, &grants);
         }
+    }
+    let mut environments = status.environments.iter_mut();
+    let default = environments.find(|it| it.name == DEFAULT_ENV);
+    if let Some(environment) = default.filter(|it| it.allow == Allow::Auto) {
+        environment.asks_in = asks_in(state, &workspace, &ctx.root, &grants);
     }
     status.hosts = hosts;
     status.gaps = gaps(&status, loose_rules, unattended::is_on(state));
     Ok(status)
+}
+
+/// The policy for the values in `loaded`. As for a command, a file of another folder brings the
+/// rules of that folder.
+fn rules_for(
+    state: &Path,
+    folders: Vec<FolderPolicy>,
+    loaded: &EnvValues,
+) -> Result<Policy, CliError> {
+    let others = policy::folders_beside(state, &folders, &loaded.real_files)?;
+    Ok(FolderPolicy::combine([folders, others].concat()))
+}
+
+/// The apps outside of `here` where a command without a named environment has to ask now, each with
+/// its own rules. Leaves out folders with a team: only the key of the person opens those values.
+fn asks_in(state: &Path, workspace: &Workspace, here: &Path, grants: &Grants) -> Vec<AsksIn> {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let here = real(here);
+    let has_files = |app: &App| {
+        let mut files = workspace.env_files.iter();
+        !app.env_files.is_empty()
+            || files.any(|file| !file.is_example() && file.directory() == app.dir)
+    };
+    let look = |folder: &Path| -> Result<Environment, CliError> {
+        let folders = policy::folders(state, folder)?;
+        // Not from the disk again: that reads the whole repository for every app.
+        let mut loaded = values::from_workspace(workspace.clone(), folder, DEFAULT_ENV)?;
+        let policy = rules_for(state, folders, &loaded)?;
+        let mut environment = Environment::new(DEFAULT_ENV, policy.allow(DEFAULT_ENV));
+        environment.look_at(&policy, &mut loaded, grants);
+        Ok(environment)
+    };
+    let apps = workspace.apps.iter();
+    // Libraries do not run by themselves.
+    let apps = apps.filter(|app| (app.is_app || app.dir.is_empty()) && has_files(app));
+    let found = apps.filter_map(|app| {
+        let folder = real(&workspace.root.join(&app.dir));
+        if folder == here || Team::exists(&folder) {
+            return None;
+        }
+        let because = match look(&folder) {
+            Ok(environment) => {
+                let asks = environment.allow != Allow::Auto && environment.granted_until.is_none();
+                asks.then_some(environment.because)?
+            }
+            // A command there does not run at all, and the others still count.
+            Err(_) => vec!["its env files or its policy cannot be read".to_owned()],
+        };
+        let folder = if app.dir.is_empty() { "." } else { &app.dir };
+        Some(AsksIn {
+            folder: folder.to_owned(),
+            because,
+        })
+    });
+    found.collect()
 }
 
 /// Whether there is something to look at. That reads all that is below the folder, so the home
@@ -356,10 +437,8 @@ fn environments(
     names
         .into_iter()
         .map(|name| Environment {
-            allow: policy.allow(&name),
-            because: Vec::new(),
             granted_until: grants.active(&name, now).map(|grant| grant.expires_at),
-            name,
+            ..Environment::new(&name, policy.allow(&name))
         })
         .collect()
 }
@@ -427,6 +506,8 @@ fn gaps(status: &Status, loose_rules: usize, is_unattended: bool) -> Vec<Gap> {
 mod tests {
     use super::*;
     use crate::broker::caller::Person;
+    use crate::config::Paths;
+    use crate::output::Output;
 
     fn agent(program: &str, gaps: usize) -> Agent {
         let gap = Gap {
@@ -481,17 +562,12 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let live = ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
         fs::write(project.path().join(".env"), format!("STRIPE_KEY={live}\n")).unwrap();
-        let loaded = values::from_files(project.path(), DEFAULT_ENV).unwrap();
+        let mut loaded = values::from_files(project.path(), DEFAULT_ENV).unwrap();
         let grants = Grants::for_base(state.path(), "/no/shop");
-        let look = |policy: &str| {
-            let mut environment = Environment {
-                name: DEFAULT_ENV.into(),
-                allow: Allow::Auto,
-                because: Vec::new(),
-                granted_until: None,
-            };
+        let mut look = |policy: &str| {
+            let mut environment = Environment::new(DEFAULT_ENV, Allow::Auto);
             let policy = Policy::parse(policy).unwrap();
-            environment.look_at(&policy, &loaded, &grants);
+            environment.look_at(&policy, &mut loaded, &grants);
             environment
         };
         let asks = look("");
@@ -505,6 +581,60 @@ mod tests {
         let person = Person::for_tests();
         grants.grant(&person, DEFAULT_ENV, 5, now_unix()).unwrap();
         assert!(look("").granted_until.is_some());
+    }
+
+    #[test]
+    fn names_the_other_apps_that_ask() {
+        let state = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let live = ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        let package = r#"{"scripts":{"start":"node index.js"}}"#;
+        write("package.json", r#"{"workspaces":["apps/*"]}"#);
+        write("apps/api/package.json", package);
+        write("apps/api/.env", "PORT=3000\n");
+        write("apps/web/package.json", package);
+        write("apps/web/.env", &format!("STRIPE_KEY={live}\n"));
+        fs::create_dir(root.join(".git")).unwrap();
+        let ctx = |folder: &str| Context {
+            output: Output::plain(),
+            paths: Paths {
+                config: state.path().join("config"),
+                state: state.path().to_path_buf(),
+            },
+            root: root.join(folder),
+        };
+        let development = |folder: &str| {
+            let mut status = collect(&ctx(folder)).unwrap();
+            assert_eq!(status.environments.len(), 1);
+            status.environments.remove(0)
+        };
+        let because = vec!["a live key: STRIPE_KEY".to_owned()];
+        let web = AsksIn {
+            folder: "apps/web".into(),
+            because: because.clone(),
+        };
+        for folder in ["", "apps/api"] {
+            let found = development(folder);
+            assert_eq!(found.allow, Allow::Auto);
+            assert_eq!(found.asks_in, std::slice::from_ref(&web));
+        }
+        // Here it is the app itself that asks.
+        let found = development("apps/web");
+        assert_eq!((found.allow, found.because), (Allow::Grant, because));
+        assert_eq!(found.asks_in.len(), 0);
+
+        // Each app has rules of its own. One with broken rules does not hide the others.
+        write("apps/web/.envsift/agent.toml", "live_keys = \"deny\"\n");
+        assert_eq!(development("").asks_in, [web]);
+        write("apps/api/.envsift/agent.toml", "live_keys = \n");
+        let folders = development("").asks_in.into_iter().map(|it| it.folder);
+        assert_eq!(folders.collect::<Vec<_>>(), ["apps/api", "apps/web"]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use envsift_core::time::now_unix;
 use crate::broker::grants::minutes_left;
 use crate::broker::pause;
 use crate::broker::policy::Allow;
-use crate::broker::status::{Agent, Environment, Status};
+use crate::broker::status::{Agent, AsksIn, Environment, Status};
 use crate::commands::{CommandResult, Context};
 use crate::error::ExitStatus;
 use crate::ui::{Page, Pairs, Spinner, Text, Tone, dim, good, mark, marked, plural, strong, warn};
@@ -162,12 +162,33 @@ fn allowed(environment: &Environment) -> Text {
     };
     match (environment.allow, &environment.granted_until) {
         (Allow::Deny, _) => good(format!("never for agents{because}")),
-        (Allow::Auto, _) => Text::from("commands of agents use it without asking"),
+        (Allow::Auto, _) => {
+            let except = except(&environment.asks_in);
+            Text::from(format!("commands of agents use it without asking{except}"))
+        }
         (Allow::Grant, Some(until)) => {
             let minutes = minutes_left(until, now_unix());
             warn(format!("open for agents, {minutes} min left"))
         }
         (Allow::Grant, None) => good(format!("you are asked before every command{because}")),
+    }
+}
+
+/// The other apps where commands have to ask.
+fn except(apps: &[AsksIn]) -> String {
+    let name = |app: &AsksIn| match app.folder.as_str() {
+        "." => "the root folder".to_owned(),
+        folder => folder.to_owned(),
+    };
+    match apps {
+        [] => String::new(),
+        [app] if app.because.is_empty() => format!(", except in {}", name(app)),
+        [app] => format!(", except in {}: {}", name(app), app.because.join(" and ")),
+        [first, second] => format!(", except in {} and {}", name(first), name(second)),
+        [first, second, others @ ..] => {
+            let count = others.len();
+            format!(", except in {}, {} and {count} more", name(first), name(second))
+        }
     }
 }
 
@@ -190,12 +211,6 @@ mod tests {
             found,
             gaps,
         };
-        let environment = |name: &str, allow: Allow| Environment {
-            name: name.into(),
-            allow,
-            because: Vec::new(),
-            granted_until: None,
-        };
         Status {
             project: "/work/shop".into(),
             lock: Lock {
@@ -213,8 +228,8 @@ mod tests {
                 agent("OpenCode", false, Vec::new()),
             ],
             environments: vec![
-                environment("development", Allow::Auto),
-                environment("production", Allow::Grant),
+                Environment::new("development", Allow::Auto),
+                Environment::new("production", Allow::Grant),
             ],
             fake: vec!["OPENAI_API_KEY".into(), "STRIPE_SECRET_KEY".into()],
             real: vec!["DATABASE_URL".into()],
@@ -271,6 +286,34 @@ mod tests {
         let line = "before every command, because of a live key: STRIPE_PRIVATE_KEY";
         assert!(shown.contains(line), "{shown}");
         assert!(!shown.contains("without asking"), "{shown}");
+    }
+
+    #[test]
+    fn names_other_apps_that_ask() {
+        let mut status = status();
+        for (folders, expected) in [
+            (vec![], "without asking\n"),
+            (
+                vec!["apps/web"],
+                "without asking, except in apps/web: a live key: STRIPE_PRIVATE_KEY\n",
+            ),
+            (
+                vec![".", "apps/web"],
+                "without asking, except in the root folder and apps/web\n",
+            ),
+            (
+                vec!["apps/api", "apps/web", "apps/a", "apps/b"],
+                "without asking, except in apps/api, apps/web and 2 more\n",
+            ),
+        ] {
+            let apps = folders.into_iter().map(|folder| AsksIn {
+                folder: folder.into(),
+                because: vec!["a live key: STRIPE_PRIVATE_KEY".into()],
+            });
+            status.environments[0].asks_in = apps.collect();
+            let shown = page(&status).to_plain(160);
+            assert!(shown.contains(expected), "{expected}: {shown}");
+        }
     }
 
     #[test]
