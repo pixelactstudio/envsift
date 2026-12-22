@@ -448,36 +448,46 @@ envsift mask -- docker compose config
 
 ```text
 envsift trace [--save [<FILE>] | --check [<FILE>]] [--summary <FILE>] [--out <FILE>]
-              -- <COMMAND>...
+              [--raw] -- <COMMAND>...
 ```
 
-Runs a command and records which env files load and which variables are read, and by whom: your
-app, a named npm package or Python distribution (with version, file and line), or a native
-program. It injects hooks through `NODE_OPTIONS`, `PYTHONPATH` and, on Linux, `LD_PRELOAD` with
-`libenvsift_trace.so` (found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value
-turns native tracing off). The trace holds names, callers and file paths, never values.
+Runs a command and records which env files load, which variables are read and which programs
+are started, and by whom: your app, a named npm package or Python distribution (with version,
+file and line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`,
+Node.js 16 and newer), `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so`
+(found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing
+off). The trace holds names, callers, file paths and program names, never values or a program's
+arguments.
+
+The command reads your secrets itself, so its output is scrubbed like
+[`envsift exec`](#envsift-exec)'s: secrets appear as `[NAME]`, and an agent sees no more than
+with `exec`. In your own terminal, `--raw` leaves the output alone and connects the command to
+the terminal. Agents cannot use it.
 
 Afterwards it prints a summary to stderr, most important first:
 
-- packages that can see secrets: they listed every variable, opened an env file themselves, or
-  read a secret their name gives them no reason to read;
+- packages that can see secrets: they listed every variable, opened an env file themselves,
+  started a program that got secrets, or read a secret their name gives them no reason to read;
 - env files loaded, and what your app and each package read;
 - variables in your env files that nothing read, directly or as `${NAME}` in a value that was.
+  This cannot be told when your code or a settings library (pydantic-settings, dynaconf) reads
+  every variable at once.
 
 Env loaders (dotenv, `@next/env`, Vite, python-dotenv, pydantic-settings and others) are
 expected to read the variables of the files they load, so that is not reported. What Node.js,
 Python, package managers (npm, pnpm, Yarn) and native code read for their own needs is counted,
-and listed with `--verbose`.
+and listed with `--verbose`, as are all programs that were started.
 
 | Flag               | Effect                                                                       |
 | ------------------ | ---------------------------------------------------------------------------- |
-| `--save [<FILE>]`  | Add what packages read to the allow file. Default: `.envsift/packages.toml`. |
-| `--check [<FILE>]` | Fail when a package reads something the allow file does not list.            |
+| `--save [<FILE>]`  | Add what packages did to the allow file. Default: `.envsift/packages.toml`.  |
+| `--check [<FILE>]` | Fail when a package reads or starts something the allow file does not list.  |
 | `--summary <FILE>` | Also write the result as JSON to FILE.                                       |
 | `--out <FILE>`     | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`.       |
+| `--raw`            | Do not scrub the output. Only for a person at a terminal.                    |
 
 Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
-read something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
+did something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
 Node.js or Python process besides the package manager could be traced, for example when
 `npm test` runs Bun.
 
@@ -493,34 +503,36 @@ envsift trace --check -- npm test    # in CI, for example after dependency updat
 
 #### Package watch
 
-The allow file says which package may read which variable:
+The allow file says which package may read which variable and start which program:
 
 ```toml
 version = 1
 
 [npm]
 "@prisma/client" = ["DATABASE_URL"]
-debug = ["*"] # may see every variable: list them, or open an env file
+debug = ["*"] # may see every variable: list them, open an env file, start anything
+esbuild = ["run:esbuild"] # may start the program esbuild with secrets
 
 [python]
 boto3 = ["AWS_SECRET_ACCESS_KEY"]
 ```
 
 Only what is worth reviewing is recorded: secrets (well-known ones, and names like `*_TOKEN`),
-your own variables from env files and `.env.example`, listing the whole environment, and
-opening an env file. Public variables and plain settings such as `NODE_ENV` and `PORT` are left
-out. `--save` adds and never removes, so delete the entries you no longer want. A failed check
-names the package, version, file and line, and the command that accepts it.
+your own variables from env files and `.env.example`, listing the whole environment, opening an
+env file, and starting a program that gets secrets, also from an install script. Public
+variables and plain settings such as `NODE_ENV` and `PORT` are left out. A shell that runs one
+command counts as that command (`sh -c env` is `run:env`), a shell that runs several as
+itself (`run:sh`), and a worker that runs code from a string, or has its own environment or
+flags, as `run:worker`. `--save` adds and never removes, so delete the entries you no longer
+want. A failed check names the package, version, file and line, and the command that accepts it.
 
-Not checked yet: a program that a package starts, such as `sh -c env`, gets every variable,
-and `--check` does not fail on it. Without an `env` option the trace does not even see the
-start, because Node.js and Python then copy the environment natively.
-
-Also not checked: code a bundler copies into your app's own output counts as your app;
-printing `process.env` with `console.log` or `util.inspect` is not seen; native programs and
-package managers are not packages; Bun and Deno are not traced; and Turborepo's strict mode
-drops `PYTHONPATH`, so Python tasks under it are not traced. `structuredClone(process.env)`
-fails under the trace.
+Not checked: code a bundler copies into your app's own output counts as your app (`next build`
+does this, `next dev` keeps the package names); Next.js middleware and `runtime = "edge"`
+routes read a copy of the environment that is not watched; printing `process.env` with
+`console.log` or `util.inspect` is not seen; what a started program then does with the
+variables; native programs and package managers are not packages; Bun and Deno are not traced;
+and Turborepo's strict mode drops `PYTHONPATH`, so Python tasks under it are not traced.
+`structuredClone(process.env)` fails under the trace.
 
 ## Protect this machine and repository
 

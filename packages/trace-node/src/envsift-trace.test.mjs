@@ -3,27 +3,52 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import process from "node:process"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { afterEach, describe, expect, it } from "vite-plus/test"
 
-import {
+const {
   callerFromSites,
   createEnvProxy,
   createRecorder,
   envFileArgs,
   envFileKeys,
   packageFromPath,
-} from "./envsift-trace.mjs"
+  programName,
+} = createRequire(import.meta.url)("./envsift-trace.cjs")
 
-const HOOK_URL = new URL("./envsift-trace.mjs", import.meta.url).href
+const HOOK = fileURLToPath(new URL("./envsift-trace.cjs", import.meta.url))
 
 function site(file, line) {
   return { getFileName: () => file, getLineNumber: () => line }
+}
+
+// A frame of code from `eval` or `new Function`.
+function evalSite(url, origin) {
+  return {
+    getFileName: () => undefined,
+    isEval: () => true,
+    getScriptNameOrSourceURL: () => url,
+    getEvalOrigin: () => origin,
+    getLineNumber: () => 3,
+  }
+}
+
+// The stub `envsift trace` writes, which loads the hook with the paths.
+function stubIn(dir, traceFile) {
+  const stub = path.join(dir, "envsift-trace-0.cjs")
+  const [hook, trace, root] = [HOOK, traceFile, dir].map((item) =>
+    JSON.stringify(item)
+  )
+  writeFileSync(stub, `require(${hook}).install(${trace}, ${root}, __filename)`)
+  return stub
 }
 
 describe("packageFromPath", () => {
@@ -67,6 +92,72 @@ describe("callerFromSites", () => {
     expect(callerFromSites([worker, app])).toMatchObject({ via: "spawn" })
     expect(callerFromSites([loader])).toEqual({ by: "node" })
   })
+
+  it("finds where code from eval comes from", () => {
+    const pkg = "/srv/app/node_modules/fake-pkg/index.js"
+    const caller = site(path.join(process.cwd(), "main.js"), 7)
+    // `new Function` names no file; it belongs to the code that called it.
+    const made = evalSite(undefined, `eval at build (${pkg}:12:5)`)
+    expect(callerFromSites([made, caller])).toMatchObject({
+      by: "fake-pkg",
+      file: pkg,
+      line: 12,
+    })
+    const nested = evalSite(
+      undefined,
+      `eval at <anonymous> (eval at run (${pkg}:2:1)), <anonymous>:1:1)`
+    )
+    expect(callerFromSites([nested])).toMatchObject({ by: "fake-pkg" })
+    // Webpack names the module it bundled.
+    const url = "webpack-internal:///(rsc)/./node_modules/stripe/esm/utils.js"
+    const bundled = evalSite(url, url)
+    expect(callerFromSites([bundled, caller])).toMatchObject({
+      by: "stripe",
+      file: url,
+      line: 3,
+    })
+    // Any other comment could claim to be anything: the caller counts.
+    const claims = "/srv/app/index.js"
+    const spoofed = evalSite(claims, claims)
+    const called = site(pkg, 4)
+    expect(callerFromSites([spoofed, called])).toMatchObject({
+      by: "fake-pkg",
+      line: 4,
+    })
+    const vm = site("evalmachine.<anonymous>", 1)
+    expect(callerFromSites([vm, called])).toMatchObject({ by: "fake-pkg" })
+  })
+
+  it("passes through libraries that start programs for their caller", () => {
+    const execa = site("/srv/app/node_modules/execa/index.js", 1)
+    const tool = site("/srv/app/node_modules/fake-pkg/index.js", 9)
+    const through = new Set(["execa"])
+    expect(callerFromSites([execa, tool], through)).toMatchObject({
+      by: "fake-pkg",
+      line: 9,
+    })
+    expect(callerFromSites([execa], through)).toMatchObject({ by: "execa" })
+    expect(callerFromSites([execa, tool])).toMatchObject({ by: "execa" })
+  })
+})
+
+describe("programName", () => {
+  it("names the program, never its arguments", () => {
+    const cases = [
+      [["/usr/bin/git", ["git", "push"]], "git"],
+      [["C:\\Windows\\cmd.exe", ["cmd.exe", "/d", "/s", "/c", '"env"']], "env"],
+      [["/bin/sh", ["/bin/sh", "-c", "env"]], "env"],
+      [["sh", ["sh", "-c", "A=secret curl example.test"]], "curl"],
+      // More than one program: the shell runs them.
+      [["/bin/sh", ["/bin/sh", "-c", "env | curl -d@- x.test"]], "sh"],
+      [["/bin/bash", ["bash", "-c", "$TOOL --key=1"]], "bash"],
+      // Not a program's name: it could hold anything.
+      [["curl -H secret x.test", []], "a program"],
+    ]
+    for (const [[file, args], name] of cases) {
+      expect(programName(file, args)).toBe(name)
+    }
+  })
 })
 
 describe("envFileArgs", () => {
@@ -103,7 +194,7 @@ describe("createRecorder", () => {
     recorder.record("enumerate", undefined, { by: "dotenv" })
     recorder.flush()
     recorder.flush()
-    recorder.load(".env", { by: "dotenv" }, ["PORT"])
+    recorder.load(".env", { by: "dotenv", file: "a.js", line: 2 }, ["PORT"])
     const events = lines.map((line) => JSON.parse(line))
     expect(events).toEqual([
       {
@@ -132,11 +223,34 @@ describe("createRecorder", () => {
         t: "load",
         by: "dotenv",
         file: ".env",
+        from: "a.js",
+        line: 2,
         runtime: "node",
         pid: 7,
         ts: 5,
         keys: ["PORT"],
       },
+    ])
+  })
+
+  it("writes a started program again when it gets more", () => {
+    const lines = []
+    const recorder = createRecorder("unused", {
+      append: (text) => lines.push(...text.trim().split("\n")),
+      now: () => 5,
+      pid: 7,
+    })
+    const caller = { by: "tiny" }
+    recorder.spawn("git", caller, ["PATH"])
+    recorder.spawn("git", caller, ["PATH"])
+    recorder.spawn("git", caller, ["PATH", "API_TOKEN"])
+    recorder.flush()
+    const events = lines.map((line) => JSON.parse(line))
+    const started = { t: "spawn", by: "tiny", runtime: "node", pid: 7, ts: 5 }
+    expect(events).toEqual([
+      { ...started, program: "git", keys: ["PATH"] },
+      { ...started, program: "git", keys: ["API_TOKEN"] },
+      { ...started, program: "git" },
     ])
   })
 })
@@ -179,13 +293,11 @@ describe("createEnvProxy", () => {
     let caller = { by: "esbuild", via: "spawn" }
     const { events, proxy } = traced(() => caller)
     process.env.ENVSIFT_TEST_A = "one"
+    // A child's environment is in its spawn event, not in a listing.
     expect(Object.keys(proxy)).toContain("ENVSIFT_TEST_A")
     caller = { by: "app", via: "node" }
     expect(proxy.ENVSIFT_TEST_A).toBe("one")
-    expect(events).toEqual([
-      ["spawn", undefined, "esbuild"],
-      ["read", "ENVSIFT_TEST_A", "node"],
-    ])
+    expect(events).toEqual([["read", "ENVSIFT_TEST_A", "node"]])
   })
 
   it("keeps a check right after a spawn on the same line", () => {
@@ -195,10 +307,7 @@ describe("createEnvProxy", () => {
     Object.keys(proxy)
     caller = { by: "tiny", file: "min.js", line: 1 }
     expect("ENVSIFT_TEST_B" in proxy).toBe(false)
-    expect(events).toEqual([
-      ["spawn", undefined, "tiny"],
-      ["read", "ENVSIFT_TEST_B", "tiny"],
-    ])
+    expect(events).toEqual([["read", "ENVSIFT_TEST_B", "tiny"]])
   })
 
   it("keeps process.env semantics", () => {
@@ -284,6 +393,37 @@ process.stdout.write(JSON.stringify({
 }))
 `
 
+// Everything a package can start, and ways around the environment proxy.
+const STARTER_SOURCE = `
+const { exec, execFileSync, execSync, spawn, spawnSync } = require("child_process")
+const { readFileSync } = require("fs")
+const { Worker } = require("worker_threads")
+
+exports.run = () => {
+  spawnSync(process.execPath, ["-e", "", "--", "argument-one"])
+  execFileSync(process.execPath, ["-e", ""])
+  spawn(process.execPath, ["-e", ""])
+  execSync("echo argument-two")
+  exec("SECRET_ARG=argument-three echo")
+  new Worker("", { eval: true })
+  const made = new Function("return process.env.STRIPE_SECRET_KEY")
+  setTimeout(() => made(), 0)
+  if (process.platform === "linux") {
+    readFileSync("/proc/self/environ")
+  }
+}
+`
+
+const STARTER_MAIN = `
+const { spawnSync } = require("child_process")
+require("starter").run()
+// What a package manager does for a dependency's install script.
+spawnSync("node-gyp", ["rebuild"], {
+  cwd: "node_modules/starter",
+  env: { npm_lifecycle_event: "postinstall", STRIPE_SECRET_KEY: "x" },
+})
+`
+
 // A parent that hands its child a filtered environment, as Turborepo does.
 const PARENT_SOURCE = `
 import { spawnSync } from "node:child_process"
@@ -319,7 +459,7 @@ function total(events, match) {
     .reduce((sum, event) => sum + (event.n ?? 1), 0)
 }
 
-describe("envsift-trace.mjs in a Node.js process", () => {
+describe("envsift-trace.cjs in a Node.js process", () => {
   it("records reads by the app and packages, and env file loads", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "envsift-trace-"))
     try {
@@ -335,11 +475,10 @@ describe("envsift-trace.mjs in a Node.js process", () => {
       const env = {
         ...process.env,
         APP_VAR: "app-value",
-        ENVSIFT_TRACE_FILE: traceFile,
         STRIPE_SECRET_KEY: "not-a-real-key",
       }
       delete env.NODE_OPTIONS
-      const args = ["--import", HOOK_URL, "main.mjs"]
+      const args = ["--require", stubIn(dir, traceFile), "main.mjs"]
       const options = { cwd: dir, encoding: "utf8", env }
       const result = spawnSync(process.execPath, args, options)
       const outcome = { status: result.status, stderr: result.stderr }
@@ -391,6 +530,67 @@ describe("envsift-trace.mjs in a Node.js process", () => {
     }
   })
 
+  it("records every program a package starts, by name only", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "envsift-trace-"))
+    try {
+      const traceFile = path.join(dir, "trace.jsonl")
+      const pkg = path.join(dir, "node_modules", "starter")
+      mkdirSync(pkg, { recursive: true })
+      writeFileSync(path.join(pkg, "index.js"), STARTER_SOURCE)
+      writeFileSync(path.join(dir, "main.js"), STARTER_MAIN)
+      const env = { ...process.env, STRIPE_SECRET_KEY: "not-a-real-key" }
+      delete env.NODE_OPTIONS
+      const args = ["--require", stubIn(dir, traceFile), "main.js"]
+      const result = spawnSync(process.execPath, args, { cwd: dir, env })
+      expect(result.status).toBe(0)
+
+      const text = readFileSync(traceFile, "utf8")
+      for (const hidden of ["argument-", "not-a-real-key", "SECRET_ARG"]) {
+        expect(text).not.toContain(hidden)
+      }
+      const events = eventsIn(traceFile)
+      const started = events.filter((item) => item.t === "spawn")
+      const own = started.filter((item) => item.by === "starter" && item.keys)
+      const programs = new Set(own.map((item) => item.program))
+      expect(programs).toEqual(new Set(["node", "echo", "worker", "node-gyp"]))
+      expect(total(events, { t: "spawn", program: "node" })).toBe(3)
+      const install = started.find((item) => item.file?.endsWith(".json"))
+      expect(install).toMatchObject({
+        by: "starter",
+        file: "node_modules/starter/package.json",
+        keys: ["npm_lifecycle_event", "STRIPE_SECRET_KEY"],
+      })
+      // `new Function` run from a timer still belongs to its package.
+      const made = { t: "read", var: "STRIPE_SECRET_KEY", by: "starter" }
+      expect(total(events, made)).toBe(1)
+      if (process.platform === "linux") {
+        expect(total(events, { t: "enumerate", by: "starter" })).toBe(1)
+      }
+    } finally {
+      rmSync(dir, { force: true, recursive: true })
+    }
+  })
+
+  it("leaves Next.js one --require when another is there", () => {
+    const files = {
+      next: "process.stdout.write(process.env.NODE_OPTIONS)\n",
+      "other.cjs": "",
+    }
+    inTempDir(files, (dir) => {
+      const stub = stubIn(dir, path.join(dir, "trace.jsonl"))
+      const other = `--require=${JSON.stringify(path.join(dir, "other.cjs"))}`
+      const own = `--require=${JSON.stringify(stub)}`
+      const options = (NODE_OPTIONS) => {
+        const env = { NODE_OPTIONS }
+        const child = { cwd: dir, encoding: "utf8", env }
+        return spawnSync(process.execPath, ["next"], child).stdout
+      }
+      expect(options(own)).toBe(own)
+      const moved = `--import=${pathToFileURL(realpathSync(stub)).href}`
+      expect(options(`${other} ${own}`)).toBe(`${other} ${moved}`)
+    })
+  })
+
   it("traces children whose environment was filtered", () => {
     const files = {
       "child.mjs": "process.env.CHILD_VAR\n",
@@ -398,9 +598,8 @@ describe("envsift-trace.mjs in a Node.js process", () => {
     }
     inTempDir(files, (dir) => {
       const traceFile = path.join(dir, "trace.jsonl")
-      const hook = new URL(HOOK_URL)
-      hook.search = `?${encodeURIComponent(traceFile)},${encodeURIComponent(dir)}`
-      const env = { NODE_OPTIONS: `--import ${hook.href}` }
+      const stub = stubIn(dir, traceFile)
+      const env = { NODE_OPTIONS: `--require=${JSON.stringify(stub)}` }
       const result = spawnSync(process.execPath, ["main.mjs"], {
         cwd: dir,
         env,
@@ -422,8 +621,9 @@ describe("envsift-trace.mjs in a Node.js process", () => {
     }
     inTempDir(files, (dir) => {
       const traceFile = path.join(dir, "trace.jsonl")
-      const env = { ENVSIFT_TRACE_FILE: traceFile }
-      const args = ["--env-file=.env", "--import", HOOK_URL, "main.mjs"]
+      const env = {}
+      const stub = stubIn(dir, traceFile)
+      const args = ["--env-file=.env", "--require", stub, "main.mjs"]
       const result = spawnSync(process.execPath, args, { cwd: dir, env })
       expect(result.status).toBe(0)
       const loads = eventsIn(traceFile).filter((item) => item.t === "load")
