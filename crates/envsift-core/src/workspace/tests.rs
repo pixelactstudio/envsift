@@ -444,7 +444,7 @@ fn a_file_elsewhere_replaces_the_one_in_the_folder() {
         let mut found = loaded(&workspace, "app");
         found.sort();
         let expected = [".env", "apps/app/.env"];
-        let expected = &expected[..1 + usize::from(has_own)];
+        let expected = &expected[..=usize::from(has_own)];
         assert_eq!(found, expected, "{file}: {code}");
     }
 

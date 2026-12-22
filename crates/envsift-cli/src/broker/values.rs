@@ -338,11 +338,11 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
         .map(|(name, value)| (name, Zeroizing::new(value)))
         .collect();
     for (path, document) in &files {
-        let loader = app.and_then(|app| app.loader(path));
-        let loader = loader.unwrap_or(Loader::Dotenv);
+        let read_by = app.and_then(|app| app.loader(path));
+        let read_by = read_by.unwrap_or(Loader::Dotenv);
         // `A=${KEY}` is no value but says what is in it, and `found` knows that.
         let entries = document.entries.iter();
-        for entry in entries.filter(|entry| loader.references(entry).is_empty()) {
+        for entry in entries.filter(|entry| read_by.references(entry).is_empty()) {
             let readings = entry.readings();
             known.extend(readings.map(|it| (entry.key.clone(), Zeroizing::new(it.to_owned()))));
         }

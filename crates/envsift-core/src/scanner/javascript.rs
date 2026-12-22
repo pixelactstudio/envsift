@@ -767,10 +767,7 @@ mod tests {
             ("const f = (env: NodeJS.ProcessEnv) => env.A", "A"),
             ("import { env as all } from 'node:process'\nall.A", "A"),
             ("const { env } = process;\nenv.A", "A"),
-            (
-                "const env: Env = await loadEnv(mode, folder);\nenv.A",
-                "A",
-            ),
+            ("const env: Env = await loadEnv(mode, folder);\nenv.A", "A"),
             ("const env = process.env\nconst { A, B: b } = env", "A B"),
             ("const env = process.env\nthis.env.A; myenv.B; env_x.C", ""),
         ];
