@@ -143,7 +143,8 @@ fn an_app_takes_the_secret_of_its_neighbor_over_the_one_in_the_example() {
 fn code_of_an_app_with_its_own_example_does_not_count_for_the_root() {
     let project = monorepo();
     let blank: Vec<String> = (0..12).map(|number| format!("FLAG_{number}=")).collect();
-    let example = format!("SYNC_TOKEN=\n{}\n", blank.join("\n"));
+    let url = "DATABASE_URL=postgres://localhost:5432/shop";
+    let example = format!("SYNC_TOKEN=\n{url}\n{}\n", blank.join("\n"));
     project.write(".env.example", &example);
     let check = "if (!process.env.SYNC_TOKEN) throw new Error('SYNC_TOKEN');\n";
     project.write("apps/api/config.js", check);
@@ -191,9 +192,38 @@ fn says_what_there_is_to_pick_from() {
 
     let stderr = errors(&project, &["setup", "--app", "wep"], 2);
     assert!(stderr.contains("did you mean `web`"), "{stderr}");
-    let stderr = errors(&project, &["setup", "--app", "docs"], 2);
-    assert!(stderr.contains("apps/docs/.env.example"), "{stderr}");
     let several = ["setup", "--all", "--yes", "--out", ".env.local"];
     let stderr = errors(&project, &several, 2);
     assert!(stderr.contains("--out"), "{stderr}");
+}
+
+#[test]
+fn an_app_without_an_example_file_is_set_up_from_its_code() {
+    let project = monorepo();
+    std::fs::rename(
+        project.root.join(".env.example"),
+        project.root.join("apps/web/.env.example"),
+    )
+    .unwrap();
+    let docs = report(&project, &["setup", "--app", "docs", "--dry-run"], 0);
+    assert_eq!(docs["example"], Value::Null);
+    assert_eq!(docs["file"], json!("apps/docs/.env"));
+    assert_eq!(docs["missing"][0]["name"], json!("DOCS_URL"));
+    let reason = "apps/docs/app/page.tsx:1 reads it";
+    assert_eq!(docs["missing"][0]["reason"], json!(reason));
+    let stderr = errors(&project, &["setup", "--app", "docs", "--yes"], 1);
+    let command = "envsift fix --only example --app apps/docs";
+    assert!(stderr.contains(command), "{stderr}");
+
+    for app in ["apps/api", "apps/web", "e2e"] {
+        std::fs::remove_file(project.root.join(app).join(".env.example")).unwrap();
+    }
+    let stderr = errors(&project, &["setup", "--yes"], 2);
+    for app in ["docs", "web"] {
+        let command = format!("envsift setup --app {app}");
+        assert!(stderr.contains(&command), "{stderr}");
+    }
+    assert!(!stderr.contains("--app api"), "it reads nothing: {stderr}");
+    let all = report(&project, &["setup", "--all", "--dry-run"], 0);
+    assert_eq!(all["files"].as_array().unwrap().len(), 2, "{all}");
 }

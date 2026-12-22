@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use envsift_core::trace::Access;
 use ratatui_core::layout::{Position, Rect};
 use ratatui_core::terminal::Frame;
 use ratatui_crossterm::crossterm::event::{
@@ -17,8 +18,12 @@ use super::overlay::{Edit, Outcome, Overlay};
 use super::project::{Fix, Project};
 use super::screens::agents::{Agents, News};
 use super::screens::home::Home;
+use super::screens::leaks::{self, Leaks};
+use super::screens::trace::{self, Trace};
 use super::screens::variables::{Revealed, Variables};
 use crate::broker::approvals::{Decision, Request};
+use crate::commands::fix;
+use crate::commands::trace::DEFAULT_ALLOW_FILE;
 use crate::error::CliError;
 use crate::ui::{self, Text, Tone, accent, bad, dim, strong, warn};
 
@@ -39,16 +44,26 @@ pub enum Tab {
     Home,
     Variables,
     Agents,
+    Trace,
+    Leaks,
 }
 
 impl Tab {
-    pub const ALL: [Self; 3] = [Self::Home, Self::Variables, Self::Agents];
+    pub const ALL: [Self; 5] = [
+        Self::Home,
+        Self::Variables,
+        Self::Agents,
+        Self::Trace,
+        Self::Leaks,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Home => "Home",
             Self::Variables => "Variables",
             Self::Agents => "Agents",
+            Self::Trace => "Trace",
+            Self::Leaks => "Leaks",
         }
     }
 
@@ -96,15 +111,8 @@ pub enum Effect {
         name: String,
         value: Secret,
     },
-    /// Add names without a value to a template.
-    Document {
-        file: String,
-        names: Vec<String>,
-    },
-    /// Add a file to `.gitignore`.
-    Ignore {
-        file: String,
-    },
+    /// Change lines as `envsift fix` does.
+    Change(Box<fix::Fix>),
     /// Open a file in the editor.
     Edit {
         file: String,
@@ -127,6 +135,25 @@ pub enum Effect {
     },
     /// Take back every grant of this project.
     Revoke,
+    /// Keep every agent on this machine from the values.
+    Pause,
+    /// Let agents work again.
+    Resume,
+    /// See again what keeps agents from the values.
+    LookAtAgents,
+    /// Run a command and watch who reads which variable. The folder is relative to the root.
+    Trace {
+        command: String,
+        folder: String,
+    },
+    StopTrace,
+    /// Add what packages did in a folder to its allow file.
+    Allow {
+        accesses: Vec<Access>,
+        folder: String,
+    },
+    /// Look for secrets on this machine.
+    FindLeaks,
     /// Go into the background, like Ctrl-Z.
     Suspend,
 }
@@ -156,6 +183,13 @@ pub enum Action {
     /// Ask who gets an env file.
     Send {
         file: String,
+    },
+    /// Ask which command to trace.
+    AskCommand,
+    /// Trace a command.
+    Trace {
+        command: String,
+        folder: String,
     },
     /// Run an envsift command.
     Run(&'static [&'static str]),
@@ -188,6 +222,9 @@ pub enum Msg {
     Done(Result<(String, bool), CliError>),
     /// From the agents' queue and log.
     News(News),
+    /// From the command that is traced.
+    Trace(trace::News),
+    Leaks(leaks::News),
 }
 
 /// What the screens look at.
@@ -221,6 +258,8 @@ pub struct App {
     home: Home,
     pub variables: Variables,
     pub agents: Agents,
+    trace: Trace,
+    leaks: Leaks,
     pub overlay: Option<Overlay>,
     notice: Option<Notice>,
     /// Whether the terminal has the keyboard. Terminals that do not say count as focused.
@@ -245,6 +284,8 @@ impl App {
             home: Home::default(),
             variables: Variables::default(),
             agents: Agents::default(),
+            trace: Trace::default(),
+            leaks: Leaks::default(),
             overlay: None,
             notice: None,
             is_focused: true,
@@ -275,7 +316,8 @@ impl App {
         if is_over {
             self.notice = None;
         }
-        self.variables.tick(now) || is_over
+        let is_later = self.trace.tick(now);
+        self.variables.tick(now) || is_over || is_later
     }
 
     /// The title of the window.
@@ -312,7 +354,8 @@ impl App {
             Event::FocusGained => {
                 self.is_focused = true;
                 self.agents.look_again();
-                None
+                // They can be paused or allowed something in another window.
+                Some(Effect::LookAtAgents)
             }
             Event::Key(_) | Event::Resize(..) => None,
         }
@@ -366,6 +409,21 @@ impl App {
             }
             Msg::News(news) => {
                 self.agents.receive(news);
+                None
+            }
+            Msg::Trace(news) => {
+                if matches!(news, trace::News::Allowed) {
+                    self.say(Tone::Good, &format!("Saved in `{DEFAULT_ALLOW_FILE}`"));
+                }
+                if let Some(error) = self.trace.receive(news, now) {
+                    self.fail(&error);
+                }
+                None
+            }
+            Msg::Leaks(news) => {
+                if let Some(error) = self.leaks.receive(news) {
+                    self.fail(&error);
+                }
                 None
             }
         }
@@ -477,7 +535,11 @@ impl App {
     }
 
     fn is_typing(&self) -> bool {
-        self.tab == Tab::Variables && self.variables.is_typing()
+        match self.tab {
+            Tab::Variables => self.variables.is_typing(),
+            Tab::Trace => self.trace.is_typing(),
+            Tab::Home | Tab::Agents | Tab::Leaks => false,
+        }
     }
 
     fn screen_key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -487,6 +549,8 @@ impl App {
             Tab::Home => self.home.key(key, &view),
             Tab::Variables => self.variables.key(key, &view),
             Tab::Agents => self.agents.key(key, self.now, self.is_focused),
+            Tab::Trace => self.trace.key(key),
+            Tab::Leaks => self.leaks.key(key),
         }
     }
 
@@ -550,6 +614,23 @@ impl App {
                 self.overlay = Some(Overlay::send(file));
                 None
             }
+            Action::AskCommand if self.trace.is_running() => {
+                self.open_tab(Tab::Trace);
+                self.say(Tone::Dim, "One command at a time: `s` stops this one.");
+                None
+            }
+            Action::AskCommand => {
+                let app = self.focus.and_then(|app| self.project.apps.get(app));
+                let folder = app.map(|app| app.dir.clone()).unwrap_or_default();
+                let last = self.trace.command();
+                self.overlay = Some(Overlay::command(last, folder));
+                None
+            }
+            Action::Trace { command, folder } => {
+                self.open_tab(Tab::Trace);
+                self.trace.start(command.clone(), folder.clone(), self.now);
+                Some(Effect::Trace { command, folder })
+            }
             Action::Notice(text) => {
                 self.say(Tone::Dim, text);
                 None
@@ -577,11 +658,10 @@ impl App {
                 file: place.file,
                 line: place.line,
             }),
-            Fix::Document { file, names } => {
-                self.overlay = Some(Overlay::document(file, names));
+            Fix::Change(change) => {
+                self.overlay = Some(Overlay::change(change));
                 None
             }
-            Fix::Ignore { file } => Some(Effect::Ignore { file }),
             Fix::Run(words) => Some(self.run(words)),
             Fix::SetUp { app } => {
                 let app = app.and_then(|app| self.project.apps.get(app));
@@ -661,6 +741,8 @@ impl App {
                         self.agents.click(row);
                         None
                     }
+                    Tab::Trace => self.trace.click(row),
+                    Tab::Leaks => self.leaks.click(list, row),
                 };
                 action.and_then(|action| self.act(action))
             }
@@ -681,13 +763,20 @@ impl App {
         self.draw_tabs(&mut canvas, top);
         let project = Arc::clone(&self.project);
         let view = self.view(&project);
-        let agents = self.agents.summary();
         match self.tab {
-            Tab::Home => self.home.draw(&mut canvas, body, &view, &agents),
+            Tab::Home => {
+                let others = [
+                    ("Agents", self.agents.summary()),
+                    ("Leaks", self.leaks.summary()),
+                ];
+                self.home.draw(&mut canvas, body, &view, &others);
+            }
             Tab::Variables => self.variables.draw(&mut canvas, body, &view),
             Tab::Agents => self
                 .agents
                 .draw(&mut canvas, body, self.now, self.is_focused),
+            Tab::Trace => self.trace.draw(&mut canvas, body),
+            Tab::Leaks => self.leaks.draw(&mut canvas, body),
         }
         if self.overlay.is_some() {
             canvas.fade();
@@ -715,6 +804,9 @@ impl App {
             if tab == Tab::Agents && self.agents.waiting() > 0 {
                 label += " ";
                 label += ui::badge(Tone::Warn, self.agents.waiting().to_string());
+            }
+            if tab == Tab::Trace && self.trace.is_running() {
+                label += accent(" ●");
             }
             let width = cells(label.width() + 2);
             let place = Rect {
@@ -774,6 +866,8 @@ impl App {
                 Tab::Home => self.home.keys(),
                 Tab::Variables => self.variables.keys(),
                 Tab::Agents => self.agents.keys(),
+                Tab::Trace => self.trace.keys(),
+                Tab::Leaks => self.leaks.keys(),
             };
             // While somebody types, these are letters.
             let always = if self.is_typing() { &[] } else { ALWAYS };

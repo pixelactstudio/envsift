@@ -1,0 +1,48 @@
+{
+  "envs": [
+    {
+      "type": "encrypted",
+      "value": "sample-encrypted-database-url",
+      "target": ["production", "preview", "development"],
+      "customEnvironmentIds": ["env_staging"],
+      "configurationId": null,
+      "gitBranch": null,
+      "id": "sampleEnvId000001",
+      "key": "DATABASE_URL",
+      "createdAt": 1735689600000,
+      "updatedAt": 1735689600000,
+      "createdBy": "sample-user",
+      "updatedBy": null,
+      "decrypted": false,
+      "comment": ""
+    },
+    {
+      "type": "sensitive",
+      "target": ["production"],
+      "customEnvironmentIds": [],
+      "configurationId": null,
+      "id": "sampleEnvId000002",
+      "key": "STRIPE_KEY",
+      "createdAt": 1735689600000,
+      "updatedAt": 1735689600000,
+      "createdBy": "sample-user",
+      "updatedBy": null,
+      "decrypted": false
+    },
+    {
+      "type": "plain",
+      "value": "sample-value-for-one-branch",
+      "target": ["preview"],
+      "customEnvironmentIds": [],
+      "configurationId": null,
+      "gitBranch": "feature-x",
+      "id": "sampleEnvId000003",
+      "key": "BRANCH_ONLY",
+      "createdAt": 1735689600000,
+      "updatedAt": 1735689600000,
+      "createdBy": "sample-user",
+      "updatedBy": null,
+      "decrypted": true
+    }
+  ]
+}

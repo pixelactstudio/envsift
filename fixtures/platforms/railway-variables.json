@@ -1,0 +1,9 @@
+{
+  "data": {
+    "variables": {
+      "DATABASE_URL": "sample-database-url",
+      "PORT": "3000",
+      "RAILWAY_SERVICE_NAME": "web"
+    }
+  }
+}

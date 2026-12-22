@@ -26,7 +26,7 @@ use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, resolve, shown, write_private};
 use crate::share::identities::{self, identity_path};
 use crate::share::prompt::{confirm, secret_value};
-use crate::share::{github_user, gitignore};
+use crate::share::{github_login, gitignore};
 use crate::ui::{Column, Page, Pairs, Table, Text, Tone, dim, good, link, mark, prompt, strong};
 
 /// Most old keys kept next to the current one.
@@ -188,6 +188,10 @@ pub fn run_init(ctx: &Context, args: &InitArgs) -> CommandResult {
 
 /// Creates the key, or shows the one that exists.
 fn create(ctx: &Context, force: bool) -> CommandResult {
+    if !force && !wants_key(ctx)? {
+        ctx.output.note("No key created.");
+        return Ok(ExitStatus::Success);
+    }
     let mut report = ensure_key(ctx, force)?;
     report.others = other_keys(ctx, &report.path);
     if ctx.output.is_json() {
@@ -211,6 +215,28 @@ fn create(ctx: &Context, force: bool) -> CommandResult {
         "makes a copy with a passphrase; without the key nobody can open what was sent to it",
     );
     Ok(ExitStatus::Success)
+}
+
+/// Asks before a first key is made for somebody whose SSH key already does the same.
+fn wants_key(ctx: &Context) -> Result<bool, CliError> {
+    let path = identity_path(&ctx.paths.config);
+    if !prompt::interactive() || ctx.output.is_json() || existing_key(&path)?.is_some() {
+        return Ok(true);
+    }
+    let keys = other_keys(ctx, &path.display().to_string());
+    let Some(ssh) = keys.iter().find(|key| key.key_type.starts_with("ssh-")) else {
+        return Ok(true);
+    };
+    let mut page = Page::new();
+    page.line("You may not need an envsift key.");
+    page.line(format!(
+        "{} opens what people send you when it is on your GitHub profile.",
+        ssh.path
+    ));
+    ctx.output.aside(&page);
+    ctx.output
+        .next_step("envsift key check", "shows whether it is");
+    prompt::confirm("Make a separate key for secrets anyway?", false)
 }
 
 fn key_page(title: Text, report: &KeyReport) -> Page {
@@ -369,14 +395,13 @@ fn publish(ctx: &Context, yes: bool) -> CommandResult {
 
 /// Shows which keys `envsift send --to <user>` would use, and which of them are on this machine.
 fn check(ctx: &Context, user: Option<&str>) -> CommandResult {
-    let me = github_user();
+    let me = github_login();
     let user = user.map(|user| user.trim().trim_start_matches('@').to_owned());
     let is_me = |user: &String| me.as_ref().is_some_and(|me| me.eq_ignore_ascii_case(user));
     let is_me = user.as_ref().is_none_or(is_me);
     let Some(user) = user.or(me) else {
-        return Err(CliError::Usage("say whose keys to check".into()).next_step(
-            "run `envsift key check <user>`, or `git config --global github.user <you>` once",
-        ));
+        return Err(CliError::Usage("say whose keys to check".into())
+            .next_step("run `envsift key check <user>`, or sign in once with `gh auth login`"));
     };
     let github = GitHub::from_env(&process_env);
     let found = lookup_user(&github, &user)?;

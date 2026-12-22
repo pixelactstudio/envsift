@@ -16,7 +16,7 @@ use aho_corasick::AhoCorasick;
 use ignore::{WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 
-pub use self::status::{AppSource, Misspelled, Status, Unread};
+pub use self::status::{AppSource, CONFIG_LANGUAGES, Misspelled, Status, Unread};
 use crate::automatic;
 use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::needs::{self, Need};
@@ -342,6 +342,11 @@ impl Inventory {
     /// not take for a variable, such as the keys of a validation schema.
     pub fn named_in_code(&self, name: &str) -> Option<Place> {
         named_in_code(&self.workspace.root, &[name]).remove(name)
+    }
+
+    /// The same for many names at once.
+    pub fn all_named_in_code(&self, names: &[&str]) -> BTreeMap<String, Place> {
+        named_in_code(&self.workspace.root, names)
     }
 
     /// Which of the names are used by another value, as in `URL=http://$HOST`.

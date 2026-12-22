@@ -96,6 +96,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift drift", "every platform with a token"),
             ("envsift drift --vercel --env production", "one environment"),
+            ("envsift drift --app web", "only where one app is deployed"),
         ],
     ),
     (
@@ -130,6 +131,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     (
         "open",
         &[
+            ("envsift open", "asks for the link"),
             (
                 "envsift open staging.age --merge",
                 "preview, then merge into your env files",

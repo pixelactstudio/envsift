@@ -1,0 +1,231 @@
+//! What `envsift drift` prints.
+
+use std::collections::BTreeSet;
+
+use super::providers::Provider;
+use super::{Drift, Report};
+use crate::ui::{
+    Callout, Column, Page, Table, Tone, bad, dim, mark, marked, more, next_step, plural, strong,
+};
+
+/// Commands and names that are listed before the rest is counted.
+const LISTED: usize = 8;
+
+/// The page for people.
+pub fn page(report: &Report) -> Page {
+    let mut page = Page::new();
+    let is_same =
+        |a: &Drift, b: &Drift| (a.provider, &a.app, &a.target) == (b.provider, &b.app, &b.target);
+    for environments in report.providers.chunk_by(is_same) {
+        platform(environments, &mut page);
+    }
+    page.end_section();
+    for note in &report.notes {
+        page.line(mark(Tone::Info) + " " + dim(note));
+    }
+    if !report.not_checked.is_empty() {
+        page.section("Not checked", "");
+        for it in &report.not_checked {
+            let mut line = strong(it.provider.title());
+            if it.app != "." {
+                line += format!(" for {}", it.app);
+            }
+            if let Some(file) = &it.found_in {
+                line += dim(format!(" ({file})"));
+            }
+            page.line(line + ": " + marked(&it.reason));
+        }
+    }
+    page.end_section();
+    if !report.drift && report.errors.is_empty() {
+        let title = "Every platform matches the project";
+        page.add(Callout::new(Tone::Good, title));
+    }
+    page
+}
+
+/// One app on one platform, with all of its environments.
+fn platform(environments: &[Drift], page: &mut Page) {
+    let Some(first) = environments.first() else {
+        return;
+    };
+    let mut all = Provider::ALL.into_iter();
+    let provider = all.find(|provider| provider.as_str() == first.provider);
+    let title = provider.map_or(first.provider, Provider::title);
+    let title = if first.app == "." {
+        title.to_owned()
+    } else {
+        format!("{} on {title}", first.app)
+    };
+    page.section(&title, &format!("{} · {}", first.target, first.found_in));
+
+    let missing: BTreeSet<&str> = names(environments, |it| &it.missing);
+    if missing.is_empty() {
+        let count = environments.iter().map(|it| it.names).max();
+        let count = plural(count.unwrap_or(0), "name");
+        let labels = environments.iter().map(label);
+        let place = labels.collect::<Vec<_>>().join(", ");
+        let text = format!(" Nothing is missing. {count} in {place}");
+        page.line(mark(Tone::Good) + text);
+    } else {
+        page.add(matrix(environments, &missing));
+        commands(environments, &missing, page);
+    }
+    let extra: BTreeSet<&str> = names(environments, |it| &it.extra);
+    if !extra.is_empty() {
+        let listed: Vec<&str> = extra.iter().take(LISTED).copied().collect();
+        let mut line = mark(Tone::Warn) + " Only there: " + listed.join(", ");
+        if extra.len() > LISTED {
+            line += " ";
+            line += more(extra.len() - LISTED, "add --json");
+        }
+        page.add(line + dim("  nothing in the project mentions these"));
+    }
+}
+
+fn names<'a>(
+    environments: &'a [Drift],
+    list: impl Fn(&'a Drift) -> &'a Vec<String>,
+) -> BTreeSet<&'a str> {
+    let names = environments.iter().flat_map(list);
+    names.map(String::as_str).collect()
+}
+
+/// The environment as a column title. A Worker without an environment is the top level of its
+/// config.
+fn label(drift: &Drift) -> &str {
+    drift.environment.as_deref().unwrap_or("top level")
+}
+
+/// One row per missing name and one column per environment.
+fn matrix(environments: &[Drift], missing: &BTreeSet<&str>) -> Table {
+    let mut columns = vec![Column::new("Missing")];
+    let is_single = environments.len() == 1 && environments[0].environment.is_none();
+    if !is_single {
+        columns.extend(environments.iter().map(|it| Column::new(label(it))));
+    }
+    let mut table = Table::new(columns);
+    for name in missing {
+        let mut row = vec![strong(name)];
+        if !is_single {
+            row.extend(environments.iter().map(|it| {
+                if it.missing.iter().any(|missing| missing == name) {
+                    bad("✗ missing")
+                } else {
+                    mark(Tone::Good)
+                }
+            }));
+        }
+        table.row(row);
+    }
+    table
+}
+
+/// The commands that add the names, without repeats.
+fn commands(environments: &[Drift], missing: &BTreeSet<&str>, page: &mut Page) {
+    let mut commands: Vec<&str> = Vec::new();
+    for command in environments.iter().flat_map(|it| &it.commands) {
+        if !commands.contains(&command.as_str()) {
+            commands.push(command);
+        }
+    }
+    if commands.is_empty() {
+        return;
+    }
+    // Vercel asks for the environments, so the command does not name them.
+    let is_asking = environments[0].provider == Provider::Vercel.as_str();
+    let mut all = environments.iter();
+    let is_everywhere = all.all(|it| it.missing.len() == missing.len());
+    let what = if is_asking && !is_everywhere {
+        "asks for the environments"
+    } else {
+        ""
+    };
+    page.line("Add them with:");
+    for command in commands.iter().take(LISTED) {
+        page.line(next_step(command, what));
+    }
+    if commands.len() > LISTED {
+        page.line(more(commands.len() - LISTED, "add --json"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::NotChecked;
+    use super::*;
+
+    fn drift(environment: &str, missing: &[&str], extra: &[&str]) -> Drift {
+        let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        Drift {
+            provider: "vercel",
+            app: "apps/web".to_owned(),
+            target: "shop".to_owned(),
+            found_in: "apps/web/.vercel/project.json".to_owned(),
+            environment: Some(environment.to_owned()),
+            names: 12,
+            missing: list(missing),
+            extra: list(extra),
+            commands: missing
+                .iter()
+                .map(|name| format!("vercel env add {name} --cwd apps/web"))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn shows_what_is_missing_where() {
+        let report = Report {
+            drift: true,
+            providers: vec![
+                drift("production", &["API_KEY", "STRIPE_KEY"], &["OLD_FLAG"]),
+                drift("preview", &["STRIPE_KEY"], &[]),
+            ],
+            not_checked: vec![NotChecked {
+                provider: Provider::Fly,
+                app: "apps/api".to_owned(),
+                found_in: Some("apps/api/fly.toml".to_owned()),
+                reason: "set FLY_API_TOKEN".to_owned(),
+            }],
+            ..Report::default()
+        };
+        let expected = "\
+apps/web on Vercel  shop · apps/web/.vercel/project.json
+  Missing     production  preview
+  API_KEY     ✗ missing   ✓
+  STRIPE_KEY  ✗ missing   ✗ missing
+
+  Add them with:
+  → vercel env add API_KEY --cwd apps/web  asks for the environments
+  → vercel env add STRIPE_KEY --cwd apps/web  asks for the environments
+
+  ! Only there: OLD_FLAG  nothing in the project mentions these
+
+Not checked
+  Fly.io for apps/api (apps/api/fly.toml): set FLY_API_TOKEN
+";
+        assert_eq!(page(&report).to_plain(80), expected);
+    }
+
+    #[test]
+    fn says_that_everything_is_there() {
+        let mut live = drift("", &[], &[]);
+        live.environment = None;
+        live.app = ".".to_owned();
+        live.provider = "fly";
+        live.found_in = "fly.toml".to_owned();
+        let report = Report {
+            providers: vec![live],
+            notes: vec!["A note".to_owned()],
+            ..Report::default()
+        };
+        let text = page(&report).to_plain(80);
+        for part in [
+            "✓ Nothing is missing. 12 names",
+            "• A note",
+            "✓ Every platform matches the project",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
+}

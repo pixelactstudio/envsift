@@ -1,6 +1,6 @@
 //! `envsift agent`: let AI agents use secrets without reading them.
 
-mod status;
+pub mod status;
 
 use std::fs;
 

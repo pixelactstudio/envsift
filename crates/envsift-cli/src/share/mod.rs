@@ -7,10 +7,13 @@ pub mod files;
 pub mod gitignore;
 pub mod hints;
 pub mod identities;
+pub mod line;
 pub mod merge;
 pub mod prompt;
 pub mod select;
+pub mod signer;
 pub mod team_env;
+pub mod tools;
 
 use envsift_core::rules::rules;
 use envsift_core::shape::KeyMode;
@@ -44,21 +47,26 @@ pub fn hint(output: Output, text: &str) {
     output.hint(text);
 }
 
-/// The user's GitHub username from `ENVSIFT_GITHUB_USER` or `git config github.user`.
+/// The user's GitHub username from `ENVSIFT_GITHUB_USER` or `git config --global github.user`. The
+/// config of the repository does not count, because whoever made it could name somebody else.
 pub fn github_user() -> Option<String> {
     if let Some(user) = process_env(GITHUB_USER_ENV).filter(|user| !user.trim().is_empty()) {
         return Some(user.trim().to_owned());
     }
-    let output = std::process::Command::new("git")
-        .args(["config", "--get", "github.user"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let user = String::from_utf8(output.stdout).ok()?;
-    let user = user.trim();
-    (!user.is_empty()).then(|| user.to_owned())
+    ["--global", "--system"].iter().find_map(|scope| {
+        let output = std::process::Command::new("git")
+            .args(["config", "--includes", scope, "--get", "github.user"])
+            .output()
+            .ok()?;
+        let user = String::from_utf8(output.stdout).ok()?;
+        let user = user.trim();
+        (output.status.success() && !user.is_empty()).then(|| user.to_owned())
+    })
+}
+
+/// The same, else the account that the GitHub CLI is signed in to.
+pub fn github_login() -> Option<String> {
+    github_user().or_else(tools::gh_user)
 }
 
 /// The names of keys that work on live data, for example at a payment provider.

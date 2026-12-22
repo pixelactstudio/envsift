@@ -3,24 +3,31 @@
 //! In a folder with an example file that is the one here. `--app` picks an app of the repository
 //! and `--all` every folder with an example file; at the root of a repository with several of them
 //! the person picks. The file to write is the one the app really loads, which several apps may
-//! share.
+//! share. Without any example file, the code of an app says which variables there are.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of, main_example};
+use envsift_core::inventory::label;
 use envsift_core::parser::{Document, parse};
 use envsift_core::quote::quote_name;
+use envsift_core::schema::{self, Schema};
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::{App, AppEnvFile, LoadReason, Workspace};
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
-use super::template::{MAX_LISTED, SCHEMA_FILE, Template, no_example, without_ending};
+use super::code::Code;
+use super::files::{AppFiles, Place, place_in};
+use super::template::{
+    EXAMPLE_FILE, MAX_LISTED, SCHEMA_FILE, Template, no_example, other_examples, without_ending,
+};
 use crate::commands::Context;
 use crate::error::CliError;
-use crate::share::files::{read_optional, relative, resolve};
+use crate::share::files::{read_optional, real, relative, resolve};
+use crate::share::gitignore::is_in_git;
 use crate::share::prompt::choose;
 use crate::share::select::matches;
 use crate::ui::{self, plural, prompt};
@@ -64,6 +71,8 @@ pub struct Job {
     pub apps: Vec<String>,
     /// The example file and the file to write.
     pub template: Template,
+    /// What there is to know about the file to write.
+    pub place: Place,
     /// Folder that file names are shown relative to.
     pub base: PathBuf,
     /// Folder with the `.gitignore` that keeps the file out of git.
@@ -82,6 +91,12 @@ pub struct Job {
     pub services: Vec<PathBuf>,
     /// Whether the example is for other apps too, so that only what the code reads counts.
     pub only_read: bool,
+    /// Whether everything that the code reads belongs in the example.
+    pub lists_code: bool,
+    /// The app, when it is only one, as `envsift fix --app` takes it.
+    pub only_app: Option<String>,
+    /// The code, when picking the job took a look at it already.
+    pub scanned: Option<Code>,
 }
 
 /// What to set up.
@@ -96,7 +111,7 @@ impl Job {
     /// The command that sets up the same file again. `None` when a name in it is not safe to
     /// copy.
     pub fn command(&self, ctx: &Context, args: &SetupArgs) -> Option<String> {
-        let mut command = base_command(ctx)?;
+        let mut command = base_command(ctx, "setup")?;
         if let Some(example) = &args.example {
             command = format!("{command} {}", quote_path(example)?);
         }
@@ -136,18 +151,27 @@ fn quote_path(path: &Path) -> Option<String> {
     quote_name(&path.display().to_string())
 }
 
-fn base_command(ctx: &Context) -> Option<String> {
+fn base_command(ctx: &Context, name: &str) -> Option<String> {
     if ctx.root == Path::new(".") {
-        return Some("envsift setup".to_owned());
+        return Some(format!("envsift {name}"));
     }
     let root = quote_path(&ctx.root)?;
-    Some(format!("envsift -C {root} setup"))
+    Some(format!("envsift -C {root} {name}"))
 }
 
 /// The command that sets up every app.
 pub fn all_command(ctx: &Context) -> Option<String> {
-    let base = base_command(ctx)?;
+    let base = base_command(ctx, "setup")?;
     Some(format!("{base} --all"))
+}
+
+/// The command that adds the names that only the code has to the example file of a job.
+pub fn fix_command(ctx: &Context, job: &Job) -> Option<String> {
+    let base = base_command(ctx, "fix --only example")?;
+    let Some(app) = job.only_app.as_ref().filter(|_| !job.apps.is_empty()) else {
+        return Some(base);
+    };
+    Some(format!("{base} --app {}", quote_name(app)?))
 }
 
 /// Decides what to set up, and asks when that is not clear.
@@ -162,11 +186,12 @@ pub fn pick(ctx: &Context, args: &SetupArgs) -> Result<Picked, CliError> {
     let repository = Repository::read(ctx, args)?;
     let mut picked = if args.all {
         let jobs = repository.all()?;
-        if jobs.is_empty() {
-            return Err(no_example(ctx));
-        }
         Picked {
-            jobs,
+            jobs: if jobs.is_empty() {
+                repository.without_example()?
+            } else {
+                jobs
+            },
             more: Vec::new(),
         }
     } else if args.app.is_empty() {
@@ -207,8 +232,13 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         CliError::Usage(format!("{name} does not end in .example"))
             .next_step("say which file to write with `--out`")
     })?;
+    let place = Place {
+        is_public: args.out.is_none() && is_in_git(&target),
+        ..Place::private(target.clone())
+    };
     Ok(Job {
         apps: Vec::new(),
+        place,
         loaded: with_overrides(&target, Vec::new()),
         template: Template::read(&ctx.root, target, &[(name, source)])?,
         base: ctx.root.clone(),
@@ -219,6 +249,9 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         skipped: Vec::new(),
         services: vec![ctx.root.clone()],
         only_read: false,
+        lists_code: false,
+        only_app: None,
+        scanned: None,
     })
 }
 
@@ -250,6 +283,7 @@ fn joined(jobs: Vec<Job>) -> Vec<Job> {
             }
         }
         known.only_read &= job.only_read;
+        known.only_app = None;
     }
     joined
 }
@@ -356,6 +390,9 @@ impl<'a> Repository<'a> {
             None
         };
         let mut all = self.all()?;
+        if job.is_none() && all.is_empty() {
+            all = self.without_example()?;
+        }
         if let [only] = all.as_mut_slice() {
             // The same command finds it again without a name.
             only.apps.clear();
@@ -371,10 +408,10 @@ impl<'a> Repository<'a> {
                 more: all.into_iter().flat_map(|job| job.apps).collect(),
             });
         }
-        let jobs = match all.len() {
-            0 => return Err(no_example(self.ctx)),
-            1 => all,
-            _ => self.choose(all)?,
+        let jobs = if all.len() == 1 {
+            all
+        } else {
+            self.choose(all)?
         };
         Ok(Picked {
             jobs,
@@ -405,23 +442,82 @@ impl<'a> Repository<'a> {
         let Some(folder) = self.folder(name) else {
             return Err(self.unknown(name));
         };
+        if let Some(job) = self.with_example(&folder)? {
+            return Ok(job);
+        }
+        let app = self.workspace.apps.iter().find(|app| app.dir == folder);
+        let job = app.map(|app| self.job_of_code(app)).transpose()?;
+        job.flatten().ok_or_else(|| {
+            CliError::Usage(format!("{name} has no example file"))
+                .why("its code reads no variables that you have to set")
+                .next_step("it needs no env file")
+        })
+    }
+
+    /// How to fill in the example file for a folder. `None` when it has none.
+    pub(super) fn with_example(&self, folder: &str) -> Result<Option<Job>, CliError> {
         let app = self.workspace.apps.iter().find(|app| app.dir == folder);
         let example = match app {
             // Whoever names an app means it, whatever its example file is called.
             Some(app) => self.example_for(app).or_else(|| self.any_example_of(app)),
-            None => self.example_in(&folder),
+            None => self.example_in(folder),
         };
         let Some(example) = example else {
-            let file = join(&folder, ".env.example");
-            return Err(
-                CliError::Usage(format!("there is no example file for {name}"))
-                    .next_step(format!("create {file} that lists its variables")),
-            );
+            return Ok(None);
         };
-        match app {
+        let job = match app {
             Some(app) => self.job_for(app, example),
             None => self.place(example),
+        };
+        job.map(Some)
+    }
+
+    /// The apps of a repository without an example file: the one around the folder of the command,
+    /// else all that read variables.
+    fn without_example(&self) -> Result<Vec<Job>, CliError> {
+        let others = other_examples(self.ctx);
+        let mut jobs = Vec::new();
+        if others.is_empty() {
+            let here = self.workspace.app_at(&self.ctx.root);
+            let apps = self.workspace.apps.iter();
+            let is_wanted = |app: &&App| here.map_or(app.is_app, |here| here.dir == app.dir);
+            for app in apps.filter(is_wanted) {
+                jobs.extend(self.job_of_code(app)?);
+            }
         }
+        if jobs.is_empty() {
+            return Err(no_example(self.ctx, &others));
+        }
+        Ok(jobs)
+    }
+
+    /// How to set up an app without an example file. `None` when its code reads no variables.
+    fn job_of_code(&self, app: &App) -> Result<Option<Job>, CliError> {
+        let place = self.named_place();
+        let place = place.unwrap_or_else(|| AppFiles::in_folder(self, &app.dir).new_place());
+        let loaded = self.workspace.env_files_of(app, None);
+        let loaded = loaded.iter().map(|file| self.path(file.real_path()));
+        let base = self.path(&self.here);
+        let example = self.path(&join(&app.dir, EXAMPLE_FILE));
+        let template = Template {
+            name: relative(&base, &example),
+            target: place.file.clone(),
+            schema: Schema::default(),
+            warnings: Vec::new(),
+            is_from_code: true,
+        };
+        let mut job = self.job_with(template, place, loaded.collect(), &app.dir, &[app]);
+        let code = Code::read(&job)?;
+        let names: Vec<String> = code.reads().keys().map(|it| format!("{it}=")).collect();
+        job.template.schema = schema::parse(&names.join("\n"));
+        job.scanned = Some(code);
+        Ok((!names.is_empty()).then_some(job))
+    }
+
+    /// The file that `--out` names. It is the one to write, whatever there is to say about it.
+    fn named_place(&self) -> Option<Place> {
+        let out = self.args.out.as_ref()?;
+        Some(Place::private(real(&self.path(&self.here).join(out))))
     }
 
     /// The folder `--app` means: one of an app, or one with an example file.
@@ -508,13 +604,14 @@ impl<'a> Repository<'a> {
             let name = if home == folder && !is_dev { own } else { ENV };
             (join(folder, name), Vec::new())
         });
-        let only_read = file.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
+        let mut only_read = file.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
         let link = self.workspace.env_file(&file);
         let link = link.and_then(|file| file.link_to.clone());
-        let target = match &self.args.out {
-            Some(out) => self.path(&self.here).join(out),
-            None => self.path(&link.unwrap_or(file)),
-        };
+        let place = self.named_place();
+        let place = place.unwrap_or_else(|| place_in(self, apps, &link.unwrap_or(file)));
+        // A private file that an app has over the shared one is its own.
+        let is_beside = place.file.parent().is_some_and(|it| it == self.path(home));
+        only_read |= place.instead_of.is_some() && !is_beside;
         let loaded: Vec<PathBuf> = loaded
             .iter()
             .filter(|path| **path != example.path)
@@ -531,7 +628,25 @@ impl<'a> Repository<'a> {
             .into_iter()
             .map(|path| (relative(&base, &path), path))
             .collect();
+        let template = Template::read(&base, place.file.clone(), &sources)?;
+        Ok(Job {
+            only_read,
+            lists_code: local_name(example.file_name()).is_some(),
+            ..self.job_with(template, place, loaded, folder, apps)
+        })
+    }
 
+    /// A job for `apps`, which have their code in `folder` or below.
+    fn job_with(
+        &self,
+        template: Template,
+        place: Place,
+        loaded: Vec<PathBuf>,
+        folder: &str,
+        apps: &[&App],
+    ) -> Job {
+        let base = self.path(&self.here);
+        let target = &template.target;
         let mut code = vec![folder];
         let used = apps.iter().flat_map(|app| &app.uses).map(String::as_str);
         let used: BTreeSet<&str> = used.collect();
@@ -556,11 +671,18 @@ impl<'a> Repository<'a> {
         ];
         let mut seen = BTreeSet::new();
         services.retain(|folder| seen.insert(folder.clone()));
-        Ok(Job {
+        Job {
             apps: vec![self.name_of(folder)],
-            loaded: with_overrides(&target, loaded),
-            only_read,
-            template: Template::read(&base, target, &sources)?,
+            loaded: with_overrides(target, loaded),
+            only_read: false,
+            lists_code: true,
+            only_app: match apps {
+                [app] => Some(label(app).to_owned()),
+                _ => None,
+            },
+            scanned: None,
+            template,
+            place,
             base,
             repository: self.workspace.root.clone(),
             others: Vec::new(),
@@ -568,7 +690,7 @@ impl<'a> Repository<'a> {
             code: code.into_iter().map(|folder| self.path(folder)).collect(),
             skipped,
             services,
-        })
+        }
     }
 
     /// The repository as it is when there is an env file at `path`.
@@ -655,7 +777,7 @@ impl<'a> Repository<'a> {
 
     /// One command per app, for people and scripts that have to be told.
     fn commands(&self, jobs: &[Job]) -> String {
-        let Some(base) = base_command(self.ctx) else {
+        let Some(base) = base_command(self.ctx, "setup") else {
             return "pick them with `--app` or take `--all`".to_owned();
         };
         let all = format!("`{base} --all`");

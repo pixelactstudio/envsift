@@ -9,23 +9,25 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use envsift_core::envfiles::{self, environment_of, is_env_file_name};
+use envsift_core::envfiles::{environment_of, is_env_file_name};
+use envsift_core::inventory::Inventory;
 use envsift_core::parser::is_env_name;
-use envsift_core::rules;
-use envsift_core::scanner::{self, ScanOptions};
-use envsift_core::shape::{ShapeKind, shape};
+use envsift_core::workspace::Workspace;
 use envsift_crypto::team::{self, Team};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
+use super::answers::{self, Filter, NEEDS, SORTS};
 use super::{Elicited, INVALID_PARAMS, RpcError, Server};
 use crate::broker::approvals::Question;
 use crate::broker::caller::client_can_answer;
 use crate::broker::display::{printable, shorten};
 use crate::broker::gate::{self, refuse_if_denied};
+use crate::broker::policy::canonical_env;
 use crate::broker::process::{self, Finished};
 use crate::broker::{lock, values};
 use crate::commands::Context;
+use crate::commands::project::{Project, find_app, inventory_error};
 use crate::commands::team::resolve_env;
 use crate::error::CliError;
 use crate::share::{failed, gitignore, merge, team_env};
@@ -35,8 +37,6 @@ const OUTPUT_LIMIT: usize = 64 * 1024;
 /// Default and longest run time of `run_with_env`.
 const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
 const MAX_TIMEOUT_SECONDS: u64 = 600;
-/// Usages listed per missing variable.
-const USAGES_SHOWN: usize = 5;
 /// Longest reason an agent can give when it asks for a value.
 const MAX_REASON: usize = 200;
 
@@ -61,16 +61,41 @@ fn env_property() -> Value {
     })
 }
 
+fn app_property() -> Value {
+    json!({
+        "type": "string",
+        "description": "App of a monorepo, by name or folder. Default: the folder this server runs in.",
+    })
+}
+
+/// The arguments of a tool that lists variables. `sorts` are what `only` can be.
+fn list_schema(sorts: &[(&str, &str)]) -> Value {
+    let sorts: Vec<&str> = sorts.iter().map(|(name, _)| *name).collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "env": env_property(),
+            "app": app_property(),
+            "query": {
+                "type": "string",
+                "description": "Only names with this in them, for example STRIPE. `*` stands for anything.",
+            },
+            "only": { "type": "string", "enum": sorts },
+            "details": {
+                "type": "boolean",
+                "description": "Say more about each variable. Best together with a filter.",
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
 fn env_describe_definition() -> Value {
     json!({
         "name": "env_describe",
         "title": "Describe env variables",
-        "description": "List the variables of an environment with the shape of each value (kind, provider, length, URL host) and the files that define it. Never returns values.",
-        "inputSchema": {
-            "type": "object",
-            "properties": { "env": env_property() },
-            "additionalProperties": false,
-        },
+        "description": "List the variables of an environment, what each value looks like (provider, kind, URL host) and the files that define it. Never returns values.",
+        "inputSchema": list_schema(&SORTS),
         "annotations": { "readOnlyHint": true, "openWorldHint": false },
     })
 }
@@ -79,12 +104,8 @@ fn env_missing_definition() -> Value {
     json!({
         "name": "env_missing",
         "title": "Find missing env variables",
-        "description": "Find variables that the code reads or .env.example lists but that the environment does not define.",
-        "inputSchema": {
-            "type": "object",
-            "properties": { "env": env_property() },
-            "additionalProperties": false,
-        },
+        "description": "Find variables that the code reads but that have no value, with the place in the code. Those that the code cannot run without come first.",
+        "inputSchema": list_schema(&NEEDS),
         "annotations": { "readOnlyHint": true, "openWorldHint": false },
     })
 }
@@ -93,7 +114,7 @@ fn run_with_env_definition() -> Value {
     json!({
         "name": "run_with_env",
         "title": "Run a command with env values",
-        "description": "Run a command in the project root with the environment's values in its environment. Secret values in the output are replaced with [NAME]. Protected environments (production by default) need the user's approval.",
+        "description": "Run a command with the environment's values in its environment, in the project root or in the folder of `app`. Secret values in the output are replaced with [NAME]. Protected environments (production by default) need the user's approval.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -104,6 +125,7 @@ fn run_with_env_definition() -> Value {
                     "description": "Program and arguments, for example [\"npm\", \"test\"]. A single string runs in the shell.",
                 },
                 "env": env_property(),
+                "app": app_property(),
                 "timeoutSeconds": {
                     "type": "integer",
                     "minimum": 1,
@@ -132,6 +154,7 @@ fn request_value_definition() -> Value {
                     "description": "Variable name, for example STRIPE_SECRET_KEY.",
                 },
                 "env": env_property(),
+                "app": app_property(),
                 "reason": {
                     "type": "string",
                     "description": "Why the value is needed, shown to the user.",
@@ -180,72 +203,47 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         Ok(outcome.unwrap_or_else(|error| text_result(&error.to_string(), true)))
     }
 
+    /// Where a call works: in the folder of the app that it names, else where the server runs.
+    fn context_of(&self, arguments: &Map<String, Value>) -> Result<Context, CliError> {
+        let mut ctx = self.ctx.clone();
+        if let Some(name) = string_arg(arguments, "app")? {
+            let workspace = Workspace::discover(&ctx.root)
+                .map_err(|error| failed("env_files", error.to_string()))?;
+            ctx.root = workspace.root.join(&find_app(&workspace, name)?.dir);
+        }
+        Ok(ctx)
+    }
+
     fn env_describe(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
-        let env = values::env_name(&self.ctx.root, string_arg(arguments, "env")?)?;
-        refuse_if_denied(self.ctx, &env)?;
-        let (loaded, _) = values::load(self.ctx, &env, None)?;
-        let rules = rules::rules();
-        let variables: Vec<Value> = loaded
-            .variables
-            .iter()
-            .map(|variable| {
-                let shape = shape(&variable.name, &variable.value);
-                let secret_like = shape.kind == ShapeKind::Secret
-                    || rules.is_secret_name(&variable.name)
-                    || rules.is_secret_value(&variable.name, &variable.value);
-                json!({
-                    "name": variable.name,
-                    "shape": shape,
-                    "definedIn": variable.defined_in,
-                    "secretLike": secret_like,
-                })
-            })
-            .collect();
-        Ok(structured_result(&json!({
-            "env": env,
-            "source": loaded.source,
-            "variables": variables,
-        })))
+        let filter = filter_arg(arguments, &SORTS)?;
+        let ctx = self.context_of(arguments)?;
+        let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
+        refuse_if_denied(&ctx, &env)?;
+        let (loaded, _) = values::load(&ctx, &env, None)?;
+        Ok(text_result(&answers::described(&loaded, &filter), false))
     }
 
     fn env_missing(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
-        let root = &self.ctx.root;
-        let env = values::env_name(root, string_arg(arguments, "env")?)?;
-        refuse_if_denied(self.ctx, &env)?;
-        let (source, defined) = values::defined_names(root, &env)?;
-        let scan = scanner::scan(root, &ScanOptions::default())
-            .map_err(|error| failed("scan", error.to_string()))?;
-        let examples = example_names(root)?;
-        let mut wanted: BTreeSet<&str> = scan.variables().into_iter().collect();
-        wanted.extend(examples.iter().map(String::as_str));
-        let missing: Vec<Value> = wanted
-            .into_iter()
-            .filter(|name| !defined.iter().any(|known| known == name))
-            .map(|name| {
-                let usages: Vec<String> = scan
-                    .usages_of(name)
-                    .take(USAGES_SHOWN)
-                    .map(|usage| format!("{}:{}", usage.file, usage.line))
-                    .collect();
-                json!({
-                    "name": name,
-                    "usedIn": usages,
-                    "usages": scan.usages_of(name).count(),
-                    "inExample": examples.contains(name),
-                    "setInShell": values::in_process_env(name),
-                })
-            })
-            .collect();
-        Ok(structured_result(&json!({
-            "env": env,
-            "source": source,
-            "defined": defined.len(),
-            "missing": missing,
-        })))
+        let filter = filter_arg(arguments, &NEEDS)?;
+        let ctx = self.context_of(arguments)?;
+        let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
+        refuse_if_denied(&ctx, &env)?;
+        // In development every app has files of its own.
+        let is_by_app = canonical_env(&env) == values::DEFAULT_ENV && !Team::exists(&ctx.root);
+        let defined = if is_by_app {
+            None
+        } else {
+            let (_, names) = values::defined_names(&ctx.root, &env)?;
+            Some(names.into_iter().collect::<BTreeSet<_>>())
+        };
+        let inventory = Inventory::read(&ctx.root).map_err(inventory_error)?;
+        let project = Project::focused(inventory, &ctx.root, None)?;
+        let text = answers::missing(&project, &env, defined.as_ref(), &filter);
+        Ok(text_result(&text, false))
     }
 
     fn run_with_env(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
-        let ctx = self.ctx;
+        let ctx = &self.context_of(arguments)?;
         let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
         let argv = command_arg(arguments.get("command"))?;
         let timeout = timeout_arg(arguments)?;
@@ -314,10 +312,16 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                 "`{name}` is not a valid variable name"
             )));
         }
+        // The files of a team count for every app.
+        let app = string_arg(arguments, "app")?.filter(|_| !Team::exists(&self.ctx.root));
+        let ctx = match app {
+            Some(_) => self.context_of(arguments)?,
+            None => self.ctx.clone(),
+        };
         let env = string_arg(arguments, "env")?;
         if env.is_some() {
-            let env = values::env_name(&self.ctx.root, env)?;
-            refuse_if_denied(self.ctx, &env)?;
+            let env = values::env_name(&ctx.root, env)?;
+            refuse_if_denied(&ctx, &env)?;
         }
         if !self.elicitation {
             return Err(failed(
@@ -328,7 +332,8 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                 ),
             ));
         }
-        let destination = destination(&self.ctx.root, env)?;
+        let of_app = app.map_or_else(String::new, |app| format!(" of {}", printable(app)));
+        let destination = destination(&ctx.root, env)? + &of_app;
         let reason = string_arg(arguments, "reason")?
             .map(|reason| shorten(&printable(reason), MAX_REASON))
             .map(|reason| format!(" Reason the agent gives: {reason}"))
@@ -354,7 +359,7 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                     ));
                 }
                 let value = Zeroizing::new(value.to_owned());
-                let saved = store_value(self.ctx, env, name, &value)?;
+                let saved = store_value(&ctx, env, name, &value)? + &of_app;
                 Ok(text_result(
                     &format!(
                         "Saved {name} to {saved}. The value is not shown to you; \
@@ -438,6 +443,33 @@ fn string_arg<'a>(
     }
 }
 
+/// What a call wants to see. `sorts` are what `only` can be.
+fn filter_arg(arguments: &Map<String, Value>, sorts: &[(&str, &str)]) -> Result<Filter, CliError> {
+    let query = string_arg(arguments, "query")?.unwrap_or_default();
+    let names = query.split([',', ' ']).filter(|name| !name.is_empty());
+    let only = match string_arg(arguments, "only")? {
+        None => None,
+        Some(only) => {
+            let position = sorts.iter().position(|(name, _)| *name == only);
+            Some(position.ok_or_else(|| {
+                let known: Vec<&str> = sorts.iter().map(|(name, _)| *name).collect();
+                CliError::Usage(format!("`only` must be one of {}", known.join(", ")))
+            })?)
+        }
+    };
+    let details = match arguments.get("details") {
+        None | Some(Value::Null) => false,
+        Some(details) => details
+            .as_bool()
+            .ok_or_else(|| CliError::Usage("`details` must be true or false".into()))?,
+    };
+    Ok(Filter {
+        names: names.map(str::to_owned).collect(),
+        only,
+        details,
+    })
+}
+
 fn timeout_arg(arguments: &Map<String, Value>) -> Result<Duration, CliError> {
     let seconds = match arguments.get("timeoutSeconds") {
         None | Some(Value::Null) => DEFAULT_TIMEOUT_SECONDS,
@@ -447,17 +479,6 @@ fn timeout_arg(arguments: &Map<String, Value>) -> Result<Duration, CliError> {
             .ok_or_else(|| CliError::Usage(TIMEOUT_USAGE.into()))?,
     };
     Ok(Duration::from_secs(seconds.min(MAX_TIMEOUT_SECONDS)))
-}
-
-/// Names listed in the `.env.example` style templates at the project root.
-fn example_names(root: &Path) -> Result<BTreeSet<String>, CliError> {
-    let files = envfiles::discover(root).map_err(|error| failed("env_files", error.to_string()))?;
-    Ok(files
-        .iter()
-        .filter(|file| file.is_example() && file.directory().is_empty())
-        .flat_map(|file| file.document.keys())
-        .map(str::to_owned)
-        .collect())
 }
 
 /// Where `request_value` saves a value: the team file of the environment in team mode, else
@@ -497,10 +518,6 @@ fn store_value(
         return Ok(format!("{}/{env}.env", team::DIR));
     }
     let file_name = plain_file(env);
-    if ctx.root.join(".gitignore").is_symlink() {
-        // Git does not read it then, and envsift would write into the file behind it.
-        return Err(failed("strange_link", "`.gitignore` is a link"));
-    }
     gitignore::ensure_ignored(&ctx.root, &file_name)?;
     let path = ctx.root.join(&file_name);
     refuse_strange_link(&path)?;
@@ -531,16 +548,6 @@ fn refuse_strange_link(path: &Path) -> Result<(), CliError> {
             path.display()
         ),
     ))
-}
-
-/// A result whose text is the pretty-printed structured content.
-fn structured_result(structured: &Value) -> Value {
-    let text = serde_json::to_string_pretty(structured).unwrap_or_default();
-    json!({
-        "content": [{ "type": "text", "text": text }],
-        "structuredContent": structured,
-        "isError": false,
-    })
 }
 
 fn text_result(text: &str, is_error: bool) -> Value {
