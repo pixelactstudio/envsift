@@ -102,7 +102,7 @@ pub struct Report {
     pub providers: Vec<Drift>,
     /// Platforms that were found but not asked.
     pub not_checked: Vec<NotChecked>,
-    /// Platforms that were asked without an answer.
+    /// Platforms, or parts of them, that were asked without an answer.
     pub errors: Vec<NotChecked>,
     /// What people should know about the answers.
     pub notes: Vec<String>,
@@ -238,6 +238,8 @@ pub fn collect(
                 let found = compare(project, link, target, &platform, &wanted, &here);
                 report.providers.extend(found);
                 report.notes.extend(platform.notes);
+                let errors = platform.errors.into_iter().map(problem);
+                report.errors.extend(errors);
             }
             Err(message) => report.errors.push(problem(message)),
         }

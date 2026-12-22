@@ -72,7 +72,8 @@ fn reports_missing_and_extra_names_on_vercel() {
     assert_eq!(preview["missing"], json!(["STRIPE_KEY"]));
     assert_eq!(preview["extra"], json!([]));
     // The mock has no shared variables of the team.
-    let note = "The shared variables of the Vercel team could not be read";
+    let note = "The shared variables of the Vercel team could not be read, so a name from there \
+                can be listed as missing";
     assert_eq!(report["notes"], json!([note]));
     assert!(!out.contains(&token));
 }
@@ -160,21 +161,87 @@ fn compares_the_apps_of_a_repository_with_their_projects() {
 fn an_unknown_environment_is_an_error() {
     let project = project();
     project.write(".vercel/project.json", r#"{ "projectId": "prj_shop" }"#);
-    let mut server = Server::new();
-    let _mock = server
-        .mock("GET", "/v10/projects/prj_shop/env")
-        .with_body(r#"{ "envs": [] }"#)
-        .create();
-    let out = output(
-        project
-            .envsift()
+    let own = |status: usize, body: &str| {
+        let mut server = Server::new();
+        let _names = server
+            .mock("GET", "/v10/projects/prj_shop/env")
+            .with_body(r#"{ "envs": [] }"#)
+            .create();
+        let path = "/v9/projects/prj_shop/custom-environments";
+        let mock = server.mock("GET", path).with_status(status);
+        let _environments = mock.with_body(body).create();
+        let mut command = project.envsift();
+        command
             .args(["drift", "--env", "prod"])
             .env("VERCEL_TOKEN", fake_token("vercel_"))
-            .env("ENVSIFT_VERCEL_API", server.url()),
-        3,
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("no environment `prod`"), "{stderr}");
+            .env("ENVSIFT_VERCEL_API", server.url());
+        let out = output(&mut command, 3);
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for (status, body) in [(200, r#"{ "environments": [] }"#), (404, "{}")] {
+        let stderr = own(status, body);
+        assert!(stderr.contains("no environment `prod`"), "{stderr}");
+    }
+    // Nobody knows whether it is there.
+    let stderr = own(500, "{}");
+    assert!(stderr.contains("HTTP 500"), "{stderr}");
+}
+
+#[test]
+fn reads_every_page_of_vercel() {
+    let project = project();
+    project.write(".vercel/project.json", r#"{ "projectId": "prj_shop" }"#);
+    let mut server = Server::new();
+    let path = "/v10/projects/prj_shop/env";
+    let page = |name: &str, next: Value| {
+        let entry = json!({ "key": name, "target": ["production"] });
+        json!({ "envs": [entry], "pagination": { "next": next } }).to_string()
+    };
+    let _first = server
+        .mock("GET", path)
+        .with_body(page("DATABASE_URL", json!(5)))
+        .create();
+    let _last = server
+        .mock("GET", format!("{path}?until=5").as_str())
+        .with_body(page("STRIPE_KEY", Value::Null))
+        .create();
+    let mut command = project.envsift();
+    command
+        .args(["drift", "--json"])
+        .env("VERCEL_TOKEN", fake_token("vercel_"))
+        .env("ENVSIFT_VERCEL_API", server.url());
+    let report: Value = serde_json::from_str(&stdout(&mut command, 0)).unwrap();
+    assert_eq!(report["providers"][0]["names"], json!(2));
+}
+
+#[test]
+fn a_worker_without_an_answer_is_an_error() {
+    let project = project();
+    let config = "name = \"shop\"\naccount_id = \"acct\"\n[env.staging]\n[env.preview]\n";
+    project.write("wrangler.toml", config);
+    let binding = |name: &str| json!({ "type": "secret_text", "name": name });
+    let bindings = [binding("DATABASE_URL"), binding("STRIPE_KEY")];
+    let body = json!({ "success": true, "result": { "bindings": bindings } }).to_string();
+    let mut server = Server::new();
+    let mocks = [("shop", 200), ("shop-staging", 500), ("shop-preview", 404)];
+    let _mocks = mocks.map(|(worker, status)| {
+        let path = format!("/client/v4/accounts/acct/workers/scripts/{worker}/settings");
+        let mock = server.mock("GET", path.as_str()).with_status(status);
+        mock.with_body(&body).create()
+    });
+    let mut command = project.envsift();
+    command
+        .args(["drift", "--json"])
+        .env("CLOUDFLARE_API_TOKEN", fake_token("cf_"))
+        .env("ENVSIFT_CLOUDFLARE_API", server.url());
+    let report: Value = serde_json::from_str(&stdout(&mut command, 3)).unwrap();
+    assert_eq!(report["providers"].as_array().unwrap().len(), 1);
+    assert_eq!(report["drift"], json!(false));
+    let error = "the Worker shop-staging: Cloudflare answered with HTTP 500";
+    assert_eq!(report["errors"][0]["reason"], json!(error));
+    assert_eq!(report["errors"].as_array().unwrap().len(), 1);
+    let note = "The Worker shop-preview is not deployed yet";
+    assert_eq!(report["notes"], json!([note]));
 }
 
 #[test]

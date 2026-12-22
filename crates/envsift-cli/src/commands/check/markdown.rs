@@ -207,6 +207,9 @@ fn render_drift(text: &mut String, outcome: &CheckOutcome) {
     for error in &outcome.drift_errors {
         let _ = writeln!(text, "\n! {}", cell(error));
     }
+    for note in &outcome.drift_notes {
+        let _ = writeln!(text, "\nNote: {}", cell(note));
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +287,23 @@ mod tests {
         assert!(text.contains("| ✗ vercel (production) | `STRIPE_KEY` | - |"));
         assert!(text.contains("\n! fly: set FLY_API_TOKEN\n"));
         assert!(text.contains("already documented, or optional (1)"));
+    }
+
+    #[test]
+    fn a_platform_without_an_answer_does_not_fail_the_check() {
+        let mut result = outcome(vec![]);
+        result.drift.push(Drift {
+            provider: "vercel",
+            app: ".".into(),
+            ..Drift::default()
+        });
+        result.drift_errors.push("fly: HTTP 500".into());
+        let note = "Vercel has no variables for preview, so nothing is compared there";
+        result.drift_notes.push(note.into());
+        assert!(result.passed());
+        let text = render(&result);
+        assert!(text.contains("\n! fly: HTTP 500\n"), "{text}");
+        assert!(text.contains(&format!("\nNote: {note}\n")), "{text}");
     }
 
     #[test]

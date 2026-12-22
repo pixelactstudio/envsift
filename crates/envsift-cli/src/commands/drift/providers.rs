@@ -23,7 +23,7 @@ use std::process::{Command, Stdio};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::http::Http;
+use super::http::{Http, Method, Reply, expect_ok};
 use super::links::Link;
 
 /// A hosting platform.
@@ -214,6 +214,10 @@ pub struct Platform {
     pub shared: BTreeSet<String>,
     /// What people should know about the answer.
     pub notes: Vec<String>,
+    /// Parts of it that gave no answer.
+    pub errors: Vec<String>,
+    /// Shared variables that the token may not read. Any of them can look missing.
+    unread: Option<&'static str>,
 }
 
 /// What the providers need: the project root, environment lookups, the HTTP client and the
@@ -268,6 +272,22 @@ struct Api<'a> {
 
 impl Api<'_> {
     fn get(&self, path: &str) -> Result<Value, String> {
+        let reply = self.reply(path)?;
+        expect_ok(self.provider.title(), &reply)?;
+        reply.json()
+    }
+
+    /// The same, or `None` when there is no such thing.
+    fn find(&self, path: &str) -> Result<Option<Value>, String> {
+        let reply = self.reply(path)?;
+        if reply.status == 404 {
+            return Ok(None);
+        }
+        expect_ok(self.provider.title(), &reply)?;
+        reply.json().map(Some)
+    }
+
+    fn reply(&self, path: &str) -> Result<Reply, String> {
         // Fly.io has tokens that name their scheme.
         let auth = if self.token.starts_with("FlyV1 ") {
             self.token.clone()
@@ -280,7 +300,7 @@ impl Api<'_> {
             headers.push(("X-GitHub-Api-Version", "2022-11-28"));
         }
         let url = format!("{}{path}", self.base);
-        self.http.get_json(self.provider.title(), &url, &headers)
+        self.http.request(Method::Get, &url, &headers, None)
     }
 }
 
@@ -307,7 +327,15 @@ pub fn fetch(
         Provider::Fly => fly(&api, target, lookup, &link.dir),
         Provider::Github => github(&api, target, wanted, required),
     }?;
-    select(platform, provider, wanted)
+    let mut platform = select(platform, provider, wanted)?;
+    let mut environments = platform.environments.iter();
+    let lacks_names = environments.any(|it| !required.is_subset(&it.names));
+    if let Some(what) = platform.unread.filter(|_| lacks_names) {
+        let effect = "so a name from there can be listed as missing";
+        let note = format!("{what} could not be read, {effect}");
+        platform.notes.push(note);
+    }
+    Ok(platform)
 }
 
 /// Keeps the wanted environment, or the ones that are deployed and in use.
@@ -407,12 +435,12 @@ fn vercel(api: &Api<'_>, target: &Target, wanted: Option<&str>) -> Result<Platfo
     let team = target.account.as_deref();
     let team = team.filter(|id| id.starts_with("team_"));
     let query = team.map_or_else(String::new, |team| format!("?teamId={}", segment(team)));
-    let own = api.get(&format!("/v10/projects/{project}/env{query}"))?;
-    let mut notes = Vec::new();
+    let own = vercel_list(api, &format!("/v10/projects/{project}/env{query}"), "envs")?;
+    let mut unread = None;
     let shared = if team.is_some() {
-        let shared = api.get(&format!("/v1/env{query}&projectId={project}"));
-        shared.unwrap_or_else(|_| {
-            notes.push("The shared variables of the Vercel team could not be read".to_owned());
+        let shared = format!("/v1/env{query}&projectId={project}");
+        vercel_list(api, &shared, "data").unwrap_or_else(|_| {
+            unread = Some("The shared variables of the Vercel team");
             Value::Null
         })
     } else {
@@ -423,9 +451,17 @@ fn vercel(api: &Api<'_>, target: &Target, wanted: Option<&str>) -> Result<Platfo
         entries.any(|it| !items(&it["customEnvironmentIds"]).is_empty())
     });
     let is_custom = wanted.is_some_and(|name| !VERCEL_ENVIRONMENTS.contains(&name));
+    let mut errors = Vec::new();
     let custom = if has_custom || is_custom {
         let path = format!("/v9/projects/{project}/custom-environments{query}");
-        api.get(&path).unwrap_or_default()
+        match api.find(&path) {
+            Ok(custom) => custom.unwrap_or_default(),
+            Err(message) if is_custom => return Err(message),
+            Err(message) => {
+                errors.push(format!("the custom environments: {message}"));
+                Value::Null
+            }
+        }
     } else {
         Value::Null
     };
@@ -437,9 +473,25 @@ fn vercel(api: &Api<'_>, target: &Target, wanted: Option<&str>) -> Result<Platfo
             .filter_map(|it| str_field(it, "key"))
             .map(str::to_owned)
             .collect(),
-        notes,
+        errors,
+        unread,
         ..Platform::default()
     })
+}
+
+/// Every page of a list of variables, as one object with the entries under `key`.
+fn vercel_list(api: &Api<'_>, path: &str, key: &str) -> Result<Value, String> {
+    let separator = if path.contains('?') { '&' } else { '?' };
+    let mut entries = Vec::new();
+    let mut page = api.get(path)?;
+    for _ in 0..50 {
+        entries.extend_from_slice(items(&page[key]));
+        let Some(next) = page["pagination"]["next"].as_u64() else {
+            return Ok(json!({ key: entries }));
+        };
+        page = api.get(&format!("{path}{separator}until={next}"))?;
+    }
+    Err("Vercel did not come to the end of its list of variables".to_owned())
 }
 
 /// `own` are the variables of the project, `shared` those of its team and `custom` the environments
@@ -493,9 +545,9 @@ fn netlify(
         .ok_or("Netlify did not say which account owns the site")?;
     let path = format!("/api/v1/accounts/{}/env", segment(account));
     let own = api.get(&format!("{path}?site_id={site}"))?;
-    let mut notes = Vec::new();
+    let mut unread = None;
     let team = api.get(&path).unwrap_or_else(|_| {
-        notes.push("The shared variables of the Netlify team could not be read".to_owned());
+        unread = Some("The shared variables of the Netlify team");
         Value::Null
     });
     let config = read_toml(lookup, &join(dir, "netlify.toml")).unwrap_or_default();
@@ -507,7 +559,7 @@ fn netlify(
             .filter_map(|it| str_field(it, "key"))
             .map(str::to_owned)
             .collect(),
-        notes,
+        unread,
         ..Platform::default()
     })
 }
@@ -659,25 +711,33 @@ fn cloudflare(
         platform.environments = pages_environments(&project, &wrangler);
         return Ok(platform);
     }
-    let mut error = None;
     for (mut environment, worker) in workers(&target.id, &wrangler, lookup.environment) {
         let path = format!("{base}/workers/scripts/{}/settings", segment(&worker));
-        match api.get(&path).and_then(cloudflare_result) {
-            Ok(settings) => {
+        let settings = api.find(&path);
+        match settings.and_then(|body| body.map(cloudflare_result).transpose()) {
+            Ok(Some(settings)) => {
                 environment.names.extend(worker_names(&settings));
                 platform.environments.push(environment);
             }
-            Err(message) => {
-                let note = format!("The Worker {worker} could not be read, is it deployed?");
+            Ok(None) => {
+                let note = format!("The Worker {worker} is not deployed yet");
                 platform.notes.push(note);
-                error.get_or_insert(message);
+            }
+            Err(message) => {
+                let error = format!("the Worker {worker}: {message}");
+                platform.errors.push(error);
             }
         }
     }
-    match error {
-        Some(message) if platform.environments.is_empty() => Err(message),
-        _ => Ok(platform),
+    if !platform.environments.is_empty() {
+        return Ok(platform);
     }
+    let reasons = if platform.errors.is_empty() {
+        platform.notes
+    } else {
+        platform.errors
+    };
+    Err(reasons.join("; "))
 }
 
 /// The Workers to ask, one for each environment, with the names that the config sets.
@@ -931,7 +991,10 @@ fn github(
     let environments = match wanted {
         Some(wanted) => vec![wanted.to_owned()],
         None if has_all(&shared) => Vec::new(),
-        None => github_environments(api, &repository),
+        None => github_environments(api, &repository).unwrap_or_else(|_| {
+            is_complete = false;
+            Vec::new()
+        }),
     };
     for environment in environments {
         for kind in GITHUB_KINDS {
@@ -947,9 +1010,8 @@ fn github(
         target: target.id.clone(),
         ..Platform::default()
     };
-    if !is_complete && !has_all(&shared) {
-        let note = "The secrets of the GitHub organization or its environments could not be read";
-        platform.notes.push(note.to_owned());
+    if !is_complete {
+        platform.unread = Some("The secrets of the GitHub organization or its environments");
     }
     names.extend(shared.iter().cloned());
     platform.environments = vec![Environment {
@@ -976,14 +1038,11 @@ fn github_names(api: &Api<'_>, path: &str, kind: &str) -> Result<Vec<String>, St
     Ok(names)
 }
 
-fn github_environments(api: &Api<'_>, repository: &str) -> Vec<String> {
-    let body = api.get(&format!("{repository}/environments?per_page=100"));
-    let body = body.unwrap_or_default();
+fn github_environments(api: &Api<'_>, repository: &str) -> Result<Vec<String>, String> {
+    let body = api.get(&format!("{repository}/environments?per_page=100"))?;
     let names = items(&body["environments"]).iter();
-    names
-        .filter_map(|it| str_field(it, "name"))
-        .map(str::to_owned)
-        .collect()
+    let names = names.filter_map(|it| str_field(it, "name"));
+    Ok(names.map(str::to_owned).collect())
 }
 
 #[cfg(test)]

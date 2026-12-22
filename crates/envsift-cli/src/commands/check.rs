@@ -130,6 +130,8 @@ pub struct CheckOutcome {
     pub drift: Vec<Drift>,
     /// Platforms that could not be checked.
     pub drift_errors: Vec<String>,
+    /// What people should know about the comparison with the platforms.
+    pub drift_notes: Vec<String>,
     /// Changed files that could not be read, so variables in them are missing.
     pub unreadable: Vec<Unreadable>,
     /// Something that makes the result less exact.
@@ -224,6 +226,7 @@ pub fn collect(project: &Project, base: Option<&str>) -> Result<CheckOutcome, Cl
         stale: stale_names(project, &before),
         drift: Vec::new(),
         drift_errors: Vec::new(),
+        drift_notes: Vec::new(),
         unreadable: unreadable.cloned().collect(),
         warning: base.warning,
     })
@@ -382,7 +385,8 @@ fn add_drift(ctx: &Context, project: &Project, outcome: &mut CheckOutcome) -> Re
     let report = drift::collect(project, &ctx.root, &request)?;
     outcome.drift = report.providers;
     let errors = report.errors.iter().map(ToString::to_string);
-    outcome.drift_errors = errors.chain(report.notes).collect();
+    outcome.drift_errors = errors.collect();
+    outcome.drift_notes = report.notes;
     Ok(())
 }
 

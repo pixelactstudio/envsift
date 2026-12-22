@@ -1090,7 +1090,8 @@ is _extra_ when the platform has it but nothing in the repository mentions it. G
 with the `secrets.X` and `vars.X` in `.github/workflows`.
 
 Variables that a team shares (Vercel, Netlify, a GitHub organization) and those that `netlify.toml`,
-`fly.toml` or a wrangler config sets count as present. A value for one git branch only does not.
+`fly.toml` or a wrangler config sets count as present. A value for one git branch only does not. When
+the token cannot read the shared ones, a note says that such a name can be listed as missing.
 
 Every environment that is deployed and has variables is compared: production, preview and your own on
 Vercel, the deploy contexts of Netlify, production and preview of Cloudflare Pages, and one Worker
@@ -1099,7 +1100,8 @@ tools, so they are compared when you ask for them with `--env <NAME>`. `--app` c
 the folder of an app this is the default.
 
 Exit codes: 0 when nothing drifted, 1 when something did, 2 when no platform could be asked, 3 when
-one gave no answer. The answers of the others are still shown.
+one, or a part of it such as one Worker, gave no answer. The other answers are still shown. A Worker
+that is not deployed yet is a note.
 
 `--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
 extra, commands }], notChecked: [{ provider, app, foundIn, reason }], errors, notes }`, with one
@@ -1144,8 +1146,8 @@ outside a git repository or when the base is not found.
 
 `--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
 apps, documented, optional, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
-driftErrors, unreadable: [{ file, reason }], passed }`. A variable is missing when it is neither
-`documented` nor `optional`.
+driftErrors, driftNotes, unreadable: [{ file, reason }], passed }`. A variable is missing when it is
+neither `documented` nor `optional`.
 
 The [GitHub Action](./github-action.md) runs this command on pull requests.
 
