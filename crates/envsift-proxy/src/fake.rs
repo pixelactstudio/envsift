@@ -483,6 +483,7 @@ mod tests {
             ("A", key("AQ.Ab8", 44), "google-auth-key"),
             ("A", key("GOCSPX-", 28), "google-oauth-client-secret"),
             ("A", key("ya29.", 60), "google-oauth-access-token"),
+            ("A", key("1//0", 99), "google-oauth-refresh-token"),
             (
                 "A",
                 format!("{}-{}", hex("xkeysib-", 64), &MIXED[..16]),

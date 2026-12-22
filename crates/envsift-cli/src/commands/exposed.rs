@@ -600,7 +600,7 @@ fn add_exposure(page: &mut Page, exposure: &Exposure) {
     if hidden > 0 {
         page.line(dim(format!("and {hidden} more (--json lists every place)")));
     }
-    page.line(accent("→ ") + exposure.action.as_str());
+    page.item(accent("→ "), exposure.action.as_str());
     if let Some(url) = &exposure.revoke_url {
         if !exposure.action.contains(url.as_str()) {
             page.line(dim("  rotate: ") + url.as_str());
