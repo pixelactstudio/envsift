@@ -14,6 +14,18 @@ const END = new RegExp(marker("END"))
 /** A BEGIN that nothing closes. */
 const OPEN = new RegExp(`${marker("BEGIN")}(?![\\s\\S]*${marker("END")})`)
 
+/**
+ * Whether a value begins a key or certificate that does not end in it. Without
+ * quotes, programs read only that first line. `envsift send` decides it so too.
+ */
+export function isCutKey(value: string) {
+  return (
+    value.trimStart().startsWith("----") &&
+    value.includes("BEGIN ") &&
+    !value.includes("END ")
+  )
+}
+
 /** Lines above the text of a key that say something about it. */
 const HEADER =
   /^(?:Charset|Comment|DEK-Info|Hash|MessageID|Proc-Type|Subject|Version):/

@@ -19,7 +19,7 @@ import { countBucket, useAnalytics, variableCountBucket } from "@/lib/analytics"
 import { seoHead } from "@/lib/seo"
 import { analyticsErrorCode, errorMessage, loadCrypto } from "@/lib/share"
 import { plural } from "@/lib/utils"
-import { parseEnv, pickAssignments } from "@envsift/core"
+import { isCutKey, parseEnv, pickAssignments } from "@envsift/core"
 
 export const Route = createFileRoute("/send")({
   head: () =>
@@ -50,6 +50,20 @@ type Result = {
   age?: Uint8Array<ArrayBuffer>
 }
 
+function cutKeyMessage(keys: Array<[string, number]>, canSkip: boolean) {
+  const many = keys.length > 1
+  const where = keys
+    .map(([name, line]) => `${name} on line ${line}`)
+    .join(" and ")
+  const them = many ? "them" : "it"
+  const skip = canSkip ? `, or leave ${them} out above` : ""
+  return [
+    `${where}: ${many ? "keys" : "a key"} without quotes.`,
+    "The recipient would get only the first line.",
+    `Put ${them} in double quotes${skip}.`,
+  ].join(" ")
+}
+
 function SendPage() {
   const track = useAnalytics()
   const [kind, setKind] = useState<Kind>("env")
@@ -63,11 +77,19 @@ function SendPage() {
   const [result, setResult] = useState<Result>()
   const resultRef = useRef<HTMLDivElement>(null)
   const recipients = recipientsOf(entries)
-  const names =
+  // The last assignment of a name is the one that programs read.
+  const assigned = new Map(
     kind === "env"
-      ? [...new Set(parseEnv(source).entries.map(({ key }) => key))]
+      ? parseEnv(source).entries.map((entry) => [entry.key, entry] as const)
       : []
+  )
+  const names = [...assigned.keys()]
   const chosen = names.filter((name) => !skipped.has(name))
+  // The recipient would get only the first line of these, so none goes out.
+  const cutKeys = chosen.flatMap((name): Array<[string, number]> => {
+    const { value, line } = assigned.get(name)!
+    return isCutKey(value) ? [[name, line]] : []
+  })
   const variables = kind === "env" ? chosen.length : 1
   const nothingChosen = names.length > 0 && chosen.length === 0
   const filename = kind === "env" ? "env" : "secret"
@@ -235,7 +257,7 @@ function SendPage() {
           </div>
         </fieldset>
       ) : null}
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="mt-4 grid gap-4 border bg-muted/30 p-3 sm:grid-cols-2">
         <div className="grid content-start gap-2">
           <label htmlFor="send-lifetime" className="text-xs font-medium">
             Stop showing it after
@@ -282,15 +304,26 @@ function SendPage() {
         <Button
           type="button"
           disabled={
-            busy || !source.trim() || !recipients.length || nothingChosen
+            busy ||
+            !source.trim() ||
+            !recipients.length ||
+            nothingChosen ||
+            cutKeys.length > 0
           }
           onClick={() => void encrypt()}
         >
           <LockIcon data-icon="inline-start" />
           {busy ? "Encrypting…" : "Encrypt"}
         </Button>
-        <p className="text-xs text-muted-foreground">{hint}</p>
+        {cutKeys.length ? null : (
+          <p className="text-xs text-muted-foreground">{hint}</p>
+        )}
       </div>
+      {cutKeys.length ? (
+        <p role="alert" className="mt-3 text-xs text-destructive">
+          {cutKeyMessage(cutKeys, names.length > 1)}
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="mt-3 text-xs text-destructive">
           {error}
