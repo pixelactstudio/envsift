@@ -76,6 +76,11 @@ fn platform(environments: &[Drift], page: &mut Page) {
             page.add(text + listed(&urgent));
         }
         commands(environments, &missing, &urgent, page);
+        let is_from_example = first.provider != Provider::Github.as_str();
+        if is_from_example && missing.len() > urgent.len() {
+            let hint = "Not needed? Write `# optional` above the name in the example file.";
+            page.add(mark(Tone::Info) + " " + marked(hint));
+        }
     }
     let extra = names(environments, |it| &it.extra);
     if !extra.is_empty() {
@@ -232,6 +237,8 @@ apps/web on Vercel  shop · apps/web/.vercel/project.json
   Add them with:
   → vercel env add STRIPE_KEY --cwd apps/web  asks for the environments
   → vercel env add API_KEY --cwd apps/web  asks for the environments
+
+  • Not needed? Write `# optional` above the name in the example file.
 
   ! Only there: OLD_FLAG  nothing in the project mentions these
 

@@ -424,7 +424,10 @@ mod tests {
             ROOT,
             WEB,
             DB,
-            ("apps/web/index.js", "use(process.env.DIRECT, process.env.OWN);\n"),
+            (
+                "apps/web/index.js",
+                "use(process.env.DIRECT, process.env.OWN);\n",
+            ),
             (
                 "packages/db/index.js",
                 "use(process.env.SHARED, process.env.OWN_SHARED);\n",

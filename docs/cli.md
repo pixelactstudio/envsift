@@ -1171,6 +1171,9 @@ reads. Without an example file every name that this code reads counts, and when 
 read at all, every name in the example file of the app. A note says so then, or that nothing is
 known. Names that the platform sets itself never do.
 
+EnvSift cannot tell which feature an app is used with. When it asks for a name that you do not need,
+write `# optional` above it in the example file.
+
 A name that the code can do without is not missing. It is _optional_ (see
 [`envsift scan`](#envsift-scan)), the code asks first whether it is there, as in
 `if (process.env.SENTRY_DSN)`, or it is only compared with a value, as in `FLAG === "true"`. The
