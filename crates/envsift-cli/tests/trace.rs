@@ -483,6 +483,36 @@ fn a_check_without_an_allow_file_does_not_run_the_command() {
 
 #[cfg(unix)]
 #[test]
+fn does_not_write_through_a_link_that_a_repository_could_bring() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path();
+    symlink(outside.path(), root.join(".envsift")).unwrap();
+    envsift(&home, root)
+        .args(["trace", "--save", "--", "sh", "-c", "touch ran"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("outside of the project"));
+    assert!(!outside.path().join("packages.toml").exists());
+    assert!(!root.join("ran").exists());
+
+    // The trace file is emptied, so not even a link inside the project is followed.
+    fs::write(root.join("kept"), "KEEP").unwrap();
+    symlink("kept", root.join("envsift-trace.jsonl")).unwrap();
+    envsift(&home, root)
+        .args(["trace", "--", "sh", "-c", "touch ran"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("is a link"));
+    assert_eq!(fs::read_to_string(root.join("kept")).unwrap(), "KEEP");
+    assert!(!root.join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_run_that_was_not_traced_is_not_checked_or_saved() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
