@@ -396,6 +396,93 @@ fn reads_paths_in_code() {
 }
 
 #[test]
+fn a_file_elsewhere_replaces_the_one_in_the_folder() {
+    let js = "import dotenv, { config } from 'dotenv'\ndotenv.config({ path: '../../.env' })\n";
+    let alias = "import { config as load } from 'dotenv'\nload({ path: '../../.env' })\n";
+    let also = |start: &str, more: &str| format!("{start}{more}");
+    let python = "load_dotenv('../../.env')\n";
+    let ruby = "Dotenv.load('../../.env')\n";
+    let nest = "ConfigModule.forRoot({ envFilePath: '../../.env' })";
+    let cases = [
+        // The file, its code, and whether something still loads the file in the folder.
+        ("src/env.ts", also(js, ""), false),
+        ("src/env.ts", also(alias, ""), false),
+        ("src/app.module.ts", also(nest, ""), false),
+        (
+            "server.js",
+            "process.loadEnvFile('../../.env')".to_owned(),
+            false,
+        ),
+        ("main.py", also(python, ""), false),
+        ("main.go", "godotenv.Load(\"../../.env\")".to_owned(), false),
+        ("app.rb", also(ruby, ""), false),
+        (
+            "app.rb",
+            "Dotenv.load File.expand_path('../../../.env', __FILE__)".to_owned(),
+            false,
+        ),
+        ("src/env.ts", also(js, "dotenv.config()"), true),
+        ("src/env.ts", also(js, "config({ path: own() })"), true),
+        ("src/env.ts", also(js, "import 'dotenv/config'"), true),
+        ("src/env.ts", also(alias, "load({ quiet: true })"), true),
+        ("main.py", also(python, "load_dotenv()"), true),
+        ("app.rb", also(ruby, "require 'dotenv/load'"), true),
+        // It sets up a tool and not the app.
+        ("drizzle.config.ts", also(js, ""), true),
+    ];
+    for (file, code, has_own) in cases {
+        let path = format!("apps/app/{file}");
+        let (_dir, workspace) = workspace(&[
+            (
+                "apps/app/package.json",
+                r#"{"name": "app", "dependencies": {"dotenv": "17"}}"#,
+            ),
+            (path.as_str(), code.as_str()),
+            (".env", "A=1\n"),
+            ("apps/app/.env", "B=1\n"),
+        ]);
+        let mut found = loaded(&workspace, "app");
+        found.sort();
+        let expected = [".env", "apps/app/.env"];
+        let expected = &expected[..1 + usize::from(has_own)];
+        assert_eq!(found, expected, "{file}: {code}");
+    }
+
+    // Next.js reads the files of its folder whatever the config says.
+    let (_dir, workspace) = workspace(&[
+        (
+            "apps/app/package.json",
+            r#"{"name": "app", "dependencies": {"next": "16", "dotenv": "17"}}"#,
+        ),
+        ("apps/app/src/env.ts", js),
+        (".env", "A=1\n"),
+        ("apps/app/.env", "B=1\n"),
+    ]);
+    assert_eq!(loaded(&workspace, "app"), ["apps/app/.env", ".env"]);
+    assert_eq!(workspace.app("app").unwrap().file_elsewhere(), None);
+}
+
+#[test]
+fn a_later_file_of_a_compose_service_wins() {
+    let compose = "services:\n  web:\n    env_file: [.env, web.env]\n";
+    let next = r#"{"name": "web", "dependencies": {"next": "16"}}"#;
+    let cases = [
+        (("README.md", ""), ["web.env", ".env"]),
+        // On this computer, Next.js reads its own files and nobody the other one.
+        (("package.json", next), [".env", "web.env"]),
+    ];
+    for (file, expected) in cases {
+        let (_dir, workspace) = workspace(&[
+            ("compose.yaml", compose),
+            (".env", "A=1\n"),
+            ("web.env", "A=2\n"),
+            file,
+        ]);
+        assert_eq!(loaded(&workspace, "."), expected, "{file:?}");
+    }
+}
+
+#[test]
 fn ignores_test_setup_and_unknown_paths() {
     let (_dir, workspace) = workspace(&[
         ("apps/app/package.json", r#"{"name": "app"}"#),

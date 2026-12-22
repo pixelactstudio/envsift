@@ -1011,6 +1011,9 @@ fn file_to_edit(inventory: &Inventory, app: &App) -> Option<String> {
     if let Some(file) = private {
         return Some(file.real_path().to_owned());
     }
+    if let Some(file) = app.file_elsewhere() {
+        return Some(file.to_owned());
+    }
     if app.env_files.is_empty() && app.framework.is_some_and(|it| it.load_order.is_empty()) {
         return None;
     }
