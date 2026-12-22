@@ -55,12 +55,17 @@ pub fn page(status: &Status) -> Page {
         values.row(&environment.name, allowed(environment));
     }
     if !status.fake.is_empty() {
-        let text = " only go into requests to their service, commands get fakes";
+        let text = if status.fake.len() == 1 {
+            " only goes into requests to its service, commands get a fake"
+        } else {
+            " only go into requests to their service, commands get fakes"
+        };
         values.row("keys", names(&status.fake) + text);
     }
     if !status.real.is_empty() {
-        let text = " are real for every command an agent may run";
-        values.row("secrets", names(&status.real) + text);
+        let verb = if status.real.len() == 1 { "is" } else { "are" };
+        let text = format!(" {verb} real for every command an agent may run");
+        values.row("secrets", names(&status.real) + &text);
     }
     for host in &status.hosts {
         values.row("agreed", format!("commands may {}", host.text()));
@@ -230,7 +235,7 @@ mod tests {
             "used for 3 of 14 runs",
             "you are asked before every command",
             "OPENAI_API_KEY, STRIPE_SECRET_KEY",
-            "DATABASE_URL are real",
+            "DATABASE_URL is real",
             "abcdefghij.supabase.co",
             "envsift agent run -- claude",
         ] {

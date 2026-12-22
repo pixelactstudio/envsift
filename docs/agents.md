@@ -322,7 +322,8 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
   put any key under a name. So when `ACME_API_KEY` holds a Stripe key, `hosts` and `fake = false` for
   `ACME_API_KEY` wait until you confirm that with `envsift agent approve`, once for every such key.
   Until then the key stays fake and only goes to Stripe. A name that says whose key it is, such as
-  `STRIPE_SECRET_KEY`, needs no question.
+  `STRIPE_SECRET_KEY`, needs no question. A list of `commands` belongs to the name only: it does not
+  follow a key to another name.
 
 Your own commands get real values, and so do programs that nobody can tell apart from them, such as a
 cron job or an editor. Agents are recognized by the variables they set and by their name: Claude
@@ -345,8 +346,10 @@ envsift exec --env production -- npm run migrate:status
 through the scrubber and exits with the command's exit code. A refused run exits with code 3 and
 is logged. `envsift run` is another name for it.
 
-In your own terminal, `envsift exec --raw -- <command>` leaves the output alone and connects the
-command to the terminal, for example for `psql`. Agents cannot use it.
+In a terminal the command sees a terminal too, so colors, progress and prompts work as usual. On
+Windows it does not yet. Programs that take over the whole screen, such as `htop`, need
+`envsift exec --raw -- <command>`, which leaves the output alone and connects the command to your
+terminal. Agents cannot use it.
 
 To hide secrets in the output of a command that already has its environment (a dev server, a
 deploy script), use `mask`:

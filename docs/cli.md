@@ -638,6 +638,9 @@ started by an agent waits for `envsift agent approve`. Secrets in the command's 
 with `[NAME]`; configuration stays readable. Every run, allowed or refused, is written to the audit
 log (names only).
 
+When the output goes to a terminal, the command sees one too and keeps its colors and progress. On
+Windows it writes to a pipe.
+
 A command that an agent started gets [fake keys](./agents.md#fake-keys) for every service that
 EnvSift knows. The real key is only put into requests to that service.
 
