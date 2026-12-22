@@ -60,7 +60,7 @@ impl Needed {
         }
         let wanted = names.iter().chain(&listed).map(|name| (*name).to_owned());
         let wanted: BTreeSet<String> = wanted.collect();
-        let needs = needs::find(root, &reads, &wanted, &others);
+        let needs = needs::find(root, &reads, &inventory.files, &wanted, &others);
         names.extend(needs.keys().map(String::as_str));
         let answered = needs::answered(root, &reads);
 

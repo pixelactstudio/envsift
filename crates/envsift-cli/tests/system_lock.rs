@@ -469,6 +469,23 @@ fn values_from_the_terminal_stay_out() {
     assert!(stderr.contains("API_TOKEN"), "{stderr}");
 }
 
+#[test]
+fn references_do_not_reach_the_shell_of_the_person() {
+    let repository = Repository::new();
+    // Next.js fills in references.
+    let package = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+    repository.project.write("package.json", package);
+    let env = "N=x${SHELL_SECRET}x\nM=${ENVSIFT_INSIDE_SHELL_SECRET}\nO=${FROM_AGENT}\n";
+    repository.project.write(".env.local", env);
+    let script = "FROM_AGENT=yes $envsift exec -- sh -c 'echo \"N:$N M:$M O:$O\"'";
+    let mut command = repository.command(script);
+    // The value of an env file stays out of the lock, whatever its name is in the shell.
+    command.env("SHELL_SECRET", &repository.production);
+    let (stdout, stderr) = run_expecting(&mut command, 0);
+    assert!(stderr.contains("SHELL_SECRET"), "{stderr}");
+    assert!(stdout.contains("N:xx M: O:yes"), "{stdout}");
+}
+
 // --------------------------------------------------------------------------------------------
 // Using values from the inside
 

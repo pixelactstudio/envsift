@@ -6,20 +6,15 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Mutex, PoisonError};
 
-use ignore::{DirEntry, WalkBuilder, WalkState};
 use zeroize::Zeroizing;
 
 use crate::parser::{Document, parse};
-use crate::scanner::{MAX_FILE_BYTES, SKIP_DIRS, relative_path};
+use crate::scanner::MAX_FILE_BYTES;
+use crate::tree::{relative_path, walk_files};
 
 /// How many folders deep [`discover`] looks below the root.
 pub const MAX_DEPTH: usize = 8;
-
-/// The same for the home folder and the top of a disk, where a full walk would take minutes.
-const HOME_DEPTH: usize = 3;
 
 /// Extensions of encrypted or vault files that look like env files but are not plain text.
 const ENCRYPTED_EXTENSIONS: &[&str] = &["age", "enc", "gpg", "vault"];
@@ -215,7 +210,7 @@ pub fn discover(root: &Path) -> Result<Vec<EnvFile>, EnvFilesError> {
     if !root.is_dir() {
         return Err(EnvFilesError::NotADirectory(root.to_path_buf()));
     }
-    let paths = walk_files(root, |path, _| {
+    let paths = walk_files(root, &|path, _| {
         is_env_file_name(file_name(path)).then(|| path.to_owned())
     });
     Ok(read_all(root, paths))
@@ -264,57 +259,6 @@ pub(crate) fn read_all(root: &Path, mut paths: Vec<String>) -> Vec<EnvFile> {
         file.tracked = status.tracked.contains(real_path);
     }
     files
-}
-
-/// Walks the files below `root` in parallel, without dependency, build and virtualenv folders,
-/// and collects what `pick` returns for each relative path and full path. Links come up like
-/// files; linked folders are not entered.
-pub(crate) fn walk_files<T, F>(root: &Path, pick: F) -> Vec<T>
-where
-    T: Send,
-    F: Fn(&str, &Path) -> Option<T> + Sync,
-{
-    let depth = if is_home_or_top(root) {
-        HOME_DEPTH
-    } else {
-        MAX_DEPTH
-    };
-    let collected: Mutex<Vec<T>> = Mutex::new(Vec::new());
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .standard_filters(false)
-        .max_depth(Some(depth + 1))
-        .filter_entry(|entry| !is_skipped_folder(entry));
-    builder.build_parallel().run(|| {
-        let collected = &collected;
-        let pick = &pick;
-        Box::new(move |entry| {
-            let Ok(entry) = entry else {
-                return WalkState::Continue;
-            };
-            if entry.file_type().is_none_or(|kind| kind.is_dir()) {
-                return WalkState::Continue;
-            }
-            let picked =
-                relative_path(root, entry.path()).and_then(|path| pick(&path, entry.path()));
-            if let Some(picked) = picked {
-                let mut all = collected.lock().unwrap_or_else(PoisonError::into_inner);
-                all.push(picked);
-            }
-            WalkState::Continue
-        })
-    });
-    collected
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-fn is_skipped_folder(entry: &DirEntry) -> bool {
-    let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-    let name = entry.file_name().to_string_lossy();
-    // `.env` as a folder is a Python virtualenv; `.envsift` holds encrypted team files.
-    let skipped = SKIP_DIRS.contains(&name.as_ref()) || name.starts_with(".env");
-    entry.depth() > 0 && is_folder && skipped
 }
 
 /// Whether a folder is the user's home or the top of a disk.
@@ -409,15 +353,7 @@ pub(crate) fn tracked_but_ignored(root: &Path) -> HashSet<String> {
 
 /// Runs git in `root` and returns its output, or `None` when git cannot start or fails.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        // A command that the config of the repository names, which must not run here.
-        .args(["-c", "core.fsmonitor=false"])
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
+    let output = crate::git::command(root).args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -426,6 +362,8 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     fn write(root: &Path, path: &str, text: &str) {

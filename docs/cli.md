@@ -128,12 +128,20 @@ also after another name, with `-` or `_`, or without the first dot: `.env.stagin
 `.env-template`, `env.example`. Links count when they lead to a file in the same
 repository. Dependency and build folders, and encrypted copies such as `.env.age`, are skipped.
 
-Values are read the way dotenv reads them, which most apps use to load their files:
+`exec`, `why`, `setup`, the app and the MCP tools read values the way the library does that loads
+the files of your app: `@next/env`, Vite, dotenv with or without dotenv-expand, Expo, Nuxt, Bun,
+Wrangler, python-dotenv, Docker Compose, the Ruby gem, godotenv, or the loaders of Laravel and
+Symfony. That decides where a value ends, which escapes count, and whether `${NAME}` is filled in,
+from which files and in which order. The commands in `$(...)`, which some of them run, are never
+run and stay as text. When nothing in the project says which library it is, `exec` and `why` tell
+you about values that these libraries do not agree on.
+
+Everything else, such as `send` and team mode, reads a file like dotenv:
 
 - Quotes are `"`, `'` or backticks. A quoted value can have several lines. Only a comment may
   follow the closing quote.
-- Without quotes, the value ends at the first `#`: `KEY=abc#def` is `abc`. Docker Compose and shells
-  keep `abc#def`, so EnvSift warns about it. Put such values in quotes.
+- Without quotes, the value ends at the first `#`: `KEY=abc#def` is `abc`. Docker Compose, Python,
+  Go and shells keep `abc#def`, so EnvSift warns about it. Put such values in quotes.
 - In double quotes, `\n` and `\r` are line breaks. Other backslashes stay as they are, so `\"`
   keeps its backslash.
 - `export KEY=value` and `KEY: value` work too.
@@ -631,8 +639,9 @@ envsift exec [--env <NAME>] [-i <FILE>] [--raw] [--fake-keys] -- <COMMAND>...
 ```
 
 Runs a command with the values of an environment (team mode first, else the project's `.env*`
-files in the framework's load order). Nothing is written to disk. `envsift run` is another name
-for it.
+files in the framework's load order, [read like the app reads them](#env-files)). Nothing is
+written to disk. `envsift run` is another name for it. A variable of the files counts more than one
+of your shell, also where another value refers to it as `${NAME}`.
 
 The policy in `.envsift/agent.toml` decides whether the environment may be used. Protected
 environments and live keys need approval: in your terminal you are asked right away, a command

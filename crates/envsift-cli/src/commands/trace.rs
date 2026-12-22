@@ -749,7 +749,8 @@ fn env_names(root: &Path) -> EnvNames {
         for entry in &file.document.entries {
             names.defined.insert(entry.key.clone());
             let expands = names.expands.entry(entry.key.clone()).or_default();
-            expands.extend(expanded(&entry.value).map(str::to_owned));
+            let names = entry.readings().flat_map(expanded);
+            expands.extend(names.map(str::to_owned));
         }
     }
     names

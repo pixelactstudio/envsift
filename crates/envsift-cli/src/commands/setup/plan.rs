@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use envsift_core::compose::{self, COMPOSE_FILES, Service};
+use envsift_core::loader::Loader;
 use envsift_core::needs::Need;
 use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
@@ -195,6 +196,8 @@ pub struct Plan {
     pub repository: PathBuf,
     /// Env files that are loaded together with it, the strongest first.
     pub loaded: Vec<PathBuf>,
+    /// What reads them.
+    pub loader: Loader,
     /// Every variable, in the order of the example file.
     pub entries: Vec<Entry>,
     /// Compose files of the project.
@@ -262,8 +265,8 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
 
     // The file itself first: only a value in there can be changed here.
     let beside = job.loaded.iter().filter(|path| *path != target);
-    let current = read_files(&job.base, std::iter::once(target).chain(beside))?;
-    let public = read_files(&job.base, &job.public)?;
+    let current = read_files(job, std::iter::once(target).chain(beside))?;
+    let public = read_files(job, &job.public)?;
     let blank = undecided(&items);
     let is_start = items.is_empty();
     let unlisted = unlisted(job, code, &items, &current, &public);
@@ -283,9 +286,9 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
 
     let mut from = Vec::new();
     for path in &args.from {
-        from.push(read_from(ctx, path)?);
+        from.push(read_from(ctx, path, job.loader)?);
     }
-    let others = read_files(&job.base, &job.others)?;
+    let others = read_files(job, &job.others)?;
     let private = without_public(&others, &public);
     let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
     let local = read_local(job);
@@ -338,6 +341,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         is_public: job.place.is_public,
         repository: job.repository.clone(),
         loaded: job.loaded.clone(),
+        loader: job.loader,
         entries,
         composes,
         warnings,
@@ -488,16 +492,16 @@ fn keep_only(items: &mut Vec<SchemaItem>, only: &[String]) -> Result<(), CliErro
     Ok(())
 }
 
-/// The env files at `paths` that exist, by their name relative to `base`.
-pub fn read_files<'a>(
-    base: &Path,
+/// The env files at `paths` that exist, by their name relative to the base of the job.
+fn read_files<'a>(
+    job: &Job,
     paths: impl IntoIterator<Item = &'a PathBuf>,
 ) -> Result<Vec<(String, Values)>, CliError> {
     let mut files = Vec::new();
     for path in paths {
         if let Some(text) = read_optional(path)? {
             let text = Zeroizing::new(text);
-            files.push((relative(base, path), parse(&text).into_pairs()));
+            files.push((relative(&job.base, path), job.loader.pairs(&parse(&text))));
         }
     }
     Ok(files)
@@ -540,12 +544,12 @@ fn find_value<'a>(
 }
 
 /// A file passed with `--from`. Unlike other sources it has to exist.
-fn read_from(ctx: &Context, path: &Path) -> Result<(String, Values), CliError> {
+fn read_from(ctx: &Context, path: &Path, loader: Loader) -> Result<(String, Values), CliError> {
     let name = path.display().to_string();
     let text = std::fs::read_to_string(resolve(ctx, path))
         .map(Zeroizing::new)
         .map_err(|error| CliError::io(format!("reading {name}"), error))?;
-    Ok((name, parse(&text).into_pairs()))
+    Ok((name, loader.pairs(&parse(&text))))
 }
 
 /// The compose files of the app and of the repository, with `${VAR}` resolved from the shell and

@@ -7,12 +7,16 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use envsift_core::compose::names_a_service;
+use envsift_core::loader;
+use envsift_core::parser::{Document, parse};
 use envsift_core::schema::{is_loopback, split_url};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::plan::{ComposeFile, Plan, read_files};
+use super::plan::{ComposeFile, Plan};
+use crate::config::process_env;
 use crate::error::CliError;
+use crate::share::files::read_optional;
 
 /// How long a local service may take to accept a connection.
 const TIMEOUT: Duration = Duration::from_millis(500);
@@ -76,14 +80,20 @@ pub fn has_local(plan: &Plan) -> Result<bool, CliError> {
 }
 
 fn checks(plan: &Plan, answers: Connect<'_>) -> Result<Vec<Check>, CliError> {
-    // The strongest file comes first, so the first value counts.
-    let files = read_files(&plan.repository, &plan.loaded)?;
-    let mut values: Vec<(String, Zeroizing<String>)> = Vec::new();
-    for (name, value) in files.into_iter().flat_map(|(_, values)| values) {
-        if !value.is_empty() && !values.iter().any(|(known, _)| *known == name) {
-            values.push((name, value));
+    let mut files = Vec::new();
+    for path in &plan.loaded {
+        if let Some(text) = read_optional(path)? {
+            files.push(parse(&Zeroizing::new(text)));
         }
     }
+    let files: Vec<&Document> = files.iter().collect();
+    let mut values = loader::values(plan.loader, &files, &process_env);
+    // In the order of the files.
+    let names = files.iter().flat_map(|file| file.keys());
+    let values: Vec<(String, Zeroizing<String>)> = names
+        .filter_map(|name| values.remove_entry(name))
+        .filter(|(_, value)| !value.is_empty())
+        .collect();
     Ok(check_values(&values, &plan.composes, answers))
 }
 

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of, main_example};
 use envsift_core::inventory::label;
+use envsift_core::loader::Loader;
 use envsift_core::parser::{Document, parse};
 use envsift_core::quote::quote_name;
 use envsift_core::schema::{self, Schema};
@@ -91,6 +92,8 @@ pub struct Job {
     pub services: Vec<PathBuf>,
     /// Whether the example is for other apps too, so that only what the code reads counts.
     pub only_read: bool,
+    /// What reads the file. dotenv when nothing says so.
+    pub loader: Loader,
     /// Whether everything that the code reads belongs in the example.
     pub lists_code: bool,
     /// The app, when it is only one, as `envsift fix --app` takes it.
@@ -249,6 +252,7 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         skipped: Vec::new(),
         services: vec![ctx.root.clone()],
         only_read: false,
+        loader: Loader::Dotenv,
         lists_code: false,
         only_app: None,
         scanned: None,
@@ -604,6 +608,7 @@ impl<'a> Repository<'a> {
             let name = if home == folder && !is_dev { own } else { ENV };
             (join(folder, name), Vec::new())
         });
+        let read_by = apps.iter().find_map(|app| app.loader(&file));
         let mut only_read = file.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
         let link = self.workspace.env_file(&file);
         let link = link.and_then(|file| file.link_to.clone());
@@ -632,6 +637,7 @@ impl<'a> Repository<'a> {
         Ok(Job {
             only_read,
             lists_code: local_name(example.file_name()).is_some(),
+            loader: read_by.unwrap_or(Loader::Dotenv),
             ..self.job_with(template, place, loaded, folder, apps)
         })
     }
@@ -647,6 +653,8 @@ impl<'a> Repository<'a> {
     ) -> Job {
         let base = self.path(&self.here);
         let target = &template.target;
+        let file = relative(&self.workspace.root, target);
+        let read_by = apps.iter().find_map(|app| app.loader(&file));
         let mut code = vec![folder];
         let used = apps.iter().flat_map(|app| &app.uses).map(String::as_str);
         let used: BTreeSet<&str> = used.collect();
@@ -690,6 +698,7 @@ impl<'a> Repository<'a> {
             code: code.into_iter().map(|folder| self.path(folder)).collect(),
             skipped,
             services,
+            loader: read_by.unwrap_or(Loader::Dotenv),
         }
     }
 

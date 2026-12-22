@@ -13,6 +13,7 @@ use regex::Regex;
 use super::{CHECK_LINES, defaults};
 use crate::scanner::Usage;
 use crate::schema::constant_regex;
+use crate::tree::in_parallel;
 
 /// The names among `usages` that the app goes on without: it asks somewhere whether the variable is
 /// there and does not stop, or every read has an answer next to it.
@@ -21,25 +22,34 @@ pub fn answered<'a>(root: &Path, usages: &'a [Usage]) -> BTreeSet<&'a str> {
     for usage in usages {
         files.entry(&usage.file).or_default().push(usage);
     }
-    let mut read = BTreeSet::new();
-    let mut open = BTreeSet::new();
-    let mut asked = BTreeSet::new();
-    for (file, usages) in files {
+    let paths: Vec<String> = files.keys().map(|file| (*file).to_owned()).collect();
+    let found = in_parallel(&paths, 0, |file| {
+        let usages = files.get(file)?;
         let bytes = fs::read(root.join(file)).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
         let names: BTreeSet<&str> = usages.iter().map(|it| it.variable.as_str()).collect();
-        for (name, stops) in questions(&text, &names) {
+        let answers = answers(&text);
+        let reads = defaults::reads(&text, usages).into_iter();
+        let reads = reads.map(|(usage, has_default)| {
+            let name = usage.variable.as_str();
+            (name, has_default || answers.contains(&(name, usage.line)))
+        });
+        Some((questions(&text, &names), reads.collect::<Vec<_>>()))
+    });
+    let mut read = BTreeSet::new();
+    let mut open = BTreeSet::new();
+    let mut asked = BTreeSet::new();
+    for (questions, reads) in found {
+        for (name, stops) in questions {
             if stops {
                 open.insert(name);
             } else {
                 asked.insert(name);
             }
         }
-        let answers = answers(&text);
-        for (usage, has_default) in defaults::reads(&text, &usages) {
-            let name = usage.variable.as_str();
+        for (name, is_answered) in reads {
             read.insert(name);
-            if !has_default && !answers.contains(&(name, usage.line)) {
+            if !is_answered {
                 open.insert(name);
             }
         }

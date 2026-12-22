@@ -382,6 +382,29 @@ fn a_variable_can_be_for_some_commands_only() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_secret_of_the_shell_keeps_its_name_in_the_log() {
+    let project = Project::empty();
+    project.write("package.json", r#"{"dependencies": {"next": "16"}}"#);
+    let token = secret("shell", 40);
+    for value in [
+        "${SHELL_TOKEN}",
+        "see <${SHELL_TOKEN}>",
+        "${ENVSIFT_NOT_SET:-$SHELL_TOKEN}",
+    ] {
+        project.write(".env", &format!("NOTE={value}\n"));
+        let mut agent = project.agent();
+        agent.env("SHELL_TOKEN", &token);
+        let line = ["exec", "--", "sh", "-c", "echo \"$NOTE\""];
+        let (stdout, _) = run_expecting(agent.args(line), 0);
+        assert_hidden(&stdout, &[&token]);
+        let logged = &last_audit_entry(&project)["variables"];
+        let label = "NOTE (from SHELL_TOKEN)";
+        assert_eq!(*logged, serde_json::json!([label]), "{value}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_person_can_pause_all_agents() {

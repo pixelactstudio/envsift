@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use envsift_core::envfiles::EnvFile;
 use envsift_core::rules::rules;
-use envsift_core::shape::{ShapeKind, shape};
+use envsift_core::shape::ShapeKind;
 use envsift_core::workspace::Workspace;
 
 use crate::broker::display::printable;
@@ -185,9 +185,12 @@ pub fn described(loaded: &EnvValues, filter: &Filter) -> String {
 /// Where a variable belongs in [`SORTS`], and what its value looks like.
 fn describe(variable: &Variable, files: usize, filter: &Filter) -> (usize, String) {
     let (name, value) = (&variable.name, &variable.value);
-    let shape = shape(name, value);
+    let shape = variable.shape();
+    let held = variable.secrets_from().into_iter();
+    let held: Vec<&str> = held.filter(|it| it != name).collect();
     let rules = rules();
-    let is_secret = shape.kind == ShapeKind::Secret
+    let is_secret = !held.is_empty()
+        || shape.kind == ShapeKind::Secret
         || rules.is_secret_name(name)
         || rules.is_secret_value(name, value);
     let part = match shape.kind {
@@ -207,6 +210,9 @@ fn describe(variable: &Variable, files: usize, filter: &Filter) -> (usize, Strin
     }
     if shape.public {
         more.push("public".to_owned());
+    }
+    if !held.is_empty() {
+        more.push(format!("has the secret of {}", filter.list(&held)));
     }
     if filter.details {
         more.push(format!("in {}", variable.defined_in.join(", then ")));
@@ -489,6 +495,21 @@ mod tests {
         let text = describe_in(dir.path(), &Filter::default());
         assert!(text.starts_with("development: 0 variables."), "{text}");
         assert!(text.contains("apps/api, apps/web"), "{text}");
+    }
+
+    #[test]
+    fn says_whose_secret_a_value_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = SESSION.concat();
+        let text = format!("NOTE=\"key: ${{SESSION_SECRET}}\"\nSESSION_SECRET={session}\n");
+        fs::write(dir.path().join(".env"), text).unwrap();
+        // It fills in references.
+        let package = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+        fs::write(dir.path().join("package.json"), package).unwrap();
+        let text = describe_in(dir.path(), &Filter::default());
+        assert!(text.contains("Secrets (2)\n  NOTE: "), "{text}");
+        assert!(text.contains("has the secret of SESSION_SECRET"), "{text}");
+        assert!(!text.contains(SESSION[0]), "{text}");
     }
 
     #[test]

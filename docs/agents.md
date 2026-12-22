@@ -195,6 +195,12 @@ does not look into the command: whoever can change `package.json` decides what `
 several patterns fit a variable, for example `API_*` and `API_TOKEN`, a command has to be on both
 lists.
 
+**A secret keeps its rules under another name.** An env file can put one value into another, as in
+`NOTE=${STRIPE_KEY}`. Then the rules for `STRIPE_KEY` count for `NOTE` too, and it gets the same
+fake key. A key goes only to hosts that the rules for both names allow. The question and
+the log name both: `NOTE (from STRIPE_KEY)`, and `env_describe` says `has the secret of STRIPE_KEY`.
+The same goes for a secret in your shell that an env file refers to.
+
 **Live keys** need approval whatever file they are in, because a plain `.env` often holds one. A key
 counts as live when its provider marks it (`sk_live_...`), when the value says `live_`, or when it
 is a secret and a part of its name is `LIVE`, `PROD` or `PRODUCTION`.
@@ -366,7 +372,7 @@ or 2024-11-05 are accepted). Its tools never return a value:
 
 | Tool            | What it does                                                                                                                                                             |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `env_describe`  | The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, kind, URL host) and the files that define them.            |
+| `env_describe`  | The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, URL host), whose secret it holds, and its files.           |
 | `env_missing`   | Variables that the code reads but that have no value, with the place in the code. The ones that the code cannot run without come first.                                  |
 | `run_with_env`  | Runs a command (argv array, or a string for the shell) with the values. Scrubbed stdout and stderr (64 KiB each), exit code, timeout 120 s by default and 600 s at most. |
 | `request_value` | Asks you, through the client's elicitation prompt, to enter a value. It is saved to the team file or `.env` (kept gitignored) and never returned to the agent.           |
@@ -412,10 +418,10 @@ ones.
 
 Every `exec` and `run_with_env` call, allowed or refused, appends one JSON line to
 `agent-log.jsonl` in envsift's state directory: time, `exec` or `mcp`, project path, environment,
-the names of the variables and which of them were fake, the command line with secrets replaced, who
-started it and whether that was in a lock, why it was allowed, the outcome (`ran`, `denied`,
-`not-granted`), the exit code, how many secrets were hidden in the output, and which hosts the keys
-were used for.
+the names of the variables (`NOTE (from API_KEY)` for one that has the secret of another in it) and
+which of them were fake, the command line with secrets replaced, who started it and whether that was
+in a lock, why it was allowed, the outcome (`ran`, `denied`, `not-granted`), the exit code, how many
+secrets were hidden in the output, and which hosts the keys were used for.
 
 ```sh
 envsift agent log --limit 20

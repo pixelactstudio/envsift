@@ -64,6 +64,7 @@ pub use unavailable::{
     read_env_file, run, start_work, works_for,
 };
 
+use crate::config::process_env;
 use crate::error::CliError;
 
 /// Prefix of the variables that are for the command in a lock, and not for the programs that set
@@ -132,7 +133,35 @@ pub fn launch(program: &str, arguments: &[String], folder: &Path) -> Result<Laun
     Ok(command.into())
 }
 
+/// Looks up variables of the shell that a command is for, such as one that an env file refers to.
+/// For a locked agent that is what it has set itself. This process has the variables of the
+/// person too, and the agent must not get at those.
+pub fn shell() -> impl Fn(&str) -> Option<String> {
+    let is_locked = works_for().is_some();
+    move |name| process_env(&name_in_shell(name, is_locked))
+}
+
+fn name_in_shell(name: &str, is_locked: bool) -> String {
+    let prefix = if is_locked { INSIDE_VARIABLE } else { "" };
+    format!("{prefix}{name}")
+}
+
 /// The name of a variable of this process, as the command knows it.
 pub fn name_inside(name: &str) -> &str {
     name.strip_prefix(INSIDE_VARIABLE).unwrap_or(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_agent_can_only_refer_to_its_own_variables() {
+        assert_eq!(name_in_shell("API_TOKEN", false), "API_TOKEN");
+        for name in ["API_TOKEN", "ENVSIFT_INSIDE_API_TOKEN"] {
+            let looked_up = name_in_shell(name, true);
+            assert_eq!(looked_up, format!("ENVSIFT_INSIDE_{name}"));
+            assert_eq!(name_inside(&looked_up), name);
+        }
+    }
 }

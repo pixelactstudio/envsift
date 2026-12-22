@@ -206,7 +206,45 @@ fn a_single_project_is_one_app() {
     assert_eq!(variables[0].file.path, ".env.local");
     assert_eq!(variables[0].overridden[0].path, ".env");
     let values = workspace.values_of(app, None, &|_| None);
-    assert_eq!(values[1].1.as_str(), "32");
+    assert_eq!(values["B"].as_str(), "32");
+}
+
+#[test]
+fn knows_which_library_reads_a_file() {
+    let (_dir, workspace) = workspace(&[
+        (
+            "web/package.json",
+            r#"{"name": "web", "dependencies": {"next": "15", "vite": "8"}}"#,
+        ),
+        ("web/next.config.js", ""),
+        ("page/package.json", r#"{"devDependencies": {"vite": "8"}}"#),
+        ("page/index.html", ""),
+        (
+            "tested/package.json",
+            r#"{"devDependencies": {"vite": "8"}}"#,
+        ),
+        ("tested/Dockerfile", ""),
+        ("worker/package.json", r#"{"name": "worker"}"#),
+        ("worker/wrangler.toml", "name = \"worker\"\n"),
+        ("shop/manage.py", ""),
+        ("shop/requirements.txt", "django\npython-dotenv\n"),
+        ("blog/manage.py", ""),
+        ("blog/requirements.txt", "django\ndjango-environ\n"),
+        (
+            "blog/compose.yaml",
+            "services:\n  db:\n    env_file: db.env\n",
+        ),
+        ("blog/db.env", "A=1\n"),
+    ]);
+    let loader = |app: &str, path: &str| workspace.app(app).unwrap().loader(path);
+    assert_eq!(loader("web", "web/.env"), Some(Loader::Next));
+    assert_eq!(loader("page", "page/.env"), Some(Loader::Vite));
+    assert_eq!(loader("tested", "tested/.env"), None);
+    assert_eq!(loader("worker", "worker/.env"), Some(Loader::Wrangler));
+    assert_eq!(loader("worker", "worker/.dev.vars"), Some(Loader::Dotenv));
+    assert_eq!(loader("shop", "shop/.env"), Some(Loader::PythonDotenv));
+    assert_eq!(loader("blog", "blog/.env"), None);
+    assert_eq!(loader("blog", "blog/db.env"), Some(Loader::Compose));
 }
 
 #[test]
