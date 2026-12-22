@@ -59,14 +59,14 @@ const TOOLS = [
 const LIMITS = [
   {
     title: "A program that runs as you",
-    text: "The agent, envsift and your files all belong to the same user. The checks stop shortcuts, not a program written to hide where it comes from or to change envsift's own files. For that, use your agent's sandbox, a container or a virtual machine without your secrets.",
+    text: "The agent, envsift and your files all belong to the same user. The checks stop shortcuts, not a program written to hide where it comes from or to change envsift's own files. For that, lock the agent in, or use a container or a virtual machine without your secrets.",
   },
   {
     title: "A command written to send values away",
     text: "exec gives real values to the command. One that sends them over the network, writes them to a file the agent then reads, or encodes them in a way the scrubber does not know (encrypted, compressed, one character at a time) gets through. Read what agents run, above all with production values.",
   },
   {
-    title: "An agent with a full shell",
+    title: "An agent with a full shell, without the lock",
     text: "It can read files by other means, such as a script of its own. The deny rules are only written for Claude Code.",
   },
   {
@@ -212,7 +212,12 @@ function AgentsPage() {
             not read <Code>.mcp.json</Code>, add an MCP server by hand with the
             command <Code>envsift</Code> and the arguments{" "}
             <Code>[&quot;mcp&quot;]</Code>. The deny rules are only written for
-            Claude Code.
+            Claude Code. The{" "}
+            <a href="#lock" className="underline underline-offset-3">
+              lock
+            </a>{" "}
+            below also holds other
+            agents you start from a terminal.
           </p>
         </Section>
 
@@ -261,11 +266,74 @@ function AgentsPage() {
           </ul>
         </Section>
 
+        <Section id="lock" title="Lock it in">
+          <p>
+            The rules above ask the agent to behave.{" "}
+            <Code>envsift agent run</Code> makes sure of it: what it starts, and
+            everything that starts from there, cannot open your env files. The
+            operating system sees to that, so it also holds for scripts and for
+            programs that try to get around it. Linux only for now, with
+            bubblewrap. Elsewhere the command refuses to start.
+          </p>
+          <Terminal
+            lines={["$ envsift agent run -- claude"]}
+            caption="Or codex, opencode, npm test: any command."
+          />
+          <p>Inside the lock:</p>
+          <ul className="grid list-disc gap-2 pl-5">
+            <li>
+              Env files show their variable names, and secrets read{" "}
+              <Code>hidden-by-envsift</Code>. That covers other projects in your
+              home folder, build output and editor backups too.
+            </li>
+            <li>
+              EnvSift&apos;s keys, approvals and log do not exist, and the SSH
+              keys that open your team&apos;s env files cannot be read.
+            </li>
+            <li>
+              Other processes, Docker, D-Bus and tmux cannot be reached. Start
+              containers yourself.
+            </li>
+            <li>
+              Values are used as before, with <Code>envsift exec</Code> and the
+              MCP server. Approvals only count from a terminal outside.
+            </li>
+          </ul>
+          <p>What stays open:</p>
+          <ul className="grid list-disc gap-2 pl-5">
+            <li>
+              Git keeps old versions. An env file in the history or a stash can
+              still be printed; the command names it when it starts.
+            </li>
+            <li>
+              Env files outside your home folder that no link in the project
+              leads to.
+            </li>
+            <li>
+              The network, and programs outside that answer anyone on this
+              machine, such as a database. A command that gets values can still
+              send them or write them somewhere.
+            </li>
+            <li>
+              Files the agent changes and you run later: package scripts, Git
+              hooks, your shell profile. Review its changes.
+            </li>
+            <li>
+              Editors often save by replacing a file. The new env file is hidden
+              a few milliseconds later.
+            </li>
+            <li>
+              On an X11 desktop, a program written for it could press keys in
+              another window.
+            </li>
+          </ul>
+        </Section>
+
         <Section id="limits" title="What it cannot stop">
           <p>
             This is built for an agent that is helpful but careless, or steered
-            by a prompt injection. It is not a wall against a determined
-            program.
+            by a prompt injection. Without the lock it is not a wall against a
+            determined program.
           </p>
           <ul className="grid gap-3">
             {LIMITS.map((limit) => (
