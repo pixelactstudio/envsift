@@ -325,12 +325,6 @@ fn status() -> Box<Status> {
         command: command.into(),
     };
     let init = "envsift agent init";
-    let environment = |name: &str, allow| Environment {
-        name: name.into(),
-        allow,
-        because: Vec::new(),
-        granted_until: None,
-    };
     Box::new(Status {
         project: "/work/shop".into(),
         lock: Lock {
@@ -345,8 +339,8 @@ fn status() -> Box<Status> {
             gaps: vec![gap("was not told to use EnvSift", init)],
         }],
         environments: vec![
-            environment("development", Allow::Auto),
-            environment("production", Allow::Grant),
+            Environment::new("development", Allow::Auto),
+            Environment::new("production", Allow::Grant),
         ],
         fake: vec!["STRIPE_SECRET_KEY".into()],
         real: vec!["SESSION_SECRET".into()],

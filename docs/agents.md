@@ -48,6 +48,10 @@ To see how well a project is protected, and what to do next:
 envsift agent status
 ```
 
+In a repository with several apps it is about the folder you are in, and names the other apps where
+commands have to ask: "commands of agents use it without asking, except in apps/web: a live key:
+STRIPE_SECRET_KEY". The Protection box of the terminal app says the same.
+
 ## Lock the agent in
 
 ```sh

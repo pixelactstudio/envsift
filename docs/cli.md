@@ -662,7 +662,10 @@ a grant for an environment that the policy denies; 3 when no person is there to 
 system has no lock. `run` exits with the code of the command.
 
 `--json`: `status` prints `{ project, paused, insideLock, outsideProject, lock, secretFiles, agents,
-environments, fake, real, hosts, runs, waiting, gaps }`, `init` prints `{ changed }`, `approve` the
+environments, fake, real, hosts, runs, waiting, gaps }`. Each of `environments` is `{ name, allow,
+because, grantedUntil, asksIn }`, about the folder it runs in; `asksIn` lists the other apps whose
+commands have to ask for development values although those here do not, as `{ folder, because }`.
+`init` prints `{ changed }`, `approve` the
 waiting requests without asking (with an id, the answered request), `grant` the grant (`env`,
 `project`, `grantedAt`, `expiresAt`), `trust` `{ trusted }`, `revoke` `{ revoked, hosts }`, `pause`
 and `resume` `{ paused }` (since when, or `null`), `unattended` `{ unattended }`, `log` the list of

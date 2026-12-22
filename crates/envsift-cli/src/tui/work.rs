@@ -255,11 +255,17 @@ impl Work {
         self.tracing = Some(tracing);
     }
 
-    /// The settings for work on the repository, once it is known.
+    /// The settings to look at the agents with, once the repository is known: in the folder that
+    /// the app was started in, as `envsift agent status` does there.
     fn here(&self) -> Option<Context> {
-        self.has_root().then(|| Context {
-            root: self.root.clone(),
-            ..self.ctx.clone()
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.has_root().then(|| {
+            let start = &self.ctx.root;
+            let is_inside = real(start).starts_with(real(&self.root));
+            Context {
+                root: if is_inside { start } else { &self.root }.clone(),
+                ..self.ctx.clone()
+            }
         })
     }
 
