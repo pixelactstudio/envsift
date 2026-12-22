@@ -207,11 +207,11 @@ fn an_app_in_another_language_is_compared_with_its_example_file() {
 fn a_name_that_the_code_only_names_is_missing_too() {
     let project = Project::empty();
     project.write(".env.example", "PORT=\nJWT_SECRET=\nAPI_URL=\nTEST_KEY=\n");
-    let code = "const getEnv = (key, other) => process.env[key] ?? other;\n\
-                sign(getEnv('JWT_SECRET'), getEnv('API_URL', 'http://localhost'));\n\
+    let code = "const Env = { read: (key, other) => process.env[key] ?? other };\n\
+                sign(Env.read('JWT_SECRET'), Env.read('API_URL', 'http://localhost'));\n\
                 listen(process.env.PORT);\n";
     project.write("src/server.js", code);
-    project.write("src/server.test.js", "getEnv('TEST_KEY');\n");
+    project.write("src/server.test.js", "Env.read('TEST_KEY');\n");
     project.write(".vercel/project.json", r#"{ "projectId": "prj_shop" }"#);
     let mut server = Server::new();
     let envs = json!([{ "key": "PORT", "target": ["production"] }]);

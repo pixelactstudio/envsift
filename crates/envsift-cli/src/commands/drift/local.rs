@@ -498,21 +498,22 @@ mod tests {
 
     #[test]
     fn names_that_only_the_getter_of_the_app_reads_count() {
-        let env = "type Env = {\n  JWT_SECRET: string;\n  API_URL: string;\n};\n\
-                   export const getEnv = (key: keyof Env, other?: string) => {\n  \
+        // The scanner knows functions like this one, but not as a method.
+        let env = "type Names = {\n  JWT_SECRET: string;\n  API_URL: string;\n};\n\
+                   export const Env = {\n read(key: keyof Names, other?: string) {\n  \
                    const value = process.env[key] ?? other;\n  \
-                   if (value === undefined) throw new Error(key);\n  return value;\n};\n";
+                   if (value === undefined) throw new Error(key);\n  return value;\n }\n};\n";
         let config = "export default {\n  port: process.env.API_PORT,\n  \
-                      read: getEnv('DATABASE_READ_URL'),\n  \
-                      url: getEnv('API_URL', 'http://localhost'),\n  \
-                      secret: getEnv('JWT_SECRET'),\n};\n";
+                      read: Env.read('DATABASE_READ_URL'),\n  \
+                      url: Env.read('API_URL', 'http://localhost'),\n  \
+                      secret: Env.read('JWT_SECRET'),\n};\n";
         let (_dir, inventory) = repository(&[
             ROOT,
             WEB,
             API,
             ("apps/api/src/env.ts", env),
             ("apps/api/src/config/app.ts", config),
-            ("apps/api/src/app.test.ts", "getEnv('TEST_KEY');\n"),
+            ("apps/api/src/app.test.ts", "Env.read('TEST_KEY');\n"),
             ("apps/api/README.md", "Set DOCS_KEY first.\n"),
             (
                 "apps/api/.env.example",
@@ -527,7 +528,7 @@ mod tests {
             ),
             (
                 "apps/web/index.js",
-                "use(process.env.JWT_SECRET, getEnv('WEB_KEY'));\n",
+                "use(process.env.JWT_SECRET, Env.read('WEB_KEY'));\n",
             ),
         ]);
         let api = needed(&inventory, Some("apps/api"));

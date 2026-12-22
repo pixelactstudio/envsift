@@ -1229,8 +1229,8 @@ reads. Without an example file every name that this code reads counts, and when 
 read at all, every name in the example file of the app. A note says so then, or that nothing is
 known. Names that the platform sets itself never do.
 
-Some apps read their variables through a function of their own, such as `getEnv("JWT_SECRET")`. A
-name from the app's own example file that its code only has as a word counts as missing too. Nobody
+Some apps read their variables through an object of their own, such as `settings.read("JWT_SECRET")`.
+A name from the app's own example file that its code only has as a word counts as missing too. Nobody
 can tell whether it is a read, so the page lists these names in a line of their own: "Named in the
 code, not read in a way EnvSift knows". Comments, docs, tests and config files do not count.
 
