@@ -131,8 +131,8 @@ envsift why <VAR> [--mode <MODE>]
 ```
 
 Explains where a variable's value comes from, or why it is undefined. It detects the framework
-(Next.js, Vite and its relatives, NestJS, Node with dotenv, Cloudflare Workers, Docker Compose,
-Laravel, Rails, Django or generic), walks its env file load order and shows which file wins, which
+(Next.js, Nuxt, Vite and its relatives, Expo, NestJS, Node with dotenv, Bun, Cloudflare Workers,
+Docker Compose, Laravel, Symfony, Rails, Django, Flask, FastAPI and more, or generic), walks its env file load order and shows which file wins, which
 files are overridden, skipped or missing, whether the shell overrides them, where the code reads
 the variable (client or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or
 rebuild hints, and spelling suggestions for names that do not exist. Values are only shown masked.
