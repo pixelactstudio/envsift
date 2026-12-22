@@ -12,7 +12,7 @@ use crate::event::Reason;
 use crate::hosts::Target;
 use crate::http::{self, Headers};
 use crate::stream::{Reader, Stream};
-use crate::upstream::{HANDSHAKE_TIMEOUT, Refusal, dial, look_up};
+use crate::upstream::{HANDSHAKE_TIMEOUT, Refusal, dial, in_words, look_up};
 
 /// The proxy that a network requires for connections to the outside.
 ///
@@ -85,6 +85,7 @@ impl CompanyProxy {
         look_up(&self.address)
             .and_then(|addresses| dial(&addresses))
             .map_err(|error| {
+                let error = in_words(&error);
                 refusal(format!(
                     "Could not connect to the company proxy {self}: {error}."
                 ))
@@ -95,6 +96,7 @@ impl CompanyProxy {
     pub(crate) fn tunnel(&self, target: &Target) -> Result<TcpStream, Refusal> {
         let socket = self.open()?;
         let status = self.ask(&socket, target).map_err(|error| {
+            let error = in_words(&error);
             refusal(format!("The company proxy {self} did not answer: {error}."))
         })?;
         match status {
