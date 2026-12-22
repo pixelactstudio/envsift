@@ -218,11 +218,18 @@ fn the_installed_hooks_check_messages_and_pushes() {
 
     write(&repo.join("pay.ts"), &format!("const key = \"{key}\";\n"));
     sandbox.git(&repo, &["add", "pay.ts"]);
-    sandbox.git(&repo, &["commit", "-q", "--no-verify", "-m", "pay"]);
-    let (pushed, stderr) = git_with_hooks(&sandbox, &repo, &push);
-    assert!(!pushed, "{stderr}");
-    assert!(stderr.contains("pay.ts:1:"), "{stderr}");
-    assert!(stderr.contains("in commit "), "{stderr}");
+    sandbox.git(
+        &repo,
+        &["commit", "-q", "--no-verify", "-m", "add the pay key"],
+    );
+    // Git hands the hook what was typed when it is no ref name, spaces and all.
+    let typed = ["push", "origin", "HEAD^{/the pay key}:refs/heads/other"];
+    for push in [push, typed] {
+        let (pushed, stderr) = git_with_hooks(&sandbox, &repo, &push);
+        assert!(!pushed, "{stderr}");
+        assert!(stderr.contains("pay.ts:1:"), "{stderr}");
+        assert!(stderr.contains("in commit "), "{stderr}");
+    }
     let forced = ["push", "--no-verify", "origin", "main"];
     let (pushed, stderr) = git_with_hooks(&sandbox, &repo, &forced);
     assert!(pushed, "{stderr}");

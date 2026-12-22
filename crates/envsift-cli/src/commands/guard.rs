@@ -396,24 +396,35 @@ fn pushed(args: &[String]) -> Result<(Vec<Update>, Option<String>), CliError> {
     stdin
         .read_to_string(&mut input)
         .map_err(|error| CliError::io("could not read what is pushed", error))?;
-    Ok((updates(&input), remote))
+    Ok((updates(&input)?, remote))
 }
 
-/// The lines git hands `pre-push`: `<local ref> <local id> <remote ref> <remote id>`.
-fn updates(input: &str) -> Vec<Update> {
+/// The lines git hands `pre-push`: `<local ref> <local id> <remote ref> <remote id>`. A local
+/// side that is no ref name is written as it was typed, such as `:/fix a bug`, with its spaces.
+/// A line that cannot be read stops the push: what it sends would go unchecked.
+fn updates(input: &str) -> Result<Vec<Update>, CliError> {
+    let is_id = |id: &str| id.len() >= 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
     // An id of zeros stands for none: the ref is deleted, or new on the remote.
     let id = |id: &str| (!id.bytes().all(|byte| byte == b'0')).then(|| id.to_owned());
-    let lines = input.lines().filter_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let &[_, local, _, remote] = fields.as_slice() else {
-            return None;
+    let mut updates = Vec::new();
+    for line in input.lines().filter(|line| !line.is_empty()) {
+        // From the right, where no field can hold a space.
+        let fields: Vec<&str> = line.rsplitn(4, ' ').collect();
+        let (local, remote) = match fields.as_slice() {
+            &[remote, _, local, _] if is_id(local) && is_id(remote) => (local, remote),
+            _ => {
+                let message = "could not read what git says is pushed";
+                return Err(CliError::failed("git", message));
+            }
         };
-        Some(Update {
-            local: id(local)?,
-            remote: id(remote),
-        })
-    });
-    lines.collect()
+        if let Some(local) = id(local) {
+            updates.push(Update {
+                local,
+                remote: id(remote),
+            });
+        }
+    }
+    Ok(updates)
 }
 
 /// Git's third argument to `post-checkout` is 0 for a checkout of files, which pre-commit says
@@ -778,19 +789,22 @@ mod tests {
 
     #[test]
     fn reads_the_refs_git_hands_pre_push() {
-        let none = "0".repeat(40);
+        let id = |digit: &str| digit.repeat(40);
+        let (one, two, none) = (id("1"), id("2"), id("0"));
         let input = format!(
-            "refs/heads/a 111 refs/heads/a 222\nrefs/heads/b 333 refs/heads/b {none}\n\
-             (delete) {none} refs/heads/c 444\n\n"
+            "refs/heads/a {one} refs/heads/a {two}\n:/fix a bug {two} refs/heads/b {none}\n\
+             (delete) {none} refs/heads/c {one}\n\n"
         );
         let update = |local: &str, remote: Option<&str>| Update {
             local: local.to_owned(),
             remote: remote.map(str::to_owned),
         };
-        assert_eq!(
-            updates(&input),
-            [update("111", Some("222")), update("333", None)]
-        );
+        let expected = [update(&one, Some(&two)), update(&two, None)];
+        assert_eq!(updates(&input).unwrap(), expected);
+        let three = format!("{one} refs/heads/a {two}");
+        for unread in ["refs/heads/a", "a b c d", &three] {
+            assert!(updates(unread).is_err(), "{unread}");
+        }
     }
 
     #[test]
