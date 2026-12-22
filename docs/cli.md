@@ -97,52 +97,90 @@ is refused instead of written wrongly.
 ### `envsift scan`
 
 ```text
-envsift scan [--details]
+envsift scan [NAME]... [--missing] [--unused] [--undocumented] [--client] [--all] [--details]
+             [--app <NAME|DIR>]
 ```
 
-Lists every env var mention in code and config: JS/TS (`process.env`, `import.meta.env`,
-`Bun.env`, `Deno.env`, t3-env), Python, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell,
-Dockerfiles, Compose files, GitHub Actions workflows, `wrangler.toml`, `fly.toml`, Kubernetes
-manifests, `netlify.toml` and `vercel.json`. The walk respects `.gitignore` and skips
-dependency and build folders. Each variable is shown with where it runs (client, server, build,
-config), its number of uses and where it is first seen. In terminals with link support a click on
-a location opens the file.
+Lists every variable that code and config mention: JS/TS (`process.env`, `import.meta.env`,
+`Bun.env`, `Deno.env`, t3-env, validation schemas), Python, Go, Rust, Ruby, PHP, Java/Kotlin, C#,
+Elixir, shell, Dockerfiles, Compose files, GitHub Actions workflows, `wrangler.toml`, `fly.toml`,
+Kubernetes manifests, `netlify.toml` and `vercel.json`. The walk respects `.gitignore` and skips
+dependency and build folders.
 
-| Flag        | Effect                                                    |
-| ----------- | --------------------------------------------------------- |
-| `--details` | List every usage under its variable instead of the table. |
+Each variable is shown with the file that sets it, where it runs (client, server, build, config),
+where it is first read and how often. In a repository with several apps there is one table per app,
+one for variables that several apps read, and one for libraries that no app uses. Code in a shared
+package counts for every app that depends on the package. Names that only tests or CI use are
+counted, not listed.
 
-Exit codes: 0, or 2 when the root is not a directory.
+`NAME` keeps the names with this text in them. Upper and lower case are the same, and `*` stands for
+anything: `envsift scan 'STRIPE_*'`.
 
-`--json`: `{ filesScanned, variables: [{ name, contexts, usages: [{ file, line, language,
-context, ... }] }] }`.
+| Flag                | Effect                                                                      |
+| ------------------- | --------------------------------------------------------------------------- |
+| `--missing`         | Only what code reads but nothing sets.                                      |
+| `--unused`          | Only what env files and example files list but nothing reads.               |
+| `--undocumented`    | Only what no example file or team file lists for the apps that read it.     |
+| `--client`          | Only what code in the browser reads.                                        |
+| `--all`             | Also names that only tests or CI workflows use.                             |
+| `--details`         | List every usage under its variable instead of the table.                   |
+| `--app <NAME\|DIR>` | Only one app, by package name or folder. Inside an app this is the default. |
+
+Variables that the system, a platform or a tool sets, such as `NODE_ENV` or `VERCEL_URL`, are never
+missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, or that
+appears anywhere in the code is never unused.
+
+Exit codes: 0, or 2 when the root is not a directory or there is no such app.
+
+`--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
+status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, neededBy,
+scope, contexts, usages }], hidden: { tests, ci } }`. `status` is `set`, `partly` (not every app
+that reads it gets a value), `missing`, `automatic`, `unset` (only config, scripts, tests or CI
+mention it) or `unused`. `app` is a folder, `.` for the root. `source`, `setIn`, `documentedIn` and
+`neededBy` hold `{ file, line }`.
 
 ```sh
-envsift scan --details
+envsift scan --missing
 ```
 
 ### `envsift why`
 
 ```text
-envsift why <VAR> [--mode <MODE>]
+envsift why [VAR]... [--mode <MODE>] [--details] [--app <NAME|DIR>]
 ```
 
-Explains where a variable's value comes from, or why it is undefined. It detects the framework
-(Next.js, Vite and its relatives, NestJS, Node with dotenv, Cloudflare Workers, Docker Compose,
-Laravel, Rails, Django or generic), walks its env file load order and shows which file wins, which
-files are overridden, skipped or missing, whether the shell overrides them, where the code reads
-the variable (client or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or
-rebuild hints, and spelling suggestions for names that do not exist. Values are only shown masked.
+Explains where a variable comes from, or why it is not set. Without `VAR` you pick it from a list.
 
-| Flag            | Effect                                                                                                    |
-| --------------- | --------------------------------------------------------------------------------------------------------- |
-| `--mode <MODE>` | Mode that picks the env files, such as `production` or `test`. Default: the framework's development mode. |
+It knows which env files each app loads: the load order of its framework (Next.js, Vite and its
+relatives, NestJS, Node with dotenv, Cloudflare Workers, Docker Compose, Laravel, Rails, Django or
+generic), files that code or config names, such as `dotenv.config({ path: "../../.env" })`, scripts
+such as `dotenv -e ../.env -- next dev`, and `env_file` of Compose services. The answer has:
 
-Exit codes: 0 when the variable is defined, 1 when it is not.
+- the file that wins, and files that are overridden, belong to another mode or to another app,
+- every app that reads the variable, with the ones that get no value,
+- what goes wrong: an empty line that hides a value, a shell variable that wins over the file, a
+  value cut at `#`, `$NAME` that is not filled in, browser code that cannot see the variable, a
+  secret with a prefix that sends it to the browser,
+- where code reads it, where the app stops without it, and similar names for a typing mistake.
 
-`--json`: `{ variable, framework, mode, defined, source, shell, files: [{ file, status, reason,
-line, masked, shape }], usages, publicPrefix, secretLike, hints, suggestions, known }`. `status`
-is one of `wins`, `overridden`, `unset`, `missing`, `skipped`, `not-loaded`.
+Values are never shown, also not in part. You see what they look like, for example
+`Stripe key [test]` or `Postgres URL on localhost`.
+
+| Flag                | Effect                                                                              |
+| ------------------- | ----------------------------------------------------------------------------------- |
+| `--mode <MODE>`     | Mode that picks the env files, such as `production`. Default: the development mode. |
+| `--details`         | List every place that reads the variable, instead of a count per package.           |
+| `--app <NAME\|DIR>` | Answer for one app, by package name or folder. Inside an app this is the default.   |
+
+Exit codes: 0 when every app that reads the variable in its own code gets a value, 1 when one does
+not, 2 for a usage error.
+
+`--json`: `{ root, variables: [{ variable, verdict, setBy, suggestions, apps, otherApps, usedIn,
+namedIn, neededBy, documentedIn, publicPrefix, secretLike, known }] }`. `verdict` is `set`,
+`partly`, `missing`, `automatic` or `unknown`. Each entry of `apps` is `{ app, name, framework,
+frameworkName, mode, direct, source, line, shape, shell, files, hints }`. `source` is `shell`, the
+path of a file or `null`. The `status` of a file is `used`, `overridden`, `unset`, `other-mode` (with
+`modes`), `other-app` (with `apps`) or `not-loaded`.
 
 ```sh
 envsift why NEXT_PUBLIC_API_URL --mode production
@@ -714,23 +752,35 @@ VERCEL_TOKEN=<your-token> envsift drift --vercel --env production
 ### `envsift check`
 
 ```text
-envsift check [--base <REF>] [--github-comment]
+envsift check [--base <REF>] [--app <NAME|DIR>] [--markdown] [--github-comment]
 ```
 
-The pull request check. It compares the working tree with the merge base of `--base` (default:
-the pull request's base branch, or `origin`'s default branch), scans the changed files for
-variables they start reading, and reports those that neither `.env.example`, `.env.schema` nor
-the team files list. When platform tokens are set, platform drift is included. It prints
-GitHub-flavored markdown and, in GitHub Actions, writes it to the job summary.
+The pull request check. It compares the working tree with the merge base of `--base` (default: the
+pull request's base branch, or `origin`'s default branch) and reports:
 
-| Flag               | Effect                                                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `--base <REF>`     | Git ref to compare with.                                                                                           |
-| `--github-comment` | Create or update one sticky pull request comment (needs `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`). |
+- variables that code starts to read and that no example file (`.env.example`, `.env.schema`) or
+  team file lists, with the example file they belong in and whether the app stops without them. In a
+  repository with several apps that is the file of the app that reads them. A variable that moved
+  to another file is not new.
+- names in example files that lost their last reader, or were added without one. They are a warning
+  and do not fail the check.
+- platform drift, when platform tokens are set.
 
-Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a platform drifted.
+| Flag                | Effect                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `--base <REF>`      | Git ref to compare with.                                                                                            |
+| `--app <NAME\|DIR>` | Only what one app runs, by package name or folder. Inside an app this is the default.                               |
+| `--markdown`        | Print the text of the pull request comment.                                                                         |
+| `--github-comment`  | Create or update one pull request comment per app (needs `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_EVENT_PATH`). |
 
-`--json`: the outcome (`base`, `example`, `changedFiles`, `variables`, `drift`) plus `passed`.
+In GitHub Actions it also adds annotations to the changed lines and writes the markdown to the job
+summary.
+
+Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a platform drifted, 2
+outside a git repository or when the base is not found.
+
+`--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
+apps, documented, example, required }], stale: [{ name, file, line }], drift, driftErrors, passed }`.
 
 The [GitHub Action](./github-action.md) runs this command on pull requests.
 
