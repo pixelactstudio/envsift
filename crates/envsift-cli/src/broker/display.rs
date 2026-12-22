@@ -8,11 +8,16 @@ use envsift_core::rules::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
 
 use super::grants::unix_from_iso;
+use crate::ui::{Text, Theme};
 
 /// Shown for a secret that was typed into the command.
 const HIDDEN: &str = "[hidden]";
 /// Names of variables in one line.
 const MAX_NAMES: usize = 8;
+/// The same where every command has such a line.
+pub const FEW_NAMES: usize = 3;
+/// Least room for text next to its indentation.
+const MIN_ROOM: usize = 20;
 
 /// The whole command line, quoted like in a shell.
 pub fn command_line(argv: &[String], scrubber: &Scrubber) -> String {
@@ -45,11 +50,41 @@ pub fn shorten(text: &str, limit: usize) -> String {
 
 /// `A, B and 3 more`.
 pub fn names(names: &[String]) -> String {
-    let shown: Vec<&str> = names.iter().take(MAX_NAMES).map(String::as_str).collect();
+    first_names(names, MAX_NAMES)
+}
+
+/// [`names`] with another limit.
+pub fn first_names(names: &[String], limit: usize) -> String {
+    let shown: Vec<&str> = names.iter().take(limit).map(String::as_str).collect();
     let shown = shown.join(", ");
-    match names.len().saturating_sub(MAX_NAMES) {
+    match names.len().saturating_sub(limit) {
         0 => shown,
         more => format!("{shown} and {more} more"),
+    }
+}
+
+/// `text` with long lines broken between words, because a terminal breaks them inside of one.
+/// What goes on below stays indented like the start of its line, also behind the signs of a diff.
+pub fn wrap(text: &str, width: usize) -> String {
+    let wrapped = text.split('\n').map(|line| {
+        if Text::from(line).width() <= width {
+            return line.to_owned();
+        }
+        let rest = line.trim_start_matches([' ', '+', '-']);
+        let start = &line[..line.len() - rest.len()];
+        let room = width.saturating_sub(start.len()).max(MIN_ROOM);
+        let pieces = Text::from(rest).wrap(room);
+        let pieces: Vec<String> = pieces.iter().map(|it| Theme::plain().paint(it)).collect();
+        start.to_owned() + &pieces.join(&format!("\n{}", " ".repeat(start.len())))
+    });
+    wrapped.collect::<Vec<_>>().join("\n")
+}
+
+/// `2026-12-22 10:00:05 UTC` for an RFC 3339 time.
+pub fn exact(time: &str) -> String {
+    match time.strip_suffix('Z') {
+        Some(time) => time.replace('T', " ") + " UTC",
+        None => time.to_owned(),
     }
 }
 
@@ -170,6 +205,36 @@ mod tests {
     fn cannot_change_what_the_terminal_shows() {
         let shown = line(&["rm", "-rf", "/\r\u{1b}[2Knpm test\u{202e}\nok"]);
         assert_eq!(shown, "rm -rf '/\\r\\u{1b}[2Knpm test\\u{202e}\\nok'");
+    }
+
+    #[test]
+    fn breaks_lines_between_words() {
+        let text = "A person wants to run this\n\n  npm run deploy --with-a-flag --and-more\n";
+        assert_eq!(
+            wrap(text, 24),
+            "A person wants to run\nthis\n\n  npm run deploy\n  --with-a-flag\n  --and-more\n"
+        );
+        assert_eq!(wrap(text, 80), text);
+        // In a diff, and a word that has no room.
+        let diff = "+- Do not read `.env*` files here\n+  \"Read(~/.config/envsift/**)\",";
+        assert_eq!(
+            wrap(diff, 23),
+            "+- Do not read `.env*`\n   files here\n+  \"Read(~/.config/envsift/**)\","
+        );
+    }
+
+    #[test]
+    fn names_the_first_ones() {
+        let all = ["A", "B", "C", "D"].map(str::to_owned);
+        assert_eq!(names(&all), "A, B, C, D");
+        assert_eq!(first_names(&all, 3), "A, B, C and 1 more");
+        assert_eq!(first_names(&all[..3], 3), "A, B, C");
+    }
+
+    #[test]
+    fn says_the_zone_of_a_time() {
+        assert_eq!(exact("2026-12-22T10:00:05Z"), "2026-12-22 10:00:05 UTC");
+        assert_eq!(exact("soon"), "soon");
     }
 
     #[test]

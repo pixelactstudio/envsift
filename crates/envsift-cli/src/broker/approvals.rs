@@ -4,6 +4,9 @@
 //! and waits. A person answers it from any terminal with `envsift agent approve`, or in the
 //! terminal app. An approval counts for exactly one run of exactly that command.
 //!
+//! A request whose agent has ended is not in the list any more. It can still be answered by its id
+//! while it is open.
+//!
 //! The terminal app uses [`Approvals::list_pending`], [`Approvals::answer`],
 //! [`Approvals::subscribe`] and [`Approvals::activity`].
 
@@ -20,7 +23,7 @@ use uuid::Uuid;
 
 use super::agreed::{Agreed, Destination};
 use super::audit::{self, Entry};
-use super::caller::Person;
+use super::caller::{Asker, Person};
 use super::display::names;
 use super::grants::{Grants, MAX_MINUTES, unix_from_iso};
 use super::seal::Seal;
@@ -140,7 +143,7 @@ impl Question {
 }
 
 /// `text` with a capital first letter.
-pub(super) fn capitalized(text: &str) -> String {
+pub fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -185,9 +188,28 @@ pub struct Request {
     fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answer: Option<Answer>,
+    /// Who uses the answer, as far as the system tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asker: Option<Asker>,
 }
 
 impl Request {
+    /// Puts the requests of `project` first, and then the newest.
+    pub fn sort(requests: &mut [Self], project: &Path) {
+        let is_other = |it: &Self| !Path::new(&it.question.folder).starts_with(project);
+        requests.sort_by(|a, b| {
+            let by_project = is_other(a).cmp(&is_other(b));
+            by_project
+                .then_with(|| b.asked_at.cmp(&a.asked_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    /// Whether nobody would use the answer any more.
+    fn is_gone(&self) -> bool {
+        self.asker.as_ref().is_some_and(Asker::is_gone)
+    }
+
     fn is_current(&self, now: i64) -> bool {
         unix_from_iso(&self.expires_at).is_some_and(|expires| now < expires)
     }
@@ -226,12 +248,19 @@ impl Approvals {
         }
     }
 
+    /// The request `id` when it has no answer yet, also when its agent has ended: another one can
+    /// run the same command.
+    pub fn find(&self, id: &str) -> Option<Request> {
+        self.read(&self.path(id))
+            .filter(|request| request.answer.is_none())
+    }
+
     /// Requests that wait for an answer, oldest first.
     pub fn list_pending(&self) -> Vec<Request> {
         let mut pending: Vec<Request> = self
             .current()
             .into_iter()
-            .filter(|request| request.answer.is_none())
+            .filter(|request| request.answer.is_none() && !request.is_gone())
             .collect();
         pending.sort_by(|a, b| (&a.asked_at, &a.id).cmp(&(&b.asked_at, &b.id)));
         pending
@@ -248,10 +277,7 @@ impl Approvals {
         decision: Decision,
     ) -> Result<Request, CliError> {
         let id = &shown.id;
-        let waiting = self
-            .read(&self.path(id))
-            .filter(|request| request.answer.is_none());
-        match waiting {
+        match self.find(id) {
             None => return Err(CliError::Usage(format!("no request `{id}` is waiting"))),
             Some(waiting) if waiting != *shown => {
                 let message = format!("request `{id}` changed after you saw it");
@@ -353,11 +379,26 @@ impl Approvals {
         let current = self.current();
         let is_same =
             |request: &&Request| request.fingerprint == fingerprint && request.question == question;
+        let asker = Asker::find(&question.via);
         if let Some(known) = current.iter().find(is_same) {
-            return Ok(known.clone());
+            if known.answer.is_some() || !known.is_gone() {
+                return Ok(known.clone());
+            }
+            let request = Request {
+                asker,
+                ..known.clone()
+            };
+            self.write(&request)?;
+            return Ok(request);
         }
         let open = current.iter().filter(|request| request.answer.is_none());
-        if open.count() >= MAX_OPEN {
+        let (gone, open): (Vec<_>, Vec<_>) = open.partition(|request| request.is_gone());
+        if gone.len() + open.len() >= MAX_OPEN {
+            for request in gone {
+                let _removed = fs::remove_file(self.path(&request.id));
+            }
+        }
+        if open.len() >= MAX_OPEN {
             return Err(failed(
                 "agent_not_granted",
                 format!(
@@ -374,6 +415,7 @@ impl Approvals {
             question,
             fingerprint: fingerprint.to_owned(),
             answer: None,
+            asker,
         };
         self.write(&request)?;
         Ok(request)
@@ -607,6 +649,64 @@ mod tests {
         queue.write(&request).unwrap();
         assert_eq!(queue.list_pending(), Vec::<Request>::new());
         assert!(!queue.path(&request.id).exists());
+    }
+
+    #[test]
+    fn this_project_comes_first_and_then_the_newest() {
+        let (_state, queue) = queue();
+        let mut all = Vec::new();
+        for (id, folder, asked_at) in [
+            ("a", "/work/other", "2026-12-22T10:00:03Z"),
+            ("b", "/work/app/api", "2026-12-22T10:00:01Z"),
+            ("c", "/work/app", "2026-12-22T10:00:02Z"),
+            ("d", "/work/application", "2026-12-22T10:00:04Z"),
+        ] {
+            let mut request = queue.ask(question(id), id).unwrap();
+            request.id = id.into();
+            request.question.folder = folder.into();
+            request.asked_at = asked_at.into();
+            all.push(request);
+        }
+        Request::sort(&mut all, Path::new("/work/app"));
+        let ids: Vec<&str> = all.iter().map(|request| request.id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "d", "a"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn questions_of_agents_that_ended_do_not_wait() {
+        let (_state, queue) = queue();
+        let person = Person::for_tests();
+        let end = |request: &Request| {
+            let ended = Request {
+                asker: Some(Asker::gone()),
+                ..request.clone()
+            };
+            queue.write(&ended).unwrap();
+            ended
+        };
+        let asked = end(&queue.ask(question("npm test"), "one").unwrap());
+        assert_eq!(queue.list_pending(), Vec::<Request>::new());
+        // Another agent asks the same, and the id stays.
+        let again = queue.ask(question("npm test"), "one").unwrap();
+        assert_eq!(again.id, asked.id);
+        assert_eq!(queue.list_pending(), std::slice::from_ref(&again));
+
+        // With its id a person can still answer it, and the next run uses the answer.
+        let ended = end(&again);
+        assert_eq!(queue.find(&asked.id), Some(ended.clone()));
+        queue.answer(&person, &ended, Decision::Once).unwrap();
+        assert_eq!(queue.find(&asked.id), None);
+        let next = queue.ask(question("npm test"), "one").unwrap();
+        assert_eq!(queue.wait(&next, NOW), Some(Answer::Allowed));
+
+        // They do not keep others from asking.
+        for index in 0..MAX_OPEN {
+            let command = format!("npm run {index}");
+            end(&queue.ask(question(&command), &command).unwrap());
+        }
+        assert!(queue.ask(question("one more"), "more").is_ok());
+        assert_eq!(queue.current().len(), 1);
     }
 
     #[test]

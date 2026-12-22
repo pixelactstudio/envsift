@@ -162,6 +162,13 @@ pub fn is_host_of(pattern: &str, host: &str) -> bool {
         .is_some_and(|(pattern, target)| pattern.takes_key(&target, !pattern.plain))
 }
 
+/// How to write a host on this machine that has no TLS: `http://127.0.0.1:3000` for
+/// `127.0.0.1:3000`. `None` for other machines, and when `host` says how to connect already.
+pub fn without_tls(host: &str) -> Option<String> {
+    let target = Target::parse(host, 443)?;
+    is_local_name(&target.host).then(|| format!("http://{host}"))
+}
+
 /// Whether a host is this machine or this link by its name alone, without asking DNS.
 pub fn is_local_name(host: &str) -> bool {
     match host.parse() {
@@ -189,6 +196,20 @@ pub fn is_local(address: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_how_to_write_a_local_host_without_tls() {
+        for (host, plain) in [
+            ("127.0.0.1:3000", Some("http://127.0.0.1:3000")),
+            ("localhost", Some("http://localhost")),
+            ("[::1]:3000", Some("http://[::1]:3000")),
+            ("http://127.0.0.1:3000", None),
+            ("https://localhost:3000", None),
+            ("api.example.com", None),
+        ] {
+            assert_eq!(without_tls(host).as_deref(), plain, "{host}");
+        }
+    }
 
     fn target(text: &str) -> Target {
         Target::parse(text, 443).unwrap()

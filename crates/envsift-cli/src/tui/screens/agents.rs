@@ -58,7 +58,7 @@ pub enum News {
 pub struct Agents {
     /// Newest first.
     entries: Vec<Entry>,
-    /// Oldest first. The first one is on the screen.
+    /// Those of this project first, then the newest. The first one is on the screen.
     waiting: Vec<Request>,
     list: List,
     grants: Vec<Grant>,
@@ -76,7 +76,7 @@ pub struct Agents {
     /// Whether every line of the question was visible.
     is_read: bool,
     /// The repository on the screen. Questions and runs can be about others.
-    pub root: PathBuf,
+    root: PathBuf,
 }
 
 impl Agents {
@@ -94,6 +94,25 @@ impl Agents {
     pub fn look_again(&mut self) {
         self.since = None;
         self.is_read = false;
+    }
+
+    /// Says which repository is on the screen.
+    pub fn look_at(&mut self, root: &Path) {
+        if self.root != root {
+            self.root = root.to_path_buf();
+            self.sort();
+        }
+    }
+
+    /// Sorts the questions. The one on the screen stays there: somebody may be about to answer it.
+    fn sort(&mut self) {
+        let shown = usize::from(self.since.is_some());
+        if shown == 0 {
+            self.next_question();
+        }
+        if let Some(others) = self.waiting.get_mut(shown..) {
+            Request::sort(others, &self.root);
+        }
     }
 
     fn next_question(&mut self) {
@@ -122,6 +141,7 @@ impl Agents {
                 Event::Asked(request) => {
                     if !self.waiting.iter().any(|known| known.id == request.id) {
                         self.waiting.push(request);
+                        self.sort();
                     }
                 }
                 Event::Closed(id) => self.remove(&id),

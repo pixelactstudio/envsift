@@ -14,12 +14,15 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use directories::BaseDirs;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::display::wrap;
 use super::lock;
 use super::unattended::{Place, is_unattended};
 use crate::error::CliError;
 use crate::share::failed;
+use crate::ui::{stderr_width, stdout_width};
 
 /// Set for every command that runs with values from the broker.
 pub const BROKER_ENV: &str = "ENVSIFT_BROKER";
@@ -167,7 +170,8 @@ impl Person {
     /// Asks a question in the terminal and returns the answer, trimmed and in lower case. Piped
     /// input is never an answer.
     pub fn ask(&self, question: &str) -> Result<String, CliError> {
-        let answer = ask_in_terminal(question)
+        let question = wrap(question, stdout_width().min(stderr_width()));
+        let answer = ask_in_terminal(&question)
             .map_err(|error| CliError::io("asking in the terminal", error))?;
         Ok(answer.trim().to_ascii_lowercase())
     }
@@ -176,6 +180,96 @@ impl Person {
     pub fn for_tests() -> Self {
         Self(())
     }
+}
+
+/// The program that a question is asked for. After it has ended nobody uses an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asker {
+    pid: u32,
+    /// Tells it from a later process with the same id, where the system says when it started.
+    started: String,
+    /// The processes of another container cannot be looked at.
+    container: String,
+}
+
+impl Asker {
+    /// For the MCP server that is the server itself. A command can end before it has an answer,
+    /// and the agent above it runs it again. `None` when the system does not tell.
+    pub fn find(via: &str) -> Option<Self> {
+        if cfg!(windows) {
+            return None;
+        }
+        let pid = if via == "mcp" {
+            std::process::id()
+        } else {
+            asker_among(&ancestors())?.pid
+        };
+        Some(Self {
+            pid,
+            started: started(pid)?,
+            container: container(),
+        })
+    }
+
+    /// Whether it has ended.
+    pub fn is_gone(&self) -> bool {
+        self.container == container() && started(self.pid).as_ref() != Some(&self.started)
+    }
+
+    /// One that has ended.
+    #[cfg(test)]
+    pub fn gone() -> Self {
+        Self {
+            pid: u32::MAX,
+            started: String::new(),
+            container: container(),
+        }
+    }
+}
+
+/// The agent, or what started the command when no agent is known.
+fn asker_among(ancestors: &[Process]) -> Option<&Process> {
+    let mut all = ancestors.iter();
+    all.find(|process| process.agent_program().is_some())
+        .or_else(|| {
+            // Agents mark the shells below them, not themselves.
+            let mut all = ancestors.iter();
+            let marked = all.rposition(|process| process.agent_variable().is_some());
+            ancestors.get(marked.map_or(0, |at| at + 1))
+        })
+}
+
+fn container() -> String {
+    let link = fs::read_link("/proc/self/ns/pid");
+    link.map_or_else(|_| String::new(), |it| it.to_string_lossy().into_owned())
+}
+
+/// When a process started. `None` when it has ended.
+#[cfg(target_os = "linux")]
+fn started(pid: u32) -> Option<String> {
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let stat = String::from_utf8_lossy(&stat);
+    // `<pid> (<name>) <state> <parent> ...`; the name can hold spaces and parentheses.
+    let mut after_name = stat.rsplit_once(')')?.1.split_whitespace();
+    let has_ended = matches!(after_name.next()?, "Z" | "X");
+    let time = after_name.nth(18)?;
+    (!has_ended).then(|| time.to_owned())
+}
+
+/// The system only says whether the process is there.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn started(pid: u32) -> Option<String> {
+    use nix::errno::Errno;
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let pid = Pid::from_raw(i32::try_from(pid).ok()?);
+    (kill(pid, None::<Signal>) != Err(Errno::ESRCH)).then(String::new)
+}
+
+#[cfg(not(unix))]
+fn started(_pid: u32) -> Option<String> {
+    Some(String::new())
 }
 
 #[cfg(unix)]
@@ -642,6 +736,52 @@ mod tests {
             let found = process(arguments, &[(BROKER_ENV, value)]).has_fakes();
             assert_eq!(found, expected, "{arguments:?} {value}");
         }
+    }
+
+    #[test]
+    fn a_question_is_for_the_agent_and_not_for_its_shell() {
+        let named = |pid: u32, name: &str, variables: &[(&str, &str)]| Process {
+            pid,
+            ..process(&[name], variables)
+        };
+        let marked = &[("CURSOR_AGENT", "1")][..];
+        let asker = |all: &[Process]| asker_among(all).map(|process| process.pid);
+        let (sh, zsh) = (named(1, "sh", &[]), named(9, "zsh", &[]));
+        let below_claude = [sh.clone(), named(2, "claude", &[]), zsh.clone()];
+        assert_eq!(asker(&below_claude), Some(2));
+        let (inner, outer) = (named(3, "sh", marked), named(4, "zsh", marked));
+        let below_editor = [inner, outer, named(5, "editor", &[]), zsh];
+        assert_eq!(asker(&below_editor), Some(5));
+        // Nobody knows more than who started it.
+        assert_eq!(asker(&[sh]), Some(1));
+        assert_eq!(asker(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notices_that_a_process_has_ended() {
+        let own = Asker::find("mcp").unwrap();
+        assert!(!own.is_gone());
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let asker = Asker {
+            pid: child.id(),
+            started: started(child.id()).unwrap(),
+            container: container(),
+        };
+        assert!(!asker.is_gone());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(asker.is_gone());
+        // Nobody can tell from here.
+        let elsewhere = Asker {
+            container: "another".into(),
+            ..asker
+        };
+        assert!(!elsewhere.is_gone());
+        assert!(Asker::gone().is_gone());
     }
 
     #[test]

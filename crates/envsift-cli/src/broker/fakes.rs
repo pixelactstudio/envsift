@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use envsift_core::scrub::is_sensitive;
 use envsift_proxy::{
     Action, AskedHost, CompanyProxy, Event, FakeSecret, Places, Plan, ProxyConfig, ProxyHandle,
-    Reason, is_host_of, plan, start,
+    Reason, is_host_of, plan, start, without_tls,
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -164,9 +164,9 @@ impl Fakes {
         value_of: &dyn Fn(&str) -> Option<String>,
     ) -> bool {
         let rule = policy.rule_for(variable);
-        let has_hosts = !policy.rule(&variable.name).hosts.is_empty();
+        let is_faked = policy.rule(&variable.name).is_faked();
         let (rule, waiting) = without_waiting(variable, rule, policy, agreed);
-        let Some(mut secret) = fake_of(variable, &rule, has_hosts, value_of) else {
+        let Some(mut secret) = fake_of(variable, &rule, is_faked, value_of) else {
             return false;
         };
         for asked in secret.asked_hosts.clone() {
@@ -352,12 +352,12 @@ fn without_waiting(
     (rule, waiting)
 }
 
-/// The fake for a variable. `None` when it cannot have one, or must not. `has_hosts` says that a
-/// person named hosts for it, even when `rule` has none left. Then it stays fake everywhere.
+/// The fake for a variable. `None` when it cannot have one, or must not. `is_faked` says that the
+/// policy named hosts for it, even when `rule` has none left. Then it stays fake everywhere.
 fn fake_of(
     variable: &Variable,
     rule: &Rule,
-    has_hosts: bool,
+    is_faked: bool,
     value_of: &dyn Fn(&str) -> Option<String>,
 ) -> Option<FakeSecret> {
     if rule.real {
@@ -366,7 +366,7 @@ fn fake_of(
     let (name, value) = (&variable.name, variable.value.as_str());
     let mut secret = match plan(name, value, value_of) {
         Plan::Fake(secret) => secret,
-        Plan::Keep(_) if !has_hosts => return None,
+        Plan::Keep(_) if !is_faked => return None,
         Plan::Keep(_) => {
             // A person says where it goes. Without more words that is the usual header and not,
             // for example, the text of a message that other people can read.
@@ -454,19 +454,20 @@ fn explain(seen: &Seen) -> Option<String> {
         ));
     }
     let keys = names(&seen.keys);
-    let remedy = match reason {
-        Reason::WrongHost => "If it does, a person can add the host to `hosts`",
-        Reason::WrongPlace => "If this one does, a person can add the place to `sent_in`",
-        _ => {
-            return Some(format!(
-                "{keys} stayed fake at {host}: {}.",
-                reason.explain()
-            ));
+    let why = format!("{keys} stayed fake at {host}: {}.", reason.explain());
+    let remedy = match (reason, without_tls(host)) {
+        (Reason::WrongHost, _) => "If it does, a person can add the host to `hosts`".to_owned(),
+        (Reason::WrongPlace, _) => {
+            "If this one does, a person can add the place to `sent_in`".to_owned()
         }
+        (Reason::NotEncrypted, Some(plain)) => {
+            format!("For a program on this computer, a person can write `{plain}` in `hosts`")
+        }
+        (Reason::NotEncrypted, None) => return Some(why + " Use its `https://` address."),
+        _ => return Some(why),
     };
     Some(format!(
-        "{keys} stayed fake at {host}: {}. {remedy} under `[variables.<NAME>]` in {POLICY}.",
-        reason.explain()
+        "{why} {remedy} under `[variables.<NAME>]` in {POLICY}, and run `envsift agent trust`."
     ))
 }
 
@@ -946,6 +947,16 @@ mod tests {
             "{found:?}"
         );
         assert!(found[0].contains("`hosts`"), "{found:?}");
+
+        // A service on this computer without `http://` in the policy.
+        for (host, next) in [
+            ("127.0.0.1:48400", "write `http://127.0.0.1:48400` in `hosts`"),
+            ("a.example:80", "Use its `https://` address."),
+        ] {
+            let plain = seen(host, Action::KeptFake, Some(Reason::NotEncrypted));
+            let found = notes(&[plain], false);
+            assert!(found[0].contains(next), "{found:?}");
+        }
 
         let many: Vec<Seen> = (0..9)
             .map(|n| {

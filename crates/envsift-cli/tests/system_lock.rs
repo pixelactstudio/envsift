@@ -567,8 +567,12 @@ fn only_a_person_outside_can_approve() {
     assert!(shown.contains("envsift agent approve"), "{shown}");
     assert_eq!(project.grant_file("production"), None);
 
-    // The question is in the person's queue.
-    let (code, asked) = project.in_terminal(&["agent", "approve"], "y\n");
+    // With the agent its question is gone from the queue. The line that it printed still works.
+    let queue = ["agent", "approve", "--json"];
+    let (queue, _) = run_expecting(project.envsift().args(queue), 0);
+    assert_eq!(queue, "[]\n");
+    let id = shown.split("envsift agent approve ").nth(1).unwrap();
+    let (code, asked) = project.in_terminal(&["agent", "approve", &id[..5]], "y\n");
     assert_eq!(code, Some(0), "{asked}");
     assert!(asked.contains("echo ran"), "{asked}");
     let shown = repository.locked(production);

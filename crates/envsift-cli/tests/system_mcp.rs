@@ -342,6 +342,14 @@ fn project_with_two_apps() -> Project {
     project
 }
 
+#[test]
+fn an_unknown_app_gets_the_list_of_apps() {
+    let project = project_with_two_apps();
+    let (results, _) = project.mcp(&[("env_missing", json!({ "app": "nothing-like-it" }))]);
+    let expected = "there is no app `nothing-like-it`. The apps here are apps/api, apps/web";
+    assert_eq!(text(&results[0]), expected);
+}
+
 /// Calls the tools that use the values of `env` for `app`. Returns whether the policy denies all
 /// of them. When it denies only some, this fails.
 fn is_denied(project: &Project, app: &str, env: &str) -> bool {

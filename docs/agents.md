@@ -185,6 +185,7 @@ commands = ["npm test", "npm run stripe:*"]   # no other command gets them
 [variables.ACME_API_KEY]
 hosts = ["api.acme.example"]     # give commands a fake, and use the real key at this host
 sent_in = ["header:x-api-key"]   # where it is in a request; default: the Authorization header
+                                 # a program on this computer: "http://127.0.0.1:3000"
 
 [variables.SMTP_KEY]
 fake = false                     # commands need the real value
@@ -214,7 +215,10 @@ put a rule that has to hold in any case at the root of the repository.
 **Changes to the file** are treated differently, because an agent can edit it:
 
 - stricter rules count at once, and envsift remembers them;
-- looser rules count after a person has reviewed them with `envsift agent trust`.
+- looser rules count after a person has reviewed them with `envsift agent trust`;
+- `hosts` is both: commands get a fake at once, and the real key goes to those hosts after a person
+  has trusted them. Until then no rule for that key makes it real, also not `fake = false`. When a
+  host changes or goes away, the key stays fake until somebody trusts that too.
 
 ## Approvals
 
@@ -228,15 +232,18 @@ When a command needs approval, envsift asks the person who can give it:
   asks as for an agent in a shell. It looks for that hook in your settings and in the project's. A
   plugin of Claude Code can bring such a hook too, and envsift cannot see those: only install
   plugins you trust, or start the agent in a lock.
-- **An agent in a shell**: the command waits for up to 60 seconds. Answer in another terminal:
+- **An agent in a shell**: the command waits for up to 60 seconds, over MCP for 45, because many
+  clients give up after 60. Answer in another terminal:
 
   ```sh
-  envsift agent approve          # every waiting request
+  envsift agent approve          # every waiting request, this project first, then the newest
   envsift agent approve k3f9a    # one request
   ```
 
   When nobody answers in time, the request stays open for 15 minutes. After you approve, the agent
-  runs the same command again. `ENVSIFT_APPROVAL_WAIT` changes the waiting time (in seconds).
+  runs the same command again. `ENVSIFT_APPROVAL_WAIT` changes the waiting time (in seconds). A
+  request leaves the list when the agent that made it has ended. With its id you can still answer
+  it. On Windows it stays for the 15 minutes.
 
 An approval counts for one run of exactly that command in that folder. It says nothing about what
 the scripts it starts do, so read the command before you allow it. A "no" counts for 5 minutes, so
@@ -254,6 +261,8 @@ A grant covers the whole repository. It cannot override `deny`.
 Approving, granting and trusting only work for a person: envsift needs a real terminal and looks at
 who started it. It refuses when it was started by an agent (Claude Code, Codex, Cursor, Gemini CLI,
 OpenCode, GitHub Copilot and others) or by a command that envsift itself runs. There is no `--yes`.
+That stops an agent that tries the obvious ways. It does not stop a program that is written to
+[hide where it comes from](#what-it-cannot-protect-against).
 
 ### CI and servers
 
@@ -306,8 +315,9 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
 - **Which keys.** The ones of about 60 services that EnvSift knows. For another service, name its
   host in the [policy](#policy-what-agents-may-use).
 - **What stays real.** Database addresses, and secrets that sign something: a fake would only break
-  the command. EnvSift names them before every run. To keep them from an agent, list the `commands`
-  that may have them, or set the environment to `grant`.
+  the command. EnvSift names the first few before every run, and all of them in
+  `envsift agent status`, with `envsift exec --verbose` and in the log. To keep them from an agent,
+  list the `commands` that may have them, or set the environment to `grant`.
 - **Hosts that nobody has confirmed.** Some keys do not say where they belong, and the only hint is
   another variable: a Supabase key goes to the host in `SUPABASE_URL`. An agent could change that
   variable, so you confirm such a host once with `envsift agent approve`. Until then the key stays
@@ -315,6 +325,9 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
   service on your computer, such as a local Supabase at `http://127.0.0.1:54321`, and for the proxy
   of a company network in `HTTPS_PROXY`. When no variable names the host, the key stays fake until
   you name one in the policy.
+- **Programs on this computer** seldom have a certificate, and real keys only go out over HTTPS.
+  Write such a host with `http://`, as in `hosts = ["http://127.0.0.1:3000"]`. `agent trust` says so
+  when it is missing.
 - **Only the usual place.** A key is only put where its service expects it, for example in the
   `Authorization` header. In the text of an issue or a chat message it stays fake.
 - **Programs that ignore proxy settings** send the fake key, and the service refuses it. Nothing
@@ -440,7 +453,7 @@ secrets were hidden in the output, and which hosts the keys were used for.
 
 ```sh
 envsift agent log --limit 20
-envsift agent log --verbose    # with the variable names and the hosts
+envsift agent log --verbose    # with the exact time (UTC), the variable names and the hosts
 envsift agent log --json
 ```
 
@@ -459,9 +472,11 @@ time-limited human decision.
   dumps the environment or a stack trace with an API key all reach the agent as `[NAME]`.
 - **Casual direct reads.** The deny rules stop Claude Code from reading `.env` files, `~/.ssh` and
   `~/.aws` with its file tools and with commands such as `cat`.
-- **Silent use of production or live keys.** They need a person, and the agent cannot answer for
-  that person by passing a flag, editing the policy, writing a grant file, opening a terminal of
-  its own, playing the MCP client or claiming to be a CI job.
+- **Silent use of production or live keys.** They need a person. Passing a flag, editing the policy,
+  writing a grant file, running `envsift agent approve` itself, also in a terminal that the agent
+  opens, playing the MCP client or claiming to be a CI job does not count as one. A program that
+  hides that it belongs to an agent can still pass for a person, see below. In
+  [a lock](#lock-the-agent-in) it cannot.
 - **A map of your secrets.** `envsift exposed` tells an agent how many secrets this machine holds
   and of which kind, never where. `report --machine`, `guard allow` and `exposed` with `--ignore`,
   `--redact` or `--restore` are refused to it.
