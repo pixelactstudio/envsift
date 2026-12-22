@@ -3,9 +3,9 @@ import { describe, expect, it } from "vite-plus/test"
 import { reportToMarkdown } from "./markdown"
 import type { Report } from "./report"
 import { loadSampleReport } from "./sample"
-import { loadSampleReportV2 } from "./testing"
+import { loadSampleReportV1 } from "./testing"
 
-const report = loadSampleReport()
+const report = loadSampleReportV1()
 
 function emptyReport(): Report {
   return {
@@ -21,16 +21,22 @@ describe("reportToMarkdown", () => {
   const markdown = reportToMarkdown(report)
 
   it("adds what version 2 reports know", () => {
-    const next = reportToMarkdown(loadSampleReportV2())
+    const next = reportToMarkdown(loadSampleReport())
     for (const part of [
-      "| `apps/web` | 57 (D) | 6 | 2 |",
-      "| `apps/worker` | ? | 3 | 2 |",
-      "- 25 points: 1 env file with secrets is in git\n  - Run: `envsift fix --only git`",
-      "- `apps/web/public/vendor.js`: larger than 1 MB",
-      "(`STRIPE_SECRT_KEY`, `STRIPE_SECRET_KEY`, `apps/web/.env.local:2`)",
+      "| `apps/web` | 18 (F) | 12 | 5 |",
+      "| `apps/worker` | 92 (A) | 4 | 4 |",
+      "- 40 points: 1 env file with secrets in git\n  - Run: `envsift fix --only git`",
+      "- `apps/web/public/vendor.js`: larger than 1024 KB",
+      "(`STRIPE_WEBHOOK_SECRT`, `STRIPE_WEBHOOK_SECRET`, `apps/web/.env.local:2`)",
     ]) {
       expect(next).toContain(part)
     }
+    // An app a report says nothing more about.
+    const bare = reportToMarkdown({
+      ...report,
+      apps: [{ app: "apps/a" }, { app: "apps/b" }],
+    })
+    expect(bare).toContain("| `apps/b` | ? | ? | ? |")
   })
 
   it("writes a command it does not trust as plain text", () => {
