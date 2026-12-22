@@ -137,10 +137,15 @@ fn first_reads(summary: &TraceSummary, root: &Path, page: &mut Page) {
     }
 }
 
+/// `file:line`, a file of a dependency named from its `node_modules` or `site-packages`:
+/// workspaces and pnpm bury those deep.
 fn place(root: &Path, file: &str, line: Option<u32>) -> Text {
+    let folders = ["node_modules/", "site-packages/"];
+    let start = folders.iter().filter_map(|folder| file.rfind(folder)).max();
+    let (above, shown) = file.split_at(start.unwrap_or(0));
     match line {
-        Some(line) => location(root, file, line as usize),
-        None => Text::from(file),
+        Some(line) => location(&root.join(above), shown, line as usize),
+        None => Text::from(shown),
     }
 }
 
@@ -786,6 +791,16 @@ mod tests {
                         envsift ! debug lists every variable\n";
         assert_eq!(text, expected);
         assert!(feed.news(&events.map(event)).is_empty());
+    }
+
+    #[test]
+    fn names_a_dependency_from_its_node_modules() {
+        let file = "/repo/node_modules/.pnpm/a@1/node_modules/a/index.js";
+        let mut page = Page::new();
+        page.line(place(Path::new("/repo/web"), file, Some(2)));
+        let text = page.to_plain(120);
+        assert!(text.contains("node_modules/a/index.js:2"), "{text}");
+        assert!(!text.contains(".pnpm"), "{text}");
     }
 
     #[test]

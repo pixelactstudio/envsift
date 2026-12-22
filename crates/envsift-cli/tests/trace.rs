@@ -152,6 +152,12 @@ fn requires_a_command() {
         .args(["trace", "--out", "x.jsonl"])
         .assert()
         .code(2);
+    // The `--` is what a first try leaves out.
+    envsift(&home, project.path())
+        .args(["trace", "npm", "start"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("envsift trace -- npm"));
 }
 
 /// Lines a hook would write, plus one broken line.

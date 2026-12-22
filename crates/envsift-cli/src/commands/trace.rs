@@ -51,8 +51,13 @@ const NOTHING_TRACED_WHY: &str = "The hooks need a Node.js or Python process bes
                                   manager, and some task runners drop PYTHONPATH.";
 const NOTHING_TRACED_NEXT: &str = "trace the command that starts your app, such as `node app.js`";
 
+/// Its ` -- ` is how `envsift trace npm start` gets told where the command belongs.
+const USAGE: &str = "envsift trace [OPTIONS] -- <COMMAND>...\n       \
+                     envsift trace --compare <OLD> <NEW>";
+
 /// Arguments for `envsift trace`.
 #[derive(Debug, Clone, Args)]
+#[command(override_usage = USAGE)]
 pub struct TraceArgs {
     /// Where to write the trace (JSON lines).
     #[arg(long, value_name = "FILE", default_value = DEFAULT_OUT)]

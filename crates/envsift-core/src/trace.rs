@@ -217,7 +217,7 @@ fn is_package_manager(file: &str) -> bool {
 
 /// Packages that load env files into the environment, and whether they copy the whole
 /// environment while doing so. Reading the variables of those files is their job.
-const LOADERS: [(&str, bool); 18] = [
+const LOADERS: [(&str, bool); 19] = [
     ("dotenv", false),
     // Copies the environment to expand `${NAME}` in every value.
     ("python-dotenv", true),
@@ -233,6 +233,8 @@ const LOADERS: [(&str, bool); 18] = [
     ("env-cmd", true),
     ("@next/env", true),
     ("vite", true),
+    // The Vite inside Vite+.
+    ("@voidzero-dev/vite-plus-core", true),
     ("@expo/env", true),
     ("@nestjs/config", true),
     ("pydantic-settings", true),
