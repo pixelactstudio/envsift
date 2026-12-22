@@ -150,7 +150,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         if may_tick_off().is_ok() {
             ask(ctx.output, &mut checklist, git.dir())?;
         } else {
-            ctx.output.note("Only the person who rotated a secret can tick it off.");
+            ctx.output
+                .note("Only the person who rotated a secret can tick it off.");
         }
     }
     print_checklist(ctx.output, &checklist);
@@ -174,7 +175,8 @@ fn save(output: Output, checklist: &Checklist, root: &Path) -> Result<(), CliErr
 fn note_harmless(output: Output, harmless: &[String]) {
     if !harmless.is_empty() {
         let files = names(harmless);
-        output.note(&format!("In git, and no secret found in any version: {files}."));
+        let note = format!("In git, and no secret found in any version: {files}.");
+        output.note(&note);
     }
 }
 

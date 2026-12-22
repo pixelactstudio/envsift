@@ -36,7 +36,7 @@ expression: "pictures((80, 24))"
 │   ✗ web          Next.js ││   ✗ STRIPE_SECRET_KEY                       look │
 │                          ││     a live key in apps/web/.env.local            │
 │                          ││   ! STRIPE_SECRET_KEY +2 more                add │
-│   ╭─ Add 2 names to apps/web/.env.example ───────────── only adds names ─╮   │
+│   ╭─ Add 2 names to apps/web/.env.example ───────────── only adds names ─╮m  │
 │   │   3 +                                                                │ ↵ │
 │   │   4 + # URL of the API for Next.js client code.                      │   │
 │   │   5 + NEXT_PUBLIC_API_URL=                                           │st │

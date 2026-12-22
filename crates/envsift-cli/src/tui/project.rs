@@ -673,8 +673,10 @@ impl Variables {
                     continue;
                 }
                 let listed = turbo.lists(&app.dir, &variable.name);
-                variable.is_in_turbo |=
-                    matches!(listed, Some(Listed::Env { .. } | Listed::PassThrough { .. }));
+                variable.is_in_turbo |= matches!(
+                    listed,
+                    Some(Listed::Env { .. } | Listed::PassThrough { .. })
+                );
                 if let Some(in_app) = variable.apps.get_mut(&position) {
                     in_app.in_turbo = Some(listed.is_some());
                 }
@@ -1196,9 +1198,10 @@ pub mod tests {
         };
         is_there("STRIPE_SECRET_KEY", &|fix| matches!(fix, Fix::Look { .. }));
         // The number is that of the names that the change adds.
-        is_there("STRIPE_SECRET_KEY +2 more", &|fix| {
-            matches!(fix, Fix::Change(it) if it.kind == FixKind::Turbo && it.names.len() == 3)
-        });
+        is_there(
+            "STRIPE_SECRET_KEY +2 more",
+            &|fix| matches!(fix, Fix::Change(it) if it.kind == FixKind::Turbo && it.names.len() == 3),
+        );
         is_there("NEXT_PUBLIC_API_URL +1 more", &|fix| {
             let names = ["NEXT_PUBLIC_API_URL", "SESSION_SECRET"];
             matches!(fix, Fix::Change(it) if it.kind == FixKind::Example && it.names == names)
