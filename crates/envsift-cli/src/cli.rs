@@ -1,5 +1,7 @@
 //! Command tree (clap derive). Each command's arguments live in its module under `commands/`.
 
+pub mod help;
+
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
@@ -22,8 +24,9 @@ pub struct Cli {
 
 /// Flags accepted by every command.
 #[derive(Debug, Clone, Default, Args)]
+#[command(next_help_heading = "Options for every command")]
 pub struct GlobalArgs {
-    /// Print JSON instead of text.
+    /// Print JSON instead of text, also for errors.
     #[arg(long, global = true)]
     pub json: bool,
 
