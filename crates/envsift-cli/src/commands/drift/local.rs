@@ -2,60 +2,165 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use envsift_core::automatic;
-use envsift_core::envfiles::main_example;
-use envsift_core::inventory::Inventory;
-use envsift_core::schema::Certainty;
+use envsift_core::envfiles::{EnvFile, main_example};
+use envsift_core::inventory::{CONFIG_LANGUAGES, Inventory};
+use envsift_core::needs::{self, runs_at_start};
+use envsift_core::scanner::{Scope, Usage};
+use envsift_core::schema::{self, Certainty, SchemaItem};
 use envsift_core::workspace::App;
 
 use crate::commands::setup;
 use crate::error::CliError;
 
-/// The names an app needs where it is deployed, or all apps together for `None`: what its example
-/// file lists for its code, and what its code does not start without. Without an example file that
-/// is everything the code reads. A name that is optional is never among them.
-pub fn required(inventory: &Inventory, app: Option<&App>) -> Result<BTreeSet<String>, CliError> {
-    let workspace = &inventory.workspace;
-    let is_read = |name: &str| {
-        let mut readers = inventory.readers(name);
-        readers.retain(|reader| app.is_none_or(|app| reader.app.dir == app.dir));
-        inventory.is_read(name, &readers)
-    };
-    let is_open = |name: &str| automatic::set_by(name).is_none() && !inventory.is_optional(name);
-    let names = inventory.names();
-    let read = names.filter(|name| is_open(name) && is_read(name));
-    let read: BTreeSet<String> = read.map(str::to_owned).collect();
-    let example = match app {
-        Some(app) => app.example.clone(),
-        None => main_example(&workspace.env_files).map(|file| file.path.clone()),
-    };
-    let Some(example) = example else {
-        return Ok(read);
-    };
-    let folder = example.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let Some(schema) = setup::read_schema(&workspace.root.join(folder))? else {
-        return Ok(read);
-    };
-    let needs = inventory.needs(&read).into_values();
-    let needs = needs.filter(|need| need.required);
-    let mut required: BTreeSet<String> = needs.map(|need| need.variable).collect();
-    // An example file for several apps does not say which of them reads what.
-    let is_own = app.is_none_or(|app| app.dir == folder);
-    for item in schema.items {
-        let is_used = if inventory.mentions_name(&item.name) {
-            is_read(&item.name)
-        } else {
-            is_own
+/// The names an app uses where it is deployed. Names that a system or a platform sets by itself are
+/// not among them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Needed {
+    /// Names that the platform should have.
+    pub required: BTreeSet<String>,
+    /// Those of them that the app does not start without.
+    pub to_start: BTreeSet<String>,
+    /// Names that a template lists and that the code can do without.
+    pub optional: BTreeSet<String>,
+}
+
+impl Needed {
+    /// Reads what one app needs, or all apps together for `None`: what a template lists for its
+    /// code, and what its code does not start without. Without a template that is everything the
+    /// code reads.
+    pub fn read(inventory: &Inventory, app: Option<&App>) -> Result<Self, CliError> {
+        let root = &inventory.workspace.root;
+        let runs = |package: &App| app.is_none_or(|app| inventory.runs(app, package));
+        let packages = inventory.workspace.apps.iter();
+        let (own, others): (Vec<&App>, Vec<&App>) = packages.partition(|&package| runs(package));
+        // A folder with other code can hold a package that the app uses.
+        let is_above = |other: &App| {
+            let mut own = own.iter();
+            own.any(|package| Path::new(&package.dir).starts_with(&other.dir))
         };
-        if item.certainty == Certainty::Decorator && !item.required {
-            required.remove(&item.name);
-        } else if item.required && is_used && is_open(&item.name) {
-            required.insert(item.name);
+        let others = others.into_iter().filter(|&other| !is_above(other));
+        let others: Vec<PathBuf> = others.map(|other| root.join(&other.dir)).collect();
+
+        let reads = reads(inventory, app);
+        let listed = listed(inventory, app, &own);
+        let items = items(inventory, app)?;
+        let mut names: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
+        // An example file for several apps does not say which of them needs a name.
+        let folder = example(inventory, app).map(|(folder, _)| folder);
+        if app.is_none_or(|app| folder == Some(app.dir.as_str())) {
+            if names.is_empty() {
+                // The code can be in a language that the scanner does not know.
+                names.extend(items.iter().map(|item| item.name.as_str()));
+            } else {
+                names.extend(unseen(inventory, &items));
+            }
         }
+        let wanted = names.iter().chain(&listed).map(|name| (*name).to_owned());
+        let wanted: BTreeSet<String> = wanted.collect();
+        let needs = needs::find(root, &reads, &wanted, &others);
+        names.extend(needs.keys().map(String::as_str));
+        let answered = needs::answered(root, &reads);
+
+        let mut needed = Self::default();
+        names.retain(|name| automatic::set_by(name).is_none());
+        for name in names {
+            let item = items.iter().find(|item| item.name == name);
+            let decorated = item.filter(|item| item.certainty == Certainty::Decorator);
+            let is_off = decorated.is_some_and(|item| !item.required);
+            let stops = !is_off && needs.get(name).is_some_and(|need| need.required);
+            // The word of the template counts more than an `if` in the code, but not more than a
+            // default there.
+            let is_wanted = item.and_then(said).unwrap_or(!answered.contains(name));
+            let is_wanted = is_wanted && !needs.contains_key(name);
+            if stops {
+                needed.to_start.insert(name.to_owned());
+            }
+            if stops || (is_wanted && listed.contains(name)) {
+                needed.required.insert(name.to_owned());
+            } else if listed.contains(name) {
+                needed.optional.insert(name.to_owned());
+            }
+        }
+        Ok(needed)
     }
-    Ok(required)
+}
+
+/// Whether the template says that a name is required. `None` when it does not say.
+fn said(item: &SchemaItem) -> Option<bool> {
+    (item.certainty != Certainty::Unknown).then_some(item.required)
+}
+
+/// Every read in the code that runs where the app is deployed.
+fn reads(inventory: &Inventory, app: Option<&App>) -> Vec<Usage> {
+    let mentions = inventory.names().flat_map(|name| inventory.mentions(name));
+    let reads = mentions.filter(|it| {
+        it.scope == Scope::App
+            && app.is_none_or(|app| inventory.runs(app, it.package))
+            && !CONFIG_LANGUAGES.contains(&it.usage.language.as_str())
+            && runs_at_start(&it.usage.file)
+    });
+    reads.map(|it| it.usage.clone()).collect()
+}
+
+/// The names in the templates for the packages of an app. For an app without a template those in
+/// every template, and without any every name that the code mentions.
+fn listed<'a>(inventory: &'a Inventory, app: Option<&App>, own: &[&App]) -> BTreeSet<&'a str> {
+    let files = inventory.workspace.env_files.iter();
+    let mut files: Vec<&EnvFile> = files.filter(|file| file.is_example()).collect();
+    if files.is_empty() {
+        return inventory.names().collect();
+    }
+    if app.is_some_and(|app| app.example.is_some()) {
+        let folders: Vec<&Path> = own.iter().map(|it| Path::new(&it.dir)).collect();
+        files.retain(|file| {
+            let is_above = |folder: &&Path| folder.starts_with(file.directory());
+            folders.iter().any(is_above)
+        });
+    }
+    let entries = files.into_iter().flat_map(|file| &file.document.entries);
+    entries.map(|entry| entry.key.as_str()).collect()
+}
+
+/// The example file of an app, or the main one of the repository, with the folder it is in.
+fn example<'a>(inventory: &'a Inventory, app: Option<&'a App>) -> Option<(&'a str, &'a str)> {
+    let path = match app {
+        Some(app) => app.example.as_deref()?,
+        None => main_example(&inventory.workspace.env_files)?.path.as_str(),
+    };
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    Some((folder, path))
+}
+
+/// What the example file says about its names, together with an `.env.schema` next to it.
+fn items(inventory: &Inventory, app: Option<&App>) -> Result<Vec<SchemaItem>, CliError> {
+    let Some((folder, path)) = example(inventory, app) else {
+        return Ok(Vec::new());
+    };
+    let root = &inventory.workspace.root;
+    let found = setup::read_schema(&root.join(folder))?;
+    let schema = found.unwrap_or_else(|| {
+        // A file with a name of its own, such as `.env.prod.example`.
+        schema::parse(&fs::read_to_string(root.join(path)).unwrap_or_default())
+    });
+    Ok(schema.items)
+}
+
+/// Names in an example file that the scanner does not find but that the code has as a word, for
+/// example as a string. One that is required in so many words always counts.
+fn unseen<'a>(inventory: &Inventory, items: &'a [SchemaItem]) -> BTreeSet<&'a str> {
+    let is_unseen = |item: &&SchemaItem| !inventory.mentions_name(&item.name);
+    let items: Vec<&SchemaItem> = items.iter().filter(is_unseen).collect();
+    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+    let found = inventory.all_named_in_code(&names);
+    let is_used = |item: &SchemaItem| {
+        let place = found.get(&item.name);
+        said(item) == Some(true) || place.is_some_and(|place| runs_at_start(&place.file))
+    };
+    let used = items.into_iter().filter(|&item| is_used(item));
+    used.map(|item| item.name.as_str()).collect()
 }
 
 /// The names that nothing in the repository mentions.
@@ -198,21 +303,32 @@ mod tests {
         (dir, inventory)
     }
 
+    /// The names one app needs, or all apps together.
+    fn needed(inventory: &Inventory, app: Option<&str>) -> Needed {
+        let app = app.map(|dir| inventory.workspace.app(dir).unwrap());
+        Needed::read(inventory, app).unwrap()
+    }
+
+    const ROOT: (&str, &str) = (
+        "package.json",
+        r#"{ "private": true, "workspaces": ["apps/*", "packages/*"] }"#,
+    );
+    const WEB: (&str, &str) = (
+        "apps/web/package.json",
+        r#"{ "name": "web", "scripts": { "start": "node ." }, "dependencies": { "db": "*" } }"#,
+    );
+    const API: (&str, &str) = (
+        "apps/api/package.json",
+        r#"{ "name": "api", "scripts": { "start": "node ." } }"#,
+    );
+    const DB: (&str, &str) = ("packages/db/package.json", r#"{ "name": "db" }"#);
+
     #[test]
     fn an_app_needs_what_its_code_reads() {
         let (_dir, inventory) = repository(&[
-            (
-                "package.json",
-                r#"{ "private": true, "workspaces": ["apps/*"] }"#,
-            ),
-            (
-                "apps/web/package.json",
-                r#"{ "name": "web", "scripts": { "start": "node ." } }"#,
-            ),
-            (
-                "apps/api/package.json",
-                r#"{ "name": "api", "scripts": { "start": "node ." } }"#,
-            ),
+            ROOT,
+            WEB,
+            API,
             (
                 "compose.yaml",
                 "services:\n  db:\n    environment:\n      A: ${DB_PASSWORD}\n",
@@ -232,11 +348,15 @@ mod tests {
                  if (!process.env.STOPS) throw new Error('STOPS');\n",
             ),
         ]);
-        let of = |dir: &str| required(&inventory, inventory.workspace.app(dir)).unwrap();
-        assert_eq!(of("apps/web"), set(&["BOTH", "WEB_URL"]));
+        let web = needed(&inventory, Some("apps/web"));
+        assert_eq!(web.required, set(&["BOTH", "WEB_URL"]));
+        assert_eq!(web.to_start, set(&[]));
+        assert_eq!(web.optional, set(&["EXTRA"]));
         // The code of the API does not start without `STOPS`, which nobody wrote down.
-        assert_eq!(of("apps/api"), set(&["API_KEY", "BOTH", "STOPS"]));
-        let all = required(&inventory, None).unwrap();
+        let api = needed(&inventory, Some("apps/api"));
+        assert_eq!(api.required, set(&["API_KEY", "BOTH", "STOPS"]));
+        assert_eq!(api.to_start, set(&["STOPS"]));
+        let all = needed(&inventory, None).required;
         assert_eq!(all, set(&["API_KEY", "BOTH", "STOPS", "WEB_URL"]));
 
         let names = set(&["AWS_REGION", "DB_PASSWORD", "NOT_LISTED", "OLD"]);
@@ -244,10 +364,93 @@ mod tests {
     }
 
     #[test]
+    fn only_code_that_runs_in_the_app_counts() {
+        let stop = "if (!process.env.SHARED) throw new Error('SHARED');\n\
+                    use(process.env.LIMIT);\n";
+        let (_dir, inventory) = repository(&[
+            ROOT,
+            WEB,
+            API,
+            DB,
+            (
+                "apps/web/index.js",
+                "use(process.env.SHARED ?? 'x', process.env.WEB_KEY);\n\
+                 use(process.env.LIMIT ?? 3000);\n",
+            ),
+            ("apps/web/e2e/login.js", "use(process.env.TEST_USER);\n"),
+            ("apps/web/a.stories.js", "use(process.env.STORY);\n"),
+            // The API does not start without `SHARED`, the web app does.
+            ("apps/api/env.config.js", stop),
+            ("packages/db/index.js", "use(process.env.DB_POOL);\n"),
+            (
+                "packages/db/env.ts",
+                "z.object({\n  DB_URL: z.string(),\n}).parse(process.env);\n",
+            ),
+            ("packages/db/.env.example", "DB_POOL=\nDB_URL=\n"),
+            (
+                "apps/web/.env.example",
+                "SHARED=\nWEB_KEY=\nLIMIT=\nTEST_USER=\nSTORY=\n",
+            ),
+        ]);
+        let web = needed(&inventory, Some("apps/web"));
+        assert_eq!(web.required, set(&["DB_POOL", "DB_URL", "WEB_KEY"]));
+        assert_eq!(web.to_start, set(&["DB_URL"]));
+        assert_eq!(web.optional, set(&["LIMIT", "SHARED"]));
+        let api = needed(&inventory, Some("apps/api"));
+        assert_eq!(api.required, set(&["LIMIT", "SHARED"]));
+    }
+
+    #[test]
+    fn names_that_the_code_asks_about_are_optional() {
+        let (_dir, inventory) = repository(&[
+            (
+                "index.js",
+                "if (process.env.SENTRY_DSN) init(process.env.SENTRY_DSN);\n\
+                 const isLocal = process.env.LOCAL === 'true';\n\
+                 use(process.env.KEY, process.env.HIDDEN);\n\
+                 if (process.env.SAID) use(process.env.SAID);\nload('WORD');\n",
+            ),
+            // A template with a name of its own counts too.
+            (
+                ".env.prod.example",
+                "SENTRY_DSN=\nLOCAL=\nKEY=\nWORD=\nGONE=\n\n# Required.\nSAID=\n",
+            ),
+        ]);
+        let all = needed(&inventory, None);
+        // Something may read `WORD`, and nothing in the code has `GONE`.
+        assert_eq!(all.required, set(&["KEY", "SAID", "WORD"]));
+        assert_eq!(all.optional, set(&["LOCAL", "SENTRY_DSN"]));
+    }
+
+    #[test]
     fn without_an_example_the_code_decides() {
-        let code = "use(process.env.A, process.env.NODE_ENV);\n";
+        let code = "use(process.env.A, process.env.NODE_ENV);\nuse(process.env.B ?? 1);\n";
         let (_dir, inventory) = repository(&[("index.js", code)]);
-        assert_eq!(required(&inventory, None).unwrap(), set(&["A"]));
+        let all = needed(&inventory, None);
+        assert_eq!(all.required, set(&["A"]));
+        assert_eq!(all.optional, set(&["B"]));
+    }
+
+    #[test]
+    fn code_that_the_scanner_does_not_know_leaves_the_example() {
+        let api = (
+            "apps/api/package.json",
+            r#"{ "name": "api", "scripts": { "start": "dart run" } }"#,
+        );
+        let (_dir, inventory) = repository(&[
+            ROOT,
+            WEB,
+            api,
+            ("apps/web/index.js", "use(process.env.WEB_KEY);\n"),
+            ("apps/web/.env.example", "WEB_KEY=\nGONE=\n"),
+            ("apps/api/main.dart", "Platform.environment['API_KEY'];\n"),
+            ("apps/api/.env.example", "API_KEY=\n# optional\nREGION=\n"),
+        ]);
+        let api = needed(&inventory, Some("apps/api"));
+        assert_eq!(api.required, set(&["API_KEY"]));
+        assert_eq!(api.optional, set(&["REGION"]));
+        let web = needed(&inventory, Some("apps/web"));
+        assert_eq!(web.required, set(&["WEB_KEY"]));
     }
 
     #[test]
@@ -256,7 +459,10 @@ mod tests {
         let code = "if (!process.env.A) throw new Error('A');\n";
         let files = [("index.js", code), (".env.example", example)];
         let (_dir, inventory) = repository(&files);
-        // Nothing reads `C`, but the file of the app lists it.
-        assert_eq!(required(&inventory, None).unwrap(), set(&["B", "C"]));
+        // Nothing reads `C`, but in a file with decorators every other name is required.
+        let all = needed(&inventory, None);
+        assert_eq!(all.required, set(&["B", "C"]));
+        assert_eq!(all.optional, set(&["A"]));
+        assert_eq!(all.to_start, set(&[]));
     }
 }

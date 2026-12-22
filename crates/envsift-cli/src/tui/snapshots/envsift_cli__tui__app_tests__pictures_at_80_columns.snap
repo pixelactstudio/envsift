@@ -149,7 +149,7 @@ expression: "pictures((80, 24))"
 ╰───│ File   apps/web/.env.local                                           │───╯
 ╭─ S│        only on this machine                                          │───╮
 │ Va│                                                                      │   │
-│ Fr│ ↵ save   tab other file   ^r show   ^g random   esc cancel           │   │
+│ Fr│ ↵ save   tab other file   ^r show   esc cancel                       │   │
 │ Re╰──────────────────────────────────────────────────────────────────────╯   │
 │ Listed   ✓ apps/web/.env.example:2                                           │
 │ Turbo    ! turbo.json hides it from web                                      │

@@ -289,15 +289,14 @@ impl Work {
             let _ = write!(line, " {word}");
         }
         print_line(&format!("$ {line}\n"));
-        let status = Command::new(program)
+        Command::new(program)
             .arg("-C")
             .arg(self.path(folder))
             .args(words)
             .status()
             .map_err(|error| CliError::io(format!("could not run `{line}`"), error))?;
-        let code = status.code().filter(|code| *code != 0);
-        let ended = code.map_or_else(String::new, |code| format!("It ended with code {code}. "));
-        print_line(&format!("\n{ended}Press Enter to go back."));
+        // The command said itself how it went.
+        print_line("\nPress Enter to go back.");
         let _line = io::stdin().lock().read_line(&mut String::new());
         Ok(())
     }

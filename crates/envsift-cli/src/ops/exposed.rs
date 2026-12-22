@@ -5,19 +5,24 @@
 //! form is ever shown.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
+use clap::ValueEnum;
 use envsift_core::findings::{Finding, FindingKind};
 use envsift_core::fingerprint::Fingerprinter;
 use envsift_core::redact::{MASK, mask};
 use envsift_core::report::{Machine, MachineFinding, Score};
 use envsift_core::rules::Severity;
+use envsift_core::time::iso_from_unix;
 use serde::Serialize;
 
 use super::ai::{self, AiHit, Discovery, How, Overrides, Seen, Tool};
 use super::detect::{self, Detection, EnvUse};
+use super::ignored;
 use super::known::{KnownValues, Searcher};
 use super::sources::Collector;
 
@@ -35,8 +40,17 @@ const LISTED_PLACES: usize = 10;
 /// Skipped paths that are named.
 const LISTED_SKIPPED: usize = 10;
 
+/// Kinds of places that only the search of the AI tools and the clipboard finds.
+const AI_SEARCH: [Source; 5] = [
+    Source::AiChat,
+    Source::AiCache,
+    Source::AiConfig,
+    Source::EditorHistory,
+    Source::Clipboard,
+];
+
 /// Where a secret was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     /// A `.env` file under one of the roots.
@@ -196,6 +210,9 @@ impl Location {
 pub struct Exposure {
     /// Salted fingerprint; only comparable within one run.
     pub fingerprint: String,
+    /// Names it for `--ignore`: the same from run to run on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// What it is, for example `Stripe live secret key`.
     pub label: String,
     /// Who issued it.
@@ -217,9 +234,30 @@ pub struct Exposure {
     pub in_use: Vec<String>,
     /// The one thing to do about it.
     pub action: String,
+    /// The day it was ignored, when it is listed all the same: an AI got it since, and it is
+    /// still in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_on: Option<String>,
 }
 
 impl Exposure {
+    /// The latest day of an AI tool's chat that holds it.
+    pub fn last_chat(&self) -> Option<&str> {
+        let chats = self
+            .locations
+            .iter()
+            .filter(|at| at.source == Source::AiChat);
+        chats
+            .filter_map(|at| at.seen.as_ref()?.date.as_deref())
+            .max()
+    }
+
+    /// Whether it is listed although it was ignored on `day`: a chat got it after that, and an
+    /// env file still holds it.
+    fn is_back(&self, day: &str) -> bool {
+        !self.in_use.is_empty() && self.last_chat().is_some_and(|chat| chat > day)
+    }
+
     /// The AI tools whose chats hold it, so their model providers have received it.
     pub fn seen_by(&self) -> BTreeSet<Tool> {
         let chats = self
@@ -255,6 +293,14 @@ pub struct ScanOptions {
     pub ai_only: bool,
     /// Where `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` moved tool folders.
     pub overrides: Overrides,
+    /// Kinds of places to report; all of them when empty.
+    pub only: Vec<Source>,
+    /// Report only what was seen or changed on or after this day, such as `2026-11-03`.
+    pub since: Option<String>,
+    /// Makes the ids of secrets; none are given without it.
+    pub ids: Option<Fingerprinter>,
+    /// Ids of the secrets a person chose to leave out, with the day they were.
+    pub ignored: HashMap<String, Option<String>>,
 }
 
 /// Result of a scan.
@@ -272,6 +318,8 @@ pub struct Exposed {
     pub ai: AiSummary,
     /// Fake keys made by envsift, which are not leaks and were left out.
     pub fakes: usize,
+    /// Secrets left out because they are on the ignore list.
+    pub ignored: usize,
     /// What could not be looked at.
     pub skipped: Skipped,
     /// The first of the paths left out, for `--verbose`. Never told to an agent.
@@ -368,6 +416,7 @@ impl Exposed {
         Machine {
             findings,
             skipped: Some(skipped),
+            ignored: (self.ignored > 0).then_some(self.ignored),
         }
     }
 
@@ -418,6 +467,7 @@ pub fn scan_with(
 ) -> Exposed {
     let home = options.home.as_path();
     let everything = !options.ai_only;
+    let wanted = |source: &Source| options.only.is_empty() || options.only.contains(source);
     let mut collector = Collector::new(home, everything);
     if everything {
         collector.home_files(options.history);
@@ -443,11 +493,19 @@ pub fn scan_with(
     projects.extend(referenced);
     let projects: Vec<PathBuf> = projects.into_iter().collect();
     // Clipboard histories belong to no AI tool.
-    let discovery = ai::discover(home, &projects, &options.overrides, everything);
+    let discovery = if AI_SEARCH.iter().any(wanted) {
+        ai::discover(home, &projects, &options.overrides, everything)
+    } else {
+        Discovery::default()
+    };
     left_out.add(&beyond);
     left_out.add(&discovery.left_out);
     let (ai_hits, ai_fakes) = ai::scan(&discovery.files, &searcher, progress);
     hits.extend(ai_hits.into_iter().map(|hit| ai_hit(hit, home)));
+    hits.retain(|hit| wanted(&hit.location.source));
+    if let Some(day) = &options.since {
+        keep_since(&mut hits, day, home);
+    }
 
     let mut fakes = HashSet::new();
     hits.retain(|hit| {
@@ -457,7 +515,19 @@ pub fn scan_with(
         }
         !fake
     });
-    let exposures = group(hits, fingerprinter, &searcher.known, home);
+    let ids = options.ids.as_ref();
+    let mut exposures = group(hits, fingerprinter, &searcher.known, ids, home);
+    let found = exposures.len();
+    exposures.retain_mut(|exposure| {
+        let entry = exposure.id.as_ref().and_then(|id| options.ignored.get(id));
+        let Some(day) = entry else {
+            return true;
+        };
+        let back = day.as_ref().filter(|day| exposure.is_back(day));
+        exposure.ignored_on = back.cloned();
+        exposure.ignored_on.is_some()
+    });
+    let hidden = found - exposures.len();
     let roots = options.roots.iter().map(|root| display_path(root, home));
     let ai = ai_summary(&discovery, home);
     Exposed {
@@ -467,9 +537,37 @@ pub fn scan_with(
         roots: roots.collect(),
         ai,
         fakes: fakes.len() + ai_fakes,
+        ignored: hidden,
         skipped: left_out.counts(),
         skipped_paths: left_out.listed(home),
     }
+}
+
+/// Drops what was not seen or changed since `day`. A chat says when; other places go by the
+/// date of their file, and one whose date cannot be read stays.
+fn keep_since(hits: &mut Vec<Hit>, day: &str, home: &Path) {
+    let mut dates: HashMap<String, Option<String>> = HashMap::new();
+    hits.retain(|hit| {
+        let seen = hit.location.seen.as_ref();
+        if let Some(seen) = seen.and_then(|seen| seen.date.as_deref()) {
+            return seen >= day;
+        }
+        let path = &hit.location.path;
+        let changed = dates
+            .entry(path.clone())
+            .or_insert_with(|| changed_on(path, home));
+        changed.as_deref().is_none_or(|changed| changed >= day)
+    });
+}
+
+/// The day a file was last written, from its path as it is shown.
+fn changed_on(shown: &str, home: &Path) -> Option<String> {
+    let under_home = shown.strip_prefix("~/").map(|rest| home.join(rest));
+    let path = under_home.unwrap_or_else(|| PathBuf::from(shown));
+    let changed = fs::metadata(path).and_then(|metadata| metadata.modified());
+    let seconds = changed.ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let day = iso_from_unix(i64::try_from(seconds).ok()?);
+    day.get(..10).map(str::to_owned)
 }
 
 fn ai_hit(hit: AiHit, home: &Path) -> Hit {
@@ -513,6 +611,7 @@ pub fn group(
     hits: Vec<Hit>,
     fingerprinter: &Fingerprinter,
     known: &KnownValues,
+    ids: Option<&Fingerprinter>,
     home: &Path,
 ) -> Vec<Exposure> {
     let described = |used: &EnvUse| {
@@ -526,6 +625,7 @@ pub fn group(
         let entry = groups.entry(fingerprint.clone());
         let exposure = entry.or_insert_with(|| Exposure {
             fingerprint,
+            id: ids.map(|ids| ignored::id(ids, &hit.value)),
             label: detection.label.clone(),
             provider: detection.provider.clone(),
             severity: detection.severity,
@@ -535,6 +635,7 @@ pub fn group(
             fixes: Vec::new(),
             in_use: known.uses_of(&hit.value).iter().map(&described).collect(),
             action: String::new(),
+            ignored_on: None,
         });
         // A provider rule says more than a generic "credential" label.
         if exposure.provider.is_none() && detection.provider.is_some() {
@@ -647,7 +748,7 @@ mod tests {
 
     fn grouped(hits: Vec<Hit>, fingerprinter: &Fingerprinter) -> Vec<Exposure> {
         let known = KnownValues::default();
-        group(hits, fingerprinter, &known, Path::new("/home/me"))
+        group(hits, fingerprinter, &known, None, Path::new("/home/me"))
     }
 
     #[test]
@@ -691,6 +792,7 @@ mod tests {
             roots: Vec::new(),
             ai: AiSummary::default(),
             fakes: 0,
+            ignored: 0,
             skipped: Skipped::default(),
             skipped_paths: Vec::new(),
         };
@@ -724,14 +826,46 @@ mod tests {
         });
         let other = hit("another-value-123", Source::Netrc, "~/.netrc", cred);
         let fingerprinter = Fingerprinter::with_salt(&[5; SALT_LEN]);
-        let exposures = group(vec![other, chat], &fingerprinter, &known, dir.path());
+        let exposures = group(vec![other, chat], &fingerprinter, &known, None, dir.path());
         assert_eq!(exposures[0].in_use, ["DB_PASSWORD in ~/.env"]);
         assert!(exposures[0].action.starts_with("Rotate it"));
         assert_eq!(exposures[0].seen_by().len(), 1);
         assert_eq!(exposures[1].in_use.len(), 0);
+        // Ignored before the chat got it, it is back; ignored since, or unused, it is not.
+        let mut first = exposures[0].clone();
+        first.locations[0].seen.as_mut().unwrap().date = Some("2026-11-03".to_owned());
+        assert!(first.is_back("2026-11-02"));
+        assert!(!first.is_back("2026-11-03"));
+        first.in_use.clear();
+        assert!(!first.is_back("2026-11-02"));
         let json = serde_json::to_string(&exposures).unwrap();
         assert!(json.contains(r#""tool":"claude-code""#), "{json}");
         assert!(!json.contains(&password));
+    }
+
+    #[test]
+    fn leaves_out_what_is_older_than_a_day() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(".netrc"), "x").unwrap();
+        let cred = Detection::credential("Credential (pw)");
+        let mut chat = hit("long-password-1", Source::AiChat, "~/a.jsonl", cred.clone());
+        chat.location.seen = Some(Seen {
+            tool: Tool::ClaudeCode,
+            project: None,
+            date: Some("2026-11-03".to_owned()),
+            how: How::Typed,
+            file: None,
+        });
+        // Without a date of its own, a place goes by its file, written just now.
+        let file = hit("long-password-2", Source::Netrc, "~/.netrc", cred);
+        let kept = |day: &str| {
+            let mut hits = vec![chat.clone(), file.clone()];
+            keep_since(&mut hits, day, home.path());
+            hits.len()
+        };
+        assert_eq!(kept("2026-11-03"), 2);
+        assert_eq!(kept("2026-11-04"), 1);
+        assert_eq!(kept("2999-01-01"), 0);
     }
 
     #[test]

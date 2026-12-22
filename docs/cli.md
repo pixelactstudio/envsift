@@ -33,12 +33,14 @@ for example in a script, `envsift` prints its help.
 
 Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
 works too; hold Shift to select text. Env files are read again when they change; press `R` after
-changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 columns and 16 lines.
+changing code. Colors follow `NO_COLOR` and `--no-color`. Where the locale is not a UTF-8 one, such
+as `C`, the app draws with ASCII characters only. The window needs 60 columns and 16 lines.
 
 The app shows names, files and what values look like. `r` shows the value of the selected variable
 for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
 New values are written like `envsift setup` writes them: only your user can read the file, and git
-ignores it. The app does not write through a link that leads out of the repository.
+ignores it. The app does not write through a link that leads out of the repository. `g` proposes a
+random value, but not for a key that comes from a provider.
 
 For a name that an example file or `turbo.json` lacks, an env file that git does not ignore, and a
 misspelled name, Enter on Home first shows the lines that `envsift fix` would change. A second Enter
@@ -845,13 +847,14 @@ not for one package.
 ### `envsift exposed`
 
 ```text
-envsift exposed [--ai] [--roots <DIR>...] [--no-history]
+envsift exposed [--ai] [--roots <DIR>...] [--no-history] [--only <KIND>...] [--since <DAY>]
+                [--ignore <ID>...] [--no-ignore]
 ```
 
-Has your AI already seen your secrets? A read-only, offline scan of this machine that answers
-that and finds the other places secrets lie around. Values are only ever shown masked: of a key in
-a provider's format, at most its first four and last three characters; of a password or a private
-key, nothing.
+Has your AI already seen your secrets? An offline scan of this machine that answers that and
+finds the other places secrets lie around. It changes nothing but its own list of ignored
+secrets. Values are only ever shown masked: of a key in a provider's format, at most its first
+four and last three characters; of a password or a private key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
 Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
@@ -885,14 +888,25 @@ sees everything in their own terminal.
 | `--ai`             | Only check what AI coding tools hold.                                                                                                                      |
 | `--roots <DIR>...` | Folders to search for `.env` files. Default: the project folder plus `~/code`, `~/projects`, `~/dev`, `~/src`, `~/Developer` and `~/work` when they exist. |
 | `--no-history`     | Skip shell history files.                                                                                                                                  |
+| `--only <KIND>...` | Only report these kinds of places, such as `ai-chat,shell-history`. `--help` lists them.                                                                   |
+| `--since <DAY>`    | Only report what was seen or changed since a day: `2026-11-03`, or `7d`. Chats say when; other places go by the file's date.                               |
+| `--ignore <ID>...` | Leave secrets out from now on, by the id each has in the result. Refused to AI agents.                                                                     |
+| `--no-ignore`      | Report the ignored secrets too.                                                                                                                            |
+
+**Ignoring.** An id is made from the value with a salt of your machine, so the list in envsift's
+config folder (`ignored-secrets`) does not say what the values are. Delete a line there to see
+that secret again. An ignored secret is listed again when an env file still holds it and an AI
+tool's chat of a later day has it (a chat without dates goes by its file). `report --machine` and
+the app leave ignored secrets out too, and say how many.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
 
-`--json`: `{ score, exposures, files, roots, ai, fakes, skipped, skippedPaths }`. Each exposure
-has `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`,
-`file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
-`{ secrets, seenByAi, places, severities, unreadableAiStores, skipped, note }`.
+`--json`: `{ score, exposures, files, roots, ai, fakes, ignored, skipped, skippedPaths }`. Each
+exposure has an `id`, `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`,
+`date`, `how`, `file`), `inUse`, `action` and, for one listed although ignored, `ignoredOn`.
+`skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent: `{ secrets, seenByAi, places,
+severities, unreadableAiStores, ignored, skipped, note }`.
 
 ```sh
 envsift exposed --ai
@@ -1018,7 +1032,8 @@ it.
 
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
-random secret, as long as the comment above the variable asks for (`must be 32 characters`).
+random secret where one works, as long as the comment above the variable asks for (`must be 32
+characters`).
 
 A value is checked when you enter it. One that does not have the declared type is refused. When a
 well known variable gets something that does not look like its usual value, such as a publishable
@@ -1068,6 +1083,8 @@ secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRE
 random value comes first. Placeholders such as `your-api-key` are not used; a secret with a
 placeholder gets a random value when the comment or its name says how to make one. For a blank
 variable the app does not need, guesses are only suggested, because a value can switch a feature on.
+For the same reason, a variable that is in the env file without a value counts as left blank when
+nothing says that the app needs it, and a value in the example file does not come back.
 
 `.env.example` comments can carry decorators:
 
@@ -1149,11 +1166,20 @@ a token, or a link. A flag says that a platform has to answer.
 | `--fly`        | Fly.io                      | `FLY_API_TOKEN`                 | `FLY_APP` or `fly.toml`                                                                |
 | `--github`     | GitHub Actions              | `GITHUB_TOKEN` or `GH_TOKEN`    | `GITHUB_REPOSITORY` or the `origin` remote                                             |
 
-A name is _missing_ when the example file lists it and the code of the app reads it, or when the app
-does not start without it. Without an example file every name that the code reads counts. Optional
-names (see [`envsift scan`](#envsift-scan)) and those that the platform sets itself never do. A name
-is _extra_ when the platform has it but nothing in the repository mentions it. GitHub is compared
-with the `secrets.X` and `vars.X` in `.github/workflows`.
+A name is _missing_ when an example file lists it and the code that runs in the app reads it, or
+when the app does not start without it. Those of the second kind come first in the commands. The
+code of an app is its own and that of the packages it uses, without tests, scripts and stories.
+Without an example file every name that this code reads counts, and when envsift finds no read at
+all, every name in the example file of the app. Names that the platform sets itself never do.
+
+A name that the code can do without is not missing. It is _optional_ (see
+[`envsift scan`](#envsift-scan)), the code asks first whether it is there, as in
+`if (process.env.SENTRY_DSN)`, or it is only compared with a value, as in `FLAG === "true"`. The
+page counts these names and `--json` lists them. A comment or decorator in the example file that
+calls such a name required makes it count, unless the code has a default.
+
+A name is _extra_ when the platform has it but nothing in the repository mentions it. GitHub is
+compared with the `secrets.X` and `vars.X` in `.github/workflows`.
 
 Variables that a team shares (Vercel, Netlify, a GitHub organization) and those that `netlify.toml`,
 `fly.toml` or a wrangler config sets count as present. A value for one git branch only does not. When
@@ -1170,9 +1196,11 @@ one, or a part of it such as one Worker, gave no answer. The other answers are s
 that is not deployed yet is a note.
 
 `--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
-extra, commands }], notChecked: [{ provider, app, foundIn, reason }], errors, notes }`, with one
-entry in `providers` for each environment. `errors` looks like `notChecked`. `names` is a count, and
-`commands` add what is `missing`. Where a command needs the value, it has `<value>`.
+neededToStart, optional, extra, commands }], notChecked: [{ provider, app, foundIn, reason }],
+errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
+`notChecked`. `names` is a count, `neededToStart` lists those of `missing` that the app does not
+start without, and `commands` add what is `missing`. Where a command needs the value, it has
+`<value>`.
 
 ```sh
 VERCEL_TOKEN=<your-token> envsift drift --vercel --env production

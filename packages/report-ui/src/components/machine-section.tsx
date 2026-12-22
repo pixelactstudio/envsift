@@ -1,4 +1,4 @@
-import { notChecked } from "../derive"
+import { leftOnPurpose, notChecked } from "../derive"
 import { plural } from "../format"
 import { SEVERITIES } from "../report"
 import type { Machine, MachineFinding, Severity } from "../report"
@@ -56,6 +56,7 @@ function isSeverity(value: string): value is Severity {
 export function MachineSection({ machine }: { machine: Machine }) {
   const secrets = groupMachineFindings(machine.findings)
   const left = notChecked(machine)
+  const ignored = leftOnPurpose(machine)
   return (
     <section className="esr-card">
       <SectionHeading
@@ -98,6 +99,7 @@ export function MachineSection({ machine }: { machine: Machine }) {
         </EmptyState>
       )}
       {left ? <p className="esr-muted">{left}</p> : null}
+      {ignored ? <p className="esr-muted">{ignored}</p> : null}
     </section>
   )
 }

@@ -389,6 +389,14 @@ impl Trace {
                 Text::new()
             };
             let inner = canvas.panel(area, &Text::from("Output"), &note, focus(false));
+            if self.output.is_empty() {
+                let text = if self.is_running() {
+                    "Nothing printed yet."
+                } else {
+                    "It printed nothing."
+                };
+                canvas.text(inner, 0, &dim(text));
+            }
             let hidden = self.output.len().saturating_sub(usize::from(inner.height));
             let lines = self.output.iter().skip(hidden).map(Text::from);
             canvas.lines(inner, &lines.collect::<Vec<_>>());
