@@ -314,9 +314,7 @@ fn left_out(result: &Exposed, width: usize) -> Vec<Text> {
 fn headline(result: &Exposed, width: usize) -> Vec<Text> {
     let found = outside(result);
     let first = match found {
-        0 if is_complete(result) => {
-            good("✓ ") + strong("No secret outside of your env files")
-        }
+        0 if is_complete(result) => good("✓ ") + strong("No secret outside of your env files"),
         0 => warn("! ") + strong("No secret outside of your env files in what could be read"),
         _ => {
             let line = bad("✗ ") + strong(plural(found, "secret")) + " outside of your env files";

@@ -607,7 +607,10 @@ fn a_change_is_shown_before_it_is_made() {
 #[test]
 fn a_long_line_of_a_change_is_shown_completely() {
     let names: Vec<String> = (0..150).map(|at| format!("NAME_{at:03}")).collect();
-    let code: Vec<String> = names.iter().map(|it| format!("use(process.env.{it})\n")).collect();
+    let code: Vec<String> = names
+        .iter()
+        .map(|it| format!("use(process.env.{it})\n"))
+        .collect();
     let values: Vec<String> = names.iter().map(|it| format!("{it}=1\n")).collect();
     let (_dir, project) = read_files(&[
         ("package.json", r#"{"name":"shop","workspaces":["apps/*"]}"#),
@@ -1289,7 +1292,10 @@ fn names_what_a_search_left_out() {
     found.skipped_paths = vec![path.clone()];
     driver.receive(Msg::Leaks(leaks::News::Found(Ok(found))));
     let screen = driver.screen();
-    assert!(screen.contains("Not checked: 11 files over the size limit"), "{screen}");
+    assert!(
+        screen.contains("Not checked: 11 files over the size limit"),
+        "{screen}"
+    );
     assert!(!screen.contains("9.jsonl"), "{screen}");
     driver.keys("n");
     let screen = driver.screen();

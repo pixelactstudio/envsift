@@ -426,7 +426,11 @@ impl Trace {
         let is_variable = |row: &&Row| matches!(row, Row::Variable(_));
         let count = if self.query.is_empty() {
             let variables = self.rows.iter().filter(is_variable).count();
-            let verb = if self.is_partly_unseen() { "seen" } else { "read" };
+            let verb = if self.is_partly_unseen() {
+                "seen"
+            } else {
+                "read"
+            };
             dim(format!("{} {verb}", plural(variables, "variable")))
         } else {
             accent(self.rows.len().to_string()) + dim(" found")
