@@ -111,8 +111,10 @@ impl Screen {
 /// Ends the command `pid` when envsift gets killed. A write to a pipe that nobody reads would end
 /// it, but a write to a terminal that is gone only fails, and many programs ignore that.
 fn watch(pid: u32) -> io::Result<Child> {
+    // After Ctrl-Z a command only hears about the first signal when it goes on.
+    let line = "read -r end; kill -HUP \"$1\"; kill -CONT \"$1\"";
     Command::new("/bin/sh")
-        .args(["-c", "read -r end; kill -HUP \"$1\"", "sh"])
+        .args(["-c", line, "sh"])
         .arg(pid.to_string())
         .env_clear()
         .stdin(Stdio::piped())
@@ -137,4 +139,32 @@ pub fn open() -> io::Result<(OwnedFd, File)> {
         .custom_flags(i32::try_from(OFlags::NOCTTY.bits()).unwrap_or_default())
         .open(OsStr::from_bytes(path.to_bytes()))?;
     Ok((inner, user))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
+    use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+    use nix::unistd::Pid;
+
+    use super::*;
+
+    #[test]
+    fn a_stopped_command_ends_with_envsift_too() {
+        let mut shell = Command::new("sh");
+        let mut command = shell
+            .args(["-c", "kill -STOP $$; sleep 60"])
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_raw(i32::try_from(command.id()).unwrap());
+        let status = waitpid(pid, Some(WaitPidFlag::WUNTRACED)).unwrap();
+        assert!(matches!(status, WaitStatus::Stopped(..)), "{status:?}");
+
+        let mut watcher = watch(command.id()).unwrap();
+        // The pipe closes when envsift is gone.
+        drop(watcher.stdin.take());
+        assert_eq!(command.wait().unwrap().signal(), Some(1));
+        watcher.wait().unwrap();
+    }
 }
