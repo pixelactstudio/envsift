@@ -134,6 +134,7 @@ impl<'a> Facts<'a> {
             let mut readers = fact.readers.iter();
             let reader = readers.find(|reader| reader.app.dir == app.dir);
             automatic::set_by(name).is_none()
+                && !self.inventory.is_optional(name)
                 && reader.is_some_and(|reader| self.inventory.is_read(name, &[*reader]))
         });
         let first = wanted.next();
@@ -789,6 +790,11 @@ mod tests {
         assert_eq!(ids(&findings(&inventory, None)), [""; 0]);
         let root = &inventory.workspace.apps[0];
         assert!(Facts::new(&inventory, None, &|_| false).is_not_set_up(root));
+        // The code can do without these, so nothing has to be set up.
+        let (_other, optional) = inventory_of(&[("env.ts", "use(process.env.PORT ?? 3000);\n")]);
+        let root_of_other = &optional.workspace.apps[0];
+        let facts = Facts::new(&optional, None, &|_| false);
+        assert!(!facts.is_not_set_up(root_of_other));
         // The shell can have the values, as in a container.
         assert!(!Facts::new(&inventory, None, &|_| true).is_not_set_up(root));
 
