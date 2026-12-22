@@ -106,6 +106,23 @@ impl App {
         own.or_else(|| others.find(|loader| *loader == Loader::PythonDotenv))
     }
 
+    /// The env file outside its folder that the code of the app names, with
+    /// `dotenv.config({ path: "../../.env" })`. The file does not have to exist. Nothing reads an
+    /// env file in the folder then, unless [`Workspace::env_files_of`] has it.
+    pub fn file_elsewhere(&self) -> Option<&str> {
+        let mut loads = self.loads.iter().filter(|_| !self.loads_itself());
+        loads
+            .find(|load| load.elsewhere)
+            .map(|load| load.path.as_str())
+    }
+
+    /// Whether the framework looks for env files without being asked, wherever the app runs.
+    fn loads_itself(&self) -> bool {
+        self.framework.is_some_and(|framework| {
+            !framework.load_order.is_empty() && !LOADS_IN_CODE.contains(&framework.id.as_str())
+        })
+    }
+
     /// Whether the framework itself loads `path`, in any mode.
     fn has_in_load_order(&self, path: &str) -> bool {
         let name = file_name(path);
@@ -194,12 +211,32 @@ pub fn load_in(app: Option<&App>, files: &[(&str, &Document)], shell: Shell<'_>)
     let mut found = Loaded::default();
     for (loader, files) in groups {
         let mut own = loader::load(loader, &files, shell);
-        own.values
-            .retain(|name, _| winners[name.as_str()] == loader);
+        let replaced = &mut own.replaced;
+        own.values.retain(|name, value| {
+            let wins = winners[name.as_str()] == loader;
+            if !wins {
+                replaced.push((name.clone(), std::mem::take(value)));
+            }
+            wins
+        });
         found.add(own);
     }
     found
 }
+
+/// Frameworks and libraries that load an env file only when the code of the app or a compose file
+/// asks for it.
+const LOADS_IN_CODE: &[&str] = &[
+    "django",
+    "docker-compose",
+    "dotenv-expand",
+    "fastapi",
+    "generic",
+    "go-godotenv",
+    "nestjs",
+    "node-dotenv",
+    "python-dotenv",
+];
 
 /// File names that say something about a package, besides env files.
 static MARKERS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
@@ -401,6 +438,9 @@ impl Workspace {
         for load in app.loads.iter().filter(|load| !load.first) {
             self.add_load(&mut found, app, load, mode);
         }
+        if !app.loads_itself() {
+            order_like_compose(&mut found, app);
+        }
         if self.kind == Some(WorkspaceKind::Nx) {
             for path in [".env.local", ".env"] {
                 self.add_file(&mut found, path, &LoadReason::Workspace);
@@ -473,7 +513,11 @@ impl Workspace {
         let loads_none = app.framework.is_none_or(|it| it.load_order.is_empty());
         let generic = framework("generic").filter(|_| loads_none);
         let detected = app.frameworks.iter().copied();
-        for framework in detected.chain(generic) {
+        // The folder is only a guess when nothing but the reason `Framework` leads there.
+        let is_guess = *reason == LoadReason::Framework && app.file_elsewhere().is_some();
+        let is_called = |framework: &Framework| LOADS_IN_CODE.contains(&framework.id.as_str());
+        let frameworks = detected.chain(generic);
+        for framework in frameworks.filter(|framework| !(is_guess && is_called(framework))) {
             let mode = mode.unwrap_or(&framework.default_mode);
             let paths = framework.files_for(mode);
             for (template, path) in framework.load_order.iter().zip(paths) {
@@ -506,6 +550,27 @@ impl Workspace {
         if !is_known {
             found.push(added);
         }
+    }
+}
+
+/// Puts the files of `env_file` lists in the order of Compose, where a later file wins also over
+/// `.env`. The container has their values before the app starts.
+fn order_like_compose(found: &mut [AppEnvFile], app: &App) {
+    let is_compose = |load: &&Load| matches!(load.reason, LoadReason::Compose { .. });
+    let listed: Vec<&str> = app
+        .loads
+        .iter()
+        .filter(is_compose)
+        .map(|load| load.path.as_str())
+        .collect();
+    let rank = |file: &AppEnvFile| listed.iter().position(|path| *path == file.path);
+    let places: Vec<usize> = (0..found.len())
+        .filter(|at| rank(&found[*at]).is_some())
+        .collect();
+    let mut files: Vec<AppEnvFile> = places.iter().map(|at| found[*at].clone()).collect();
+    files.sort_by_key(rank);
+    for (at, file) in places.into_iter().zip(files) {
+        found[at] = file;
     }
 }
 

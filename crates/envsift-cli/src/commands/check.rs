@@ -20,7 +20,7 @@ use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
 use envsift_core::inventory::{Inventory, Place};
 use envsift_core::parser::parse;
-use envsift_core::scanner::{Scope, Unreadable, scan_source};
+use envsift_core::scanner::{Scope, Unreadable, possible_names};
 use envsift_core::workspace::App;
 use serde::Serialize;
 use serde_json::json;
@@ -256,8 +256,7 @@ impl Before {
                 let names = parse(&text).entries.into_iter().map(|entry| entry.key);
                 before.listed.insert(file, names.collect());
             } else {
-                let usages = scan_source(&file, &text).into_iter();
-                before.mentioned.extend(usages.map(|usage| usage.variable));
+                before.mentioned.extend(possible_names(&file, &text));
             }
         }
         Ok(before)

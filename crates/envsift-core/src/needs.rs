@@ -152,6 +152,7 @@ pub fn find_in_source(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<N
         }
         Some(Language::Ruby) => matches(&RUBY_FETCH, text, &mut found),
         Some(Language::Rust) => matches(&RUST_EXPECT, text, &mut found),
+        Some(Language::Go) => matches(&GO_REQUIRED, text, &mut found),
         Some(Language::Compose) => matches(&COMPOSE_REQUIRED, text, &mut found),
         Some(Language::Prisma) => matches(&PRISMA_URL, text, &mut found),
         _ => {}
@@ -218,6 +219,15 @@ static RUST_EXPECT: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(
         r#"\benv::var\(\s*"([A-Z][A-Z0-9_]*)"\s*\)\s*\.(?:expect|unwrap)\(|\benv!\(\s*"([A-Z][A-Z0-9_]*)""#,
     )
+});
+
+/// `env:"NAME,required"`, `env:"NAME" env-required:"true"` and `envconfig:"NAME" required:"true"`.
+/// The library stops the app without them.
+static GO_REQUIRED: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"\b(?:env|envconfig):"([A-Z][A-Z0-9_]*)(?:"[^`\n]*\b(?:env-)?required:"true""#,
+        r#"|[^"\n]*,\s*(?:required|notEmpty)\b)"#,
+    ))
 });
 
 /// `${NAME:?message}` and `${NAME?message}`.

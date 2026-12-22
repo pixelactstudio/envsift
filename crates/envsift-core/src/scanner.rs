@@ -4,11 +4,14 @@
 //! and runs the extractor for each file's language.
 //! [`scan_source`] does the same for one file already in memory.
 
+mod clues;
 mod extract;
+mod go;
 mod javascript;
 mod python;
 mod shell;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 pub use extract::Language;
 
+use self::clues::{Clues, Source};
 use crate::tree::{self, Code, in_parallel};
 
 /// Files larger than this are not read by default.
@@ -45,6 +49,7 @@ pub const SKIP_DIRS: &[&str] = &[
 /// Folders with tests.
 const TEST_DIRS: &[&str] = &[
     "__checks__",
+    "__e2e__",
     "__fixtures__",
     "__mocks__",
     "__tests__",
@@ -152,6 +157,7 @@ impl Scope {
                 ".e2e-spec.",
             ])
             || name.starts_with("test_")
+            || matches!(name, "tests.rs" | "tests.py")
             || word == "conftest";
         if is_test { Self::Test } else { Self::App }
     }
@@ -242,37 +248,57 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
 /// Finds every env var mention in the files that a walk over `root` found.
 pub(crate) fn read_code(root: &Path, code: Code, options: &ScanOptions) -> ScanResult {
     let found = in_parallel(&code.files, options.threads, |path| {
-        let language = Language::detect(path)?;
-        let bytes = read(&root.join(path), options.max_file_bytes);
-        Some(match bytes {
-            Ok(bytes) => Ok(extract::extract(
-                language,
-                path,
-                &String::from_utf8_lossy(&bytes),
-            )),
-            Err(reason) => Err(Unreadable {
-                file: path.to_owned(),
-                reason,
-            }),
-        })
+        read_file(root, path, options.max_file_bytes)
     });
     let mut result = ScanResult {
         files: code.files,
         unreadable: code.unreadable,
         ..ScanResult::default()
     };
+    let mut clues = Clues::default();
     for file in found {
         match file {
-            Ok(usages) => {
+            Found::Source(source) => {
                 result.files_scanned += 1;
-                result.usages.extend(usages);
+                clues.add(source);
             }
-            Err(unreadable) => result.unreadable.push(unreadable),
+            Found::Foreign(language, file) => clues.add_foreign(language, &file),
+            Found::Unreadable(unreadable) => result.unreadable.push(unreadable),
         }
     }
+    let (usages, foreign) = clues.finish();
+    result.usages = usages;
+    result.unreadable.extend(foreign);
     sort_usages(&mut result.usages);
     result.unreadable.sort();
     result
+}
+
+/// What the scanner makes of one file.
+enum Found {
+    Source(Source),
+    /// It reads the env in this language, which the scanner cannot read.
+    Foreign(&'static str, String),
+    Unreadable(Unreadable),
+}
+
+fn read_file(root: &Path, path: &str, max_bytes: u64) -> Option<Found> {
+    let language = Language::detect(path);
+    let foreign = clues::foreign_language(path);
+    if language.is_none() && foreign.is_none() {
+        return None;
+    }
+    let file = path.to_owned();
+    let bytes = match read(&root.join(path), max_bytes) {
+        Ok(bytes) => bytes,
+        Err(reason) => return language.map(|_| Found::Unreadable(Unreadable { file, reason })),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if let Some(language) = language {
+        return Some(Found::Source(extract::extract(language, path, &text)));
+    }
+    let foreign = foreign.filter(|language| clues::mentions_env(language, &text))?;
+    Some(Found::Foreign(foreign, file))
 }
 
 /// The bytes of a file, or why there are none.
@@ -292,15 +318,31 @@ pub(crate) fn reason(error: &io::Error) -> String {
 }
 
 /// Finds env var mentions in one file. `path` is relative to the project root and decides the
-/// language and the client or server context.
+/// language and the client or server context. Other files are not known here, so a call of a
+/// function from one of them is no mention.
 pub fn scan_source(path: &str, text: &str) -> Vec<Usage> {
     let path = path.replace('\\', "/");
     let Some(language) = Language::detect(&path) else {
         return Vec::new();
     };
-    let mut usages = extract::extract(language, &path, text);
+    let mut clues = Clues::default();
+    clues.add(extract::extract(language, &path, text));
+    let (mut usages, _) = clues.finish();
     sort_usages(&mut usages);
     usages
+}
+
+/// Names that one file mentions or may mention: also those that only count when another file says
+/// so, such as `requireEnv("API_KEY")` with a function that is imported.
+pub fn possible_names(path: &str, text: &str) -> BTreeSet<String> {
+    let path = path.replace('\\', "/");
+    let Some(language) = Language::detect(&path) else {
+        return BTreeSet::new();
+    };
+    let source = extract::extract(language, &path, text);
+    let open = source.open.into_iter().map(|(_, usage)| usage);
+    let usages = source.usages.into_iter().chain(open);
+    usages.map(|usage| usage.variable).collect()
 }
 
 fn sort_usages(usages: &mut Vec<Usage>) {
@@ -442,6 +484,9 @@ mod tests {
             ("spec/pay_spec.rb", Scope::Test),
             ("api/conftest.py", Scope::Test),
             ("api/test_app.py", Scope::Test),
+            ("shop/tests.py", Scope::Test),
+            ("src/http/tests.rs", Scope::Test),
+            ("app/__e2e__/pay.ts", Scope::Test),
             ("pkg/env_test.go", Scope::Test),
             ("apps/web/playwright.config.ts", Scope::Test),
             (".github/workflows/ci.yml", Scope::Ci),
@@ -477,6 +522,12 @@ mod tests {
         assert_eq!(names, ["B", "A"]);
         assert_eq!(usages[0].file, "app/api/route.ts");
         assert_eq!(scan_source("notes.txt", "process.env.A"), []);
+
+        // Only the other file knows whether this is a read.
+        let text = "import { need } from './env'\nneed('A') + process.env.B";
+        assert_eq!(scan_source("a.ts", text).len(), 1);
+        let names: Vec<String> = possible_names("a.ts", text).into_iter().collect();
+        assert_eq!(names, ["A", "B"]);
     }
 
     #[test]

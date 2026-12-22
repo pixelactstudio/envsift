@@ -9,10 +9,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of};
-use envsift_core::loader::Loaded;
+use envsift_core::loader::{Loaded, Loader};
 use envsift_core::parser::{Document, is_env_name, parse};
 use envsift_core::rules;
-use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
+use envsift_core::scrub::{
+    LOCAL_ENVIRONMENTS, Scrubber, Together, UNNAMED, is_secret_name, is_sensitive,
+};
 use envsift_core::shape::{Shape, ShapeKind, shape};
 use envsift_core::workspace::{App, Workspace, load_in};
 use envsift_crypto::identity::Identities;
@@ -30,9 +32,6 @@ use crate::share::{failed, identities, team_env};
 
 /// Environment used when a command gets no `--env`.
 pub const DEFAULT_ENV: &str = team::DEFAULT_ENV;
-
-/// Stands for a secret in an env file that has no name.
-const UNNAMED: &str = "SECRET";
 
 /// Where the values of an environment come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -338,10 +337,17 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
         .filter(|(name, _)| is_env_name(name))
         .map(|(name, value)| (name, Zeroizing::new(value)))
         .collect();
-    for entry in files.iter().flat_map(|(_, document)| &document.entries) {
-        let readings = entry.readings();
-        known.extend(readings.map(|it| (entry.key.clone(), Zeroizing::new(it.to_owned()))));
+    for (path, document) in &files {
+        let read_by = app.and_then(|app| app.loader(path));
+        let read_by = read_by.unwrap_or(Loader::Dotenv);
+        // `A=${KEY}` is no value but says what is in it, and `found` knows that.
+        let entries = document.entries.iter();
+        for entry in entries.filter(|entry| read_by.references(entry).is_empty()) {
+            let readings = entry.readings();
+            known.extend(readings.map(|it| (entry.key.clone(), Zeroizing::new(it.to_owned()))));
+        }
     }
+    known.append(&mut found.replaced);
     find_held_secrets(&mut variables, known, &found);
     let files = loaded.iter().map(|file| file.path.clone()).collect();
     workspace.env_files.extend(others);
@@ -377,7 +383,7 @@ fn find_held_secrets(variables: &mut [Variable], known: team_env::Values, loaded
     for variable in variables.iter() {
         secrets.push((variable.name.clone(), variable.value.clone()));
     }
-    secrets.retain(|(name, value)| is_sensitive(name, value));
+    secrets.retain(|(name, value)| is_sensitive(name, value) && !is_reference(value));
     secrets.sort_by(|(name, value), (other_name, other)| {
         let by_length = other.len().cmp(&value.len());
         by_length.then_with(|| (name, value.as_str()).cmp(&(other_name, other.as_str())))
@@ -392,17 +398,13 @@ fn find_held_secrets(variables: &mut [Variable], known: team_env::Values, loaded
         // secret counts however it got there.
         let is_note = !is_sensitive(own, value);
         let is_here = |secret: &str| value.contains(secret.trim());
-        // Another line for the same variable, but not one that says `KEY=a${KEY}` itself.
-        let refers = [format!("${own}"), format!("${{{own}")];
-        let is_older = |secret: &str| {
-            secret != value.as_str() && !refers.iter().any(|text| secret.contains(text))
-        };
         let (holds, changed): (Vec<_>, Vec<_>) = secrets
             .iter()
             .filter(|(name, secret)| {
                 let is_source = sources.contains(name.as_str());
                 if name == own {
-                    is_older(secret) && (is_source || is_here(secret))
+                    // What another line for the same variable says.
+                    secret != value && (is_source || is_here(secret))
                 } else {
                     is_source || is_note && is_here(secret)
                 }
@@ -421,6 +423,13 @@ fn find_held_secrets(variables: &mut [Variable], known: team_env::Values, loaded
         variable.holds = holds.iter().filter(|it| !is_copy(it)).cloned().collect();
         variable.holds_changed = changed;
     }
+}
+
+/// Whether a value is nothing but `${NAME}`, which a loader left as it is.
+fn is_reference(value: &str) -> bool {
+    let name = value.trim().strip_prefix("${");
+    name.and_then(|name| name.strip_suffix('}'))
+        .is_some_and(is_env_name)
 }
 
 /// The variables of this process, by the names that a command knows. Leaves out what is not text.
@@ -482,7 +491,12 @@ fn load_order<'a>(workspace: &'a Workspace, here: &str, env: &str) -> Vec<&'a En
         found.truncate(1);
         return found;
     }
-    let named = |name: &str| own.iter().copied().find(|file| file.file_name() == name);
+    // Nothing reads the files in the folder when the code names one somewhere else.
+    let is_read = app.is_none_or(|app| app.file_elsewhere().is_none());
+    let named = |name: &str| {
+        let mut own = own.iter().copied().filter(|_| is_read);
+        own.find(|file| file.file_name() == name)
+    };
     if framework.is_none() && canonical == DEFAULT_ENV {
         found.extend(named(".env.local"));
     }
@@ -561,6 +575,8 @@ pub fn scrub_set(
     identities: Option<&Identities>,
     loaded: Option<&EnvValues>,
 ) -> Result<Scrubber, CliError> {
+    // What stands together, and the environment it is for.
+    let mut files: Vec<(Option<String>, team_env::Values)> = Vec::new();
     let mut pairs: team_env::Values = Vec::new();
     for variable in loaded.into_iter().flat_map(|loaded| &loaded.variables) {
         for name in &variable.holds_changed {
@@ -570,6 +586,10 @@ pub fn scrub_set(
             pairs.push((variable.name.clone(), value.clone()));
         }
     }
+    let environment = loaded
+        .filter(|loaded| linked_envs(loaded).is_empty())
+        .map(|loaded| canonical_env(&loaded.env));
+    files.push((environment, std::mem::take(&mut pairs)));
     let known = loaded.and_then(|loaded| loaded.workspace.as_ref());
     let mut folders = scrubbed_folders(&ctx.root);
     for folder in &folders {
@@ -581,10 +601,17 @@ pub fn scrub_set(
                 .map_err(|error| failed("env_files", error.to_string()))?;
             &read
         };
+        // The files in a folder say together whether a password is for this computer.
+        let mut local: BTreeMap<&str, team_env::Values> = BTreeMap::new();
         for file in &workspace.env_files {
             if file.is_example() {
                 continue;
             }
+            let pairs = if is_local(file) {
+                local.entry(file.directory()).or_default()
+            } else {
+                &mut pairs
+            };
             // Values that a later line overrides are in the file too, and `cat` prints them.
             for entry in &file.document.entries {
                 for value in entry.readings() {
@@ -600,7 +627,17 @@ pub fn scrub_set(
                 pairs.extend(written_values(&String::from_utf8_lossy(&text)));
             }
         }
-        pairs.extend(filled_in(workspace));
+        for (app, values) in filled_in(workspace) {
+            let loaded = workspace.env_files_of(app, None);
+            let mut loaded = loaded.iter().filter_map(|it| workspace.env_file(&it.path));
+            if loaded.all(is_local) {
+                local.entry(&app.dir).or_default().extend(values);
+            } else {
+                pairs.extend(values);
+            }
+        }
+        let local = local.into_values();
+        files.extend(local.map(|values| (Some(DEFAULT_ENV.to_owned()), values)));
     }
     let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
     if !folders.contains(&root) {
@@ -610,14 +647,28 @@ pub fn scrub_set(
         pairs.extend(team_pairs(ctx, folder, identity, identities)?);
     }
     pairs.extend(secret_process_env(process_variables()));
-    let pairs = pairs
+    files.push((None, pairs));
+    let files: Vec<Together<'_>> = files
         .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()));
-    Scrubber::for_variables(pairs).map_err(|error| failed("scrub", error.to_string()))
+        .map(|(environment, pairs)| Together {
+            environment: environment.as_deref(),
+            variables: pairs
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect(),
+        })
+        .collect();
+    Scrubber::for_files(&files).map_err(|error| failed("scrub", error.to_string()))
 }
 
-/// Values that are only complete when the loader of an app has filled in `${NAME}`.
-fn filled_in(workspace: &Workspace) -> team_env::Values {
+/// Whether an env file is only for the computer of a developer. A link can lead to any other one.
+fn is_local(file: &EnvFile) -> bool {
+    !file.is_link() && LOCAL_ENVIRONMENTS.contains(&file.environment.as_str())
+}
+
+/// Values that are only complete when the loader of an app has filled in `${NAME}`, with the other
+/// values that the app gets.
+fn filled_in(workspace: &Workspace) -> Vec<(&App, team_env::Values)> {
     let files = workspace.env_files.iter().filter(|file| !file.is_example());
     let entries = files.flat_map(|file| &file.document.entries);
     let names: BTreeSet<&str> = entries
@@ -633,20 +684,18 @@ fn filled_in(workspace: &Workspace) -> team_env::Values {
     let shell = lock::shell();
     for app in &workspace.apps {
         let loaded = workspace.load_of(app, None, &shell);
-        for (name, value) in loaded
-            .values
-            .iter()
-            .filter(|(name, _)| names.contains(name.as_str()))
-        {
-            // The scrubber decides by the name, and this can be a secret with another one.
-            let sources = loaded.sources_of(name);
-            for name in sources.into_iter().chain([name.as_str()]) {
-                let pair = (name.to_owned(), value.clone());
-                if !found.contains(&pair) {
-                    found.push(pair);
-                }
-            }
+        let mut given = loaded.values.keys();
+        if !given.any(|name| names.contains(name.as_str())) {
+            continue;
         }
+        let mut pairs = Vec::new();
+        for (name, value) in &loaded.values {
+            // The scrubber decides by the name, and this can be a secret with another one.
+            let sources = loaded.sources_of(name).into_iter();
+            let names = sources.chain([name.as_str()]);
+            pairs.extend(names.map(|name| (name.to_owned(), value.clone())));
+        }
+        found.push((app, pairs));
     }
     found
 }
@@ -1023,13 +1072,49 @@ mod tests {
     }
 
     #[test]
+    fn a_line_with_a_reference_is_no_secret_itself() {
+        let load = |(manifest, content): (&str, &str), text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(manifest), content).unwrap();
+            fs::write(dir.path().join(".env"), text).unwrap();
+            from_files(dir.path(), "development").unwrap()
+        };
+        let go = "module x\n\nrequire github.com/joho/godotenv v1.5.1\n";
+        let circle = "ACME_API_KEY=a1B2c3D4e5F6g7H8\n\
+                      ACME_STRIPE=${ACME_API_KEY}\n\
+                      ACME_API_KEY=${ACME_STRIPE}\n";
+        let loaded = load(("go.mod", go), circle);
+        let labels = [
+            "ACME_API_KEY (from ACME_STRIPE)",
+            "ACME_STRIPE (from ACME_API_KEY)",
+        ];
+        assert_eq!(loaded.labels(), labels);
+        for variable in &loaded.variables {
+            assert_eq!(variable.value.as_str(), "a1B2c3D4e5F6g7H8");
+            assert_eq!(variable.holds_changed, BTreeSet::new());
+        }
+
+        // Only a loader that fills in `$NAME` takes the first line for a reference.
+        let old = "q7$ODD_PASSWORDxK9mN2pQ";
+        let text = format!("ODD_PASSWORD='{old}'\nODD_PASSWORD=https://${{ODD_PASSWORD}}/\n");
+        let loaded = load(("requirements.txt", "python-dotenv\n"), &text);
+        let variable = &loaded.variables[0];
+        assert_eq!(variable.value.as_str(), format!("https://{old}/"));
+        assert_eq!(variable.secrets_from(), BTreeSet::from(["ODD_PASSWORD"]));
+        assert_eq!(variable.shape().host.as_deref(), Some("hidden"));
+        assert_eq!(variable.label(), "ODD_PASSWORD");
+    }
+
+    #[test]
     fn hides_values_that_are_put_together() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("package.json"), NEXT).unwrap();
         let env = "A=x1\nTOKEN=${A}-y2\nB=1\nNOTE=<$TOKEN>\n";
         fs::write(dir.path().join(".env"), env).unwrap();
-        let found = filled_in(&Workspace::discover(dir.path()).unwrap());
-        let found: Vec<(&str, &str)> = found
+        let workspace = Workspace::discover(dir.path()).unwrap();
+        let found = filled_in(&workspace);
+        let found: Vec<(&str, &str)> = found[0]
+            .1
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
@@ -1041,7 +1126,8 @@ mod tests {
         ] {
             assert!(found.contains(&pair), "{pair:?} is not in {found:?}");
         }
-        assert!(found.iter().all(|(name, _)| *name != "B"));
+        // It can say that a password is for another computer.
+        assert!(found.contains(&("B", "1")), "{found:?}");
     }
 
     #[test]

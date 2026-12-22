@@ -1,0 +1,7 @@
+{
+  "name": "api",
+  "main": "src/index.ts",
+  "vars": { "PUBLIC_URL": "https://example.com" }, // reads: PUBLIC_URL
+  "kv_namespaces": [{ "binding": "SESSIONS", "id": "0" }],
+  "durable_objects": { "bindings": [{ "name": "COUNTER", "class_name": "Counter" }] },
+}

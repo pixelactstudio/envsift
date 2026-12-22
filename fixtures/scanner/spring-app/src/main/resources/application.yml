@@ -1,0 +1,9 @@
+server:
+  port: ${PORT:8080} # reads: PORT
+spring:
+  application:
+    name: shop
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:5432/${spring.application.name} # reads: DB_HOST
+    password: ${DB_PASSWORD} # reads: DB_PASSWORD
+  # password: ${OLD_PASSWORD}

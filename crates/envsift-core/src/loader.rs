@@ -7,7 +7,7 @@
 //!
 //! Some loaders also run the command in `$(...)`. Nothing here does: it stays as text.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, btree_map};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -32,6 +32,9 @@ pub type Values = BTreeMap<String, Zeroizing<String>>;
 pub struct Loaded {
     /// The values.
     pub values: Values,
+    /// Values of lines that another line for the same name took the place of. One that came
+    /// between the two can have them inside.
+    pub replaced: Vec<(String, Zeroizing<String>)>,
     /// By name: the variables that a reference in the value was filled in from.
     sources: BTreeMap<String, BTreeSet<String>>,
 }
@@ -54,8 +57,16 @@ impl Loaded {
 
     /// Adds what a weaker file gives.
     pub(crate) fn add(&mut self, other: Self) {
+        self.replaced.extend(other.replaced);
         for (name, value) in other.values {
-            self.values.entry(name).or_insert(value);
+            match self.values.entry(name) {
+                btree_map::Entry::Vacant(place) => {
+                    place.insert(value);
+                }
+                btree_map::Entry::Occupied(known) => {
+                    self.replaced.push((known.key().clone(), value));
+                }
+            }
         }
         for (name, sources) in other.sources {
             self.sources.entry(name).or_default().extend(sources);
@@ -172,14 +183,15 @@ fn expand(loader: Loader, lines: Vec<&Entry>, process: Shell<'_>) -> Loaded {
         let ahead = lines.iter().map(|entry| (entry.key.as_str(), *entry));
         expander.ahead = ahead.collect();
     }
-    let values = lines
-        .into_iter()
-        .map(|entry| (entry.key.clone(), expander.entry(entry)))
-        .collect();
-    Loaded {
-        values,
-        sources: expander.sources,
+    let mut found = Loaded::default();
+    for entry in lines {
+        let value = expander.entry(entry);
+        let replaced = found.values.insert(entry.key.clone(), value);
+        let replaced = replaced.map(|value| (entry.key.clone(), value));
+        found.replaced.extend(replaced);
     }
+    found.sources = expander.sources;
+    found
 }
 
 impl Loader {

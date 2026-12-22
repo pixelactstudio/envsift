@@ -142,6 +142,24 @@ fn a_variable_with_a_default_can_stay_out_of_the_example() {
 }
 
 #[test]
+fn knows_the_functions_of_the_project_that_read_the_env() {
+    let project = Project::empty();
+    project.write(".env.example", "DATABASE_URL=\n");
+    let helper = "export const need = (name) => process.env[name] ?? fail(name);\n";
+    project.write("src/env.js", helper);
+    let app = "import { need } from './env.js';\nneed('DATABASE_URL');\nneed('OLD_NAME');\n";
+    project.write("src/app.js", app);
+    project.init_git();
+    project.git(&["checkout", "--quiet", "-b", "feature"]);
+    project.write("src/app.js", &format!("{app}need('NEW_NAME');\n"));
+    project.commit_all("read one more");
+    let mut check = project.envsift();
+    let out = stdout(check.args(["check", "--base", "main", "--json"]), 1);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(names(&report), [("NEW_NAME".to_owned(), false)]);
+}
+
+#[test]
 fn moving_code_to_another_file_adds_nothing() {
     let project = repository();
     project.git(&["checkout", "--quiet", "main"]);

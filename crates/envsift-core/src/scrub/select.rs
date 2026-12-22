@@ -322,15 +322,16 @@ fn decode_base64(value: &str) -> Option<String> {
 }
 
 /// The parts of a URL that can hold secrets.
-struct Url<'a> {
-    user: Option<&'a str>,
-    password: Option<&'a str>,
+#[derive(Clone, Copy)]
+pub(super) struct Url<'a> {
+    pub(super) user: Option<&'a str>,
+    pub(super) password: Option<&'a str>,
     /// Everything after the host.
     rest: &'a str,
 }
 
 impl<'a> Url<'a> {
-    fn parse(value: &'a str) -> Option<Self> {
+    pub(super) fn parse(value: &'a str) -> Option<Self> {
         let (scheme, rest) = value.split_once("://")?;
         let valid = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme
@@ -377,7 +378,7 @@ impl<'a> Url<'a> {
             .filter(|password| !password.is_empty() && !is_common(&percent_decode(password)))
     }
 
-    fn holds_secret(&self, name: &str) -> bool {
+    pub(super) fn holds_secret(&self, name: &str) -> bool {
         self.real_password().is_some()
             || !self.secrets().is_empty()
             // `https://hooks.example.com/<uuid>`: knowing the address is enough to use it.

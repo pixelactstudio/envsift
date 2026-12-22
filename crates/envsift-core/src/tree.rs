@@ -386,8 +386,8 @@ pub(crate) fn is_code(path: &str) -> bool {
         "package.json",
     ];
     const EXTENSIONS: &[&str] = &[
-        "cfg", "conf", "erb", "fish", "gradle", "hcl", "ini", "mk", "nix", "ps1", "sql", "tf",
-        "toml", "tpl",
+        "cfg", "conf", "dart", "erb", "fish", "gradle", "hcl", "ini", "mk", "nix", "ps1", "scala",
+        "sql", "swift", "tf", "toml", "tpl",
     ];
     let name = path.rsplit('/').next().unwrap_or(path);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);

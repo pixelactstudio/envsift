@@ -7,6 +7,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 use super::{LoadReason, contains, file_name, folder_of, resolve};
 use crate::comments::{Syntax, blank_comments};
 use crate::compose::{COMPOSE_FILES, interpolate};
+use crate::envfiles::is_env_file_name;
 use crate::text::is_env_name;
 
 /// Names (without extension) of files that set up an app, and so load its env files. Every name
@@ -15,10 +16,13 @@ const ENTRY_NAMES: &[&str] = &[
     "__init__",
     "app",
     "app.module",
+    "application",
     "asgi",
+    "boot",
     "bootstrap",
     "db",
     "env",
+    "environment",
     "index",
     "instrumentation",
     "load-env",
@@ -65,6 +69,9 @@ pub(super) struct Load {
     pub reason: LoadReason,
     /// Whether it wins over the framework's own files.
     pub first: bool,
+    /// Whether code of the app names this env file, which is not in the folder of the app. Then
+    /// the library that reads it does not look into that folder by itself.
+    pub elsewhere: bool,
 }
 
 /// Loads by the folder of the package they belong to.
@@ -120,6 +127,17 @@ impl Hint {
             service: None,
         }
     }
+
+    /// The code calls a library that loads the `.env` of the app.
+    fn own_file() -> Self {
+        Self::new((Base::Package, ".env".to_owned()), Target::File)
+    }
+
+    /// The code calls such a library in a way that does not say which file it loads.
+    fn unclear() -> Self {
+        let folder = (Base::Package, String::new());
+        Self::new(folder, Target::Folder { replaces: false })
+    }
 }
 
 /// Env files that the file at `path` loads. `read` returns its text and is only called for files
@@ -140,9 +158,10 @@ pub(super) fn hints(path: &str, read: impl FnOnce() -> Option<String>) -> Vec<Hi
         "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" => js_hints,
         "py" => python_hints,
         "go" => go_hints,
+        "rb" | "ru" => ruby_hints,
         _ => return Vec::new(),
     };
-    let syntax = if extension == "py" {
+    let syntax = if matches!(extension, "py" | "rb" | "ru") {
         Syntax::Hash
     } else {
         Syntax::Slashes
@@ -155,28 +174,40 @@ fn js_hints(text: &str) -> Vec<Hint> {
     if text.contains("dotenv") {
         let first = text.contains("override: true");
         let options = after(text, "path", ':');
-        let mut found: Vec<(Base, String)> = options.flat_map(|rest| paths(rest, text)).collect();
-        let without_path = text.contains("dotenv/config")
-            || text.contains("dotenvx/config")
-            || after(text, "config", '(').any(|rest| rest.starts_with(')'));
-        if without_path {
-            found.push((Base::Package, ".env".to_owned()));
+        let found = options.flat_map(|rest| paths(rest, text));
+        let mut found: Vec<Hint> = found.map(|path| Hint::new(path, Target::File)).collect();
+        if text.contains("dotenv/config") || text.contains("dotenvx/config") {
+            found.push(Hint::own_file());
         }
-        hints.extend(found.into_iter().map(|path| Hint {
-            first,
-            ..Hint::new(path, Target::File)
-        }));
+        // `import { config as loadEnv } from "dotenv"`
+        let alias = text.split_once("config as ");
+        let alias = alias.map(|(_, rest)| first_word(rest));
+        for function in std::iter::once("config").chain(alias) {
+            let calls = after(text, function, '(');
+            found.extend(calls.filter_map(|rest| without_path(expression(rest), text)));
+        }
+        hints.extend(found.into_iter().map(|hint| Hint { first, ..hint }));
     }
     // NestJS
     if after(text, "ignoreEnvFile", ':').any(|rest| rest.starts_with("true")) {
         hints.push(Hint::new((Base::Package, String::new()), Target::Nothing));
     }
     for rest in after(text, "loadEnvFile", '(') {
-        let mut found = paths(rest, text);
+        let found = paths(rest, text);
         if rest.starts_with(')') {
-            found.push((Base::Package, ".env".to_owned()));
+            hints.push(Hint::own_file());
+        } else if found.is_empty() {
+            hints.push(Hint::unclear());
         }
         hints.extend(found.into_iter().map(|path| Hint::new(path, Target::File)));
+    }
+    if text.contains("ConfigModule.forRoot") {
+        let mut named = after(text, "envFilePath", ':').peekable();
+        if named.peek().is_none() && !text.contains("ignoreEnvFile") {
+            hints.push(Hint::own_file());
+        } else if named.any(|rest| paths(rest, text).is_empty()) {
+            hints.push(Hint::unclear());
+        }
     }
     let settings = [
         ("envFilePath", ':', Target::File),
@@ -188,6 +219,31 @@ fn js_hints(text: &str) -> Vec<Hint> {
         hints.extend(found.map(|path| Hint::new(path, target)));
     }
     hints
+}
+
+/// What dotenv loads with these options for `config(...)` when they do not name a file.
+fn without_path(options: &str, text: &str) -> Option<Hint> {
+    if options.is_empty() {
+        return Some(Hint::own_file());
+    }
+    let mut named = after(options, "path", ':').peekable();
+    if named.peek().is_some() {
+        let is_unclear = named.any(|rest| paths(rest, text).is_empty());
+        return is_unclear.then(Hint::unclear);
+    }
+    // `{ path }`, `{ ...options }` and `options`
+    let is_open = !options.starts_with('{') || options.contains("path") || options.contains("...");
+    Some(if is_open {
+        Hint::unclear()
+    } else {
+        Hint::own_file()
+    })
+}
+
+/// The name at the start of `text`.
+fn first_word(text: &str) -> &str {
+    let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    &text[..text.find(|c| !is_part(c)).unwrap_or(text.len())]
 }
 
 fn python_hints(text: &str) -> Vec<Hint> {
@@ -231,6 +287,42 @@ fn go_hints(text: &str) -> Vec<Hint> {
             let found = files.into_iter().map(|file| (Base::Package, file));
             hints.extend(found.map(|path| Hint::new(path, Target::File)));
         }
+    }
+    hints
+}
+
+fn ruby_hints(text: &str) -> Vec<Hint> {
+    let mut hints = Vec::new();
+    if text.contains("dotenv/load") {
+        hints.push(Hint::own_file());
+    }
+    for call in text.split("Dotenv.").skip(1) {
+        let function = first_word(call);
+        if !matches!(function, "load" | "overload") {
+            continue;
+        }
+        let rest = call[function.len()..].trim_start_matches('!');
+        // `Dotenv.load "../.env"` has no brackets.
+        let line = rest.lines().next().unwrap_or_default().trim();
+        let arguments = if rest.starts_with('(') {
+            rest.to_owned()
+        } else {
+            format!("({line}")
+        };
+        let mut found = literal_paths(&arguments);
+        // `File.expand_path("../.env", __FILE__)` starts at the file and not at its folder.
+        let is_from_file = arguments.contains("__FILE__") && !arguments.contains("dirname");
+        for (_, path) in found.iter_mut().filter(|_| is_from_file) {
+            if path.starts_with("../") {
+                path.replace_range(.."../".len(), "");
+            }
+        }
+        if arguments.starts_with("()") || line.is_empty() {
+            hints.push(Hint::own_file());
+        } else if found.is_empty() {
+            hints.push(Hint::unclear());
+        }
+        hints.extend(found.into_iter().map(|path| Hint::new(path, Target::File)));
     }
     hints
 }
@@ -301,6 +393,7 @@ pub(super) fn from_code(loaders: &BTreeMap<String, Vec<Hint>>, dirs: &[&str]) ->
         let folder = folder_of(file);
         for hint in hints {
             let mut package = owner(file);
+            let mut is_app_code = false;
             let reason = if let Some(service) = &hint.service {
                 let context = service.context.as_deref();
                 let built = context.and_then(|context| resolve(folder, context));
@@ -319,6 +412,8 @@ pub(super) fn from_code(loaders: &BTreeMap<String, Vec<Hint>>, dirs: &[&str]) ->
                 if below.split('/').count() > MAX_CODE_DEPTH || is_for_tests(below) {
                     continue;
                 }
+                // `drizzle.config.ts` next to the package.json sets up a tool and not the app.
+                is_app_code = below.contains('/') || !below.contains(".config.");
                 LoadReason::Code { file: file.clone() }
             };
             let base = match hint.base {
@@ -326,7 +421,9 @@ pub(super) fn from_code(loaders: &BTreeMap<String, Vec<Hint>>, dirs: &[&str]) ->
                 Base::File => folder,
             };
             if let Some(path) = resolve(base, &hint.path) {
+                let is_env_file = hint.target == Target::File && is_env_file_name(file_name(&path));
                 loads.entry(package.to_owned()).or_default().push(Load {
+                    elsewhere: is_app_code && is_env_file && !contains(package, &path),
                     path,
                     target: hint.target,
                     reason,
@@ -368,6 +465,7 @@ pub(super) fn from_scripts(dir: &str, scripts: &[(&str, &str)], is_app: bool) ->
                     script: (*name).to_owned(),
                 },
                 first: true,
+                elsewhere: false,
             });
         }
     }
@@ -483,9 +581,16 @@ fn literal_paths(expression: &str) -> Vec<(Base, String)> {
         }
     }
     let has = |word: &str| expression.contains(word);
-    let from_file = ["__dirname", "import.meta", "__file__", "BASE_DIR"]
-        .into_iter()
-        .any(has);
+    let from_file = [
+        "__dirname",
+        "__dir__",
+        "import.meta",
+        "__file__",
+        "__FILE__",
+        "BASE_DIR",
+    ]
+    .into_iter()
+    .any(has);
     let base = if from_file { Base::File } else { Base::Package };
     // `Path(__file__).parent.parent`; Django's BASE_DIR is the folder above the settings.
     let parents = expression.matches(".parent").count().saturating_sub(1);

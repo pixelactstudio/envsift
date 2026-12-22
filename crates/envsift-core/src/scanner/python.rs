@@ -10,6 +10,10 @@ use crate::text::{indent, lines_with_offsets};
 /// Every variable mentioned in `text`, which has no comments anymore.
 pub(super) fn python(text: &str, hits: &mut Vec<Hit>) {
     apply(Group::Python, text, hits);
+    // Without the import it is an argument that a web server fills in.
+    if text.contains("from os import") {
+        apply(Group::PythonEnviron, text, hits);
+    }
     if text.contains("decouple") {
         apply(Group::Decouple, text, hits);
     }
@@ -144,6 +148,10 @@ mod tests {
             ("if 'A' not in os.environ:", "A"),
             ("from os import getenv\ngetenv('A')", "A"),
             (
+                "from os import environ\nenviron['A']; 'B' in environ; (environ.get('C'))",
+                "A B C",
+            ),
+            (
                 "env = os.environ\nenv['A']; env.get('B'); env.get('lower')",
                 "A B",
             ),
@@ -158,6 +166,9 @@ mod tests {
             "env = tool.get('env') or {}\nenv.get('SECRET_REFS')",
             "config('A')",
             "env = os.environ.copy()\nenv['A'] = '1'",
+            "request.environ['REMOTE_ADDR']; request.environ.get('HTTP_HOST')",
+            "from os import path\nrequest.environ['REMOTE_ADDR']",
+            "def app(environ, start):\n    'A' in environ or environ['PATH_INFO']",
         ];
         for text in nothing {
             assert_eq!(names(text), [] as [&str; 0], "{text}");

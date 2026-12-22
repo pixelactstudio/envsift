@@ -39,6 +39,11 @@ static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| {
 static REQUIRED: LazyLock<Regex> =
     LazyLock::new(|| constant_regex(r"(?i)(?:^|\bis |\bare |\()required\b\W*(\w*)"));
 
+/// Says that nothing starts without the variable, whatever else the comment says.
+static TO_START: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(r"(?i)(?:^|\bis |\bare |\()required (?:for [^.,;]{1,40} )?to (?:start|boot)\b")
+});
+
 /// Words of a line that tells where to get a value.
 static WHERE: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(
@@ -107,6 +112,9 @@ fn disabled(comment: &str) -> Option<&str> {
 /// Whether the text calls the variable optional or required. "Required for Google login" says
 /// neither: it depends on what the app is used for.
 fn required(text: &str) -> Option<bool> {
+    if TO_START.is_match(text) {
+        return Some(true);
+    }
     if OPTIONAL.is_match(text) {
         return Some(false);
     }
@@ -254,6 +262,11 @@ mod tests {
             ("Required.", Some(true)),
             ("The database. This is required!", Some(true)),
             ("Main key (required)", Some(true)),
+            (
+                "These two are required for the API to start; use a dummy if you don't need Stripe",
+                Some(true),
+            ),
+            ("Not required to start", Some(false)),
             ("Required for Google login", None),
             ("Tinybird is required for analytics", None),
             ("API key", None),

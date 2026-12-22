@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -14,6 +15,10 @@ use crate::tree::in_parallel;
 
 /// How many alternatives are followed, as in `A ?? B ?? "x"`.
 const MAX_ALTERNATIVES: usize = 5;
+
+/// Lines before and after a read in which its call starts and its default can stand.
+const LINES_BEFORE: usize = 3;
+const LINES_AFTER: usize = 12;
 
 /// The names among `usages` that have a default everywhere the app reads them, with the first
 /// read. One read without a default still needs the variable.
@@ -66,7 +71,9 @@ pub(super) fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, boo
     if sets_variables {
         return Vec::new();
     }
-    let defaults = defaults(language, text);
+    let breaks = text.match_indices('\n').map(|(at, _)| at + 1);
+    let starts: Vec<usize> = std::iter::once(0).chain(breaks).collect();
+    let defaults = defaults(language, text, &starts, usages);
     let lines: Vec<&str> = text.lines().collect();
     // In a Compose file `NAME: value` sets a variable and `${NAME}` reads one. Without a value the
     // container gets an empty string, so a default in the code does not help there.
@@ -76,38 +83,79 @@ pub(super) fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, boo
         language != Language::Compose || names.any(|name| name.as_str() == usage.variable)
     };
     let reads = usages.iter().copied().filter(is_read);
+    // The struct around a Go field can give its name a prefix.
+    let has_prefix = |usage: &Usage| {
+        let mut tags = defaults.iter().filter(|(_, line)| *line == usage.line);
+        language == Language::Go && tags.any(|(name, _)| usage.variable.ends_with(name))
+    };
     reads
         .map(|usage| {
             let place = (usage.variable.as_str(), usage.line);
-            (usage, defaults.contains(&place))
+            (usage, defaults.contains(&place) || has_prefix(usage))
         })
         .collect()
 }
 
 static COMPOSE_NAME: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\$\{?([A-Za-z_]\w*)"));
 
-/// Names with a default behind them, with their line.
-fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
+/// The parts of a text that can say something about one of the usages. `starts` has the place of
+/// every line.
+fn parts(text: &str, starts: &[usize], usages: &[&Usage]) -> Vec<Range<usize>> {
+    let mut lines: Vec<usize> = usages.iter().map(|usage| usage.line).collect();
+    lines.sort_unstable();
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for line in lines {
+        let place = |line: usize| starts.get(line).copied().unwrap_or(text.len());
+        let start = place(line.saturating_sub(1 + LINES_BEFORE));
+        let end = place(line + LINES_AFTER);
+        match found.last_mut() {
+            Some(last) if start <= last.end => last.end = end,
+            _ => found.push(start..end),
+        }
+    }
+    found
+}
+
+/// Names with a default behind them, with their line. Only close to `usages`: these patterns look
+/// at every word.
+fn defaults<'t>(
+    language: Language,
+    text: &'t str,
+    starts: &[usize],
+    usages: &[&Usage],
+) -> BTreeSet<(&'t str, usize)> {
     let patterns: &[&LazyLock<Regex>] = match language {
         Language::Compose | Language::Shell => &[&SHELL],
-        Language::Go => &[&GO, &ARGUMENT],
+        Language::Go => &[&GO, &GO_TAG, &ARGUMENT],
+        Language::Java | Language::Kotlin => &[&OPERATOR, &ARGUMENT, &SPRING],
+        Language::Spring => &[&SPRING],
         Language::Ruby => &[&OPERATOR, &ARGUMENT, &RUBY_BLOCK],
         Language::Rust => &[&RUST, &ARGUMENT],
         _ => &[&OPERATOR, &ARGUMENT],
     };
     let mut found = BTreeSet::new();
-    for pattern in patterns {
-        for captures in pattern.captures_iter(text) {
+    let parts = parts(text, starts, usages);
+    for (pattern, part) in patterns
+        .iter()
+        .flat_map(|pattern| parts.iter().map(move |part| (pattern, part)))
+    {
+        let mut from = part.start;
+        while let Some(captures) = pattern.captures_at(&text[..part.end], from) {
             let (Some(all), Some(name)) = (captures.get(0), captures.name("name")) else {
-                continue;
+                break;
             };
+            from = all.end();
             let default = &text[all.end()..];
-            let has_default = match language {
-                Language::Compose | Language::Shell => !SHELL_NOTHING.is_match(default),
-                _ => captures.name("not").is_none() && is_value(default, name.as_str()),
+            let is_shell = matches!(language, Language::Compose | Language::Shell);
+            let has_default = if captures.name("tag").is_some() {
+                true
+            } else if is_shell || captures.name("placeholder").is_some() {
+                !SHELL_NOTHING.is_match(default)
+            } else {
+                captures.name("not").is_none() && is_value(default, name.as_str())
             };
             if has_default {
-                let line = text[..name.start()].matches('\n').count() + 1;
+                let line = starts.partition_point(|start| *start <= name.start());
                 found.insert((name.as_str(), line));
             }
         }
@@ -154,6 +202,19 @@ static RUST: LazyLock<Regex> = LazyLock::new(|| {
 static GO: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(r#"\bcmp\.Or\(\s*os\.Getenv\(\s*"(?P<name>[A-Za-z_]\w*)"\s*\)\s*,\s*"#)
 });
+
+/// `env:"NAME" envDefault:"x"`, `env:"NAME" env-default:"x"`, `envconfig:"NAME" default:"x"` and
+/// `env:"NAME, default=x"`.
+static GO_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"\b(?:env|envconfig):"(?P<name>[A-Za-z_]\w*)"#,
+        r#"(?:"[^`\n]*\b(?:envDefault|env-default|default):"|[^"\n]*\bdefault=)(?P<tag>[^"\s])"#,
+    ))
+});
+
+/// `${NAME:` of Spring.
+static SPRING: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r"\$\{(?P<name>[A-Z]\w*)(?P<placeholder>:)"));
 
 /// `${NAME:-` and its relatives.
 static SHELL: LazyLock<Regex> =
@@ -233,6 +294,13 @@ mod tests {
     }
 
     #[test]
+    fn finds_defaults_far_down_in_a_file() {
+        let (space, code) = ("\n".repeat(60), "f(1);\n".repeat(60));
+        let text = format!("{space}process.env.A ??\n  'x';\n{code}process.env.B;\nB = 'x';\n");
+        assert_eq!(found("a.js", &text), "A B!");
+    }
+
+    #[test]
     fn finds_defaults_in_javascript() {
         let cases = [
             ("process.env.A ?? '3000'", "A"),
@@ -255,6 +323,16 @@ mod tests {
             ("const { A = 'x', B: b = 'y', C } = process.env", "A B C!"),
             ("Deno.env.get('A') ?? 'x'", "A"),
             ("configService.get<string>('KEY', 'x')", "KEY"),
+            (
+                "const getEnv = (name, other) => process.env[name] ?? other\n\
+                 getEnv('A', 'x') + getEnv('B')",
+                "A B!",
+            ),
+            (
+                "function requireEnv(name, hint) { return process.env[name] }\n\
+                 requireEnv('A', 'Set A first')",
+                "A!",
+            ),
             // The last one decides.
             ("process.env.A ?? process.env.B ?? 'x'", "A B"),
             ("process.env.A || process.env.B", "A! B!"),
@@ -325,6 +403,22 @@ mod tests {
             ("a.exs", "System.get_env(\"A\") || \"x\"", "A"),
             ("a.go", "cmp.Or(os.Getenv(\"A\"), \"x\")", "A"),
             ("a.go", "os.Getenv(\"A\")", "A!"),
+            ("a.go", "A string `env:\"A\" envDefault:\"x\"`", "A"),
+            ("a.go", "A string `env:\"A\" env-default:\"\"`", "A!"),
+            ("a.go", "A string `env:\"A, default=x\"`", "A"),
+            ("a.go", "A string `env:\"A,required\"`", "A!"),
+            (
+                "a.go",
+                "type C struct {\n  A string `env:\"A\" envDefault:\"x\"`\n}\n\
+                 type D struct {\n  C C `envPrefix:\"C_\"`\n}\n",
+                "C_A",
+            ),
+            ("a.java", "@Value(\"${A:x}\") @Value(\"${B:}\")", "A B!"),
+            (
+                "application.yml",
+                "a: ${A:${B:x}}\nb: ${C:${D}}",
+                "A B C! D!",
+            ),
             ("a.rs", "env::var(\"A\").unwrap_or(\"x\".into())", "A"),
             (
                 "a.rs",

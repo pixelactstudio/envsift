@@ -12,13 +12,16 @@ const FRAGMENT_LEN: usize = 12;
 const MIN_FRAGMENTED_LEN: usize = 24;
 
 /// Forms that stand for the whole value: the value itself, base64 (standard and URL-safe, padded
-/// and unpadded), hex, percent-encoding, JSON, HTML and shell escaping, and the value backwards.
+/// and unpadded), hex, percent-encoding, JSON, HTML, shell, YAML and SQL escaping, and the value
+/// backwards.
 /// Duplicates are removed; the raw value comes first. Forms that differ only in letter case are
 /// listed once, because the scrubber ignores case.
 pub fn encoded_forms(value: &str) -> Vec<String> {
     let bytes = value.as_bytes();
     let json = json_escape(value);
     let html = html_escape(value, "&quot;", "&#x27;");
+    // `docker compose config` writes YAML in which a `$` is two.
+    let compose = value.replace('$', "$$");
     let candidates = [
         value.to_owned(),
         STANDARD.encode(bytes),
@@ -48,6 +51,11 @@ pub fn encoded_forms(value: &str) -> Vec<String> {
         // `export -p`, quoted words and `printf %q`.
         escape_with_backslash(value, |c| matches!(c, '\\' | '"' | '$' | '`')),
         value.replace('\'', "'\\''"),
+        // YAML and SQL.
+        value.replace('\'', "''"),
+        compose.replace('\'', "''"),
+        json_escape(&compose),
+        compose,
         escape_with_backslash(value, |c| !c.is_alphanumeric() && !"_@%+=:./-".contains(c)),
         value.chars().rev().collect(),
     ];
@@ -212,6 +220,10 @@ mod tests {
             "p@ss w/rd+&#34;q&#34;&amp;&lt;&#39;$",
             "p@ss w/rd+\\\"q\\\"&<'\\$",
             "p@ss w/rd+\"q\"&<'\\''$",
+            "p@ss w/rd+\"q\"&<''$",
+            "p@ss w/rd+\"q\"&<''$$",
+            "p@ss w/rd+\"q\"&<'$$",
+            "p@ss w/rd+\\\"q\\\"&<'$$",
             "p@ss\\ w/rd+\\\"q\\\"\\&\\<\\'\\$",
             "$'<&\"q\"+dr/w ss@p",
         ] {
