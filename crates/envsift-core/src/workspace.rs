@@ -392,7 +392,7 @@ impl Workspace {
                     continue;
                 }
                 self.add_file(found, &path, reason);
-                if framework.exclusive {
+                if framework.loads_alone(template) {
                     break;
                 }
             }
