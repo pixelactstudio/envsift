@@ -190,6 +190,20 @@ pub struct AiFile {
     pub bytes: u64,
 }
 
+impl AiFile {
+    /// Why no secret is taken out of it in place, `None` for chats and copies in plain text.
+    pub fn kept_reason(&self) -> Option<&'static str> {
+        if matches!(self.how, How::Config | How::Approval) {
+            Some("a config or approval that the tool uses: edit it yourself")
+        } else if format_of(&self.path, self.tool, self.how) == Format::Binary {
+            // A database checks its own pages.
+            Some("a database: delete the chat in the tool")
+        } else {
+            None
+        }
+    }
+}
+
 /// Tool folders moved with environment variables.
 #[derive(Debug, Clone, Default)]
 pub struct Overrides {

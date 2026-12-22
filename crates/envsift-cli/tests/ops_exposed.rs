@@ -321,3 +321,46 @@ fn an_ignored_secret_is_back_when_an_ai_gets_it_again() {
     assert!(stdout.contains("seen again on 2999-01-01"), "{stdout}");
     assert!(!stdout.contains(&password), "{stdout}");
 }
+
+#[test]
+fn redacting_is_only_for_a_person_at_a_terminal() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    let line = serde_json::json!({ "display": format!("charge with {key}") });
+    let chat = sandbox.home_file(".claude/history.jsonl", &format!("{line}\n"));
+    let (stdout, _) = exposed(&sandbox, &["--ai", "--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let id = result["exposures"][0]["id"].as_str().unwrap();
+
+    let (_, stderr) = exposed(&sandbox, &["--redact", id], 2);
+    assert!(stderr.contains("no terminal"), "{stderr}");
+    let mut command = sandbox.envsift(&sandbox.work);
+    command.args(["exposed", "--redact", id]);
+    command
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+    run(&mut command, 3);
+    assert!(fs::read_to_string(&chat).unwrap().contains(&key));
+}
+
+#[test]
+fn kept_copies_are_listed_until_they_are_deleted() {
+    let sandbox = Sandbox::new();
+    // Nothing that any search would know: the folder alone says that it holds secrets.
+    let folder = sandbox.config().join("state/redacted/run");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("0.txt"), "what was taken out\n").unwrap();
+    let (stdout, _) = exposed(&sandbox, &["--ai", "--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(sources(&result["exposures"][0]), ["kept-copy"], "{stdout}");
+    let (stdout, _) = exposed(&sandbox, &["--ai"], 1);
+    assert!(stdout.contains("Delete the folder"), "{stdout}");
+    assert!(
+        !stdout.contains("No secrets found in your AI tools"),
+        "{stdout}"
+    );
+    exposed(&sandbox, &["--only", "ai-chat"], 0);
+
+    fs::remove_dir_all(&folder).unwrap();
+    exposed(&sandbox, &["--ai"], 0);
+}

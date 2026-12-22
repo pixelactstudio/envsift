@@ -1,5 +1,7 @@
 //! `envsift exposed`: find secrets exposed on this machine.
 
+mod redact;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -17,9 +19,10 @@ use crate::config::{Paths, process_env};
 use crate::error::{CliError, ExitStatus};
 use crate::ops::ai::{Overrides, Tool};
 use crate::ops::exposed::{
-    self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Skipped, Source, places,
+    self, AiSecrets, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Skipped, Source, places,
 };
 use crate::ops::ignored::IgnoreList;
+use crate::ops::redact::FOLDER;
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
 use crate::share::failed;
@@ -66,6 +69,17 @@ pub struct ExposedArgs {
     #[arg(long, conflicts_with = "ignore")]
     pub no_ignore: bool,
 
+    /// Take secrets out of the chats and file copies of your AI tools, by the id that the result
+    /// gives each. Shows the files and asks first, and keeps a copy of each.
+    #[arg(long, value_name = "ID", num_args = 1.., value_delimiter = ',')]
+    #[arg(conflicts_with_all = ["ignore", "only", "since", "no_ignore"])]
+    pub redact: Vec<String>,
+
+    /// Put back what `--redact` took out, from the folder of its copies.
+    #[arg(long, value_name = "DIR")]
+    #[arg(conflicts_with_all = ["redact", "ai", "ignore", "only", "since", "no_ignore"])]
+    pub restore: Option<PathBuf>,
+
     /// Home directory to scan (for tests; ENVSIFT_HOME works too).
     #[arg(long, value_name = "DIR", hide = true)]
     pub home: Option<PathBuf>,
@@ -73,6 +87,12 @@ pub struct ExposedArgs {
 
 /// Runs `envsift exposed`.
 pub fn run(ctx: &Context, args: &ExposedArgs) -> CommandResult {
+    if !args.redact.is_empty() {
+        return redact::take_out(ctx, args);
+    }
+    if let Some(folder) = &args.restore {
+        return redact::put_back(ctx, folder);
+    }
     if !args.ignore.is_empty() {
         refuse_agents("leave secrets out of the results")?;
     }
@@ -90,7 +110,7 @@ pub fn run(ctx: &Context, args: &ExposedArgs) -> CommandResult {
         options.ignored.clear();
     }
     let fingerprinter = new_fingerprinter()?;
-    let mut result = collect(ctx.output, &options, &fingerprinter);
+    let (mut result, _) = collect(ctx.output, &options, &fingerprinter);
     let newly = if args.ignore.is_empty() {
         Vec::new()
     } else {
@@ -178,10 +198,14 @@ fn ignore(
 }
 
 /// Scans, with a spinner that shows how much of the AI files is read.
-fn collect(output: Output, options: &ScanOptions, fingerprinter: &Fingerprinter) -> Exposed {
+fn collect(
+    output: Output,
+    options: &ScanOptions,
+    fingerprinter: &Fingerprinter,
+) -> (Exposed, AiSecrets) {
     let spinner = Spinner::start(output, "Looking for secrets");
     let mut shown = None;
-    exposed::scan_with(options, fingerprinter, &mut |done, total| {
+    exposed::search(options, fingerprinter, &mut |done, total| {
         let percent = done.saturating_mul(100).checked_div(total);
         if let Some(percent) = percent.filter(|percent| shown != Some(*percent)) {
             shown = Some(percent);
@@ -233,11 +257,16 @@ pub fn scan_options(
         since: None,
         ids: None,
         ignored: HashMap::new(),
+        copies: None,
     };
-    // What a person ignored stays out of every search of their home: the report's too.
     let paths = own.then(|| Paths::resolve(&process_env).ok()).flatten();
-    if let Some(list) = paths.and_then(|paths| IgnoreList::read(&paths.config)) {
-        list.apply(&mut options);
+    if let Some(paths) = paths {
+        // Copies that `--redact` kept are searched for too.
+        options.copies = Some(paths.state.join(FOLDER));
+        // What a person ignored stays out of every search of their home: the report's too.
+        if let Some(list) = IgnoreList::read(&paths.config) {
+            list.apply(&mut options);
+        }
     }
     Ok(options)
 }
@@ -390,6 +419,12 @@ fn page(result: &Exposed, ai_only: bool, verbose: bool, asked: Option<&str>) -> 
         let how = "Not a secret, or dealt with? --ignore <id> leaves it out from now on.";
         page.line(dim(how));
     }
+    let chat = |at: &Location| matches!(at.source, Source::AiChat | Source::AiCache);
+    let in_chats = |item: &Exposure| item.id.is_some() && item.locations.iter().any(chat);
+    if result.exposures.iter().any(in_chats) {
+        let how = "Rotated it? --redact <id> takes it out of your AI chats.";
+        page.line(dim(how));
+    }
     page
 }
 
@@ -471,6 +506,9 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
         Callout::new(Tone::Warn, "No secrets found in your AI chats")
             .detail(read)
             .detail(detail)
+    } else if holds_copies(result) {
+        Callout::new(Tone::Warn, "No secrets found in your AI chats")
+            .detail("Copies that envsift kept still hold what was taken out of them.")
     } else if !ai.unreadable.is_empty() {
         Callout::new(Tone::Warn, "No secrets found in what could be read")
             .detail("Some AI stores cannot be read, so they are not checked.")
@@ -485,6 +523,13 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
             .detail(read)
             .detail("Tools change their formats, so this is not proof.")
     }
+}
+
+/// Whether a folder of copies that `--redact` kept is still there.
+fn holds_copies(result: &Exposed) -> bool {
+    let copy = |at: &Location| at.source == Source::KeptCopy;
+    let mut exposures = result.exposures.iter();
+    exposures.any(|item| item.locations.iter().any(copy))
 }
 
 /// Secrets that AI tools keep outside their chats.
