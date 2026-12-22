@@ -296,12 +296,16 @@ impl Searcher {
 
     /// Whether `bytes` can hold a secret. Cheap, to skip most of a large file.
     pub fn might_hold(&self, bytes: &[u8]) -> bool {
+        self.has_words(bytes) || self.known.is_match(bytes)
+    }
+
+    /// Whether a rule or a secret-looking name can match in `bytes`.
+    fn has_words(&self, bytes: &[u8]) -> bool {
         let words = [&self.rule_words, &self.name_words];
-        let worded = words
+        words
             .into_iter()
             .flatten()
-            .any(|words| words.is_match(bytes));
-        worded || self.known.is_match(bytes)
+            .any(|words| words.is_match(bytes))
     }
 
     /// Secrets in `text`: what the rules and names find line by line, and every copy of an env
@@ -310,7 +314,8 @@ impl Searcher {
         let lines: Vec<&str> = text.lines().collect();
         let mut found = Vec::new();
         for (index, line) in lines.iter().enumerate() {
-            if !line.contains(ALLOW_MARKER) && self.might_hold(line.as_bytes()) {
+            // Env values are looked for once, over the whole text, in `add_copies`.
+            if !line.contains(ALLOW_MARKER) && self.has_words(line.as_bytes()) {
                 detect::scan_line(line, index + 1, names, &mut found);
             }
         }

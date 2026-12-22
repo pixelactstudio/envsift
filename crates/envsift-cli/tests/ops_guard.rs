@@ -352,6 +352,41 @@ fn settings_of_env_files_are_not_secrets() {
 }
 
 #[test]
+fn pre_commit_follows_renames() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let line = format!("const a = \"{}\";\n", stripe_live());
+    let text = format!("{line}const b = 1;\nconst c = 2;\n");
+    write(&repo.join("old.js"), &text);
+    commit_all(&sandbox, &repo, "old");
+    // Moved as it is: nothing in it is new.
+    sandbox.git(&repo, &["mv", "old.js", "new.js"]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    // Moved and edited: only the added line counts.
+    write(&repo.join("new.js"), &format!("{text}{line}"));
+    sandbox.git(&repo, &["add", "new.js"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("new.js:4:"), "{stderr}");
+    assert!(!stderr.contains("new.js:1:"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn pre_commit_checks_a_link_that_became_a_file() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let link = repo.join("link.js");
+    write(&repo.join("real.js"), "const a = 1;\n");
+    std::os::unix::fs::symlink("real.js", &link).unwrap();
+    commit_all(&sandbox, &repo, "link");
+    fs::remove_file(&link).unwrap();
+    write(&link, &format!("const key = \"{}\";\n", stripe_live()));
+    sandbox.git(&repo, &["add", "link.js"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("link.js:1:"), "{stderr}");
+}
+
+#[test]
 fn a_merge_reports_only_what_it_adds() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("app");
