@@ -6,7 +6,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use zeroize::Zeroizing;
 
@@ -354,15 +353,7 @@ pub(crate) fn tracked_but_ignored(root: &Path) -> HashSet<String> {
 
 /// Runs git in `root` and returns its output, or `None` when git cannot start or fails.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        // A command that the config of the repository names, which must not run here.
-        .args(["-c", "core.fsmonitor=false"])
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
+    let output = crate::git::command(root).args(args).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -371,6 +362,8 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     fn write(root: &Path, path: &str, text: &str) {

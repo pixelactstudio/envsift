@@ -42,6 +42,7 @@ pub mod envfiles;
 pub mod findings;
 pub mod fingerprint;
 pub mod frameworks;
+pub mod git;
 pub mod inventory;
 pub mod loader;
 pub mod needs;
