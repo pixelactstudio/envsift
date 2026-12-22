@@ -1020,10 +1020,20 @@ envsift panic done <VARIABLE>...
 For when an `.env` file was committed. Finds every env file (`.env*`, `*.env`, `.dev.vars*`) ever
 committed on any ref or stash, including on branches that were merged and in merge commits, lists
 the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
-(`git filter-repo`, force-push, what collaborators must do), warning first when there are stashes,
-which a rewrite can delete, then walks you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
-shallow clone lacks older commits: `panic` says so instead of calling the history clean. It never
-fetches, so for a partial clone it says how many versions it could not read, and how to get them.
+(`git filter-repo` or BFG, force-push, what collaborators must do), warning first when there are
+stashes, which the steps can delete, then walks you through a rotation checklist with revoke links.
+Progress is saved in `.envsift/panic-state.json` (gitignored). A shallow clone lacks older commits:
+`panic` says so instead of calling the history clean. It never fetches, so for a partial clone it
+says how many versions it could not read, and how to get them.
+
+The purge commands rewrite a throwaway clone next to the repository (`<name>-purge.git`), so your
+uncommitted work and env files stay where they are. When a remote has the files, the clone is of
+the remote and is force-pushed back to it. Push work that is only here first, ask everyone not to
+push until you are done (the force-push overwrites what they push), and take the protection off a
+protected branch, then clone again. When several remotes have the files, each is cleaned from a
+clone of its own; when only a tag leads to them, only `origin` (or the one remote) is, and `panic`
+names the others to check. When nothing was pushed, the clone is of your folder and its branches
+and tags are fetched back: run `git reset` in any other worktree that `panic` names.
 
 For each file it also says, from this clone alone, which remote branches (as of the last fetch),
 tags and local branches still lead to it, which of them still have a secret in their files, and
@@ -1219,6 +1229,15 @@ reads. Without an example file every name that this code reads counts, and when 
 read at all, every name in the example file of the app. A note says so then, or that nothing is
 known. Names that the platform sets itself never do.
 
+Some apps read their variables through a function of their own, such as `getEnv("JWT_SECRET")`. A
+name from the app's own example file that its code only has as a word counts as missing too. Nobody
+can tell whether it is a read, so the page lists these names in a line of their own: "Named in the
+code, not read in a way EnvSift knows". Comments, docs, tests and config files do not count.
+
+A schema that asks for a name in production only, as in
+`process.env.NODE_ENV === "production" ? z.string() : z.string().optional()`, makes it one that the
+app does not start without.
+
 EnvSift cannot tell which feature an app is used with. When it asks for a name that you do not need,
 write `# optional` above it in the example file.
 
@@ -1246,11 +1265,11 @@ one, or a part of it such as one Worker, gave no answer. The other answers are s
 that is not deployed yet is a note.
 
 `--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
-neededToStart, optional, extra, commands }], notChecked: [{ provider, app, foundIn, reason }],
-errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
+neededToStart, namedInCode, optional, extra, commands }], notChecked: [{ provider, app, foundIn,
+reason }], errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
 `notChecked`. `names` is a count, `neededToStart` lists those of `missing` that the app does not
-start without, and `commands` add what is `missing`. Where a command needs the value, it has
-`<value>`.
+start without, `namedInCode` those that the code only has as a word, and `commands` add what is
+`missing`. Where a command needs the value, it has `<value>`.
 
 ```sh
 VERCEL_TOKEN=<your-token> envsift drift --vercel --env production

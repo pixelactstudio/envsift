@@ -189,15 +189,17 @@ fn read(file: &Path) -> Option<Zeroizing<String>> {
 /// says each is a secret. None when the value is a setting, a default or public.
 fn secrets<'a>(name: &str, value: &'a str, test_file: bool) -> Vec<(&'a str, bool)> {
     let value = value.trim();
+    let login = detect::url_login(value);
     if detect::is_encrypted(value)
         || value.len() < MIN_TRACKED
-        || detect::is_placeholder(value)
+        // A URL is judged by its password: a host can have any such word in its name.
+        || (login.is_none() && detect::is_placeholder(value))
         || detect::is_harmless(value)
         || rules().is_weak_value(value)
     {
         return Vec::new();
     }
-    if let Some(login) = detect::url_login(value) {
+    if let Some(login) = login {
         // A database URL: the whole line and the password alone.
         let weak = detect::is_weak_password(login.user, login.password);
         return if weak {
@@ -496,6 +498,18 @@ mod tests {
         let searcher = Searcher::new(load("SMTP_PASS=Ab12Cd34\n", ""));
         assert_eq!(searcher.find("pw: Ab12Cd34;", Names::Source).len(), 1);
         assert_eq!(searcher.find("hashAb12Cd34ef", Names::Source).len(), 0);
+    }
+
+    #[test]
+    fn tracks_a_password_whatever_the_host_is_called() {
+        let env = format!(
+            "DATABASE_URL=postgres://app:{password}@sample-db.example-shop.io/app\n\
+             TEMPLATE_URL=postgres://app:${{DB_PASSWORD}}@db.acme.io/app\n",
+            password = session(),
+        );
+        let known = load(&env, "");
+        assert_eq!(tracked(&known), ["DATABASE_URL"]);
+        assert_eq!(known.uses_of(&session()).len(), 1);
     }
 
     #[test]

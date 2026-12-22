@@ -3,6 +3,7 @@
 //! Paths are relative to the project root (`-C`), which may be a folder inside the repository.
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
@@ -17,21 +18,26 @@ use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::failed;
 
-/// git in `root`. A repository can come from somebody else, so git starts neither the file monitor
-/// nor the hooks that it brings along. Only in a CI job, where the service made the clone, it may
-/// load what a partial clone lacks.
+/// The protocols that git may use to load something.
+const PROTOCOLS: &str = "GIT_ALLOW_PROTOCOL";
+
+/// git in `root`, also without the hooks that a repository from somebody else brings along. Only
+/// in a CI job, where the service made the clone, it may load what a partial clone lacks.
 fn command(root: &Path) -> Command {
-    let mut git = Command::new("git");
-    git.args(["-c", "core.fsmonitor=false"])
-        .args(["-c", "core.hooksPath=/dev/null", "-C"])
-        .arg(root)
+    let mut command = envsift_core::git::command(root);
+    command
+        .args(["-c", "core.hooksPath=/dev/null"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    if !unattended::is_requested() {
-        // A list of protocols. There is none with this name.
-        git.env("GIT_ALLOW_PROTOCOL", "none");
+    if unattended::is_requested() {
+        // What the job itself allows stays.
+        if let Some(allowed) = env::var_os(PROTOCOLS) {
+            command.env(PROTOCOLS, allowed);
+        } else {
+            command.env_remove(PROTOCOLS);
+        }
     }
-    git
+    command
 }
 
 /// Runs git in `root` and returns stdout, or `None` when it fails.

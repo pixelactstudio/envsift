@@ -179,6 +179,8 @@ impl Git {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        // Nothing here needs more than that: `guard` and `panic` only read through git, and a
+        // partial clone must not fetch what it lacks.
         let mut command = git::command(&self.dir);
         command
             .args(args)

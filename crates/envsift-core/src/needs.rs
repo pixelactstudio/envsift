@@ -72,6 +72,8 @@ pub struct Need {
     /// Whether the app stops without it. False when a schema calls it optional, or when a schema
     /// or every read of it has a default.
     pub required: bool,
+    /// Whether a deployed app stops without it. Some schemas only ask for a name in production.
+    pub required_in_production: bool,
     /// File relative to the project root, with `/` separators.
     pub file: String,
     /// 1-based line.
@@ -118,8 +120,9 @@ pub fn find(
 
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for need in found {
+        let strength = |need: &Need| (need.required, need.required_in_production);
         let known = needs.get(&need.variable);
-        if known.is_none_or(|known| need.required && !known.required) {
+        if known.is_none_or(|known| strength(&need) > strength(known)) {
             needs.insert(need.variable.clone(), need);
         }
     }
@@ -160,6 +163,7 @@ pub fn find_in_source(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<N
         .map(|(variable, required, offset)| Need {
             variable,
             required,
+            required_in_production: required || is_required_in_production(text, offset),
             file: path.to_owned(),
             line: text[..offset].matches('\n').count() + 1,
         })
@@ -381,6 +385,30 @@ fn is_required(text: &str, entry: &str, follow: usize) -> Option<bool> {
     is_required(text, definition_text(&text[definition.end()..]), follow)
 }
 
+/// `NAME: process.env.NODE_ENV === "production" ? `, or the same with `!==`.
+static JS_PRODUCTION: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"^[A-Z][A-Z0-9_]*["']?\s*:\s*[\w.]*\bNODE_ENV\s*"#,
+        r#"(?:(?P<not>!)|=)==?\s*["']production["']\s*\?"#,
+    ))
+});
+
+/// Whether the schema entry at `at` refuses a missing value in production:
+/// `process.env.NODE_ENV === "production" ? z.string() : z.string().optional()`.
+fn is_required_in_production(text: &str, at: usize) -> bool {
+    let Some(captures) = JS_PRODUCTION.captures(&text[at..]) else {
+        return false;
+    };
+    let entry = entry_text(&text[at + captures[0].len()..]);
+    let first = text_until(entry, ':');
+    let branch = if captures.name("not").is_some() {
+        entry[first.len()..].trim_start_matches(':')
+    } else {
+        first
+    };
+    is_required(text, branch, MAX_NAMED) == Some(true)
+}
+
 /// The rest of a top-level definition: up to the next line that starts a new statement.
 fn definition_text(text: &str) -> &str {
     let goes_on = |c: char| c.is_whitespace() || ".)]}?:".contains(c);
@@ -393,6 +421,11 @@ fn definition_text(text: &str) -> &str {
 
 /// An object entry: up to the comma or bracket that ends it, outside strings and comments.
 fn entry_text(text: &str) -> &str {
+    text_until(text, ',')
+}
+
+/// The text up to `end` or a closing bracket, outside brackets, strings and comments.
+fn text_until(text: &str, end: char) -> &str {
     let mut depth = 0_usize;
     let mut quote = None;
     let mut chars = text.char_indices().peekable();
@@ -416,7 +449,7 @@ fn entry_text(text: &str) -> &str {
                 while chars.next_if(|(_, next)| *next != '\n').is_some() {}
             }
             '(' | '[' | '{' => depth += 1,
-            ',' if depth == 0 => return &text[..at],
+            _ if c == end && depth == 0 => return &text[..at],
             ')' | ']' | '}' => {
                 if depth == 0 {
                     return &text[..at];
@@ -711,6 +744,18 @@ export const env = createEnv({
                 "REGION?11"
             ]
         );
+        // Only a deployed app needs it.
+        let production = |text: &str| {
+            let needs = find_in_source("src/env.mjs", text, &names(&["AUTH_SECRET"]));
+            (needs[0].required, needs[0].required_in_production)
+        };
+        assert_eq!(production(text), (false, true));
+        let text = text.replace("=== 'production'", "!== 'production'");
+        assert_eq!(production(&text), (false, false));
+        let turned = text.replace(".min(1)\n", ".min(1).optional()\n");
+        let turned = turned.replace(": z.string().min(1).optional()", ": z.string({ a: 1 })");
+        assert_eq!(production(&turned), (false, true));
+
         let joi = "Joi.object({\n  PORT: Joi.number(),\n  KEY: Joi.string().required(),\n})\
                    .validate(process.env)\n";
         assert_eq!(found("env.js", joi, &["PORT", "KEY"]), ["PORT?2", "KEY!3"]);

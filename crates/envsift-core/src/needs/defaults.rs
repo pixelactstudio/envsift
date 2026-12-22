@@ -47,6 +47,7 @@ pub(super) fn find<'a>(root: &Path, usages: impl Iterator<Item = &'a Usage>) -> 
         .map(|usage| Need {
             variable: usage.variable.clone(),
             required: false,
+            required_in_production: false,
             file: usage.file.clone(),
             line: usage.line,
         })
@@ -125,11 +126,11 @@ fn defaults<'t>(
 ) -> BTreeSet<(&'t str, usize)> {
     let patterns: &[&LazyLock<Regex>] = match language {
         Language::Compose | Language::Shell => &[&SHELL],
-        Language::Go => &[&GO, &GO_TAG],
+        Language::Go => &[&GO, &GO_TAG, &ARGUMENT],
         Language::Java | Language::Kotlin => &[&OPERATOR, &ARGUMENT, &SPRING],
         Language::Spring => &[&SPRING],
         Language::Ruby => &[&OPERATOR, &ARGUMENT, &RUBY_BLOCK],
-        Language::Rust => &[&RUST],
+        Language::Rust => &[&RUST, &ARGUMENT],
         _ => &[&OPERATOR, &ARGUMENT],
     };
     let mut found = BTreeSet::new();
@@ -173,12 +174,12 @@ static OPERATOR: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `getenv("NAME", `, `ENV.fetch("NAME", `, `env.bool("NAME", default=`, `optionalEnv("NAME", `.
-/// The second argument of `requireEnv` is a message.
+/// `getenv("NAME", `, `ENV.fetch("NAME", `, `env.bool("NAME", default=`, and a getter of the app
+/// itself: `getEnv("NAME", `. The second argument of `requireEnv("NAME", ` is a message.
 static ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
-        r"(?-u:\b)(?:(?P<not>(?:require|must|assert|ensure)\w*)",
-        r"|get|getenv|get_env|fetch|setdefault|pop|config|env(?:\.\w+)?|\w*[eE]nv\w*)",
+        r"(?-u:\b)(?:get|fetch|setdefault|pop|config",
+        r"|(?:\w*(?P<not>[Rr]equire|[Aa]ssert|[Mm]ust|[Ee]nsure))?\w*[Ee]nv\w*(?:\.\w+)?)",
         r#"\s*(?:<[^()]*?>)?\s*\(?\s*["'`](?P<name>[A-Za-z_][A-Za-z0-9_]*)["'`]\s*,\s*"#,
         r"(?:[^()]*?\bdefault\s*=\s*)?",
     ))
@@ -279,7 +280,7 @@ static ALTERNATIVE: LazyLock<Regex> = LazyLock::new(|| {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scanner::scan_source;
+    use crate::scanner::{UsageContext, scan_source};
 
     /// `NAME` for a read with a default and `NAME!` for one without.
     fn found(path: &str, text: &str) -> String {
@@ -445,6 +446,31 @@ mod tests {
         ];
         for (path, text, expected) in cases {
             assert_eq!(found(path, text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_getter_of_the_app_can_take_a_default() {
+        let cases = [
+            ("a.ts", "getEnv('A', 'x')", true),
+            ("a.ts", "getEnv<string>(\n  'A',\n  'x',\n)", true),
+            ("a.go", "getEnv(\"A\", \"8080\")", true),
+            ("a.rs", "env_or(\"A\", \"x\")", true),
+            ("a.ts", "getEnv('A')", false),
+            ("a.ts", "getEnv('A', '')", false),
+            ("a.ts", "requireEnv('A', 'Set it')", false),
+            ("a.go", "mustGetEnv(\"A\", \"Set it\")", false),
+        ];
+        for (path, text, expected) in cases {
+            let before = text.split('A').next().unwrap_or_default();
+            let usage = Usage {
+                variable: "A".to_owned(),
+                file: path.to_owned(),
+                line: before.matches('\n').count() + 1,
+                language: String::new(),
+                context: UsageContext::Unknown,
+            };
+            assert_eq!(reads(text, &[&usage]), [(&usage, expected)], "{text}");
         }
     }
 

@@ -6,6 +6,8 @@ mod ops_common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 
 use ops_common::{Sandbox, run, stripe_live, write};
 use serde_json::{Value, json};
@@ -63,8 +65,9 @@ fn finds_an_env_file_deleted_on_another_branch() {
     assert_eq!(leak["provider"], "Stripe");
     assert_eq!(leak["revokeUrl"], "https://dashboard.stripe.com/apikeys");
 
-    let command = report["commands"][0].as_str().unwrap();
-    assert_eq!(command, "git filter-repo --invert-paths --path .env");
+    let command = report["commands"][1].as_str().unwrap();
+    let rewrite = "filter-repo --force --invert-paths --path .env";
+    assert!(command.ends_with(rewrite), "{command}");
     let state_path = repo.join(".envsift").join("panic-state.json");
     let state = fs::read_to_string(state_path).unwrap();
     assert!(state.contains("STRIPE_SECRET_KEY"));
@@ -148,9 +151,10 @@ fn quotes_a_file_name_that_a_shell_would_act_on() {
     write(&repo.join("a;b $(c).env"), &env);
     sandbox.git(&repo, &["add", "-A"]);
     sandbox.git(&repo, &["commit", "-q", "-m", "config"]);
-    let purge = "git filter-repo --invert-paths --path 'a;b $(c).env'";
+    let purge = "filter-repo --force --invert-paths --path 'a;b $(c).env'";
     let (report, stdout) = panic_json(&sandbox, &repo, 1);
-    assert_eq!(report["commands"][0], purge, "{stdout}");
+    let command = report["commands"][1].as_str().unwrap();
+    assert!(command.ends_with(purge), "{stdout}");
     let mut recover = sandbox.envsift(&repo);
     recover.args(["panic", "--yes"]);
     let (stdout, _) = run(&mut recover, 1);
@@ -278,7 +282,7 @@ fn prints_purge_steps_and_the_checklist() {
     command.args(["panic", "--yes"]);
     let (stdout, stderr) = run(&mut command, 1);
     assert!(!stdout.contains(&key) && !stderr.contains(&key));
-    let purge = "git filter-repo --invert-paths --path .env";
+    let purge = "filter-repo --force --invert-paths --path .env";
     assert!(stdout.contains(purge), "{stdout}");
     assert!(stderr.contains("re-clone"), "{stderr}");
     let item = "[ ] STRIPE_SECRET_KEY in .env (Stripe)";
@@ -327,4 +331,150 @@ fn finds_env_files_with_other_names() {
         .map(|file| file["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, ["docker.env", "worker/.dev.vars"], "{stdout}");
+}
+
+/// Runs the printed commands in a shell. CI has no `git filter-repo`, so `git filter-branch`
+/// stands in for that one line: what counts is what the lines around it do.
+#[cfg(unix)]
+fn follow(sandbox: &Sandbox, repo: &Path) {
+    let (report, _) = panic_json(sandbox, repo, 1);
+    let branch = "filter-branch --force --tag-name-filter cat \
+                  --index-filter 'git rm -q --cached --ignore-unmatch .env' -- --all";
+    for command in report["commands"].as_array().unwrap() {
+        let command = command.as_str().unwrap();
+        let command = command.replace("filter-repo --force --invert-paths --path .env", branch);
+        let mut shell = Command::new("sh");
+        shell
+            .args(["-c", &command])
+            .current_dir(repo)
+            .env("HOME", &sandbox.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_COMMITTER_NAME", "Test Author")
+            .env("GIT_COMMITTER_EMAIL", "author@example.com")
+            .env("FILTER_BRANCH_SQUELCH_WARNING", "1");
+        run(&mut shell, 0);
+    }
+}
+
+/// A repository with `.env` in its current commit, and work that is not committed.
+#[cfg(unix)]
+fn leaked_and_changed(sandbox: &Sandbox) -> PathBuf {
+    let repo = sandbox.repo("shop");
+    write(&repo.join("app.ts"), "one\n");
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    write(&repo.join(".env"), &env);
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "first"]);
+    sandbox.git(&repo, &["tag", "v1"]);
+    write(&repo.join("app.ts"), "one\nnot committed\n");
+    write(&repo.join(".env"), "STRIPE_SECRET_KEY=rotated\n");
+    repo
+}
+
+#[cfg(unix)]
+fn kept_and_cleaned(sandbox: &Sandbox, repo: &Path, history: &Path) {
+    let env = fs::read_to_string(repo.join(".env")).unwrap();
+    assert_eq!(env, "STRIPE_SECRET_KEY=rotated\n");
+    let work = fs::read_to_string(repo.join("app.ts")).unwrap();
+    assert_eq!(work, "one\nnot committed\n");
+    let left = sandbox.git(history, &["log", "--oneline", "--all", "--", ".env"]);
+    assert_eq!(left, "");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_steps_for_what_was_not_pushed_keep_the_files_of_the_folder() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_and_changed(&sandbox);
+    follow(&sandbox, &repo);
+    kept_and_cleaned(&sandbox, &repo, &repo);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_steps_for_what_was_pushed_clean_the_remote() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_and_changed(&sandbox);
+    let remote = sandbox.work.join("remote.git");
+    sandbox.git(&sandbox.work, &["init", "-q", "--bare", "remote.git"]);
+    sandbox.git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    sandbox.git(&repo, &["push", "-q", "origin", "main", "v1"]);
+    follow(&sandbox, &repo);
+    kept_and_cleaned(&sandbox, &repo, &remote);
+}
+
+/// Each remote is cleaned from its own clone, so that their branches stay their own.
+#[cfg(unix)]
+#[test]
+fn the_steps_clean_every_remote_that_has_the_files() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_and_changed(&sandbox);
+    for name in ["origin", "fork"] {
+        let bare = format!("{name}.git");
+        sandbox.git(&sandbox.work, &["init", "-q", "--bare", &bare]);
+        let url = sandbox.work.join(&bare);
+        sandbox.git(&repo, &["remote", "add", name, url.to_str().unwrap()]);
+        sandbox.git(&repo, &["push", "-q", name, "main", "v1"]);
+    }
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (_, stderr) = run(&mut command, 1);
+    assert!(stderr.contains("nobody may push"), "{stderr}");
+    assert!(stderr.contains("the files (origin, fork)"), "{stderr}");
+    follow(&sandbox, &repo);
+    for bare in ["origin.git", "fork.git"] {
+        kept_and_cleaned(&sandbox, &repo, &sandbox.work.join(bare));
+    }
+}
+
+#[test]
+fn names_the_other_worktrees_that_the_steps_leave_to_reset() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    let repo = leaked_on_a_branch(&sandbox, &key);
+    let side = sandbox.work.join("side");
+    let side = side.to_str().unwrap();
+    sandbox.git(&repo, &["worktree", "add", "-q", side, "leak"]);
+    // `main` never had the file, so the steps do not touch a branch made from it.
+    let apart = sandbox.work.join("apart");
+    let apart = apart.to_str().unwrap();
+    sandbox.git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "other", apart, "main"],
+    );
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (stdout, _) = run(&mut command, 1);
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with("Run `git reset` in "));
+    let line = line.expect("a line about the other worktree");
+    assert!(line.contains("side") && !line.contains("apart"), "{line}");
+}
+
+/// No branch of a remote says which has the tag, and rewriting one that never had it changes
+/// its commit ids for nothing.
+#[cfg(unix)]
+#[test]
+fn rewrites_only_origin_when_only_a_tag_leads_to_the_files() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_and_changed(&sandbox);
+    for name in ["upstream", "origin"] {
+        let bare = format!("{name}.git");
+        sandbox.git(&sandbox.work, &["init", "-q", "--bare", &bare]);
+        let url = sandbox.work.join(&bare);
+        sandbox.git(&repo, &["remote", "add", name, url.to_str().unwrap()]);
+    }
+    sandbox.git(&repo, &["push", "-q", "origin", "v1"]);
+    let (report, _) = panic_json(&sandbox, &repo, 1);
+    let commands = report["commands"].to_string();
+    assert!(commands.contains("get-url origin"), "{commands}");
+    assert!(!commands.contains("get-url upstream"), "{commands}");
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (_, stderr) = run(&mut command, 1);
+    assert!(stderr.contains("upstream may have the tag"), "{stderr}");
 }

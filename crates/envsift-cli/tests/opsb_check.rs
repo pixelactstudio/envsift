@@ -5,9 +5,6 @@
 mod opsb_common;
 
 #[cfg(unix)]
-use std::fs;
-
-#[cfg(unix)]
 use envsift_cli::commands::check::git;
 use mockito::{Matcher, Server};
 use opsb_common::{Project, fake_token, output, stdout};
@@ -262,21 +259,8 @@ fn needs_a_git_repository() {
 #[cfg(unix)]
 #[test]
 fn starts_no_program_that_the_repository_names() {
-    use std::os::unix::fs::PermissionsExt;
-
     let project = repository();
-    let started = |name: &str| project.outside(&format!("{name}.started"));
-    let program = |name: &str| format!(": > '{}'; cat", started(name).display());
-    project.git(&["config", "core.fsmonitor", &program("monitor")]);
-    project.git(&["config", "filter.one.clean", &program("clean")]);
-    project.git(&["config", "filter.two.process", &program("process")]);
-    project.git(&["config", "hook.mine.event", "post-index-change"]);
-    project.git(&["config", "hook.mine.command", &program("config-hook")]);
-    project.write(".git/info/attributes", "*.js filter=one\n.env* filter=two");
-    let hook = ".git/hooks/post-index-change";
-    project.write(hook, &format!("#!/bin/sh\n{}\n", program("hook")));
-    let hook = project.root.join(hook);
-    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    project.name_programs();
     // A file with a new date and the same text makes git read it and write its index.
     project.write(".env.example", "DATABASE_URL=\n");
     project.write("src/billing.js", "const url = process.env.INVOICES_URL;\n");
@@ -292,13 +276,12 @@ fn starts_no_program_that_the_repository_names() {
     assert_eq!(names(&report), expected);
     // What `envsift fix` runs to take a file out of git.
     git::quiet(&project.root, &["rm", "--cached", ".env.example"]).unwrap();
-    for name in ["monitor", "clean", "process", "hook", "config-hook"] {
-        assert!(!started(name).exists(), "{name}");
-    }
+    assert_eq!(project.started(), [""; 0]);
     // git alone does start them.
     project.git(&["add", ".env.example", "src"]);
+    let started = project.started();
     for name in ["monitor", "clean", "process"] {
-        assert!(started(name).exists(), "{name}");
+        assert!(started.contains(&name), "{name}");
     }
 }
 
@@ -340,8 +323,12 @@ fn a_ci_job_may_load_the_rest_of_a_partial_clone() {
     let mut command = project.envsift();
     command
         .args(["check", "--base", "origin/main", "--json"])
-        .env("GITHUB_ACTIONS", "true");
-    let text = stdout(command.current_dir(&clone), 1);
+        .current_dir(&clone)
+        .env("GITHUB_ACTIONS", "true")
+        .env("GIT_ALLOW_PROTOCOL", "https");
+    // This job allows less, and the clone comes from the disk.
+    stdout(&mut command, 3);
+    let text = stdout(command.env_remove("GIT_ALLOW_PROTOCOL"), 1);
     let report: Value = serde_json::from_str(&text).unwrap();
     let expected = ["PAYMENTS_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
     assert_eq!(names(&report), expected);

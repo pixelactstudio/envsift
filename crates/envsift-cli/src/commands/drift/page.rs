@@ -18,7 +18,7 @@ pub fn page(report: &Report) -> Page {
     let is_same =
         |a: &Drift, b: &Drift| (a.provider, &a.app, &a.target) == (b.provider, &b.app, &b.target);
     for environments in report.providers.chunk_by(is_same) {
-        platform(environments, &mut page);
+        platform(environments, report.has_example, &mut page);
     }
     page.end_section();
     for note in &report.notes {
@@ -46,7 +46,7 @@ pub fn page(report: &Report) -> Page {
 }
 
 /// One app on one platform, with all of its environments.
-fn platform(environments: &[Drift], page: &mut Page) {
+fn platform(environments: &[Drift], has_example: bool, page: &mut Page) {
     let Some(first) = environments.first() else {
         return;
     };
@@ -75,8 +75,13 @@ fn platform(environments: &[Drift], page: &mut Page) {
             let text = mark(Tone::Bad) + " The app does not start without ";
             page.add(text + listed(&urgent));
         }
+        let named = names(environments, |it| &it.named_in_code);
+        if !named.is_empty() {
+            let text = " Named in the code, not read in a way EnvSift knows: ";
+            page.add(mark(Tone::Info) + text + listed(&named));
+        }
         commands(environments, &missing, &urgent, page);
-        let is_from_example = first.provider != Provider::Github.as_str();
+        let is_from_example = has_example && first.provider != Provider::Github.as_str();
         if is_from_example && missing.len() > urgent.len() {
             let hint = "Not needed? Write `# optional` above the name in the example file.";
             page.add(mark(Tone::Info) + " " + marked(hint));
@@ -200,6 +205,7 @@ mod tests {
             names: 12,
             missing: list(missing),
             needed_to_start: Vec::new(),
+            named_in_code: Vec::new(),
             optional: Vec::new(),
             extra: list(extra),
             commands: missing
@@ -211,7 +217,8 @@ mod tests {
 
     #[test]
     fn shows_what_is_missing_where() {
-        let production = drift("production", &["API_KEY"], &["OLD_FLAG"]);
+        let mut production = drift("production", &["API_KEY"], &["OLD_FLAG"]);
+        production.named_in_code = vec!["API_KEY".to_owned()];
         let mut preview = drift("preview", &["API_KEY", "STRIPE_KEY"], &[]);
         preview.needed_to_start = vec!["STRIPE_KEY".to_owned()];
         preview.optional = vec!["LOG_LEVEL".to_owned(), "SENTRY_DSN".to_owned()];
@@ -224,6 +231,7 @@ mod tests {
                 found_in: Some("apps/api/fly.toml".to_owned()),
                 reason: "set FLY_API_TOKEN".to_owned(),
             }],
+            has_example: true,
             ..Report::default()
         };
         let expected = "\
@@ -233,6 +241,8 @@ apps/web on Vercel  shop · apps/web/.vercel/project.json
   API_KEY     ✗ missing   ✗ missing
 
   ✗ The app does not start without STRIPE_KEY
+
+  • Named in the code, not read in a way EnvSift knows: API_KEY
 
   Add them with:
   → vercel env add STRIPE_KEY --cwd apps/web  asks for the environments
@@ -265,6 +275,8 @@ Not checked
             page(&report).to_plain(80)
         };
         assert!(!report(&live).contains(note));
+        // There is no example file to write it in.
+        assert!(!report(&live).contains("# optional"));
         live.commands = vec!["fly secrets set API_KEY=<value>".to_owned()];
         assert!(report(&live).contains(note));
     }

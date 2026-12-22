@@ -193,7 +193,7 @@ static IN: LazyLock<Regex> = LazyLock::new(|| {
 static COMPARED: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
         r#"\b(?P<name>[A-Z][A-Z0-9_]+)\b["'`]?(?:\s*,\s*["'][^"'\n]*["'])?"#,
-        r#"[^;,\n=!<>|&?]{0,40}[!=]==?\s*(?:["'`\d]|(?i:true|false)\b)"#,
+        r#"[^;,\n=!<>|&?${}]{0,40}[!=]==?\s*(?:["'`\d]|(?i:true|false)\b)"#,
     ))
 });
 
@@ -296,6 +296,7 @@ mod tests {
             "if (\n  !process.env.X_KEY ||\n  !a\n) {\n  throw new Error();\n}\n",
             "const key = process.env.X_KEY?.trim();\nif (!key) throw new Error();\n",
             "sign(process.env.X_KEY, mode === \"a\");\n",
+            "const url = `${process.env.X_KEY}${mode === \"a\" ? \"?tls=true\" : \"\"}`;\n",
         ];
         check("a.ts", &ts, false);
         let py = [

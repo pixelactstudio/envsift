@@ -31,6 +31,7 @@ use super::values::Variable;
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::failed;
+use crate::share::team_env::Values;
 
 /// Different things that are remembered about the requests of a run.
 const MAX_USES: usize = 100;
@@ -86,14 +87,17 @@ impl Fakes {
         let mut fakes = Self::default();
         // The command never sees a key alone that a later line took the place of, but it can be in
         // the text of another variable.
-        let holds = variables.iter().flat_map(|variable| &variable.holds);
-        for (name, secret) in holds {
+        let holds = variables.iter().flat_map(|variable| {
+            let all = &variable.holds;
+            all.iter().map(move |(name, secret)| (name, secret, all))
+        });
+        for (name, secret, all) in holds {
             let mut known = fakes.secrets.iter();
             let is_known = known.any(|known| known.real.as_str() == secret.trim());
             // Another name may say less about the key.
             let mut own = variables.iter().filter(|variable| variable.name == *name);
             if !is_known && !own.any(|variable| variable.value == *secret) {
-                fakes.add(&held(name, secret), policy, agreed, &value_of);
+                fakes.add(&held(name, secret, all), policy, agreed, &value_of);
             }
         }
         let mut kept = Vec::new();
@@ -161,7 +165,7 @@ impl Fakes {
     ) -> bool {
         let rule = policy.rule_for(variable);
         let has_hosts = !policy.rule(&variable.name).hosts.is_empty();
-        let (rule, waiting) = without_waiting(variable, rule, agreed);
+        let (rule, waiting) = without_waiting(variable, rule, policy, agreed);
         let Some(mut secret) = fake_of(variable, &rule, has_hosts, value_of) else {
             return false;
         };
@@ -292,42 +296,46 @@ impl Fakes {
     }
 }
 
-/// A secret that is only in the values of other variables, as a variable.
-fn held(name: &str, secret: &str) -> Variable {
+/// A secret that is only in the values of other variables, as a variable. `all` is what one of
+/// those holds: the same secret can be there under more names, and the rules for all of them count.
+fn held(name: &str, secret: &str, all: &Values) -> Variable {
+    let mut holds = all.clone();
+    holds.retain(|(other, same)| other != name && same.as_str() == secret);
     Variable {
         name: name.to_owned(),
         value: Zeroizing::new(secret.trim().to_owned()),
         other_reading: None,
         defined_in: Vec::new(),
-        holds: Vec::new(),
+        holds,
         holds_changed: BTreeSet::new(),
     }
 }
 
 /// The rule for a variable without what waits for a person, and what that is. A person wrote the
-/// rule for the name, and did not see that the name holds a key of another provider.
+/// rule for some names, and did not see that one of them holds a key of another provider.
 fn without_waiting(
     variable: &Variable,
     mut rule: Rule,
+    policy: &Policy,
     agreed: &[Destination],
 ) -> (Rule, Vec<Destination>) {
-    let gives_away = rule.real || !rule.hosts.is_empty();
-    let find = |name: &str| OtherKey::find(name, &variable.value);
     // With `COPY=${STRIPE_SECRET_KEY}` the rule for the second name counts too, and a person wrote
     // that one for this key.
-    let mut sources = variable.secrets_from().into_iter();
-    let fits = sources.any(|name| find(name).is_none());
-    let other = (gives_away && !fits).then(|| find(&variable.name));
-    let Some(other) = other.flatten() else {
-        return (rule, Vec::new());
-    };
+    let mut names = variable.secrets_from();
+    names.insert(&variable.name);
     let mut waiting = Vec::new();
     let mut is_agreed = |host: &str| {
+        let rules = names.iter();
+        let rules = rules.flat_map(|name| policy.rules_that_give(name, host));
+        let rules: BTreeSet<&str> = rules.collect();
+        let Some(other) = OtherKey::find(variable, &rules) else {
+            return true;
+        };
         let destination = Destination {
             key: Some(variable.name.clone()),
             host: host.to_owned(),
             from: POLICY.to_owned(),
-            other: Some(other.clone()),
+            other: Some(other),
         };
         let is_agreed = contains(agreed, &destination);
         if !is_agreed {
@@ -769,6 +777,28 @@ mod tests {
         let unknown = planned(&[("ACME_API_KEY", MIXED)], real, &[]);
         assert_eq!(unknown.real, ["ACME_API_KEY"]);
         assert_eq!(unknown.open, Vec::<Destination>::new());
+    }
+
+    #[test]
+    fn a_secret_under_two_names_needs_the_rules_for_both() {
+        // Lines that refer to each other, and that later lines replace.
+        let held = |name: &str| (name.to_owned(), Zeroizing::new(MIXED.to_owned()));
+        let line = Variable {
+            holds: vec![held("ACME_X"), held("OTHER_TOKEN")],
+            ..variables(&[("LINE", &format!("zz{MIXED}zz"))]).remove(0)
+        };
+        let hosts = "hosts = [\"api.acme.example\"]\n";
+        let rule = |name: &str| format!("[variables.\"{name}\"]\n{hosts}");
+        for (policy, expected) in [
+            (rule("ACME_*"), &[][..]),
+            (rule("ACME_*") + &rule("OTHER_*"), &["api.acme.example"][..]),
+        ] {
+            let policy = Policy::parse(&policy).unwrap();
+            let fakes = Fakes::plan(std::slice::from_ref(&line), &policy, &[]);
+            let mut secrets = fakes.secrets.iter();
+            let found = secrets.find(|secret| *secret.real == MIXED).unwrap();
+            assert_eq!(found.hosts, expected);
+        }
     }
 
     #[test]

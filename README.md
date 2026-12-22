@@ -3,8 +3,8 @@
   <h1>EnvSift</h1>
   <p>Understand, share and protect your env, without trusting a server.</p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./apps/web/public/screens/app-home-dark.webp" />
-    <img src="./apps/web/public/screens/app-home-light.webp" alt="The EnvSift terminal app: the apps of a repository and what needs attention." width="574" />
+    <source media="(prefers-color-scheme: dark)" srcset="./apps/web/public/screens/tui-home-dark.webp" />
+    <img src="./apps/web/public/screens/tui-home-light.webp" alt="The EnvSift terminal app: the apps of a repository and what needs attention." width="574" />
   </picture>
   <p><code>envsift</code> in a project opens this.</p>
 </div>

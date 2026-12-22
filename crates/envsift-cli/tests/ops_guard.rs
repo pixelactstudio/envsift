@@ -817,6 +817,114 @@ fn runs_no_command_that_the_config_of_the_repository_names() {
     assert!(!ran.exists());
 }
 
+/// Every setting of a repository that names a program for git to run.
+#[cfg(unix)]
+const PROGRAMS: [&str; 27] = [
+    "core.alternateRefsCommand",
+    "core.askPass",
+    "core.editor",
+    "core.fsmonitor",
+    "core.gitProxy",
+    "core.pager",
+    "core.sshCommand",
+    "credential.helper",
+    "diff.external",
+    "diff.trap.command",
+    "diff.trap.textconv",
+    "filter.trap.clean",
+    "filter.trap.process",
+    "filter.trap.smudge",
+    "gpg.program",
+    "gpg.ssh.defaultKeyCommand",
+    "gpg.ssh.program",
+    "gpg.x509.program",
+    "interactive.diffFilter",
+    "merge.trap.driver",
+    "pager.check-ignore",
+    "pager.config",
+    "pager.ls-files",
+    "remote.origin.receivepack",
+    "remote.origin.uploadpack",
+    "sequence.editor",
+    "uploadpack.packObjectsHook",
+];
+
+/// A repository can come from anybody, for example in an archive with its `.git` folder.
+#[cfg(unix)]
+#[test]
+fn starts_no_program_that_the_repository_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    sandbox.git(&repo, &["remote", "add", "origin", "../remote.git"]);
+    let key = stripe_live();
+    write(&repo.join(".env"), &format!("STRIPE_SECRET_KEY={key}\n"));
+    write(&repo.join(".env.example"), "STRIPE_SECRET_KEY=\nADDED=\n");
+    commit_all(&sandbox, &repo, "config");
+    sandbox.git(&repo, &["tag", "v1"]);
+    write(&repo.join("app.js"), &format!("const key = '{key}';\n"));
+    sandbox.git(&repo, &["add", "app.js"]);
+    let message = sandbox.work.join("message");
+    write(&message, "add the app\n");
+
+    // From here on, every setting and hook starts a program that leaves a file behind.
+    let started = sandbox.work.join("started");
+    let program = sandbox.work.join("program");
+    let script = format!("#!/bin/sh\ntouch '{}'\n", started.display());
+    write(&program, &script);
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = program.to_str().unwrap();
+    for name in PROGRAMS {
+        sandbox.git(&repo, &["config", name, path]);
+    }
+    let url = format!("ext::{path}");
+    sandbox.git(&repo, &["config", "remote.origin.url", &url]);
+    sandbox.git(&repo, &["config", "protocol.ext.allow", "always"]);
+    sandbox.git(&repo, &["config", "commit.gpgSign", "true"]);
+    let hooks = repo.join(".git").join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["post-checkout", "post-index-change", "pre-commit"] {
+        fs::copy(&program, hooks.join(hook)).unwrap();
+    }
+    write(
+        &repo.join(".gitattributes"),
+        "* filter=trap diff=trap merge=trap\n",
+    );
+    // The traps work, whatever git says about such programs.
+    let mut status = std::process::Command::new("git");
+    status.arg("-C").arg(&repo).arg("status");
+    status.env("HOME", &sandbox.home).output().unwrap();
+    assert!(started.exists());
+    fs::remove_file(&started).unwrap();
+
+    let message = message.to_str().unwrap();
+    let commands: [(&[&str], i32); 12] = [
+        (&["guard", "install"], 0),
+        (&["guard", "scan"], 1),
+        (&["guard", "run", "pre-commit"], 1),
+        (&["guard", "run", "commit-msg", message], 0),
+        (&["guard", "run", "pre-push"], 1),
+        (&["guard", "run", "post-merge", "0"], 0),
+        (&["guard", "run", "post-checkout", "abc", "def", "1"], 0),
+        (&["guard", "uninstall"], 0),
+        (&["panic"], 1),
+        (&["panic", "--yes"], 1),
+        (&["panic", "--json"], 1),
+        (&["panic", "done", "STRIPE_SECRET_KEY"], 0),
+    ];
+    for (args, code) in commands {
+        let mut command = sandbox.envsift(&repo);
+        command
+            .args(args)
+            // What `pre-push` is told by the pre-commit framework, in place of git's input.
+            .env("PRE_COMMIT_LOCAL_BRANCH", "HEAD")
+            .env("PRE_COMMIT_REMOTE_NAME", "origin");
+        run(&mut command, code);
+        assert!(!started.exists(), "{args:?}");
+    }
+}
+
 #[test]
 fn allow_lets_one_value_through_and_only_that_one() {
     let sandbox = Sandbox::new();
