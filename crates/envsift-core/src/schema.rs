@@ -499,7 +499,9 @@ fn read_drafts<'a>(
                 .is_some_and(|last| service_word(last.name) == service_word(name));
         if new_section || runs.is_empty() || !(run_open || same_service) {
             runs.push(Run {
-                title: comments.first().and_then(|first| sections::title(first.text)),
+                title: comments
+                    .first()
+                    .and_then(|first| sections::title(first.text)),
                 members: 0,
             });
         }
@@ -516,7 +518,13 @@ fn read_drafts<'a>(
             }
         }
         if let Some(text) = inline.filter(|text| text.starts_with('@')) {
-            decorators.read(Comment { line: line_number, text }, warnings);
+            decorators.read(
+                Comment {
+                    line: line_number,
+                    text,
+                },
+                warnings,
+            );
         }
         let entry = document
             .entries
@@ -569,27 +577,22 @@ fn build_item(
         .or(title.as_ref().and_then(|title| title.required))
         .or(heading.as_ref().and_then(|heading| heading.required))
         .filter(|_| !env_spec);
-    let (required, certainty) =
-        if computed {
-            (false, Certainty::Decorator)
-        } else if let Some(required) =
-            decorators.required.or_else(|| defaults.required(&example))
-        {
-            (required, Certainty::Decorator)
-        } else if let Some(required) = in_words {
-            (required, Certainty::Comment)
-        } else if decorated {
-            (true, Certainty::Decorator)
-        } else {
-            (true, Certainty::Unknown)
-        };
+    let (required, certainty) = if computed {
+        (false, Certainty::Decorator)
+    } else if let Some(required) = decorators.required.or_else(|| defaults.required(&example)) {
+        (required, Certainty::Decorator)
+    } else if let Some(required) = in_words {
+        (required, Certainty::Comment)
+    } else if decorated {
+        (true, Certainty::Decorator)
+    } else {
+        (true, Certainty::Unknown)
+    };
     let generate_hint = notes.generate.filter(|_| is_generated_name(name));
     let sensitive = decorators
         .sensitive
         .or_else(|| defaults.sensitive(name))
-        .unwrap_or_else(|| {
-            generate.is_some() || generate_hint.is_some() || looks_secret(name)
-        });
+        .unwrap_or_else(|| generate.is_some() || generate_hint.is_some() || looks_secret(name));
     SchemaItem {
         name: name.to_owned(),
         line,
@@ -615,12 +618,17 @@ pub fn service_word(name: &str) -> &str {
         .public_prefix(name)
         .and_then(|public| name.strip_prefix(public.prefix.as_str()))
         .unwrap_or(name);
-    name.split('_').find(|word| !word.is_empty()).unwrap_or(name)
+    name.split('_')
+        .find(|word| !word.is_empty())
+        .unwrap_or(name)
 }
 
 /// Whether a value for this name can be made up: keys and secrets, not URLs or host names.
 fn is_generated_name(name: &str) -> bool {
-    looks_secret(name) || GENERATED_ENDINGS.iter().any(|ending| name.ends_with(ending))
+    looks_secret(name)
+        || GENERATED_ENDINGS
+            .iter()
+            .any(|ending| name.ends_with(ending))
 }
 
 /// Whether input for this name should be hidden.
@@ -642,8 +650,8 @@ fn looks_secret(name: &str) -> bool {
 /// `name(arguments)`, an env-spec value that is computed when the app starts.
 fn value_function(value: &str) -> Option<(&str, &str)> {
     let (name, arguments) = value.trim().strip_suffix(')')?.split_once('(')?;
-    let is_name = name == "$"
-        || (name.starts_with(|c: char| c.is_ascii_alphabetic()) && is_env_name(name));
+    let is_name =
+        name == "$" || (name.starts_with(|c: char| c.is_ascii_alphabetic()) && is_env_name(name));
     is_name.then_some((name, arguments))
 }
 
@@ -1088,12 +1096,22 @@ SENTRY_AUTH_TOKEN=
         let stripe = Some("Stripe");
         assert_eq!(
             sections,
-            [Some("DATABASE"), Some("NEXTAUTH"), stripe, stripe, stripe, None]
+            [
+                Some("DATABASE"),
+                Some("NEXTAUTH"),
+                stripe,
+                stripe,
+                stripe,
+                None
+            ]
         );
 
         let database = item(&schema, "DATABASE_URL");
         assert!(database.sensitive);
-        assert!(database.default_value().is_some(), "a local URL is a default");
+        assert!(
+            database.default_value().is_some(),
+            "a local URL is a default"
+        );
         assert_eq!(database.certainty, Certainty::Unknown);
 
         let secret = item(&schema, "NEXTAUTH_SECRET");

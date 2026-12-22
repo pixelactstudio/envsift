@@ -151,7 +151,10 @@ impl Terminal {
             }
             // The file itself offers its value as the suggestion.
             State::Set(file) if entry.proposal.is_none() => {
-                note(self.output, &format!("set in {file}, which is loaded over this file"));
+                note(
+                    self.output,
+                    &format!("set in {file}, which is loaded over this file"),
+                );
             }
             _ => {}
         }
@@ -159,7 +162,10 @@ impl Terminal {
             note(self.output, &format!("get it: {}", docs.cyan()));
         }
         if let Some(suggestion) = print::suggestion(entry) {
-            note(self.output, &format!("{} {suggestion}", "suggested:".green()));
+            note(
+                self.output,
+                &format!("{} {suggestion}", "suggested:".green()),
+            );
         }
     }
 }

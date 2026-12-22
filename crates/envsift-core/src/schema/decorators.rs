@@ -84,7 +84,9 @@ impl Decorators {
             "type" => self.read_type(argument)?,
             "docs" | "docsUrl" => {
                 let link = argument.and_then(find_link).or(argument);
-                let link = link.filter(|url| !url.is_empty()).ok_or("@docs needs a URL")?;
+                let link = link
+                    .filter(|url| !url.is_empty())
+                    .ok_or("@docs needs a URL")?;
                 self.docs.get_or_insert_with(|| link.to_owned());
             }
             "pattern" => {
@@ -215,9 +217,9 @@ fn sensitive_default(argument: Option<&str>) -> Option<SensitiveDefault> {
         return Some(SensitiveDefault::Always(value));
     }
     match call(argument?) {
-        ("inferFromPrefix", Some(prefix)) if !prefix.trim().is_empty() => {
-            Some(SensitiveDefault::ExceptPrefix(unquote(prefix.trim()).to_owned()))
-        }
+        ("inferFromPrefix", Some(prefix)) if !prefix.trim().is_empty() => Some(
+            SensitiveDefault::ExceptPrefix(unquote(prefix.trim()).to_owned()),
+        ),
         _ => None,
     }
 }

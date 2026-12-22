@@ -41,7 +41,9 @@ static REQUIRED: LazyLock<Regex> =
 
 /// Words of a line that tells where to get a value.
 static WHERE: LazyLock<Regex> = LazyLock::new(|| {
-    constant_regex(r"(?i)\b(?:get|create|find|obtain|generate|sign up|api keys?|tokens?|dashboard)\b")
+    constant_regex(
+        r"(?i)\b(?:get|create|find|obtain|generate|sign up|api keys?|tokens?|dashboard)\b",
+    )
 });
 
 /// Bytes of `secrets.token_hex()` without a number.
@@ -123,14 +125,14 @@ fn generator(text: &str) -> Option<Generate> {
 
 /// The link most likely to lead to a value: on a line that says where to get it, else the first.
 fn best_link<'a>(lines: &[&'a str]) -> Option<&'a str> {
-    let links = || {
+    let found = || {
         lines
             .iter()
             .filter_map(|line| Some((*line, find_link(line)?)))
     };
-    links()
+    found()
         .find(|(line, _)| WHERE.is_match(line))
-        .or_else(|| links().next())
+        .or_else(|| found().next())
         .map(|(_, link)| link)
 }
 
@@ -170,7 +172,10 @@ mod tests {
 
     #[test]
     fn finds_the_link_that_leads_to_a_value() {
-        let resend = ["Required for email login", "Get your key here: https://resend.example/keys."];
+        let resend = [
+            "Required for email login",
+            "Get your key here: https://resend.example/keys.",
+        ];
         assert_eq!(
             notes("RESEND_API_KEY", &resend).link.as_deref(),
             Some("https://resend.example/keys")
@@ -194,13 +199,22 @@ mod tests {
     #[test]
     fn reads_generator_hints() {
         let cases = [
-            ("You can use: `openssl rand -base64 24` to generate one", Some(Generate::Base64(24))),
-            ("Generate with: openssl rand -hex 32", Some(Generate::Hex(32))),
+            (
+                "You can use: `openssl rand -base64 24` to generate one",
+                Some(Generate::Base64(24)),
+            ),
+            (
+                "Generate with: openssl rand -hex 32",
+                Some(Generate::Hex(32)),
+            ),
             (
                 "node -e \"console.log(require('crypto').randomBytes(32).toString('base64'))\"",
                 Some(Generate::Base64(32)),
             ),
-            ("python -c 'import secrets; print(secrets.token_hex(16))'", Some(Generate::Hex(16))),
+            (
+                "python -c 'import secrets; print(secrets.token_hex(16))'",
+                Some(Generate::Hex(16)),
+            ),
             ("secrets.token_urlsafe()", Some(Generate::Hex(32))),
             ("uuidgen", Some(Generate::Uuid)),
             ("must be 32 bytes", None),
@@ -214,7 +228,10 @@ mod tests {
     fn reads_whether_a_variable_is_needed() {
         let cases = [
             ("Optional URL to override", Some(false)),
-            ("Email secret (optional, falls back to NEXTAUTH_SECRET)", Some(false)),
+            (
+                "Email secret (optional, falls back to NEXTAUTH_SECRET)",
+                Some(false),
+            ),
             ("Only required if you enable rate limiting", Some(false)),
             ("Not needed for testing", Some(false)),
             ("Required.", Some(true)),

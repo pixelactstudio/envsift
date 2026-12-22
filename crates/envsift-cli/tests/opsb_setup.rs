@@ -19,7 +19,10 @@ fn env_value(text: &str, name: &str) -> Option<String> {
 }
 
 fn report(project: &Project, args: &[&str], code: i32) -> Value {
-    let out = stdout(project.envsift().arg("setup").args(args).arg("--json"), code);
+    let out = stdout(
+        project.envsift().arg("setup").args(args).arg("--json"),
+        code,
+    );
     serde_json::from_str(&out).unwrap()
 }
 
@@ -204,7 +207,10 @@ fn a_dry_run_shows_the_plan_and_writes_nothing() {
     assert!(out.contains("MAIL_KEY"), "{out}");
     assert!(out.contains("Stripe 2"), "{out}");
     let stderr = String::from_utf8(run.stderr).unwrap();
-    assert!(!stderr.contains("decorator"), "`@see` is no mistake: {stderr}");
+    assert!(
+        !stderr.contains("decorator"),
+        "`@see` is no mistake: {stderr}"
+    );
     assert!(!project.root.join(".env").exists());
     assert!(!project.root.join(".gitignore").exists());
 
@@ -232,7 +238,10 @@ fn never_prints_a_password() {
     dry.write(".env.example", "DATABASE_DIRECT_URL=\n");
     dry.write("compose.yaml", &project.read("compose.yaml"));
     let out = stdout(dry.envsift().args(["setup", "--dry-run"]), 0);
-    assert!(out.contains("postgres://••••@localhost:5433/postgres"), "{out}");
+    assert!(
+        out.contains("postgres://••••@localhost:5433/postgres"),
+        "{out}"
+    );
     assert!(project.read(".env").contains("magical-words"));
 }
 
@@ -253,7 +262,9 @@ fn takes_values_from_another_file() {
     assert_eq!(project.read(".env"), "A_TOKEN=from-old\nPORT=4000\n");
 
     let missing = output(
-        project.envsift().args(["setup", "--yes", "--from", "nope.env"]),
+        project
+            .envsift()
+            .args(["setup", "--yes", "--from", "nope.env"]),
         3,
     );
     assert!(String::from_utf8_lossy(&missing.stderr).contains("nope.env"));
@@ -267,7 +278,9 @@ fn only_limits_the_run_to_some_variables() {
     assert_eq!(names(&report["filled"]), ["APP_PORT", "APP_HOST"]);
 
     let typo = output(
-        project.envsift().args(["setup", "--yes", "--only", "APP_PROT"]),
+        project
+            .envsift()
+            .args(["setup", "--yes", "--only", "APP_PROT"]),
         2,
     );
     let stderr = String::from_utf8_lossy(&typo.stderr);
@@ -293,7 +306,10 @@ fn fills_in_other_example_files() {
     // Without the usual example file, the error has the commands for the others.
     let run = output(project.envsift().args(["setup", "--yes"]), 2);
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("envsift setup .env.appStore.example --out .env"), "{stderr}");
+    assert!(
+        stderr.contains("envsift setup .env.appStore.example --out .env"),
+        "{stderr}"
+    );
     assert!(stderr.contains("envsift -C apps/api setup"), "{stderr}");
 
     let first = report(&project, &[".env.appStore.example", "--yes"], 0);

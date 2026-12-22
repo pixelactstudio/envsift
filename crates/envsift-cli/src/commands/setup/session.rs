@@ -121,7 +121,10 @@ impl<'a> Session<'a> {
             .positions(|entry| matches!(entry.state, State::Needed(_)));
         if all {
             let rest = |entry: &Entry| !matches!(entry.state, State::Needed(_));
-            let queue: Vec<usize> = needed.into_iter().chain(self.plan.positions(rest)).collect();
+            let queue: Vec<usize> = needed
+                .into_iter()
+                .chain(self.plan.positions(rest))
+                .collect();
             return self.ask(prompter, &queue);
         }
 
@@ -161,11 +164,7 @@ impl<'a> Session<'a> {
                 item: planned.item.clone(),
                 state: planned.state.clone(),
                 // After going back, the last answer is the suggestion.
-                proposal: self
-                    .filled
-                    .get(&at)
-                    .or(planned.proposal.as_ref())
-                    .cloned(),
+                proposal: self.filled.get(&at).or(planned.proposal.as_ref()).cloned(),
             };
             let section = planned.item.section.as_deref();
             let reply = prompter.question(&Question {
@@ -241,8 +240,7 @@ impl<'a> Session<'a> {
     /// Makes sure that git ignores the file, when it is inside the project.
     pub fn keep_out_of_git(&mut self) -> Result<(), CliError> {
         if is_inside(&self.ctx.root, &self.plan.target) {
-            self.gitignore_updated |=
-                gitignore::ensure_ignored(&self.ctx.root, &self.plan.file)?;
+            self.gitignore_updated |= gitignore::ensure_ignored(&self.ctx.root, &self.plan.file)?;
         }
         Ok(())
     }
@@ -285,7 +283,11 @@ pub fn groups(plan: &Plan) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut other = Vec::new();
     for &at in &optional {
-        let shared = optional.iter().filter(|&&with| word(with) == word(at)).count() > 1;
+        let shared = optional
+            .iter()
+            .filter(|&&with| word(with) == word(at))
+            .count()
+            > 1;
         let title = match plan.entries[at].item.section.as_deref() {
             Some(section) => section,
             None if shared => word(at),
@@ -423,10 +425,19 @@ mod tests {
             ..Script::default()
         };
         run(&ctx, &SetupArgs::default(), &mut script);
-        let asked = ["A_TOKEN:", "B_TOKEN:", "A_TOKEN:input", "B_TOKEN:", "C_TOKEN:"];
+        let asked = [
+            "A_TOKEN:",
+            "B_TOKEN:",
+            "A_TOKEN:input",
+            "B_TOKEN:",
+            "C_TOKEN:",
+        ];
         assert_eq!(script.asked, asked);
         let env = env(dir.path());
-        assert!(env.starts_with("PORT=3000\nA_TOKEN=right\nB_TOKEN="), "{env}");
+        assert!(
+            env.starts_with("PORT=3000\nA_TOKEN=right\nB_TOKEN="),
+            "{env}"
+        );
         assert_eq!(env.lines().last().unwrap().len(), "B_TOKEN=".len() + 64);
     }
 
@@ -483,7 +494,10 @@ mod tests {
             ..Script::default()
         };
         run(&ctx, &args, &mut script);
-        assert_eq!(script.asked, ["C_TOKEN:", "A_TOKEN:current", "B_TOKEN:current"]);
+        assert_eq!(
+            script.asked,
+            ["C_TOKEN:", "A_TOKEN:current", "B_TOKEN:current"]
+        );
         assert_eq!(env(dir.path()), "A_TOKEN=new\nB_TOKEN=keep\n");
     }
 

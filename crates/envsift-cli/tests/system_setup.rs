@@ -98,6 +98,9 @@ fn answers_are_saved_and_the_next_run_goes_on() {
     );
     assert_eq!(second.status.code(), Some(0), "{}", describe(&second));
     let env = project.read(".env");
-    assert!(env.starts_with("PORT=3000\nPAY_TOKEN=typed-by-hand\nMAIL_TOKEN="), "{env}");
+    assert!(
+        env.starts_with("PORT=3000\nPAY_TOKEN=typed-by-hand\nMAIL_TOKEN="),
+        "{env}"
+    );
     assert_eq!(env.lines().last().unwrap().len(), "MAIL_TOKEN=".len() + 64);
 }

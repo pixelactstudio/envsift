@@ -141,7 +141,10 @@ impl Entry {
         } else {
             url.path.split(['?', '#']).next().unwrap_or_default()
         };
-        Some(format!("{}://{password}{}{port}{path}", url.scheme, url.host))
+        Some(format!(
+            "{}://{password}{}{port}{path}",
+            url.scheme, url.host
+        ))
     }
 }
 
@@ -241,7 +244,12 @@ pub fn collect(ctx: &Context, args: &SetupArgs) -> Result<Plan, CliError> {
             });
             continue;
         }
-        let reason = needed(&item, evidence.get(&item.name), blank <= ASK_ALL_LIMIT, &example);
+        let reason = needed(
+            &item,
+            evidence.get(&item.name),
+            blank <= ASK_ALL_LIMIT,
+            &example,
+        );
         let proposal = propose(&item, reason.is_some(), &sources, &Generate::generate)
             .map_err(|error| failed("generate", error.to_string()))?;
         let ready = proposal.as_ref().is_some_and(|proposal| !proposal.offer);
@@ -380,7 +388,11 @@ fn read_composes(
         let Ok(Some(text)) = read_optional(&ctx.root.join(name)) else {
             continue;
         };
-        reads.extend(scan_source(name, &text).into_iter().map(|usage| usage.variable));
+        reads.extend(
+            scan_source(name, &text)
+                .into_iter()
+                .map(|usage| usage.variable),
+        );
         match compose::parse(&text, &lookup) {
             Ok(services) => composes.push(ComposeFile { name, services }),
             Err(error) => warnings.push(format!("{name}: {error}")),
@@ -443,7 +455,9 @@ fn needed(
         return Some(format!("{}:{} stops without it", need.file, need.line));
     }
     if item.certainty == Certainty::Comment {
-        return item.required.then(|| format!("{example} says it is required"));
+        return item
+            .required
+            .then(|| format!("{example} says it is required"));
     }
     (ask_all && evidence.is_none()).then(|| format!("blank in {example}"))
 }
@@ -532,10 +546,7 @@ fn from_compose(item: &SchemaItem, sources: &Sources<'_>) -> Option<Proposal> {
 
 /// The generator of a well known variable, and the text its value starts with. A password is
 /// chosen by the server, so a random one only works when a compose file passes it on.
-fn known_generator(
-    item: &SchemaItem,
-    sources: &Sources<'_>,
-) -> Option<(Generate, &'static str)> {
+fn known_generator(item: &SchemaItem, sources: &Sources<'_>) -> Option<(Generate, &'static str)> {
     let known = known_var(&item.name)?;
     if item.name.ends_with("PASSWORD") && !sources.compose_reads.contains(&item.name) {
         return None;
@@ -615,16 +626,18 @@ mod tests {
         schema::parse(example)
             .items
             .iter()
-            .map(|item| match propose(item, required, &sources, &fixed).unwrap() {
-                Some(proposal) => format!(
-                    "{}={} ({}{})",
-                    item.name,
-                    proposal.value.as_str(),
-                    proposal.source.label(),
-                    if proposal.offer { "?" } else { "" }
-                ),
-                None => format!("{}: none", item.name),
-            })
+            .map(
+                |item| match propose(item, required, &sources, &fixed).unwrap() {
+                    Some(proposal) => format!(
+                        "{}={} ({}{})",
+                        item.name,
+                        proposal.value.as_str(),
+                        proposal.source.label(),
+                        if proposal.offer { "?" } else { "" }
+                    ),
+                    None => format!("{}: none", item.name),
+                },
+            )
             .collect()
     }
 
@@ -665,14 +678,20 @@ mod tests {
             required(template),
             ["DATABASE_URL=postgres://postgres:app@localhost:5433/postgres (compose:db)"]
         );
-        assert_eq!(required("INSIGHTS_DATABASE_URL=\n"), ["INSIGHTS_DATABASE_URL: none"]);
+        assert_eq!(
+            required("INSIGHTS_DATABASE_URL=\n"),
+            ["INSIGHTS_DATABASE_URL: none"]
+        );
     }
 
     #[test]
     fn guesses_are_only_offered_for_optional_variables() {
         let example = "DATABASE_URL=\n# openssl rand -hex 2\nSYNC_SECRET=\nJWT_SECRET=\n";
         let values: Vec<String> = optional(example);
-        assert!(values.iter().all(|value| value.ends_with("?)")), "{values:?}");
+        assert!(
+            values.iter().all(|value| value.ends_with("?)")),
+            "{values:?}"
+        );
         // A hint replaces a secret that everybody can read in the example.
         assert_eq!(
             optional("# openssl rand -hex 2\nSYNC_SECRET=0123abcd\n"),
@@ -683,7 +702,11 @@ mod tests {
     #[test]
     fn generated_values_fit_the_variable() {
         let values = required("APP_KEY=\nPOSTGRES_PASSWORD=\nMYSQL_PASSWORD=\nREDIS_PASSWORD=\n");
-        assert!(values[0].starts_with("APP_KEY=base64:AQEB"), "{}", values[0]);
+        assert!(
+            values[0].starts_with("APP_KEY=base64:AQEB"),
+            "{}",
+            values[0]
+        );
         assert_eq!(values[1], "POSTGRES_PASSWORD=app (compose:db)");
         assert_eq!(values[2], "MYSQL_PASSWORD: none", "the server decides");
         assert!(values[3].ends_with("(generated)"), "{}", values[3]);
@@ -692,7 +715,11 @@ mod tests {
     #[test]
     fn files_and_team_values_win() {
         let files = [("../old/.env".to_owned(), pairs(&[("A_URL", "from-file")]))];
-        let team = pairs(&[("A_URL", "from-team"), ("DATABASE_URL", "team"), ("PORT", "")]);
+        let team = pairs(&[
+            ("A_URL", "from-team"),
+            ("DATABASE_URL", "team"),
+            ("PORT", ""),
+        ]);
         assert_eq!(
             proposals("A_URL=\nDATABASE_URL=\nPORT=3000\n", true, &files, &team),
             [
@@ -738,11 +765,18 @@ mod tests {
             }
         }
         let shown = |example, value, source| entry(example, value, source).shown();
-        assert_eq!(shown("PORT=\n", "3000", Source::Default).as_deref(), Some("3000"));
+        assert_eq!(
+            shown("PORT=\n", "3000", Source::Default).as_deref(),
+            Some("3000")
+        );
         assert_eq!(shown("PORT=\n", "3000", Source::File("x".into())), None);
         assert_eq!(shown("PORT=\n", "3000", Source::Team), None);
         assert_eq!(shown("API_TOKEN=\n", "abc", Source::Default), None);
-        let hook = shown("SLACK_WEBHOOK_URL=\n", "https://hooks.test/T0/B0", Source::Default);
+        let hook = shown(
+            "SLACK_WEBHOOK_URL=\n",
+            "https://hooks.test/T0/B0",
+            Source::Default,
+        );
         assert_eq!(hook.as_deref(), Some("https://hooks.test"));
     }
 
@@ -759,9 +793,15 @@ mod tests {
             needed(&item(text), evidence, ask_all, ".env.example")
         };
         let (yes, no) = (need(true), need(false));
-        assert_eq!(why("A=\n", Some(&yes), false).unwrap(), "env.ts:3 stops without it");
+        assert_eq!(
+            why("A=\n", Some(&yes), false).unwrap(),
+            "env.ts:3 stops without it"
+        );
         assert!(why("# @optional\nA=\n", Some(&yes), true).is_none());
-        assert!(why("# Optional.\nA=\n", Some(&yes), false).is_some(), "code wins");
+        assert!(
+            why("# Optional.\nA=\n", Some(&yes), false).is_some(),
+            "code wins"
+        );
         assert!(why("# Required.\nA=\n", Some(&no), false).is_some());
         assert!(why("A=\n", None, false).is_none());
         assert!(why("A=\n", None, true).is_some());
@@ -792,7 +832,15 @@ mod tests {
         .collect();
         assert_eq!(
             labels,
-            ["file:a", "team", "compose:db", "generated", "default", "input", "current"]
+            [
+                "file:a",
+                "team",
+                "compose:db",
+                "generated",
+                "default",
+                "input",
+                "current"
+            ]
         );
     }
 }

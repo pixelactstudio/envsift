@@ -125,7 +125,9 @@ fn address<'a>(
         let service = known.is_some() || start_command(port, composes).is_some();
         return service.then_some((url.host, port));
     }
-    let start = HOST_ENDINGS.iter().find_map(|ending| name.strip_suffix(ending))?;
+    let start = HOST_ENDINGS
+        .iter()
+        .find_map(|ending| name.strip_suffix(ending))?;
     if !names_a_service(name) || value.contains([' ', '/', ':']) {
         return None;
     }
@@ -144,10 +146,12 @@ fn answers(host: &str, port: u16) -> bool {
 /// `docker compose up -d db` for the service that publishes `port`.
 fn start_command(port: u16, composes: &[ComposeFile]) -> Option<String> {
     composes.iter().find_map(|file| {
-        let service = file
-            .services
-            .iter()
-            .find(|service| service.ports.iter().any(|mapping| mapping.host == Some(port)))?;
+        let service = file.services.iter().find(|service| {
+            service
+                .ports
+                .iter()
+                .any(|mapping| mapping.host == Some(port))
+        })?;
         // Docker finds the files without `.dev` itself.
         let flag = if file.name.contains(".dev.") {
             format!("-f {} ", file.name)
@@ -187,8 +191,14 @@ mod tests {
             services: compose::parse(&text, &|_: &str| None).unwrap(),
         }];
         let values = values(&[
-            ("DATABASE_URL", format!("postgres://app:pw@127.0.0.1:{closed}/app")),
-            ("DIRECT_URL", format!("postgresql+asyncpg://127.0.0.1:{closed}/app")),
+            (
+                "DATABASE_URL",
+                format!("postgres://app:pw@127.0.0.1:{closed}/app"),
+            ),
+            (
+                "DIRECT_URL",
+                format!("postgresql+asyncpg://127.0.0.1:{closed}/app"),
+            ),
             ("REDIS_HOST", "127.0.0.1".to_owned()),
             ("REDIS_PORT", open.to_string()),
             ("QUEUE_URL", "amqp://queue.example.com".to_owned()),

@@ -90,8 +90,7 @@ pub(super) fn title(text: &str) -> Option<Heading> {
     let first = short.split_whitespace().next()?;
     let starts_well = first.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
         && !SENTENCE_STARTS.contains(&first);
-    let plain =
-        !short.ends_with('.') && !short.contains("://") && !short.contains(['=', '`', '@']);
+    let plain = !short.ends_with('.') && !short.contains("://") && !short.contains(['=', '`', '@']);
     let words = short.split_whitespace().count();
     (starts_well && plain && words <= MAX_TITLE_WORDS)
         .then(|| heading(short, text))
@@ -121,7 +120,9 @@ fn decorated_title(text: &str) -> Option<Heading> {
     let decorated = leading >= MIN_DECORATION || trailing >= MIN_DECORATION || bullet;
     // `-----BEGIN PRIVATE KEY-----` in a comment shows what a value looks like.
     let is_pem = text.contains("-BEGIN ") || text.contains("-END ");
-    (decorated && !is_pem).then(|| heading(text, text)).flatten()
+    (decorated && !is_pem)
+        .then(|| heading(text, text))
+        .flatten()
 }
 
 fn heading(title: &str, line: &str) -> Option<Heading> {
@@ -175,13 +176,21 @@ mod tests {
         let cases: [(&[&str], &str, usize); 6] = [
             (&[&stars], "DATABASE", 1),
             (&["--- Stripe ---", "Used for payments."], "Stripe", 1),
-            (&["====", "DOCKER CONFIGURATION", "====", "Ports."], "DOCKER CONFIGURATION", 3),
+            (
+                &["====", "DOCKER CONFIGURATION", "====", "Ports."],
+                "DOCKER CONFIGURATION",
+                3,
+            ),
             (&["####", "### Queue ###", "####"], "Queue", 3),
             (&["Object storage", "--------------"], "Object storage", 2),
             (&["- NEXTAUTH", "@see: https://example.com"], "NEXTAUTH", 1),
         ];
         for (lines, title, rest) in cases {
-            assert_eq!(opened(lines), Some((title.to_owned(), None, rest)), "{lines:?}");
+            assert_eq!(
+                opened(lines),
+                Some((title.to_owned(), None, rest)),
+                "{lines:?}"
+            );
         }
     }
 
@@ -215,7 +224,10 @@ mod tests {
         for text in sentences {
             assert_eq!(title(text), None, "{text}");
         }
-        assert_eq!(title("Stripe – used for subscriptions").unwrap().title, "Stripe");
+        assert_eq!(
+            title("Stripe – used for subscriptions").unwrap().title,
+            "Stripe"
+        );
         assert_eq!(title("Mail (optional)").unwrap().required, Some(false));
     }
 }

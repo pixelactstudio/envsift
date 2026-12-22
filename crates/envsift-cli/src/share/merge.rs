@@ -168,7 +168,10 @@ mod tests {
 
     #[test]
     fn keeps_exports() {
-        let merged = apply("export A=1\n  export B=2\n", &incoming(&[("A", "x"), ("B", "y")]));
+        let merged = apply(
+            "export A=1\n  export B=2\n",
+            &incoming(&[("A", "x"), ("B", "y")]),
+        );
         assert_eq!(merged.as_str(), "export A=x\nexport B=y\n");
     }
 

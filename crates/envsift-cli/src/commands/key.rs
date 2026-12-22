@@ -133,7 +133,10 @@ pub fn run_init(ctx: &Context, args: &InitArgs) -> CommandResult {
     let status = create(ctx, args.force)?;
     note(ctx.output, "");
     note(ctx.output, "`envsift init` is now called `envsift key`.");
-    if EXAMPLE_FILES.iter().any(|name| ctx.root.join(name).is_file()) {
+    if EXAMPLE_FILES
+        .iter()
+        .any(|name| ctx.root.join(name).is_file())
+    {
         note(
             ctx.output,
             "To set this project up, run `envsift setup`: it fills in .env from the example file.",
@@ -210,7 +213,10 @@ fn show(ctx: &Context) -> CommandResult {
 fn publish(ctx: &Context, yes: bool) -> CommandResult {
     let key = ensure_key(ctx, false)?;
     if key.created {
-        note(ctx.output, &format!("Created your envsift key in {}", key.path));
+        note(
+            ctx.output,
+            &format!("Created your envsift key in {}", key.path),
+        );
     }
     let public_key = key.public_key;
     let user = gh(&["api", "user", "--jq", ".login"], None, &public_key)?;

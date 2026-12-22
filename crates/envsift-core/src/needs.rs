@@ -211,11 +211,7 @@ static JS_WORD: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\b[A-Z][A-Z0
 
 /// `if (!process.env.NAME) throw ...` at the top level of a file. A check with `&&` depends on
 /// something else. With `if (!uri) throw new Error("Set MONGODB_URI")` the message has the name.
-fn top_level_checks(
-    text: &str,
-    names: &BTreeSet<String>,
-    found: &mut Vec<(String, bool, usize)>,
-) {
+fn top_level_checks(text: &str, names: &BTreeSet<String>, found: &mut Vec<(String, bool, usize)>) {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let start = offset;
@@ -239,8 +235,8 @@ fn top_level_checks(
         matches(&JS_MISSING, condition, found);
         if found.len() == before && condition.contains('!') {
             let message = JS_WORD.find_iter(consequence);
-            let named = message.filter(|word| names.contains(word.as_str()));
-            found.extend(named.map(|word| (word.as_str().to_owned(), true, 0)));
+            let wanted = message.filter(|word| names.contains(word.as_str()));
+            found.extend(wanted.map(|word| (word.as_str().to_owned(), true, 0)));
         }
         for (.., at) in &mut found[before..] {
             // The line of the `if`, which is where a reader looks first.
@@ -297,7 +293,9 @@ fn schema_entries(text: &str, found: &mut Vec<(String, bool, usize)>) {
         let Some(validator) = JS_VALIDATOR.find(entry) else {
             continue;
         };
-        let library = validator.as_str().trim_start_matches([' ', '\n', '?', ':', '(']);
+        let library = validator
+            .as_str()
+            .trim_start_matches([' ', '\n', '?', ':', '(']);
         let explicit = library.to_ascii_lowercase();
         let required = if explicit.starts_with("yup") || explicit.starts_with("joi") {
             entry.contains(".required(")
@@ -419,12 +417,25 @@ function later() {
 const url = requireEnv('API_URL');
 ";
         let wanted = [
-            "AUTH_SECRET", "A_KEY", "B_KEY", "SMTP_HOST", "SMTP_PORT", "EMAIL_FROM",
-            "MONGODB_URI", "LAZY_KEY", "API_URL",
+            "AUTH_SECRET",
+            "A_KEY",
+            "B_KEY",
+            "SMTP_HOST",
+            "SMTP_PORT",
+            "EMAIL_FROM",
+            "MONGODB_URI",
+            "LAZY_KEY",
+            "API_URL",
         ];
         assert_eq!(
             found("next.config.ts", text, &wanted),
-            ["AUTH_SECRET!2", "A_KEY!3", "B_KEY!3", "MONGODB_URI!12", "API_URL!18"]
+            [
+                "AUTH_SECRET!2",
+                "A_KEY!3",
+                "B_KEY!3",
+                "MONGODB_URI!12",
+                "API_URL!18"
+            ]
         );
     }
 
@@ -449,14 +460,23 @@ export const env = createEnv({
         let wanted = ["DATABASE_URL", "AUTH_SECRET", "LOG_LEVEL", "SALT", "REGION"];
         assert_eq!(
             found("src/env.mjs", text, &wanted),
-            ["DATABASE_URL!3", "AUTH_SECRET?5", "LOG_LEVEL?9", "SALT!10", "REGION?11"]
+            [
+                "DATABASE_URL!3",
+                "AUTH_SECRET?5",
+                "LOG_LEVEL?9",
+                "SALT!10",
+                "REGION?11"
+            ]
         );
         let joi = "Joi.object({\n  PORT: Joi.number(),\n  KEY: Joi.string().required(),\n})\
                    .validate(process.env)\n";
         assert_eq!(found("env.js", joi, &["PORT", "KEY"]), ["PORT?2", "KEY!3"]);
         let envalid = "cleanEnv(process.env, {\n  KEY: str(),\n  \
                        PORT: port({ default: 3000 }),\n})";
-        assert_eq!(found("env.ts", envalid, &["PORT", "KEY"]), ["KEY!2", "PORT?3"]);
+        assert_eq!(
+            found("env.ts", envalid, &["PORT", "KEY"]),
+            ["KEY!2", "PORT?3"]
+        );
         let other = "const labels = {\n  KEY: z.string(),\n}\n";
         assert_eq!(found("labels.ts", other, &["KEY"]), Vec::<String>::new());
     }
@@ -483,7 +503,10 @@ export const env = createEnv({
         );
         let rust = "let url = env::var(\"API_URL\")\n    .expect(\"API_URL\");\n\
                     let port = env::var(\"PORT\").ok();\n";
-        assert_eq!(found("src/main.rs", rust, &["API_URL", "PORT"]), ["API_URL!1"]);
+        assert_eq!(
+            found("src/main.rs", rust, &["API_URL", "PORT"]),
+            ["API_URL!1"]
+        );
         let compose = "services:\n  db:\n    environment:\n      A: ${DB_PASSWORD:?set it}\n      \
                        B: ${DB_NAME:-app}\n";
         assert_eq!(

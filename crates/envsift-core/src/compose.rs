@@ -648,12 +648,59 @@ fn guess_service<'a>(name: &str, services: &'a [Service]) -> Option<&'a Service>
 
 /// Words in a variable name that say what it is, not which service it is for.
 const GENERIC_WORDS: &[&str] = &[
-    "ACCESS", "AMQP", "BROKER", "CACHE", "CONNECTION", "DATABASE", "DB", "DBNAME", "DEFAULT",
-    "DEV", "DIRECT", "DSN", "EMAIL", "ENDPOINT", "HOST", "HOSTNAME", "ID", "KEY", "LOCAL", "MAIL",
-    "MAILER", "MAIN", "MARIADB", "MINIO", "MONGO", "MONGODB", "MYSQL", "NAME", "PASS", "PASSWORD",
-    "PG", "PGSQL", "POOLED", "PORT", "POSTGRES", "POSTGRESQL", "PRIMARY", "PRISMA", "QUEUE",
-    "RABBIT", "RABBITMQ", "REDIS", "ROOT", "S3", "SECRET", "SERVER", "SMTP", "STRING", "URI",
-    "URL", "USER", "USERNAME", "VALKEY",
+    "ACCESS",
+    "AMQP",
+    "BROKER",
+    "CACHE",
+    "CONNECTION",
+    "DATABASE",
+    "DB",
+    "DBNAME",
+    "DEFAULT",
+    "DEV",
+    "DIRECT",
+    "DSN",
+    "EMAIL",
+    "ENDPOINT",
+    "HOST",
+    "HOSTNAME",
+    "ID",
+    "KEY",
+    "LOCAL",
+    "MAIL",
+    "MAILER",
+    "MAIN",
+    "MARIADB",
+    "MINIO",
+    "MONGO",
+    "MONGODB",
+    "MYSQL",
+    "NAME",
+    "PASS",
+    "PASSWORD",
+    "PG",
+    "PGSQL",
+    "POOLED",
+    "PORT",
+    "POSTGRES",
+    "POSTGRESQL",
+    "PRIMARY",
+    "PRISMA",
+    "QUEUE",
+    "RABBIT",
+    "RABBITMQ",
+    "REDIS",
+    "ROOT",
+    "S3",
+    "SECRET",
+    "SERVER",
+    "SMTP",
+    "STRING",
+    "URI",
+    "URL",
+    "USER",
+    "USERNAME",
+    "VALKEY",
 ];
 
 /// Whether a variable name points at a database, cache, queue, storage or mail service.
@@ -895,7 +942,11 @@ services:
     #[test]
     fn guesses_only_what_fits() {
         // Other databases, not the one in the compose file.
-        for name in ["INSIGHTS_DATABASE_URL", "SAML_DATABASE_URL", "TEST_DATABASE_URL"] {
+        for name in [
+            "INSIGHTS_DATABASE_URL",
+            "SAML_DATABASE_URL",
+            "TEST_DATABASE_URL",
+        ] {
             assert_eq!(proposed(name, None), None, "{name}");
         }
         // Not a connection setting at all.

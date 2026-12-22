@@ -168,7 +168,10 @@ impl SetupReport {
                 out.line(&format!("  {:<width$}  get it: {}", "", docs.cyan()));
             }
         }
-        let next = format!("Add them to {}, or run `envsift setup` in a terminal.", self.file);
+        let next = format!(
+            "Add them to {}, or run `envsift setup` in a terminal.",
+            self.file
+        );
         hint(out, &next);
     }
 
@@ -224,7 +227,10 @@ impl SetupReport {
                     "- {address} is not on this machine, so it was not checked ({names})"
                 )),
                 Status::Silent => {
-                    out.line(&format!("{} nothing answers on {address} ({names})", "✗".red()));
+                    out.line(&format!(
+                        "{} nothing answers on {address} ({names})",
+                        "✗".red()
+                    ));
                     if let Some(start) = &check.start {
                         out.line(&format!("  start it: {start}"));
                     }
@@ -245,7 +251,11 @@ impl SetupReport {
         if self.gitignore_updated {
             note(out, &format!("Added {} to .gitignore", self.file));
         }
-        if self.filled.iter().any(|filled| filled.source == "generated") {
+        if self
+            .filled
+            .iter()
+            .any(|filled| filled.source == "generated")
+        {
             hint(
                 out,
                 "Random secrets are for this machine only; never reuse them in production.",
