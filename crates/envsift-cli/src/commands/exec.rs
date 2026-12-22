@@ -5,14 +5,13 @@
 //! and every run is written to the audit log (names only).
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use clap::Args;
 
 use super::{CommandResult, Context};
 use crate::broker::caller::Person;
 use crate::broker::process::Finished;
-use crate::broker::{gate, process, values};
+use crate::broker::{gate, lock, process, values};
 use crate::error::{CliError, ExitStatus};
 use crate::share::child;
 
@@ -45,6 +44,15 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
     if args.raw {
         Person::at_terminal()?;
     }
+    if args.identity.is_some() && lock::is_inside() {
+        return Err(CliError::Usage("`-i` does not work inside a lock".into())
+            .why("the lock hides your keys from every program inside")
+            .next_step("set `ENVSIFT_IDENTITY` before you start `envsift agent run`"));
+    }
+    let outside = lock::exec_outside(ctx, args.env.as_deref(), &args.command);
+    if let Some(result) = outside {
+        return result;
+    }
     let env = values::env_name(&ctx.root, args.env.as_deref())?;
     let request = gate::Request {
         via: "exec",
@@ -62,16 +70,15 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
         release.values.variables.len(),
         release.values.source.as_str()
     ));
-    let mut command = Command::new(program);
-    command.args(rest).current_dir(&ctx.root);
-    release.apply(&mut command);
+    let mut launch = lock::launch(program, rest, &ctx.root)?;
+    release.apply(&mut launch);
     let finished = if args.raw {
         Finished {
-            exit_code: child::run(&mut command, program)?,
+            exit_code: child::run(&mut launch.command, program)?,
             hidden: 0,
         }
     } else {
-        process::run_streaming(&mut command, program, &release.scrubber)?
+        process::run_streaming(&mut launch, program, &release.scrubber)?
     };
     release.finish(ctx, finished.exit_code, finished.hidden);
     Ok(ExitStatus::Code(finished.exit_code))

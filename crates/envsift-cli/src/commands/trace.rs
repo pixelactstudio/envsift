@@ -32,6 +32,7 @@ use self::hooks::{InstalledHooks, Native};
 use super::{CommandResult, Context};
 
 use crate::broker::caller::Person;
+use crate::broker::lock::{self, Launch};
 use crate::broker::{process, values};
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
@@ -117,7 +118,11 @@ pub struct TraceArgs {
     pub compare: Option<Vec<PathBuf>>,
 
     /// Command to run, after `--`.
-    #[arg(last = true, required_unless_present = "compare", value_name = "COMMAND")]
+    #[arg(
+        last = true,
+        required_unless_present = "compare",
+        value_name = "COMMAND"
+    )]
     pub command: Vec<String>,
 }
 
@@ -327,7 +332,7 @@ fn hooked_command(
     let root = absolute(&ctx.root)?;
     let installed = match hooks::install(&cache, trace_file, &root) {
         Ok(installed) => installed,
-        Err(error) => return Err(CliError::io("could not write the trace hooks", error)),
+        Err(error) => return Err(no_hooks(&cache, error)),
     };
     let exe = std::env::current_exe().ok();
     let native = hooks::find_native(&lookup, exe.as_deref());
@@ -339,6 +344,19 @@ fn hooked_command(
     let mut command = Command::new(program);
     command.args(rest).current_dir(&ctx.root).envs(vars);
     Ok((command, installed, native))
+}
+
+fn no_hooks(cache: &Path, error: io::Error) -> CliError {
+    let context = format!("could not write the trace hooks to {}", cache.display());
+    let failed = CliError::io(context, error);
+    if !lock::is_inside() {
+        return failed;
+    }
+    // A lock may keep the cache read-only: a hook changed in there would run outside later.
+    failed.next_step(
+        "in `envsift agent run` the cache folder may be read-only: set \
+         `ENVSIFT_CACHE_DIR=\"$(mktemp -d)\"` for this run, or trace outside the agent",
+    )
 }
 
 /// Runs the command under the hooks. Returns its exit code, and whether `--for` stopped it.
@@ -360,6 +378,7 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
     }
     // The command reads the project's secrets itself, so they are hidden like `exec` does.
     let scrubber = values::scrub_set(ctx, None, None, &[])?;
+    let mut launch = Launch::from(command);
     let stdout: Box<dyn Write + Send> = if output.is_json() {
         Box::new(io::stderr())
     } else {
@@ -371,12 +390,12 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
     }
     follow_live(run, output, || -> Result<(u8, bool), CliError> {
         let Some(stop) = &stop else {
-            let finished = process::run_streaming_to(&mut command, program, &scrubber, stdout)?;
+            let finished = process::run_streaming_to(&mut launch, program, &scrubber, stdout)?;
             return Ok((finished.exit_code, false));
         };
         let errors = io::stderr();
         let (finished, timed_out) =
-            live::run_stoppable(&mut command, program, &scrubber, stdout, errors, stop)?;
+            live::run_stoppable(&mut launch, program, &scrubber, stdout, errors, stop)?;
         Ok((finished.exit_code, timed_out))
     })
 }
@@ -398,12 +417,16 @@ fn compare(ctx: &Context, files: &[PathBuf]) -> CommandResult {
     };
     let names = env_names(&ctx.root);
     let read = |file: &Path| -> Result<TraceSummary, CliError> {
-        let log = trace::read_jsonl(&ctx.root.join(file)).map_err(|error| {
-            CliError::io(format!("could not read {}", file.display()), error)
-        })?;
+        let log = trace::read_jsonl(&ctx.root.join(file))
+            .map_err(|error| CliError::io(format!("could not read {}", file.display()), error))?;
         let defined = names.defined.iter().map(String::as_str).collect();
         let documented = names.documented.iter().map(String::as_str).collect();
-        Ok(trace::summarize_project(&log.events, &defined, &documented, None))
+        Ok(trace::summarize_project(
+            &log.events,
+            &defined,
+            &documented,
+            None,
+        ))
     };
     let found = read(old)?.compare(&read(new)?);
     if ctx.output.is_json() {

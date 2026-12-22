@@ -5,12 +5,11 @@
 //! the environment it would get anyway; only its output changes.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use clap::Args;
 
 use super::{CommandResult, Context};
-use crate::broker::{process, values};
+use crate::broker::{lock, process, values};
 use crate::error::{CliError, ExitStatus};
 
 /// Arguments for `envsift mask`.
@@ -35,8 +34,7 @@ pub fn run(ctx: &Context, args: &MaskArgs) -> CommandResult {
         "Hiding the values of {} variables",
         scrubber.names().len()
     ));
-    let mut command = Command::new(program);
-    command.args(rest).current_dir(&ctx.root);
-    let finished = process::run_streaming(&mut command, program, &scrubber)?;
+    let mut launch = lock::launch(program, rest, &ctx.root)?;
+    let finished = process::run_streaming(&mut launch, program, &scrubber)?;
     Ok(ExitStatus::Code(finished.exit_code))
 }

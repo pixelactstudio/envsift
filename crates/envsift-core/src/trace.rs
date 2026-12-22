@@ -521,9 +521,8 @@ impl TraceSummary {
         self.spawns.retain(|spawn| by(&spawn.by));
         self.unexpected_reads
             .retain(|read| by(&read.by) && named(&read.variable));
-        self.accesses.retain(|access| {
-            by(&access.package) && access.variable.as_deref().is_none_or(named)
-        });
+        self.accesses
+            .retain(|access| by(&access.package) && access.variable.as_deref().is_none_or(named));
         self.callers = caller_summaries(&self.reads);
         if package.is_some() {
             self.unused.clear();
@@ -1783,7 +1782,10 @@ mod tests {
             (EventKind::Enumerate, None),
         ];
         assert_eq!(shown(&found.added), added);
-        assert_eq!(shown(&found.removed), [(EventKind::Read, Some("PORT".to_owned()))]);
+        assert_eq!(
+            shown(&found.removed),
+            [(EventKind::Read, Some("PORT".to_owned()))]
+        );
         assert_eq!(new.compare(&new), Comparison::default());
     }
 

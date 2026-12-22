@@ -13,7 +13,7 @@ use crate::broker::caller::Person;
 use crate::broker::display::{printable, shorten};
 use crate::broker::grants::{Grants, MAX_MINUTES};
 use crate::broker::policy::{self, Allow, Change, FolderPolicy, Policy};
-use crate::broker::{audit, diff, setup, unattended};
+use crate::broker::{audit, diff, lock, setup, unattended};
 use crate::error::{CliError, ExitStatus};
 use crate::share::prompt::confirm;
 use crate::share::{hint, note};
@@ -38,6 +38,13 @@ pub enum AgentCommand {
         /// Apply the changes without asking.
         #[arg(short, long)]
         yes: bool,
+    },
+    /// Run an agent, or any other command, that cannot open your env files. The operating system
+    /// makes sure of it, also for everything the command starts.
+    Run {
+        /// Command to run, after `--`.
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
     },
     /// Answer commands that wait for your approval. Only works in your own terminal.
     Approve {
@@ -89,6 +96,7 @@ impl AgentCommand {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Init { .. } => "agent init",
+            Self::Run { .. } => "agent run",
             Self::Approve { .. } => "agent approve",
             Self::Grant { .. } => "agent grant",
             Self::Trust => "agent trust",
@@ -103,6 +111,7 @@ impl AgentCommand {
 pub fn run(ctx: &Context, args: &AgentArgs) -> CommandResult {
     match &args.command {
         AgentCommand::Init { yes } => init(ctx, *yes),
+        AgentCommand::Run { command } => lock::run(ctx, command),
         AgentCommand::Approve { id } => approve(ctx, id.as_deref()),
         AgentCommand::Grant { env, minutes } => grant(ctx, env, *minutes),
         AgentCommand::Trust => trust(ctx),

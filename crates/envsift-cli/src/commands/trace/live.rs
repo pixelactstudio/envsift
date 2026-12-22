@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +16,7 @@ use envsift_core::trace;
 pub use envsift_core::trace::TraceEvent;
 
 use super::{Run, TraceArgs, TraceData, hooked_command};
+use crate::broker::lock::Launch;
 use crate::broker::process::{self, Finished};
 use crate::broker::values;
 use crate::commands::Context;
@@ -26,6 +27,11 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a command has after each signal before a harder one follows.
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(5);
+/// The same when nobody waits for the command any more.
+#[cfg(unix)]
+const HURRY: Duration = Duration::from_millis(500);
+/// How long dropping a [`Live`] waits for its command.
+const LEAVE: Duration = Duration::from_secs(2);
 
 /// What a trace file got since the last look.
 struct Tail {
@@ -55,6 +61,15 @@ impl Tail {
     }
 }
 
+/// Says that a run is over, also when it panicked: the thread that watches it has to end.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Runs `run` while `each` gets what is written to the trace file, up to the end.
 pub(super) fn follow<T>(
     file: PathBuf,
@@ -79,9 +94,8 @@ pub(super) fn follow<T>(
                 thread::sleep(POLL);
             }
         });
-        let result = run();
-        done.store(true, Ordering::SeqCst);
-        result
+        let _over = Over(done);
+        run()
     })
 }
 
@@ -89,6 +103,7 @@ pub(super) fn follow<T>(
 #[derive(Debug, Clone, Default)]
 pub(super) struct Stop {
     asked: Arc<AtomicBool>,
+    hurry: Arc<AtomicBool>,
     limit: Option<Duration>,
 }
 
@@ -96,6 +111,7 @@ impl Stop {
     pub(super) fn after(limit: Option<Duration>) -> Self {
         Self {
             asked: Arc::default(),
+            hurry: Arc::default(),
             limit,
         }
     }
@@ -122,19 +138,19 @@ impl Stop {
 /// Runs `command` like `exec` does, without input and in a process group of its own, so that
 /// all of it can be stopped. Returns how it ended and whether the time limit ended it.
 pub(super) fn run_stoppable<O: Write + Send, E: Write + Send>(
-    command: &mut Command,
+    launch: &mut Launch,
     program: &str,
     scrubber: &Scrubber,
     output: O,
     errors: E,
     stop: &Stop,
 ) -> Result<(Finished, bool), CliError> {
-    command.stdin(Stdio::null());
+    launch.command.stdin(Stdio::null());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
 
-        command.process_group(0);
+        launch.command.process_group(0);
     }
     let (tell, child) = mpsc::channel();
     let done = AtomicBool::new(false);
@@ -144,9 +160,10 @@ pub(super) fn run_stoppable<O: Write + Send, E: Write + Send>(
         let started = move |pid| {
             let _sent = tell.send(pid);
         };
+        let over = Over(done);
         let finished =
-            process::run_streaming_into(command, program, scrubber, output, errors, started);
-        done.store(true, Ordering::SeqCst);
+            process::run_streaming_into(launch, program, scrubber, output, errors, started);
+        drop(over);
         let timed_out = watcher.join().unwrap_or(false);
         Ok((finished?, timed_out))
     })
@@ -163,7 +180,7 @@ fn watch(child: &Receiver<u32>, stop: &Stop, done: &AtomicBool) -> bool {
     while !done.load(Ordering::SeqCst) {
         let late = deadline.is_some_and(|deadline| Instant::now() >= deadline);
         if late || stop.asked.load(Ordering::SeqCst) {
-            end(pid, done);
+            end(pid, stop, done);
             return late;
         }
         thread::sleep(POLL);
@@ -173,7 +190,7 @@ fn watch(child: &Receiver<u32>, stop: &Stop, done: &AtomicBool) -> bool {
 
 /// Ctrl-C to everything the command started, then harder signals to what stays.
 #[cfg(unix)]
-fn end(pid: u32, done: &AtomicBool) {
+fn end(pid: u32, stop: &Stop, done: &AtomicBool) {
     use nix::sys::signal::{Signal, killpg};
     use nix::unistd::Pid;
 
@@ -183,10 +200,13 @@ fn end(pid: u32, done: &AtomicBool) {
     for signal in [Signal::SIGINT, Signal::SIGTERM, Signal::SIGKILL] {
         // The group may be gone already; nothing to do then.
         let _sent = killpg(Pid::from_raw(pid), signal);
-        let until = Instant::now() + GRACE;
+        let mut until = Instant::now() + GRACE;
         while Instant::now() < until {
             if done.load(Ordering::SeqCst) {
                 return;
+            }
+            if stop.hurry.load(Ordering::SeqCst) {
+                until = until.min(Instant::now() + HURRY);
             }
             thread::sleep(POLL);
         }
@@ -194,10 +214,10 @@ fn end(pid: u32, done: &AtomicBool) {
 }
 
 #[cfg(not(unix))]
-fn end(pid: u32, _done: &AtomicBool) {
+fn end(pid: u32, _stop: &Stop, _done: &AtomicBool) {
     // `/T` ends the whole tree.
     let pid = pid.to_string();
-    let mut taskkill = Command::new("taskkill");
+    let mut taskkill = std::process::Command::new("taskkill");
     taskkill.args(["/T", "/F", "/PID", &pid]);
     let _ended = taskkill.stdout(Stdio::null()).status();
 }
@@ -213,7 +233,8 @@ pub enum Update {
     Done(Box<Result<TraceData, CliError>>),
 }
 
-/// A traced command that runs in the background. Dropping it stops the command.
+/// A traced command that runs in the background. Dropping it stops the command, with SIGKILL
+/// after about a second if it stays.
 pub struct Live {
     updates: Receiver<Update>,
     run: Arc<Run>,
@@ -227,7 +248,8 @@ impl Live {
     pub fn start(ctx: &Context, args: &TraceArgs) -> Result<Self, CliError> {
         let run = Arc::new(Run::prepare(ctx, args)?);
         // Its notes about hooks would write over the app's screen, so they are left out.
-        let (mut command, _, _) = hooked_command(ctx, args, &run.trace_file)?;
+        let (command, _, _) = hooked_command(ctx, args, &run.trace_file)?;
+        let mut launch = Launch::from(command);
         let scrubber = values::scrub_set(ctx, None, None, &[])?;
         let (sender, updates) = mpsc::channel();
         let events = Arc::default();
@@ -238,7 +260,7 @@ impl Live {
             stop: stop.clone(),
             updates: sender,
         };
-        let thread = thread::spawn(move || background.run(&mut command, &scrubber));
+        let thread = thread::spawn(move || background.run(&mut launch, &scrubber));
         Ok(Self {
             updates,
             run,
@@ -268,9 +290,15 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        self.stop.hurry.store(true, Ordering::SeqCst);
         self.stop();
-        if let Some(thread) = self.thread.take() {
-            let _ended = thread.join();
+        let Some(running) = self.thread.take() else {
+            return;
+        };
+        // Not a join: a program that left the process group can hold the output open for good.
+        let deadline = Instant::now() + LEAVE;
+        while !running.is_finished() && Instant::now() < deadline {
+            thread::sleep(POLL);
         }
     }
 }
@@ -284,13 +312,13 @@ struct Background {
 }
 
 impl Background {
-    fn run(self, command: &mut Command, scrubber: &Scrubber) {
-        let done = self.finish(command, scrubber);
+    fn run(self, launch: &mut Launch, scrubber: &Scrubber) {
+        let done = self.finish(launch, scrubber);
         // Nobody listens any more when the `Live` is being dropped.
         let _sent = self.updates.send(Update::Done(Box::new(done)));
     }
 
-    fn finish(&self, command: &mut Command, scrubber: &Scrubber) -> Result<TraceData, CliError> {
+    fn finish(&self, launch: &mut Launch, scrubber: &Scrubber) -> Result<TraceData, CliError> {
         let program = self.run.args.command.first().cloned().unwrap_or_default();
         let each = |new: Vec<TraceEvent>| {
             let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
@@ -300,7 +328,7 @@ impl Background {
         };
         let (output, errors) = (Sink(self.updates.clone()), Sink(self.updates.clone()));
         let (finished, timed_out) = follow(self.run.trace_file.clone(), each, || {
-            run_stoppable(command, &program, scrubber, output, errors, &self.stop)
+            run_stoppable(launch, &program, scrubber, output, errors, &self.stop)
         })?;
         self.run.finished(finished.exit_code, timed_out)
     }
@@ -325,6 +353,8 @@ impl Write for Sink {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     #[test]
@@ -341,6 +371,31 @@ mod tests {
         assert_eq!(tail.read().len(), 1);
     }
 
+    #[test]
+    #[should_panic(expected = "boom")]
+    fn following_ends_when_the_run_panics() {
+        let dir = tempfile::tempdir().unwrap();
+        follow(
+            dir.path().join("trace.jsonl"),
+            |_| {},
+            || -> u8 { panic!("boom") },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_ignores_signals_dies_fast_when_nobody_waits() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "trap '' INT TERM; sleep 30"]);
+        let mut launch = Launch::from(command);
+        let stop = Stop::after(Some(Duration::from_millis(500)));
+        stop.hurry.store(true, Ordering::SeqCst);
+        let empty = Scrubber::empty();
+        let started = Instant::now();
+        run_stoppable(&mut launch, "sh", &empty, io::sink(), io::sink(), &stop).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_time_limit_stops_the_whole_command() {
@@ -351,7 +406,7 @@ mod tests {
         let stop = Stop::after(Some(Duration::from_millis(300)));
         let started = Instant::now();
         let (_, timed_out) = run_stoppable(
-            &mut command,
+            &mut command.into(),
             "sh",
             &Scrubber::empty(),
             &mut output,
@@ -369,10 +424,11 @@ mod tests {
     fn a_command_that_ends_in_time_is_not_stopped() {
         let mut command = Command::new("sh");
         command.args(["-c", "exit 7"]);
+        let mut launch = Launch::from(command);
         let stop = Stop::after(Some(Duration::from_secs(60)));
         let empty = Scrubber::empty();
         let (finished, timed_out) =
-            run_stoppable(&mut command, "sh", &empty, io::sink(), io::sink(), &stop).unwrap();
+            run_stoppable(&mut launch, "sh", &empty, io::sink(), io::sink(), &stop).unwrap();
         assert_eq!((finished.exit_code, timed_out), (7, false));
     }
 }

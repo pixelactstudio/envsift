@@ -281,7 +281,8 @@ impl Feed {
             }
             EventKind::Spawn => {
                 let program = event.program.as_deref()?;
-                let secret = |key: &String| is_sensitive_name(key) && !package_matches_name(by, key);
+                let secret =
+                    |key: &String| is_sensitive_name(key) && !package_matches_name(by, key);
                 let warn = package && event.keys.iter().any(secret);
                 (format!("starts {program}"), warn)
             }

@@ -7,7 +7,6 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use envsift_core::envfiles::{self, environment_of, is_env_file_name};
@@ -24,11 +23,11 @@ use crate::broker::approvals::Question;
 use crate::broker::caller::client_can_answer;
 use crate::broker::display::{printable, shorten};
 use crate::broker::gate::{self, refuse_if_denied};
-use crate::broker::{process, values};
+use crate::broker::{lock, process, values};
 use crate::commands::Context;
 use crate::commands::team::resolve_env;
 use crate::error::CliError;
-use crate::share::files::{read_optional, write_private};
+use crate::share::files::read_optional;
 use crate::share::{failed, gitignore, merge, team_env};
 
 /// Most output kept per stream of `run_with_env`.
@@ -254,11 +253,10 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         let release = gate::release(ctx, &request, Some(&mut ask))?;
 
         let program = &argv[0];
-        let mut command = Command::new(program);
-        command.args(&argv[1..]).current_dir(&ctx.root);
-        release.apply(&mut command);
+        let mut launch = lock::launch(program, &argv[1..], &ctx.root)?;
+        release.apply(&mut launch);
         let captured = process::run_captured(
-            &mut command,
+            &mut launch,
             program,
             &release.scrubber,
             OUTPUT_LIMIT,
@@ -488,7 +486,7 @@ fn store_value(
     let existing = read_optional(&path)?.unwrap_or_default();
     let incoming: team_env::Values = vec![(name.to_owned(), value.clone())];
     let merged = merge::apply(&existing, &incoming)?;
-    write_private(&path, merged.as_bytes())?;
+    lock::write_env_file(&path, merged.as_bytes())?;
     Ok(file_name)
 }
 

@@ -677,3 +677,24 @@ fn traces_native_getenv() {
     let by = native["by"].as_str().unwrap();
     assert!(by.starts_with("python"), "{by}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn says_what_to_do_when_a_lock_cannot_write_the_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempDir::new().unwrap();
+    let project = TempDir::new().unwrap();
+    let cache = home.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut command = envsift(&home, project.path());
+    command.env("HOME", home.path());
+    let own = env!("CARGO_BIN_EXE_envsift");
+    command.args(["agent", "run", "--", own, "trace", "--", "true"]);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let shown = String::from_utf8_lossy(&output.stderr);
+    assert!(shown.contains("could not write the trace hooks"), "{shown}");
+    assert!(shown.contains("ENVSIFT_CACHE_DIR"), "{shown}");
+}
