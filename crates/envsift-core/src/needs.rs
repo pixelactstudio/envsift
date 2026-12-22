@@ -170,12 +170,15 @@ fn settings_files(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn runs_at_start(path: &str) -> bool {
+/// Whether the code in a file runs when the app starts. Tests, scripts and examples do not.
+pub fn runs_at_start(path: &str) -> bool {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
     !folders
         .split('/')
         .any(|folder| SKIPPED_FOLDERS.contains(&folder))
         && !SKIPPED_NAMES.iter().any(|part| name.contains(part))
+        // The unit tests of a Rust module or a Django app.
+        && !name.starts_with("tests.")
 }
 
 /// `requireEnv("NAME")`, `mustGetEnv("NAME")`, `getEnvOrThrow("NAME")` at the top level.
@@ -515,6 +518,14 @@ fn settings_class(text: &str, at: usize) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::scanner::{ScanOptions, scan};
+
+    #[test]
+    fn tests_do_not_run_when_the_app_starts() {
+        for path in ["src/http/tests.rs", "shop/tests.py", "src/a.test.ts"] {
+            assert!(!runs_at_start(path), "{path}");
+        }
+        assert!(runs_at_start("src/contests.ts"));
+    }
 
     fn names(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()

@@ -4,6 +4,9 @@
 //! ones, and decides for each variable whether it is set, ready to be written, needed from a
 //! person, or optional. It prints and writes nothing.
 //!
+//! Variables that the code reads but the example file does not have count too: all of them when
+//! there is no example file, else those that the app needs.
+//!
 //! A value comes from the first of: `--from` files, team mode, `@from compose:`, `@generate`, a
 //! generator named in a comment, the example file, a Compose service that fits the name, and the
 //! generator of a well known secret. A secret that another app of the repository has already is
@@ -15,16 +18,18 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use envsift_core::compose::{self, COMPOSE_FILES, Service};
-use envsift_core::needs::{self, Need};
+use envsift_core::needs::Need;
 use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
-use envsift_core::scanner::{ScanError, ScanOptions, Usage, scan, scan_source};
-use envsift_core::schema::{Certainty, Generate, GenerateError, SchemaItem, split_url};
+use envsift_core::scanner::scan_source;
+use envsift_core::schema::{self, Certainty, Generate, GenerateError, SchemaItem, split_url};
 use regex::Regex;
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
 use super::apps::Job;
+use super::code::Code;
+use super::stand_in::{Local, is_stand_in};
 use crate::commands::Context;
 use crate::config::process_env;
 use crate::error::CliError;
@@ -108,6 +113,8 @@ pub struct Entry {
     pub state: State,
     /// The best value found, when there is one.
     pub proposal: Option<Proposal>,
+    /// Whether that value is the example's and only stands in for a key of one's own.
+    pub is_stand_in: bool,
 }
 
 impl Entry {
@@ -172,10 +179,16 @@ pub struct Plan {
     pub app: Option<String>,
     /// The example file, for example `.env.example`.
     pub example: String,
+    /// Whether there is no such file, so that all variables come from the code.
+    pub is_from_code: bool,
+    /// Variables that the code reads and that no example file has.
+    pub unlisted: Vec<String>,
     /// The file to write, relative to the folder of the command.
     pub file: String,
     /// Path of that file.
     pub target: PathBuf,
+    /// Whether that file is in git, and nobody named it.
+    pub is_public: bool,
     /// Folder with the `.gitignore` for it.
     pub repository: PathBuf,
     /// Env files that are loaded together with it, the strongest first.
@@ -198,6 +211,13 @@ impl Plan {
             .map(|(at, _)| at)
             .collect()
     }
+
+    /// The variables of this plan that belong in the example file and are not there.
+    pub fn undocumented(&self) -> Vec<String> {
+        let names = self.entries.iter().map(|entry| &entry.item.name);
+        let names = names.filter(|name| self.unlisted.contains(name));
+        names.cloned().collect()
+    }
 }
 
 /// Everything proposals are made from.
@@ -209,6 +229,7 @@ struct Sources<'a> {
     private: &'a [(String, Values)],
     team: Option<&'a Values>,
     composes: &'a [ComposeFile],
+    local: &'a Local,
     /// Variables the compose files read, such as `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}`.
     compose_reads: &'a BTreeSet<String>,
 }
@@ -221,88 +242,186 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let example = job.template.name.clone();
     let target = &job.template.target;
     let mut warnings = job.template.warnings.clone();
+    let is_from_code = job.template.is_from_code;
+    let spinner = Spinner::start(ctx.output, "Reading what the code needs");
+    let read;
+    let code = if let Some(code) = &job.scanned {
+        code
+    } else {
+        read = Code::read(job)?;
+        &read
+    };
     let mut items = job.template.schema.items.clone();
+    if is_from_code {
+        items.clear();
+    } else if job.only_read && !items.is_empty() {
+        keep_read(&mut items, job, code, &example)?;
+    }
+
+    // The file itself first: only a value in there can be changed here.
+    let beside = job.loaded.iter().filter(|path| *path != target);
+    let current = read_files(&job.base, std::iter::once(target).chain(beside))?;
+    let public = read_files(&job.base, &job.public)?;
+    let blank = undecided(&items);
+    let is_start = items.is_empty();
+    let unlisted = unlisted(job, code, &items, &current, &public);
+    let names: Vec<String> = unlisted.keys().map(|name| format!("{name}=")).collect();
+    items.extend(schema::parse(&names.join("\n")).items);
     if items.is_empty() {
         return Err(CliError::Usage(format!(
             "{example} lists no variables; nothing to set up"
         )));
     }
-    if job.only_read {
-        keep_read(&mut items, job, &example)?;
-    }
-    let blank = undecided(&items);
     keep_only(&mut items, &args.only)?;
+    let open = items.iter().filter(|item| {
+        item.certainty != Certainty::Decorator && find_value(&current, &item.name).is_none()
+    });
+    let evidence = code.needs(&open.map(|item| item.name.clone()).collect());
+    drop(spinner);
 
-    // The file itself first: only a value in there can be changed here.
-    let beside = job.loaded.iter().filter(|path| *path != target);
-    let current = read_files(&job.base, std::iter::once(target).chain(beside))?;
     let mut from = Vec::new();
     for path in &args.from {
         from.push(read_from(ctx, path)?);
     }
     let others = read_files(&job.base, &job.others)?;
-    let private = without_public(&others, &read_files(&job.base, &job.public)?);
+    let private = without_public(&others, &public);
     let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
+    let local = read_local(job);
     let team = read_team(ctx, args, &mut warnings);
-    let sources = Sources {
-        files: &from,
-        others: &others,
-        private: &private,
-        team: team.as_ref(),
-        composes: &composes,
-        compose_reads: &compose_reads,
-    };
-    let evidence = read_code(ctx, job, &items, &current)?;
-
+    let is_open =
+        |name: &&String| !evidence.contains_key(*name) && find_value(&current, name).is_none();
+    // With `--yes` nobody can say whether the app needs a name that its example does not have.
+    let asks_unlisted = is_from_code || !args.yes;
     let file = relative(&job.base, target);
+    let known = Known {
+        example: &example,
+        file: &file,
+        current: &current,
+        evidence: &evidence,
+        unlisted: &unlisted,
+        ask_listed: blank <= ASK_ALL_LIMIT,
+        ask_unlisted: asks_unlisted
+            && blank + unlisted.keys().filter(is_open).count() <= ASK_ALL_LIMIT,
+        sources: Sources {
+            files: &from,
+            others: &others,
+            private: &private,
+            team: team.as_ref(),
+            composes: &composes,
+            local: &local,
+            compose_reads: &compose_reads,
+        },
+    };
+    let is_wanted = |name: &String| evidence.get(name).is_none_or(|need| need.required);
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
-        if let Some((holder, value)) = find_value(&current, &item.name) {
-            let proposal = (holder == file).then(|| Proposal {
-                value: value.clone(),
-                source: Source::Current,
-                offer: false,
-            });
-            entries.push(Entry {
-                state: State::Set(holder.to_owned()),
-                proposal,
-                item,
-            });
-            continue;
+        let entry = known.entry(item)?;
+        // Large repositories read hundreds of names that no example has and that nobody misses.
+        let is_unlisted = unlisted.contains_key(&entry.item.name);
+        let is_shown = !args.only.is_empty() || (is_start && is_wanted(&entry.item.name));
+        if is_shown || !is_unlisted || entry.state != State::Optional {
+            entries.push(entry);
         }
-        let reason = needed(
-            &item,
-            evidence.get(&item.name),
-            blank <= ASK_ALL_LIMIT,
-            &example,
-        );
-        let proposal = propose(&item, reason.is_some(), &sources, &Generate::generate)
-            .map_err(|error| failed("generate", error.to_string()))?;
-        let ready = proposal.as_ref().is_some_and(|proposal| !proposal.offer);
-        let state = match reason {
-            Some(reason) if ready => State::Ready(reason),
-            None if ready => State::Ready(format!("{example} has a value for it")),
-            Some(reason) => State::Needed(reason),
-            None => State::Optional,
-        };
-        entries.push(Entry {
-            item,
-            state,
-            proposal,
-        });
     }
+    let unlisted = unlisted.keys().filter(|name| is_wanted(name));
     Ok(Plan {
         command: job.command(ctx, args),
         app: (!job.apps.is_empty()).then(|| job.apps.join(", ")),
+        is_from_code,
+        unlisted: unlisted.cloned().collect(),
         example,
         file,
         target: target.clone(),
+        is_public: job.place.is_public,
         repository: job.repository.clone(),
         loaded: job.loaded.clone(),
         entries,
         composes,
         warnings,
     })
+}
+
+/// Everything that decides about one variable.
+struct Known<'a> {
+    example: &'a str,
+    /// The file to write.
+    file: &'a str,
+    current: &'a [(String, Values)],
+    evidence: &'a BTreeMap<String, Need>,
+    /// What no example has, with the place in the code that reads it.
+    unlisted: &'a BTreeMap<String, String>,
+    /// Whether there are so few undecided variables that all of them are asked for.
+    ask_listed: bool,
+    ask_unlisted: bool,
+    sources: Sources<'a>,
+}
+
+impl Known<'_> {
+    fn entry(&self, item: SchemaItem) -> Result<Entry, CliError> {
+        let local = self.sources.local;
+        if let Some((holder, value)) = find_value(self.current, &item.name) {
+            let proposal = (holder == self.file).then(|| Proposal {
+                value: value.clone(),
+                source: Source::Current,
+                offer: false,
+            });
+            return Ok(Entry {
+                state: State::Set(holder.to_owned()),
+                is_stand_in: proposal.is_some() && is_stand_in(&item, value, local),
+                proposal,
+                item,
+            });
+        }
+        let example = self.example;
+        let evidence = self.evidence.get(&item.name);
+        let place = self.unlisted.get(&item.name);
+        let reason = match place {
+            Some(place) => unlisted_reason(place, evidence, self.ask_unlisted),
+            None => needed(&item, evidence, self.ask_listed, example),
+        };
+        let proposal = propose(&item, reason.is_some(), &self.sources, &Generate::generate)
+            .map_err(|error| failed("generate", error.to_string()))?;
+        let ready = proposal.as_ref().filter(|proposal| !proposal.offer);
+        let state = match (reason, ready) {
+            (Some(reason), Some(_)) => State::Ready(reason),
+            (None, Some(_)) => State::Ready(match place {
+                Some(place) => format!("{place} reads it"),
+                None => format!("{example} has a value for it"),
+            }),
+            (Some(reason), None) => State::Needed(reason),
+            (None, None) => State::Optional,
+        };
+        let default = ready.filter(|proposal| proposal.source == Source::Default);
+        Ok(Entry {
+            is_stand_in: default.is_some_and(|it| is_stand_in(&item, &it.value, local)),
+            item,
+            state,
+            proposal,
+        })
+    }
+}
+
+/// What the code reads and no example file has, with the first place that reads it. Without an
+/// example file that is everything.
+fn unlisted(
+    job: &Job,
+    code: &Code,
+    items: &[SchemaItem],
+    current: &[(String, Values)],
+    public: &[(String, Values)],
+) -> BTreeMap<String, String> {
+    if !job.lists_code {
+        return BTreeMap::new();
+    }
+    let mut reads = code.reads();
+    if job.template.is_from_code {
+        return reads;
+    }
+    let mut known: BTreeSet<&str> = items.iter().map(|item| item.name.as_str()).collect();
+    let values = public.iter().flat_map(|(_, values)| values);
+    known.extend(values.map(|(name, _)| name.as_str()));
+    reads.retain(|name, _| !known.contains(name.as_str()) && find_value(current, name).is_none());
+    reads
 }
 
 /// Number of blank variables that nothing in the example file decides about.
@@ -314,19 +433,15 @@ fn undecided(items: &[SchemaItem]) -> usize {
 }
 
 /// Leaves out what the code of the app does not read. Its example file is for other apps too.
-fn keep_read(items: &mut Vec<SchemaItem>, job: &Job, example: &str) -> Result<(), CliError> {
-    let mut read = BTreeSet::new();
-    for folder in &job.code {
-        let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
-        let is_own = |usage: &Usage| {
-            let path = folder.join(&usage.file);
-            !job.skipped.iter().any(|skipped| path.starts_with(skipped))
-        };
-        let own = report.usages.into_iter().filter(is_own);
-        read.extend(own.map(|usage| usage.variable));
-    }
-    items.retain(|item| read.contains(&item.name));
-    if items.is_empty() {
+fn keep_read(
+    items: &mut Vec<SchemaItem>,
+    job: &Job,
+    code: &Code,
+    example: &str,
+) -> Result<(), CliError> {
+    let read = code.names();
+    items.retain(|item| read.contains(item.name.as_str()));
+    if items.is_empty() && code.reads().is_empty() {
         let app = job.apps.join(", ");
         return Err(
             CliError::Usage(format!("{app} reads none of the variables in {example}"))
@@ -334,10 +449,6 @@ fn keep_read(items: &mut Vec<SchemaItem>, job: &Job, example: &str) -> Result<()
         );
     }
     Ok(())
-}
-
-fn unreadable(error: &ScanError) -> CliError {
-    CliError::Usage(error.to_string())
 }
 
 /// Applies `--only`: names, or patterns with `*`.
@@ -423,6 +534,32 @@ fn read_composes(
             Some(value.as_str().to_owned())
         })
     };
+    parse_composes(job, &lookup, warnings)
+}
+
+/// The same files without the values that are there, to tell what a service takes by itself.
+fn read_local(job: &Job) -> Local {
+    let items = &job.template.schema.items;
+    let example = |name: &str| {
+        let item = items.iter().find(|item| item.name == name)?;
+        item.default_value().map(str::to_owned)
+    };
+    // Whoever reads the files first tells what is wrong with them.
+    let read = |lookup: &dyn Fn(&str) -> Option<String>| {
+        let (composes, _) = parse_composes(job, lookup, &mut Vec::new());
+        composes
+    };
+    Local {
+        fixed: read(&|_| None),
+        filled: read(&example),
+    }
+}
+
+fn parse_composes(
+    job: &Job,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    warnings: &mut Vec<String>,
+) -> (Vec<ComposeFile>, BTreeSet<String>) {
     let mut composes = Vec::new();
     let mut reads = BTreeSet::new();
     let paths = job
@@ -468,37 +605,6 @@ fn read_team(ctx: &Context, args: &SetupArgs, warnings: &mut Vec<String>) -> Opt
     }
 }
 
-/// What the code says about the variables that nobody decided about yet.
-fn read_code(
-    ctx: &Context,
-    job: &Job,
-    items: &[SchemaItem],
-    current: &[(String, Values)],
-) -> Result<BTreeMap<String, Need>, CliError> {
-    let open: BTreeSet<String> = items
-        .iter()
-        .filter(|item| item.certainty != Certainty::Decorator)
-        .filter(|item| find_value(current, &item.name).is_none())
-        .map(|item| item.name.clone())
-        .collect();
-    if open.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let _spinner = Spinner::start(ctx.output, "Reading what the code needs");
-    let mut needs: BTreeMap<String, Need> = BTreeMap::new();
-    for folder in &job.code {
-        let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
-        for (name, mut need) in needs::find(folder, &report.usages, &open, &job.skipped) {
-            need.file = relative(&job.base, &folder.join(&need.file));
-            let known = needs.get(&name);
-            if known.is_none_or(|known| need.required && !known.required) {
-                needs.insert(name, need);
-            }
-        }
-    }
-    Ok(needs)
-}
-
 /// Why the app needs the variable, or `None` when nothing says so. A decorator is a decision, so
 /// it wins; then the code, which is never out of date; then the words in the example file.
 fn needed(
@@ -518,7 +624,24 @@ fn needed(
             .required
             .then(|| format!("{example} says it is required"));
     }
-    (ask_all && evidence.is_none()).then(|| format!("blank in {example}"))
+    (ask_all && evidence.is_none()).then(|| {
+        if item.example.trim().is_empty() {
+            format!("blank in {example}")
+        } else {
+            format!("only a placeholder in {example}")
+        }
+    })
+}
+
+/// The same for a variable that only the code has, first at `place`.
+fn unlisted_reason(place: &str, evidence: Option<&Need>, ask_all: bool) -> Option<String> {
+    match evidence {
+        Some(need) if need.required => {
+            Some(format!("{}:{} stops without it", need.file, need.line))
+        }
+        Some(_) => None,
+        None => ask_all.then(|| format!("{place} reads it")),
+    }
 }
 
 /// The best value for `item`. `required` says whether a guess may be used without asking.
@@ -769,6 +892,7 @@ mod tests {
             files,
             team: Some(team),
             composes: &composes,
+            local: &Local::default(),
             compose_reads: &compose_reads,
         };
         schema::parse(example)
@@ -974,6 +1098,7 @@ mod tests {
                 source,
                 offer: false,
             }),
+            is_stand_in: false,
         }
     }
 
@@ -1032,6 +1157,11 @@ mod tests {
         assert!(why("A=\n", None, false).is_none());
         assert!(why("A=\n", None, true).is_some());
         assert!(why("A=\n", Some(&no), true).is_none());
+        assert_eq!(why("A=\n", None, true).unwrap(), "blank in .env.example");
+        assert_eq!(
+            why("A=your-key\n", None, true).unwrap(),
+            "only a placeholder in .env.example"
+        );
     }
 
     #[test]

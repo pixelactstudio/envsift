@@ -95,6 +95,18 @@ describe("reportToMarkdown", () => {
     )
   })
 
+  it("says what the search of the machine left out", () => {
+    const skipped = { tooLarge: 0, unreadable: 1, cutShort: true }
+    const text = reportToMarkdown({
+      ...report,
+      machine: { findings: [], skipped },
+    })
+    expect(text).toContain(
+      "Not checked: 1 path that cannot be read, what came after the file limit."
+    )
+    expect(markdown).not.toContain("Not checked")
+  })
+
   it("never includes fingerprints", () => {
     for (const variable of report.variables) {
       for (const entry of Object.values(variable.perFile)) {

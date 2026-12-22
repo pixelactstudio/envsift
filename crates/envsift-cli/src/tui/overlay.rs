@@ -10,10 +10,11 @@ use zeroize::Zeroizing;
 use super::app::{Action, Effect, Secret, Tab};
 use super::fuzzy;
 use super::input::Input;
-use super::look::{Canvas, List, ListId, Rows, cells, ends};
+use super::look::{Canvas, List, ListId, Rows, cells, chunks, ends};
 use super::project::{Filter, Fix, Project};
 use super::screens::step_for;
-use crate::ui::{Text, accent, bad, dim, good, plural, strong, warn};
+use crate::commands::fix;
+use crate::ui::{Text, accent, bad, dim, good, marked, plural, strong, warn};
 
 /// Most rows in the palette.
 const ROWS: usize = 50;
@@ -38,8 +39,9 @@ pub enum Outcome {
 pub enum Overlay {
     Edit(Edit),
     Picker(Picker),
-    Document(Document),
+    Change(Change),
     Send(SendTo),
+    Command(Command),
     Help,
 }
 
@@ -79,13 +81,17 @@ impl Overlay {
         })
     }
 
-    /// Names that go into a template.
-    pub fn document(file: String, names: Vec<String>) -> Self {
-        Self::Document(Document {
-            file,
-            names,
-            list: List::default(),
+    /// Which command to trace in a folder. `last` is the one from before.
+    pub fn command(last: &str, folder: String) -> Self {
+        Self::Command(Command {
+            input: Input::new(Zeroizing::new(last.to_owned())),
+            folder,
         })
+    }
+
+    /// Lines that envsift can change.
+    pub fn change(fix: Box<fix::Fix>) -> Self {
+        Self::Change(Change { fix, top: 0 })
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Outcome {
@@ -95,8 +101,9 @@ impl Overlay {
         match self {
             Self::Edit(edit) => edit.key(key),
             Self::Picker(picker) => picker.key(key),
-            Self::Document(document) => document.key(key),
+            Self::Change(change) => change.key(key),
             Self::Send(send) => send.key(key),
+            Self::Command(command) => command.key(key),
             Self::Help => Outcome::Close,
         }
     }
@@ -109,7 +116,8 @@ impl Overlay {
                 picker.search();
             }
             Self::Send(send) => send.user.insert(text),
-            Self::Document(_) | Self::Help => {}
+            Self::Command(command) => command.input.insert(text),
+            Self::Change(_) | Self::Help => {}
         }
     }
 
@@ -127,7 +135,9 @@ impl Overlay {
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
         match self {
             Self::Picker(_) => vec![("↵", "choose"), ("↑↓", "move"), ("esc", "close")],
-            Self::Edit(_) | Self::Document(_) | Self::Send(_) | Self::Help => Vec::new(),
+            Self::Edit(_) | Self::Change(_) | Self::Send(_) | Self::Command(_) | Self::Help => {
+                Vec::new()
+            }
         }
     }
 
@@ -135,8 +145,9 @@ impl Overlay {
         match self {
             Self::Edit(edit) => edit.draw(canvas),
             Self::Picker(picker) => picker.draw(canvas),
-            Self::Document(document) => document.draw(canvas),
+            Self::Change(change) => change.draw(canvas),
             Self::Send(send) => send.draw(canvas),
+            Self::Command(command) => command.draw(canvas),
             Self::Help => draw_help(canvas),
         }
     }
@@ -359,53 +370,92 @@ impl Edit {
     }
 }
 
-/// Asks before names go into a template.
-pub struct Document {
-    file: String,
-    names: Vec<String>,
-    list: List,
+/// Shows the lines that a change is about, and asks before it is made.
+pub struct Change {
+    fix: Box<fix::Fix>,
+    /// First visible line.
+    top: usize,
 }
 
-impl Document {
+impl Change {
+    /// The key that makes the change. Enter opened this box, so it is not enough for a change that
+    /// does more than add names. A file outside of the repository is not changed at all.
+    fn apply_key(&self) -> Option<(KeyCode, &'static str)> {
+        match (self.fix.changes.is_empty(), self.fix.is_safe) {
+            (true, _) => None,
+            (false, true) => Some((KeyCode::Enter, "↵")),
+            (false, false) => Some((KeyCode::Char('y'), "y")),
+        }
+    }
+
+    /// The lines that go and come, completely. Values in them are hidden already.
+    fn lines(&self, width: usize) -> Vec<Text> {
+        let mut lines = Vec::new();
+        for change in &self.fix.changes {
+            let sides = [(bad("- "), &change.before), (good("+ "), &change.after)];
+            for (sign, text) in sides {
+                let mut start = dim(format!("{:>3} ", change.line)) + sign;
+                let room = width.saturating_sub(start.width());
+                for part in text.iter().flat_map(|text| chunks(text, room)) {
+                    let next = Text::from(" ".repeat(start.width()));
+                    lines.push(std::mem::replace(&mut start, next) + part);
+                }
+            }
+        }
+        lines
+    }
+
     fn key(&mut self, key: KeyEvent) -> Outcome {
-        if key.code == KeyCode::Enter {
-            return Outcome::Done(Effect::Document {
-                file: self.file.clone(),
-                names: std::mem::take(&mut self.names),
-            });
+        if self.apply_key().is_some_and(|(code, _)| code == key.code) {
+            return Outcome::Done(Effect::Change(self.fix.clone()));
         }
         if let Some(step) = step_for(key) {
-            self.list.step(step, self.names.len());
+            self.top = step.scroll(self.top);
         }
         Outcome::Stay
     }
 
     fn draw(&mut self, canvas: &mut Canvas<'_, '_>) {
-        let (width, _) = popup_width(canvas);
-        let room = canvas.area().height.saturating_sub(9);
-        let shown = cells(self.names.len()).min(room).max(1);
-        let title = Text::from("Add ") + strong(plural(self.names.len(), "name"));
-        let note = dim(&self.file);
-        let area = canvas.popup(width, shown + 6, &title, &note);
-        canvas.text(
-            area,
-            0,
-            &dim("Names only. Fill in a safe example or a comment later."),
-        );
-        let list = Rect {
-            y: area.y + 2,
+        let (width, room) = popup_width(canvas);
+        let mut below = Vec::new();
+        if let Some(warning) = &self.fix.warning {
+            below.push(Text::new());
+            below.extend((warn("! ") + marked(warning)).wrap(room));
+        }
+        below.push(Text::new());
+        let lines = self.lines(room);
+        let most = canvas.area().height.saturating_sub(cells(below.len()) + 5);
+        let shown = cells(lines.len()).min(most).max(1);
+        let mut hints = Vec::new();
+        if let Some((_, key)) = self.apply_key() {
+            hints.push((key, "change it"));
+        }
+        if usize::from(shown) < lines.len() {
+            hints.push(("↑↓", "scroll"));
+        }
+        hints.push(("esc", "cancel"));
+        below.push(keys(&hints));
+        let note = if self.fix.is_safe {
+            "only adds names"
+        } else {
+            ""
+        };
+        let height = shown + cells(below.len()) + 2;
+        let area = canvas.popup(width, height, &marked(&self.fix.title), &dim(note));
+        let text = Rect {
             height: shown,
             ..area
         };
-        let names = &self.names;
-        let rows = Rows {
-            count: names.len(),
-            height: 1,
-            draw: &|row, _| vec![Text::from(&names[row])],
+        let shown_lines = usize::from(shown);
+        self.top = self.top.min(lines.len().saturating_sub(shown_lines));
+        canvas.lines(text, &lines[self.top..]);
+        canvas.scrollbar(text, self.top, shown_lines, lines.len());
+        let rest = Rect {
+            y: area.y + shown,
+            height: area.height.saturating_sub(shown),
+            ..area
         };
-        canvas.list(list, &mut self.list, ListId::Places, false, &rows);
-        let hints = keys(&[("↵", "add"), ("↑↓", "scroll"), ("esc", "cancel")]);
-        canvas.text(area, shown + 3, &hints);
+        canvas.lines(rest, &below);
     }
 }
 
@@ -458,6 +508,52 @@ impl SendTo {
             canvas.text(area, 3, &bad("             that is not a GitHub username"));
         }
         canvas.text(area, 5, &keys(&[("↵", "send"), ("esc", "cancel")]));
+    }
+}
+
+/// Asks which command to trace.
+pub struct Command {
+    input: Input,
+    /// Relative to the repository.
+    folder: String,
+}
+
+impl Command {
+    fn key(&mut self, key: KeyEvent) -> Outcome {
+        if key.code == KeyCode::Enter {
+            let command = self.input.text().trim().to_owned();
+            if command.is_empty() {
+                return Outcome::Stay;
+            }
+            return Outcome::Act(Action::Trace {
+                command,
+                folder: self.folder.clone(),
+            });
+        }
+        self.input.key(key);
+        Outcome::Stay
+    }
+
+    fn draw(&self, canvas: &mut Canvas<'_, '_>) {
+        let (width, _) = popup_width(canvas);
+        let title = strong("Trace a command");
+        let area = canvas.popup(width, 8, &title, &dim(&self.folder));
+        let about = "It runs without input. Its output stays on this screen.";
+        canvas.text(area, 0, &dim(about));
+        let mut field = area;
+        field.y += 2;
+        field.height = 1;
+        canvas.text(field, 0, &dim("Command"));
+        field.x += 9;
+        field.width = field.width.saturating_sub(9);
+        let (shown, column) = self.input.shown(usize::from(field.width), false);
+        if self.input.is_empty() {
+            canvas.text(field, 0, &dim("npm run dev"));
+        } else {
+            canvas.text(field, 0, &shown);
+        }
+        canvas.cursor(field, column, 0);
+        canvas.text(area, 5, &keys(&[("↵", "run"), ("esc", "cancel")]));
     }
 }
 
@@ -622,6 +718,8 @@ fn commands() -> Vec<Item> {
         Item::new("Home", "1", Action::Open(Tab::Home)),
         Item::new("Variables", "2", Action::Open(Tab::Variables)),
         Item::new("Agents", "3", Action::Open(Tab::Agents)),
+        Item::new("Trace", "4", Action::Open(Tab::Trace)),
+        Item::new("Leaks", "5", Action::Open(Tab::Leaks)),
         Item::new("Look at one app", "a", Action::PickApp),
         Item::new("Show missing variables", "", list(Filter::Missing)),
         Item::new(
@@ -652,6 +750,11 @@ fn commands() -> Vec<Item> {
             "envsift agent revoke",
             Action::Effect(Effect::Revoke),
         ),
+        Item::new(
+            "Pause every agent",
+            "envsift agent pause",
+            Action::Effect(Effect::Pause),
+        ),
         Item::new("Check this branch", "envsift check", run(&["check"])),
         Item::new(
             "Compare with hosting platforms",
@@ -659,7 +762,7 @@ fn commands() -> Vec<Item> {
             run(&["drift"]),
         ),
         Item::new("Open the report", "envsift report", run(&["report"])),
-        Item::new("Find leaked secrets", "envsift exposed", run(&["exposed"])),
+        Item::new("Trace a command", "envsift trace", Action::AskCommand),
         Item::new(
             "Block secrets in commits",
             "envsift guard",
@@ -680,7 +783,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Everywhere",
         &[
-            ("1 2 3", "screens"),
+            ("1 to 5", "screens"),
             (":", "do or find anything"),
             ("↑ ↓", "move, or j and k"),
             ("a", "look at one app"),
@@ -711,12 +814,23 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("t", "allow for 15 minutes"),
             ("n", "do not allow"),
             ("x", "take back permissions"),
+            ("p", "pause every agent"),
+        ],
+    ),
+    (
+        "Trace and Leaks",
+        &[
+            ("s", "stop the command"),
+            ("w", "save as allowed"),
+            ("tab", "output or details"),
+            ("d", "where to rotate a secret"),
         ],
     ),
     (
         "In the table",
         &[
             ("not set", "read, but nothing sets it"),
+            ("optional", "the code works without it"),
             ("missing", "the app stops without it"),
             ("auto", "the system or your shell"),
             ("no", "not listed there"),
@@ -740,8 +854,8 @@ fn draw_help(canvas: &mut Canvas<'_, '_>) {
         }
         lines
     };
-    let left = column(&[0, 2]);
-    let mut right = column(&[1, 3]);
+    let left = column(&[0, 2, 3]);
+    let mut right = column(&[1, 4]);
     right.push(Text::new());
     right.push(dim("Hold shift to select text."));
     let height = cells(left.len().max(right.len()) + 2);

@@ -237,6 +237,55 @@ fn the_policy_file_can_deny_everything() {
     run_expecting(project.envsift().args(grant), 2);
 }
 
+/// An app can load the env file of another one. The rules next to that file count too.
+#[cfg(unix)]
+#[test]
+fn the_policy_beside_a_shared_file_counts() {
+    let project = Project::empty();
+    project.write(
+        "package.json",
+        "{\"private\":true,\"workspaces\":[\"api\",\"jobs\",\"web\"]}",
+    );
+    for app in ["api", "jobs", "web"] {
+        let manifest = format!("{{\"name\":\"{app}\"}}");
+        project.write(&format!("{app}/package.json"), &manifest);
+    }
+    project.write("api/.env", "API_TOKEN=development-token-value\n");
+    project.write(
+        "web/compose.yaml",
+        "services:\n  web:\n    image: web\n    env_file: ../api/.env\n",
+    );
+    std::os::unix::fs::symlink("../api/.env", project.root.join("jobs/.env")).unwrap();
+
+    let exec = ["exec", "--", "sh", "-c", "echo $API_TOKEN"];
+    let run = |app: &str, code: i32| {
+        let mut agent = project.agent();
+        agent.current_dir(project.root.join(app));
+        run_expecting(agent.args(exec), code)
+    };
+    for app in ["jobs", "web"] {
+        assert_eq!(run(app, 0).0, "[API_TOKEN]\n", "{app}");
+    }
+
+    let policy = "api/.envsift/agent.toml";
+    project.write(policy, "[variables.API_TOKEN]\ncommands = [\"true\"]\n");
+    for app in ["jobs", "web"] {
+        let (_, stderr) = run(app, 0);
+        assert!(stderr.contains("Left out: API_TOKEN."), "{app}: {stderr}");
+    }
+
+    project.write(policy, "[environments.development]\nallow = \"deny\"\n");
+    let refused = "does not allow the use of development values";
+    for app in ["jobs", "web"] {
+        let (_, stderr) = run(app, 3);
+        assert!(stderr.contains(refused), "{app}: {stderr}");
+        let describe = ("env_describe", serde_json::json!({ "app": app }));
+        let (results, _) = project.mcp(&[describe]);
+        let text = results[0]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(refused), "{app}: {text}");
+    }
+}
+
 #[test]
 fn giving_access_needs_a_terminal() {
     let project = Project::empty();

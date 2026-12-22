@@ -4,6 +4,7 @@ use envsift_core::findings::Finding;
 use envsift_core::report::{AppSummary, Report, Setup};
 use envsift_core::rules::Severity;
 
+use crate::commands::exposed::not_checked;
 use crate::commands::scan::not_read;
 use crate::ui::{
     self, Callout, Column, Page, Table, Text, Tone, dim, good, marked, more, plural, strong, warn,
@@ -28,7 +29,11 @@ pub fn page(report: &Report) -> Page {
     if report.setup == Some(Setup::NotSetUp) {
         page.add(not_set_up(report));
     }
-    if score.losses.is_empty() {
+    let machine = report.machine.as_ref();
+    let not_checked = machine.and_then(|machine| not_checked(machine.skipped?));
+    if score.losses.is_empty() && not_checked.is_some() {
+        page.line("Nothing to complain about in what could be read.");
+    } else if score.losses.is_empty() {
         page.line(good("Nothing to complain about."));
     } else {
         page.section("Lost points", "");
@@ -43,6 +48,10 @@ pub fn page(report: &Report) -> Page {
     }
     if !report.unreadable.is_empty() {
         page.add(not_read(&report.unreadable));
+    }
+    if let Some(line) = not_checked {
+        let title = " This machine was not searched completely. ";
+        page.line(ui::mark(Tone::Warn) + title + line);
     }
     page
 }
@@ -159,7 +168,7 @@ fn apps(apps: &[AppSummary]) -> Table {
 mod tests {
     use envsift_core::findings::{FindingKind, Totals, score};
     use envsift_core::inventory::Inventory;
-    use envsift_core::report::ReportBuilder;
+    use envsift_core::report::{Machine, ReportBuilder, Skipped};
 
     use super::*;
 
@@ -197,6 +206,27 @@ Only you can fix
   ✗ API_TOKEN is a secret with a public prefix
     Drop `NEXT_PUBLIC_`.";
         assert_eq!(text.trim_end(), expected);
+    }
+
+    #[test]
+    fn a_search_with_gaps_is_not_clean() {
+        let mut report = report();
+        let mut skipped = Skipped::default();
+        let shown = |report: &mut Report, skipped| {
+            let findings = Vec::new();
+            report.machine = Some(Machine { findings, skipped });
+            page(report).to_plain(100)
+        };
+        for skipped in [None, Some(skipped)] {
+            let text = shown(&mut report, skipped);
+            assert!(text.contains("Nothing to complain about."), "{text}");
+            assert!(!text.contains("Not checked"), "{text}");
+        }
+        skipped.too_large = 1;
+        let text = shown(&mut report, Some(skipped));
+        assert!(!text.contains("Nothing to complain about."), "{text}");
+        let left = "Not checked: 1 file over the size limit.";
+        assert!(text.contains(left), "{text}");
     }
 
     #[test]

@@ -250,6 +250,9 @@ pub struct Variable {
     /// Whether it has a value where it is needed. Reports of version 1 do not say it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// Whether the code can do without it, because of a schema or a default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     /// The apps that read it, with the assignment each of them gets.
     #[serde(default)]
     pub apps: Vec<AppSource>,
@@ -311,6 +314,21 @@ pub struct TeamEnvironment {
 pub struct Machine {
     /// Secrets found on the machine.
     pub findings: Vec<MachineFinding>,
+    /// What the search left out. `None` in a report of an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+}
+
+/// What a search could not look at, so that silence is not taken for an answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skipped {
+    /// Files larger than their kind is read up to.
+    pub too_large: usize,
+    /// Files and folders this user may not read, and stores in a format that envsift cannot read.
+    pub unreadable: usize,
+    /// Whether a search stopped at its limit of files.
+    pub cut_short: bool,
 }
 
 /// One secret found on the machine.
@@ -593,6 +611,7 @@ fn variables(facts: &Facts<'_>, fingerprinter: &Fingerprinter) -> Vec<Variable> 
         variables.push(Variable {
             name: name.to_owned(),
             status: Some(fact.status),
+            optional: inventory.is_optional(name),
             apps: readers
                 .map(|reader| AppSource {
                     app: label(reader.app).to_owned(),
@@ -736,6 +755,8 @@ mod tests {
         let unset = report.variable("UNSET").unwrap();
         assert_eq!(unset.per_file.len(), 0);
         assert_eq!(unset.status, Some(Status::Missing));
+        assert!(!unset.optional);
+        assert!(report.variable("LIMIT").unwrap().optional);
         let id = "missing-in-example:.env.example:UNSET";
         assert!(report.findings.iter().any(|finding| finding.id == id));
         // The code has a default for this one.

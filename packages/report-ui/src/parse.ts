@@ -14,6 +14,7 @@ import type {
   Loss,
   Machine,
   MachineFinding,
+  MachineSkipped,
   PerFileEntry,
   Report,
   Score,
@@ -202,6 +203,7 @@ function parseVariable(value: unknown, path: string): Variable {
       status: optional(input.status, `${path}.status`, (status, statusPath) =>
         oneOf(status, statusPath, VARIABLE_STATUSES)
       ),
+      optional: optional(input.optional, `${path}.optional`, boolean),
       apps: optional(input.apps, `${path}.apps`, (apps, appsPath) =>
         array(apps, appsPath, parseVariableApp)
       ),
@@ -382,11 +384,25 @@ function parseMachineFinding(value: unknown, path: string): MachineFinding {
   )
 }
 
-function parseMachine(value: unknown, path: string): Machine {
+function parseMachineSkipped(value: unknown, path: string): MachineSkipped {
   const input = object(value, path)
   return {
-    findings: array(input.findings, `${path}.findings`, parseMachineFinding),
+    tooLarge: count(input.tooLarge, `${path}.tooLarge`),
+    unreadable: count(input.unreadable, `${path}.unreadable`),
+    cutShort: boolean(input.cutShort, `${path}.cutShort`),
   }
+}
+
+function parseMachine(value: unknown, path: string): Machine {
+  const input = object(value, path)
+  return withOptional<Machine>(
+    {
+      findings: array(input.findings, `${path}.findings`, parseMachineFinding),
+    },
+    {
+      skipped: optional(input.skipped, `${path}.skipped`, parseMachineSkipped),
+    }
+  )
 }
 
 function validate(value: unknown): Report {

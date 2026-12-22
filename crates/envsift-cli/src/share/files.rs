@@ -6,6 +6,7 @@ use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 use std::path::{Component, Path, PathBuf};
 
+use envsift_core::envfiles::canonical;
 use zeroize::Zeroizing;
 
 use crate::commands::Context;
@@ -21,17 +22,20 @@ pub fn resolve(ctx: &Context, path: &Path) -> PathBuf {
 }
 
 /// `path` as seen from the folder `root`, with `/` separators. A path that has nothing in common
-/// with it stays as it is.
+/// with it stays as it is. Only the text counts, so both have to come from the same place: a folder
+/// behind a link, or with a short name on Windows, has two paths. See [`shown`] and [`name_in`].
 pub fn relative(root: &Path, path: &Path) -> String {
-    let shared = root
+    between(root, path).unwrap_or_else(|| path.display().to_string())
+}
+
+/// The way from the folder `root` to `path`, `None` when they have nothing in common.
+fn between(root: &Path, path: &Path) -> Option<String> {
+    let (ups, inside) = root
         .ancestors()
         .enumerate()
         // The top of a disk is not worth a row of `../`.
         .filter(|(ups, folder)| *ups == 0 || folder.parent().is_some())
-        .find_map(|(ups, folder)| Some((ups, path.strip_prefix(folder).ok()?)));
-    let Some((ups, inside)) = shared else {
-        return path.display().to_string();
-    };
+        .find_map(|(ups, folder)| Some((ups, path.strip_prefix(folder).ok()?)))?;
     let parts: Vec<String> = std::iter::repeat_n("..".to_owned(), ups)
         .chain(
             inside
@@ -39,11 +43,35 @@ pub fn relative(root: &Path, path: &Path) -> String {
                 .map(|part| part.as_os_str().to_string_lossy().into_owned()),
         )
         .collect();
-    parts.join("/")
+    Some(parts.join("/"))
+}
+
+/// The name of `file` in the folder `root`, with `/` separators, or `None` when it is not in there.
+/// It does not matter how a person wrote the two paths.
+pub fn name_in(root: &Path, file: &Path) -> Option<String> {
+    let (root, file) = (real_folder(root), real(file));
+    is_inside(&root, &file).then(|| relative(&root, &file))
+}
+
+/// The one path of a file: links in its folder are resolved, but a link in its place stays, because
+/// that is what git sees.
+pub fn real(file: &Path) -> PathBuf {
+    match file.file_name() {
+        Some(name) => real_folder(folder_of(file)).join(name),
+        None => real_folder(file),
+    }
+}
+
+/// The one path of a folder, also when it does not exist yet.
+fn real_folder(folder: &Path) -> PathBuf {
+    match folder.file_name() {
+        Some(name) if !folder.exists() => real_folder(folder_of(folder)).join(name),
+        _ => canonical(folder),
+    }
 }
 
 /// Whether `path` is in the folder `root` or below it.
-pub fn is_inside(root: &Path, path: &Path) -> bool {
+fn is_inside(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|inside| {
         inside
             .components()
@@ -101,7 +129,12 @@ pub fn shown(path: &Path) -> String {
     if path.is_relative() {
         return relative(Path::new(""), path);
     }
-    relative(&std::env::current_dir().unwrap_or_default(), path)
+    seen_from(&std::env::current_dir().unwrap_or_default(), path)
+}
+
+/// An absolute path as seen from the folder `here`, however the two are written.
+fn seen_from(here: &Path, path: &Path) -> String {
+    between(&real_folder(here), &real(path)).unwrap_or_else(|| path.display().to_string())
 }
 
 /// Writes a file that holds secrets. Only the owner can read it (0600 on Unix), also when the
@@ -151,7 +184,7 @@ fn follow_links(path: &Path) -> PathBuf {
 }
 
 /// The folder a file is in, `.` for a bare name.
-fn folder_of(file: &Path) -> &Path {
+pub fn folder_of(file: &Path) -> &Path {
     let folder = file.parent();
     let folder = folder.filter(|folder| !folder.as_os_str().is_empty());
     folder.unwrap_or(Path::new("."))
@@ -301,6 +334,30 @@ mod tests {
         assert_eq!(relative(app, Path::new("/tmp/.env")), "/tmp/.env");
         assert!(is_inside(Path::new("."), Path::new("./.env")));
         assert!(!is_inside(Path::new("."), Path::new("./../other/.env")));
+    }
+
+    /// A folder on Windows can also have two paths: `RUNNER~1` and `runneradmin` are the same one.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_two_paths_is_one_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("deep").join("project");
+        fs::create_dir_all(project.join("app")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        for (here, there) in [(&project, &link), (&link, &project), (&link, &link)] {
+            assert_eq!(seen_from(here, &there.join(".env")), ".env");
+            assert_eq!(seen_from(&here.join("app"), &there.join(".env")), "../.env");
+            let name = |file: &str| name_in(here, &there.join(file));
+            assert_eq!(name(".env").unwrap(), ".env");
+            assert_eq!(name("app/../new/dir/.env").unwrap(), "new/dir/.env");
+            assert_eq!(name("../.env"), None);
+        }
+        // Git sees the link, not the file behind it.
+        fs::write(dir.path().join("values"), "A=1\n").unwrap();
+        std::os::unix::fs::symlink("../../values", project.join(".env")).unwrap();
+        assert_eq!(name_in(&link, &project.join(".env")).unwrap(), ".env");
+        assert_eq!(name_in(&link, &dir.path().join("values")), None);
     }
 
     #[test]

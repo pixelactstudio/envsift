@@ -74,7 +74,14 @@ impl AllowFile {
     fn parse(text: &str) -> Result<Self, String> {
         let file: Self = match toml::from_str(text) {
             Ok(file) => file,
-            Err(error) => return Err(format!("is not a valid allow file: {error}")),
+            Err(error) => {
+                // The whole error quotes the line, which must not show when the file is not what it
+                // should be and holds values.
+                let before = error.span().and_then(|span| text.get(..span.start));
+                let line = before.map_or(0, |before| before.matches('\n').count()) + 1;
+                let problem = error.message();
+                return Err(format!("is not a valid allow file: line {line}: {problem}"));
+            }
         };
         if file.version == VERSION {
             Ok(file)
@@ -230,5 +237,14 @@ mod tests {
         assert!(AllowFile::parse("version = 2\n").is_err());
         assert!(AllowFile::parse("version = 1\n[npmm]\n").is_err());
         assert!(AllowFile::parse("nonsense").is_err());
+    }
+
+    #[test]
+    fn does_not_quote_a_file_that_is_no_allow_file() {
+        let value = "v".repeat(24);
+        let text = format!("version = 1\nAPI_TOKEN={value}\n");
+        let problem = AllowFile::parse(&text).unwrap_err();
+        assert!(problem.contains("line 2"), "{problem}");
+        assert!(!problem.contains(&value), "{problem}");
     }
 }

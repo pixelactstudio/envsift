@@ -104,6 +104,8 @@ export type VariableApp = {
 export type Variable = {
   name: string
   status?: VariableStatus
+  /** The code can do without it: a schema or a default says so. */
+  optional?: boolean
   apps?: VariableApp[]
   /** Keyed by `envFiles[].path`. */
   perFile: Record<string, PerFileEntry>
@@ -190,8 +192,20 @@ export type MachineFinding = {
   severity: string
 }
 
+/** What a search of the machine left out. */
+export type MachineSkipped = {
+  /** Files over the size limit. */
+  tooLarge: number
+  /** Files, folders and stores that cannot be read. */
+  unreadable: number
+  /** The search stopped at its limit of files. */
+  cutShort: boolean
+}
+
 export type Machine = {
   findings: MachineFinding[]
+  /** Older reports do not say it. */
+  skipped?: MachineSkipped
 }
 
 export const GRADES = ["A", "B", "C", "D", "F"] as const

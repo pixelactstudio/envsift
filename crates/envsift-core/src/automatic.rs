@@ -29,6 +29,7 @@ const NAMES: &[(&str, &[&str])] = &[
             "XDG_CACHE_HOME",
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
+            "XDG_RUNTIME_DIR",
             "XDG_STATE_HOME",
         ],
     ),
@@ -168,6 +169,13 @@ const NAMES: &[(&str, &[&str])] = &[
         ],
     ),
     ("AWS Lambda", &["AWS_EXECUTION_ENV", "LAMBDA_TASK_ROOT"]),
+    (
+        "Amazon ECS",
+        &[
+            "ECS_CONTAINER_METADATA_URI",
+            "ECS_CONTAINER_METADATA_URI_V4",
+        ],
+    ),
     ("Cloud Run", &["K_CONFIGURATION", "K_REVISION", "K_SERVICE"]),
     ("Cargo", &["CARGO_MANIFEST_DIR", "OUT_DIR"]),
 ];
@@ -188,6 +196,7 @@ const PREFIXES: &[(&str, &str)] = &[
     ("Cargo", "CARGO_CFG_"),
     ("Cargo", "CARGO_FEATURE_"),
     ("Cargo", "CARGO_PKG_"),
+    ("napi-rs", "NAPI_RS_"),
 ];
 
 /// Names that libraries and tools read by themselves, so that no code has to mention them.
@@ -292,6 +301,7 @@ mod tests {
         assert_eq!(set_by("__NEXT_ROUTER_BASEPATH"), Some("Next.js"));
         assert_eq!(set_by("CODEX_SANDBOX"), Some("AI agents"));
         assert_eq!(set_by("CARGO_PKG_VERSION"), Some("Cargo"));
+        assert_eq!(set_by("NAPI_RS_FORCE_WASI"), Some("napi-rs"));
     }
 
     #[test]

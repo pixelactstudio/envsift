@@ -4,6 +4,11 @@
 
 mod opsb_common;
 
+#[cfg(unix)]
+use std::fs;
+
+#[cfg(unix)]
+use envsift_cli::commands::check::git;
 use mockito::{Matcher, Server};
 use opsb_common::{Project, fake_token, output, stdout};
 use serde_json::{Value, json};
@@ -233,6 +238,95 @@ fn needs_a_git_repository() {
     let out = output(project.envsift().arg("check"), 2);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("not inside a git repository"), "{stderr}");
+}
+
+/// Whoever sends a repository has also written its git config.
+#[cfg(unix)]
+#[test]
+fn starts_no_program_that_the_repository_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = repository();
+    let started = |name: &str| project.outside(&format!("{name}.started"));
+    let program = |name: &str| format!(": > '{}'; cat", started(name).display());
+    project.git(&["config", "core.fsmonitor", &program("monitor")]);
+    project.git(&["config", "filter.one.clean", &program("clean")]);
+    project.git(&["config", "filter.two.process", &program("process")]);
+    project.git(&["config", "hook.mine.event", "post-index-change"]);
+    project.git(&["config", "hook.mine.command", &program("config-hook")]);
+    project.write(".git/info/attributes", "*.js filter=one\n.env* filter=two");
+    let hook = ".git/hooks/post-index-change";
+    project.write(hook, &format!("#!/bin/sh\n{}\n", program("hook")));
+    let hook = project.root.join(hook);
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    // A file with a new date and the same text makes git read it and write its index.
+    project.write(".env.example", "DATABASE_URL=\n");
+    project.write("src/billing.js", "const url = process.env.INVOICES_URL;\n");
+
+    let out = stdout(
+        project
+            .envsift()
+            .args(["check", "--base", "main", "--json"]),
+        1,
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    let expected = ["INVOICES_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
+    assert_eq!(names(&report), expected);
+    // What `envsift fix` runs to take a file out of git.
+    git::quiet(&project.root, &["rm", "--cached", ".env.example"]).unwrap();
+    for name in ["monitor", "clean", "process", "hook", "config-hook"] {
+        assert!(!started(name).exists(), "{name}");
+    }
+    // git alone does start them.
+    project.git(&["add", ".env.example", "src"]);
+    for name in ["monitor", "clean", "process"] {
+        assert!(started(name).exists(), "{name}");
+    }
+}
+
+/// A clone of the repository without the files that only older commits have.
+#[cfg(unix)]
+fn partial_clone(project: &Project) -> String {
+    project.git(&["config", "uploadpack.allowFilter", "true"]);
+    let from = format!("file://{}", project.root.display());
+    let clone = project.outside("clone").to_str().unwrap().to_owned();
+    project.git(&["clone", "--quiet", "--filter=blob:none", &from, &clone]);
+    clone
+}
+
+/// Without the old files every name would look new.
+#[cfg(unix)]
+#[test]
+fn a_partial_clone_is_an_error() {
+    let project = repository();
+    let clone = partial_clone(&project);
+    let check = |code| -> Value {
+        let mut command = project.envsift();
+        command.args(["check", "--base", "origin/main", "--json"]);
+        let text = stdout(command.current_dir(&clone), code);
+        serde_json::from_str(&text).unwrap()
+    };
+    let next = &check(3)["error"]["next"];
+    assert_eq!(next, "run `git fetch --refetch --no-filter`");
+
+    project.git(&["-C", &clone, "fetch", "--refetch", "--no-filter"]);
+    let expected = ["PAYMENTS_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
+    assert_eq!(names(&check(1)), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ci_job_may_load_the_rest_of_a_partial_clone() {
+    let project = repository();
+    let clone = partial_clone(&project);
+    let mut command = project.envsift();
+    command
+        .args(["check", "--base", "origin/main", "--json"])
+        .env("GITHUB_ACTIONS", "true");
+    let text = stdout(command.current_dir(&clone), 1);
+    let report: Value = serde_json::from_str(&text).unwrap();
+    let expected = ["PAYMENTS_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
+    assert_eq!(names(&report), expected);
 }
 
 #[test]

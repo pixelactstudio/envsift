@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of};
 use envsift_core::parser::Document;
-use envsift_core::workspace::{App, has_project};
+use envsift_core::workspace::{App, Workspace, has_project};
 
 use super::SetupArgs;
 use super::apps::{ENV, Repository, join};
 use crate::commands::Context;
 use crate::error::CliError;
-use crate::share::files::resolve;
-use crate::ui::Spinner;
+use crate::share::files::{resolve, shown};
+use crate::share::gitignore::is_tracked;
+use crate::ui::{Spinner, prompt};
 
 /// The env files that the values for one app can go to.
 pub struct AppFiles {
@@ -49,13 +50,37 @@ struct Loaded {
 }
 
 impl Place {
-    fn private(file: PathBuf) -> Self {
+    /// A file that nobody else has, or one that a person named.
+    pub(super) fn private(file: PathBuf) -> Self {
         Self {
             file,
             is_public: false,
             instead_of: None,
         }
     }
+
+    /// Whether values may go there. When it is in git, everybody who can read the repository gets
+    /// them, so a person has to say yes. Without one the answer is no, see [`in_git`].
+    pub fn allows(&self, values: &str, can_ask: bool) -> Result<bool, CliError> {
+        if !self.is_public || !can_ask {
+            return Ok(!self.is_public);
+        }
+        let file = shown(&self.file);
+        let question =
+            format!("{file} is in git, so {values} would be committed. Write there anyway?");
+        prompt::confirm(&question, false)
+    }
+}
+
+/// Says that nothing was written because `files` are in git. `option` names the file to write.
+pub fn in_git(files: &str, option: &str) -> CliError {
+    let message = format!("{files} is in git, so nothing was written");
+    CliError::failed("in_git", message)
+        .why("the values would be committed")
+        .next_step(format!(
+            "take the file out of git with `git rm --cached`, or name the file with `{option}` to \
+             write there anyway"
+        ))
 }
 
 impl AppFiles {
@@ -79,6 +104,11 @@ impl AppFiles {
             }
             None => folder_here(&repository),
         };
+        Ok(Self::in_folder(&repository, &folder))
+    }
+
+    /// The files of the app in `folder`, relative to the root of the repository.
+    pub(super) fn in_folder(repository: &Repository<'_>, folder: &str) -> Self {
         let workspace = &repository.workspace;
         let app = workspace.apps.iter().find(|app| app.dir == folder);
         let paths: Vec<String> = match app {
@@ -90,7 +120,7 @@ impl AppFiles {
                 });
                 real.collect()
             }
-            None => vec![join(&folder, ENV)],
+            None => vec![join(folder, ENV)],
         };
         let files: Vec<&EnvFile> = paths
             .iter()
@@ -98,40 +128,23 @@ impl AppFiles {
             .collect();
         let loaded: Vec<Loaded> = files
             .iter()
-            .enumerate()
-            .map(|(at, file)| {
-                let path = repository.path(&file.path);
-                let other = is_public(file).then(|| {
-                    let mut stronger = files[..at].iter().rev();
-                    let known = stronger.find(|file| !is_public(file));
-                    known
-                        .map(|file| file.path.clone())
-                        .or_else(|| new_file_over(&repository, app?, &file.path))
-                });
-                let place = match other {
-                    None => Place::private(path.clone()),
-                    Some(None) => Place {
-                        is_public: true,
-                        ..Place::private(path.clone())
-                    },
-                    Some(Some(other)) => Place {
-                        instead_of: Some(path.clone()),
-                        ..Place::private(repository.path(&other))
-                    },
-                };
-                Loaded {
-                    file: path,
-                    document: file.document.clone(),
-                    place,
-                }
+            .map(|file| Loaded {
+                file: repository.path(&file.path),
+                document: file.document.clone(),
+                place: place_in(repository, app.as_slice(), &file.path),
             })
             .collect();
-        Ok(Self {
+        Self {
             root: workspace.root.clone(),
-            new: place_of_new(&repository, &folder, &loaded),
+            new: place_of_new(repository, app, folder, &loaded),
             loaded,
             is_named: false,
-        })
+        }
+    }
+
+    /// Where a variable goes that no file has.
+    pub(super) fn new_place(self) -> Place {
+        self.new
     }
 
     /// Only this file, because a person named it.
@@ -176,8 +189,13 @@ impl AppFiles {
     }
 }
 
-fn is_public(file: &EnvFile) -> bool {
-    file.tracked || environment_of(file.file_name()) == "example"
+/// Whether everybody can read the env file at `path`, because it is in git or an example. Git also
+/// has one that is only gone here.
+fn is_public(repository: &Repository<'_>, path: &str) -> bool {
+    match repository.workspace.env_file(path) {
+        Some(file) => file.tracked || environment_of(file.file_name()) == "example",
+        None => is_tracked(&repository.workspace.root, path),
+    }
 }
 
 /// The folder whose env files count without `--app`: the one of the command when it has some, else
@@ -193,34 +211,78 @@ fn folder_here(repository: &Repository<'_>) -> String {
     app.map_or_else(String::new, |app| app.dir.clone())
 }
 
-/// An env file that does not exist yet and that `app` would load over `public`.
-fn new_file_over(repository: &Repository<'_>, app: &App, public: &str) -> Option<String> {
+/// Where a value goes that belongs in the env file at `path`, which `apps` load. Many projects have
+/// a `.env` with harmless values in git on purpose, so a private file over that one gets it.
+pub(super) fn place_in(repository: &Repository<'_>, apps: &[&App], path: &str) -> Place {
+    let file = repository.path(path);
+    if !is_public(repository, path) {
+        return Place::private(file);
+    }
+    match private_over(repository, apps, path) {
+        Some(other) => Place {
+            instead_of: Some(file),
+            ..Place::private(repository.path(&other))
+        },
+        None => Place {
+            is_public: true,
+            ..Place::private(file)
+        },
+    }
+}
+
+/// An env file that is not in git and that wins over `public` in every app that loads that one: the
+/// weakest that is there, else a new one.
+fn private_over(repository: &Repository<'_>, apps: &[&App], public: &str) -> Option<String> {
+    let paths = |workspace: &Workspace, app: &App| -> Vec<String> {
+        let files = workspace.env_files_of(app, None);
+        files.iter().map(|it| it.real_path().to_owned()).collect()
+    };
+    let workspace = &repository.workspace;
+    let mut readers: Vec<(&App, Vec<String>)> = apps
+        .iter()
+        .map(|app| (*app, paths(workspace, app)))
+        .collect();
+    readers.retain(|(_, files)| files.iter().any(|file| file == public));
+    let (app, files) = readers.first()?;
+
+    let stronger = files.iter().take_while(|file| *file != public);
+    let mut candidates: Vec<String> = stronger.cloned().collect();
+    candidates.reverse();
     let mode = app
         .framework
         .map_or("development", |framework| framework.default_mode.as_str());
-    let names = [".env.local".to_owned(), format!(".env.{mode}.local")];
-    let mut paths = names.iter().map(|name| join(&app.dir, name));
-    paths.find(|path| {
+    let beside = public.rsplit_once('/').map_or("", |(folder, _)| folder);
+    for folder in [app.dir.as_str(), beside] {
+        let names = [".env.local".to_owned(), format!(".env.{mode}.local")];
+        let new = names.iter().map(|name| join(folder, name));
+        candidates.extend(new.filter(|path| workspace.env_file(path).is_none()));
+    }
+    let wins = |path: &String| {
         let with_file = repository.outline_with(path);
-        let loaded = with_file.env_files_of(app, None);
-        let at = |path: &str| loaded.iter().position(|file| file.real_path() == path);
-        let is_new = repository.workspace.env_file(path).is_none();
-        is_new && matches!((at(path), at(public)), (Some(new), Some(old)) if new < old)
-    })
+        readers.iter().all(|(app, _)| {
+            let loaded = paths(&with_file, app);
+            let at = |path: &str| loaded.iter().position(|file| file == path);
+            matches!((at(path), at(public)), (Some(new), Some(old)) if new < old)
+        })
+    };
+    let mut candidates = candidates.into_iter();
+    candidates.find(|path| wins(path) && !is_public(repository, path))
 }
 
 /// Where a variable goes that no file has: of the files that are not in git, into the one that the
 /// others win over.
-fn place_of_new(repository: &Repository<'_>, folder: &str, loaded: &[Loaded]) -> Place {
+fn place_of_new(
+    repository: &Repository<'_>,
+    app: Option<&App>,
+    folder: &str,
+    loaded: &[Loaded],
+) -> Place {
     let mut weakest = loaded.iter().rev();
     if let Some(known) = weakest.find(|it| it.place.file == it.file && !it.place.is_public) {
         return known.place.clone();
     }
-    let file = match repository.app(folder) {
-        Ok(job) => job.template.target,
-        // Without an example file.
-        Err(_) => repository.path(&join(folder, ENV)),
-    };
-    let known = loaded.iter().find(|loaded| loaded.file == file);
-    known.map_or_else(|| Place::private(file.clone()), |known| known.place.clone())
+    match repository.with_example(folder) {
+        Ok(Some(job)) => job.place,
+        _ => place_in(repository, app.as_slice(), &join(folder, ENV)),
+    }
 }

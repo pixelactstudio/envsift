@@ -115,8 +115,9 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Asks what is needed first, then offers the rest. With `all`, every variable is asked
-    /// about, also those that have a value (`--only`).
+    /// Asks what is needed first, then for what only has a stand-in from an earlier run, and then
+    /// offers the rest. With `all`, every variable is asked about, also those that have a value
+    /// (`--only`).
     pub fn run(&mut self, prompter: &mut dyn Prompter, all: bool) -> Result<(), CliError> {
         let needed = self
             .plan
@@ -142,6 +143,8 @@ impl<'a> Session<'a> {
                 }
             }
         }
+        let is_old = |entry: &Entry| entry.is_stand_in && !entry.is_ready();
+        queue.extend(self.plan.positions(is_old));
         self.ask(prompter, &queue)?;
         let groups = groups(self.plan);
         if self.stopped || groups.is_empty() {
@@ -171,6 +174,7 @@ impl<'a> Session<'a> {
                 },
                 // After going back, the last answer is the suggestion.
                 proposal: self.latest(at).or(planned.proposal.as_ref()).cloned(),
+                is_stand_in: planned.is_stand_in && self.latest(at).is_none(),
             };
             let section = planned.item.section.as_deref();
             let reply = prompter.question(&Question {
@@ -289,8 +293,12 @@ impl<'a> Session<'a> {
         Ok(complete)
     }
 
-    /// Makes sure that git ignores the file, when it is inside the project.
+    /// Makes sure that git ignores the file, when it is inside the project. One that is in git on
+    /// purpose stays there.
     pub fn keep_out_of_git(&mut self) -> Result<(), CliError> {
+        if self.plan.is_public || gitignore::is_in_git(&self.plan.target) {
+            return Ok(());
+        }
         self.gitignore_updated |= gitignore::keep_out(&self.plan.repository, &self.plan.target)?;
         Ok(())
     }
@@ -569,6 +577,33 @@ mod tests {
             ["C_TOKEN:", "A_TOKEN:current", "B_TOKEN:current"]
         );
         assert_eq!(env(dir.path()), "A_TOKEN=new\nB_TOKEN=keep\n");
+    }
+
+    #[test]
+    fn asks_later_for_what_only_has_a_stand_in() {
+        let (dir, ctx) = project("PORT=3000\nRESEND_API_KEY=resend-api-key\nA_TOKEN=\n");
+        let mut script = Script {
+            replies: VecDeque::from([value("a")]),
+            ..Script::default()
+        };
+        run(&ctx, &SetupArgs::default(), &mut script);
+        assert_eq!(script.asked, ["A_TOKEN:"]);
+        let first = "PORT=3000\nRESEND_API_KEY=resend-api-key\nA_TOKEN=a\n";
+        assert_eq!(env(dir.path()), first);
+
+        // Enter keeps it, so the next run asks again.
+        for (reply, written) in [(Reply::Accept, "resend-api-key"), (value("mine"), "mine")] {
+            let mut script = Script {
+                replies: VecDeque::from([reply]),
+                ..Script::default()
+            };
+            assert!(!run(&ctx, &SetupArgs::default(), &mut script));
+            assert_eq!(script.asked, ["RESEND_API_KEY:current"]);
+            assert_eq!(env(dir.path()), first.replace("resend-api-key", written));
+        }
+        let mut script = Script::default();
+        assert!(!run(&ctx, &SetupArgs::default(), &mut script));
+        assert_eq!(script.asked, [] as [String; 0]);
     }
 
     #[test]

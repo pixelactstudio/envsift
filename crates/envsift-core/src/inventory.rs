@@ -16,7 +16,7 @@ use aho_corasick::AhoCorasick;
 use ignore::{WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 
-pub use self::status::{AppSource, Misspelled, Status, Unread};
+pub use self::status::{AppSource, CONFIG_LANGUAGES, Misspelled, Status, Unread};
 use crate::automatic;
 use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::needs::{self, Need};
@@ -97,6 +97,8 @@ pub struct Inventory {
     sources: Vec<BTreeMap<String, Place>>,
     /// What the code says about the names it reads, once somebody asked for all of them.
     needs: OnceLock<BTreeMap<String, Need>>,
+    /// The answer of [`Inventory::unread`], which has to search the whole code.
+    unread: OnceLock<BTreeMap<String, Vec<Place>>>,
 }
 
 impl Inventory {
@@ -131,6 +133,7 @@ impl Inventory {
             turbo: Turbo::read(&workspace),
             sources: status::sources(&workspace),
             needs: OnceLock::new(),
+            unread: OnceLock::new(),
             workspace,
             usages: scanned.usages,
             files_scanned: scanned.files_scanned,
@@ -282,6 +285,19 @@ impl Inventory {
     /// among them, and neither is a name that appears anywhere in the code, for example in a
     /// schema that the scanner does not understand. Files that only containers get are left out.
     pub fn unread(&self) -> Unread<'_> {
+        let unread = self.unread.get_or_init(|| {
+            let found = self.find_unread().into_iter();
+            found
+                .map(|(name, places)| (name.to_owned(), places))
+                .collect()
+        });
+        let unread = unread.iter();
+        unread
+            .map(|(name, places)| (name.as_str(), places.clone()))
+            .collect()
+    }
+
+    fn find_unread(&self) -> Unread<'_> {
         let mut unread = Unread::new();
         let files = self.workspace.env_files.iter();
         for file in files.filter(|file| !file.is_link() && !self.is_for_containers(file)) {
@@ -342,6 +358,11 @@ impl Inventory {
     /// not take for a variable, such as the keys of a validation schema.
     pub fn named_in_code(&self, name: &str) -> Option<Place> {
         named_in_code(&self.workspace.root, &[name]).remove(name)
+    }
+
+    /// The same for many names at once.
+    pub fn all_named_in_code(&self, names: &[&str]) -> BTreeMap<String, Place> {
+        named_in_code(&self.workspace.root, names)
     }
 
     /// Which of the names are used by another value, as in `URL=http://$HOST`.

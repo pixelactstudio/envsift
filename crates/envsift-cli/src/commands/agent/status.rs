@@ -20,7 +20,8 @@ pub fn run(ctx: &Context) -> CommandResult {
     Ok(ExitStatus::Success)
 }
 
-fn page(status: &Status) -> Page {
+/// The page, also for the terminal app.
+pub fn page(status: &Status) -> Page {
     let mut page = Page::new();
     let (tone, headline) = headline(status);
     page.line(mark(tone) + " " + strong(headline));
@@ -28,6 +29,12 @@ fn page(status: &Status) -> Page {
         page.line(marked(
             "Commands get values through `envsift exec -- <command>`.",
         ));
+        return page;
+    }
+
+    if status.outside_project {
+        page.line("Run this in a project to see what agents can do there.");
+        add_gaps(&mut page, status);
         return page;
     }
 
@@ -62,16 +69,20 @@ fn page(status: &Status) -> Page {
         values.row("found", dim("no env files"));
     }
     page.add(values);
-
-    if !status.gaps.is_empty() {
-        page.section("Next", "");
-        let mut next = Pairs::new();
-        for gap in &status.gaps {
-            next.entry(strong(&gap.command), Text::from(&gap.what));
-        }
-        page.add(next);
-    }
+    add_gaps(&mut page, status);
     page
+}
+
+fn add_gaps(page: &mut Page, status: &Status) {
+    if status.gaps.is_empty() {
+        return;
+    }
+    page.section("Next", "");
+    let mut next = Pairs::new();
+    for gap in &status.gaps {
+        next.entry(strong(&gap.command), Text::from(&gap.what));
+    }
+    page.add(next);
 }
 
 /// The one thing to know.
@@ -83,6 +94,9 @@ fn headline(status: &Status) -> (Tone, String) {
     if let Some(since) = &status.paused {
         let text = format!("Agents are paused since {since}. They get no values.");
         return (Tone::Warn, text);
+    }
+    if status.outside_project {
+        return (Tone::Dim, "This folder is not a project.".to_owned());
     }
     let files = match status.secret_files.len() {
         0 => {
@@ -241,6 +255,17 @@ mod tests {
         assert!(first(&status).contains("paused since 2026-12-22T10:00:00Z"));
         status.inside_lock = true;
         assert!(first(&status).contains("inside a lock"));
+    }
+
+    #[test]
+    fn outside_a_project_nothing_is_said_about_env_files() {
+        let status = Status {
+            outside_project: true,
+            ..Status::default()
+        };
+        let shown = page(&status).to_plain(80);
+        assert!(shown.contains("This folder is not a project"), "{shown}");
+        assert!(!shown.contains("env file"), "{shown}");
     }
 
     #[test]

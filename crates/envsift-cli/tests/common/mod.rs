@@ -67,7 +67,7 @@ pub fn mock_user(
 }
 
 /// The binary with an isolated config dir, telemetry off, no colors and GitHub pointed at
-/// `api`. Default SSH keys are never used because every test passes an identity.
+/// `api`. The GitHub CLI and the ssh agent of the person who runs the tests are out of reach.
 pub fn envsift(config: &Path, api: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_envsift"));
     command
@@ -80,6 +80,9 @@ pub fn envsift(config: &Path, api: &str) -> Command {
         .env("USERPROFILE", config)
         .env_remove("GITHUB_TOKEN")
         .env_remove("GH_TOKEN")
+        .env_remove("GH_CONFIG_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("SSH_AUTH_SOCK")
         .env_remove("ENVSIFT_IDENTITY")
         .env_remove("ENVSIFT_GITHUB_USER")
         .env_remove("ENVSIFT_SSH_PASSPHRASE");

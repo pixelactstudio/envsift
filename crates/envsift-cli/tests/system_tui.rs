@@ -116,6 +116,14 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        // After a failed check the app would stay. Without its terminal it ends.
+        let _killed = self.child.kill();
+        let _ended = self.child.wait();
+    }
+}
+
 /// What a terminal shows after `output`: enough of one for this app, which moves the cursor to
 /// every place that changes.
 fn screen(output: &str) -> String {
@@ -220,6 +228,25 @@ fn opens_without_a_command_and_quits() {
     let (code, shown) = session.end();
     assert_eq!(code, Some(0), "{shown}");
     assert_restored(&shown);
+}
+
+#[test]
+fn shows_a_change_before_it_makes_it() {
+    let (project, token) = project();
+    let mut session = Session::start(&project, &[ENVSIFT], |_| {});
+    // The lines are known a moment after the problem.
+    session.expect("add ↵");
+    session.press("\r", "↵ change it");
+    session.expect("Add 1 name to .env.example");
+    assert_eq!(project.read(".env.example"), "API_TOKEN=\n");
+    session.press("\r", "Done: Add 1 name");
+    let written = project.read(".env.example");
+    assert!(written.starts_with("API_TOKEN=\n"), "{written}");
+    assert!(written.ends_with("\nPORT=\n"), "{written}");
+    session.keyboard.write_all(b"q").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_hidden(&shown, &[&token]);
 }
 
 #[test]
@@ -331,6 +358,50 @@ fn opens_the_editor_at_the_line() {
     let (code, shown) = session.end();
     assert_eq!(code, Some(0), "{shown}");
     assert_restored(&shown);
+}
+
+#[test]
+fn traces_a_command_and_ends_it_when_the_app_quits() {
+    let (project, _) = project();
+    // Goes on like a server, and does not care about Ctrl-C.
+    let server = "require('fs').writeFileSync('../server', String(process.pid))\n\
+                  process.on('SIGINT', () => {})\n\
+                  console.log('port', process.env.SHOP_PORT || 'unknown')\n\
+                  setInterval(() => {}, 1000)\n";
+    project.write("server.js", server);
+    let mut session = Session::start(&project, &[ENVSIFT], |_| {});
+    session.expect("Needs attention");
+    session.press("4\r", "Trace a command");
+    session.press("node server.js\r", "running");
+    session.expect("SHOP_PORT");
+    session.expect("your code");
+    session.expect("port unknown");
+    let pid = fs::read_to_string(project.root.join("../server")).unwrap();
+    let server = Path::new("/proc").join(pid.trim());
+    assert!(server.exists());
+    session.keyboard.write_all(b"q").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_restored(&shown);
+    wait_until(|| !server.exists());
+    // The trace stays out of the repository.
+    assert!(!project.root.join("envsift-trace.jsonl").exists());
+}
+
+#[test]
+fn finds_leaks_without_showing_them() {
+    let (project, token) = project();
+    let key = format!("sk_{}_{}", "live", &token[token.len() - 24..]);
+    project.write("../.bash_history", &format!("export STRIPE_KEY={key}\n"));
+    let mut session = Session::start(&project, &[ENVSIFT], |_| {});
+    session.expect("Needs attention");
+    session.press("5", "look for them");
+    session.press("\r", "Stripe live secret key");
+    session.press("\r", ".bash_history:1");
+    session.keyboard.write_all(b"q").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_hidden(&shown, &[&key]);
 }
 
 #[test]

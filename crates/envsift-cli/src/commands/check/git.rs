@@ -2,6 +2,7 @@
 //!
 //! Paths are relative to the project root (`-C`), which may be a folder inside the repository.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
@@ -11,21 +12,76 @@ use std::thread;
 use envsift_core::envfiles::is_env_file_name;
 use envsift_core::scanner::Language;
 
+use crate::broker::unattended;
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::failed;
 
+/// git in `root`. A repository can come from somebody else, so git starts neither the file monitor
+/// nor the hooks that it brings along. Only in a CI job, where the service made the clone, it may
+/// load what a partial clone lacks.
+fn command(root: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "core.hooksPath=/dev/null", "-C"])
+        .arg(root)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    if !unattended::is_requested() {
+        // A list of protocols. There is none with this name.
+        git.env("GIT_ALLOW_PROTOCOL", "none");
+    }
+    git
+}
+
 /// Runs git in `root` and returns stdout, or `None` when it fails.
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(root)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let output = command(root).args(args).output().ok()?;
     output.status.success().then_some(output.stdout)
+}
+
+/// The same for commands that read changed files or write the index. For these, the git config can
+/// also name filters and more hooks, which are turned off here. Says why when git fails.
+pub fn quiet(root: &Path, args: &[&str]) -> Result<Vec<u8>, CliError> {
+    let keys = git(root, &["config", "--null", "--name-only", "--list"])
+        .ok_or_else(|| failed("git", "could not read the git config"))?;
+    let settings = without_programs(&keys)?;
+    let output = command(root)
+        .args(settings.iter().flat_map(|setting| ["-c", setting.as_str()]))
+        .args(args)
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| CliError::io("could not run git", error))?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let command = args.first().copied().unwrap_or_default();
+    let reason = String::from_utf8_lossy(&output.stderr);
+    let reason = reason.lines().next().unwrap_or("no message").trim();
+    Err(failed("git", format!("git {command} failed: {reason}")))
+}
+
+/// The settings that turn off every filter and hook among the `keys` of a git config.
+fn without_programs(keys: &[u8]) -> Result<BTreeSet<String>, CliError> {
+    let mut settings = BTreeSet::new();
+    for key in keys.split(|byte| *byte == 0) {
+        let key = String::from_utf8_lossy(key);
+        let Some((section, _)) = key.rsplit_once('.') else {
+            continue;
+        };
+        let off: &[&str] = match section.split_once('.') {
+            Some(("filter", _)) => &["clean=", "process=", "required=false"],
+            Some(("hook", _)) => &["enabled=false"],
+            _ => continue,
+        };
+        // `git -c` cannot name these, so they would stay on.
+        if section.contains(['=', char::REPLACEMENT_CHARACTER]) {
+            let message = "rename the filter or hook with an odd name in the git config";
+            return Err(failed("git", message));
+        }
+        settings.extend(off.iter().map(|setting| format!("{section}.{setting}")));
+    }
+    Ok(settings)
 }
 
 fn git_text(root: &Path, args: &[&str]) -> Option<String> {
@@ -129,7 +185,7 @@ fn default_base(root: &Path) -> Option<String> {
 /// Files that differ from `base` (committed, staged, unstaged and untracked), relative to `root`.
 /// Files that are gone are in the list too, and a renamed file is there with both names.
 pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
-    let diff = git(
+    let diff = quiet(
         root,
         &[
             "diff",
@@ -138,11 +194,13 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
+            // git would look into them with their own settings.
+            "--ignore-submodules",
             "-z",
             base,
         ],
     )
-    .ok_or_else(|| failed("git", format!("git diff against {base} failed")))?;
+    .map_err(|error| explain(root, error))?;
     let untracked =
         git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     let mut files: Vec<String> = diff
@@ -154,6 +212,17 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+/// Says what to do when git failed because the clone has only a part of the history.
+fn explain(root: &Path, error: CliError) -> CliError {
+    let partial = ["config", "--get-regexp", r"^remote\..*\.promisor$"];
+    if git(root, &partial).is_none() {
+        return error;
+    }
+    failed("git", "this clone lacks files of the base commit")
+        .why("it is a partial clone, and envsift lets git load the rest only in CI")
+        .next_step("run `git fetch --refetch --no-filter`")
 }
 
 /// The text of `files` at `base`, for code and env files that existed then.
@@ -170,13 +239,10 @@ pub fn contents(
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let mut child = Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(root)
+    let mut child = command(root)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .spawn()
         .map_err(|error| CliError::io("could not run git", error))?;
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
@@ -195,8 +261,12 @@ pub fn contents(
         });
         stdout.map_or(Ok(0), |mut stdout| stdout.read_to_end(&mut output))
     });
-    let _status = child.wait();
+    let status = child.wait();
     read.map_err(|error| CliError::io("could not read from git", error))?;
+    if !status.is_ok_and(|status| status.success()) {
+        let error = failed("git", format!("git could not read the files of {base}"));
+        return Err(explain(root, error));
+    }
     Ok(answers(&files, &output))
 }
 
@@ -225,6 +295,22 @@ fn answers(files: &[&String], output: &[u8]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_off_the_filters_and_hooks_of_a_config() {
+        let keys = b"core.bare\0filter.a.b c.clean\0filter.a.b c.smudge\0hook.x.event\0filter.x\0";
+        let settings = without_programs(keys).unwrap();
+        let expected = [
+            "filter.a.b c.clean=",
+            "filter.a.b c.process=",
+            "filter.a.b c.required=false",
+            "hook.x.enabled=false",
+        ];
+        assert_eq!(settings.into_iter().collect::<Vec<_>>(), expected);
+        assert!(without_programs(b"filter.a=b.clean\0").is_err());
+        assert!(without_programs(b"hook.\xff.command\0").is_err());
+        assert!(without_programs(b"alias.a=b.x\0").is_ok());
+    }
 
     #[test]
     fn reads_the_answers_of_git() {
