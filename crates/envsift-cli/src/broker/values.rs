@@ -405,10 +405,13 @@ fn written_values(text: &str) -> team_env::Values {
             .map(|(name, value)| (name.trim(), value.trim()))
             .filter(|(name, _)| !name.is_empty() && !name.contains(char::is_whitespace));
         let Some((name, value)) = assignment else {
-            let secrets = line
+            // A key has spaces in its first line, so it is one secret with all that follows.
+            let (words, key) = line.split_at(line.find("-----BEGIN ").unwrap_or(line.len()));
+            let texts = words
                 .split_whitespace()
-                .filter(|word| is_sensitive("", word));
-            found.extend(secrets.map(|word| (UNNAMED.to_owned(), Zeroizing::new(word.to_owned()))));
+                .chain([key.trim_end_matches(['"', ','])]);
+            let secrets = texts.filter(|text| is_sensitive("", text));
+            found.extend(secrets.map(|text| (UNNAMED.to_owned(), Zeroizing::new(text.to_owned()))));
             continue;
         };
         let quoted = value

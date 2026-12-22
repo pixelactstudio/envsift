@@ -134,18 +134,23 @@ fn drift_compares_real_names() {
 #[test]
 fn agents_see_neither_names_nor_text_of_a_key() {
     let project = broker_common::Project::empty();
-    let [key, old] = ["key", "old"].map(Key::new);
+    let [key, old, account] = ["key", "old", "account"].map(Key::new);
+    let keys = [&key, &old, &account];
+    // The last one as Google writes it, with `\n` for the line breaks.
+    let json = format!("{{\n  \"key\": \"{}\",\n}}", account.text().replace('\n', "\\n"));
     let (tls, commented) = (key.text(), old.text());
-    project.write(".env", &format!("A=1\nTLS_KEY={tls}\n# {commented}\nB=2\n"));
-    let shown = "A=1\nTLS_KEY=[TLS_KEY]\n# [SECRET]\nB=2\n";
+    let env = format!("A=1\nTLS_KEY={tls}\n# {commented}\nB=2\nJSON={json}\n");
+    project.write(".env", &env);
+    let shown = "A=1\nTLS_KEY=[TLS_KEY]\n# [SECRET]\nB=2\nJSON={\n  \"key\": \"[SECRET]\",\n}\n";
     let (stdout, _) = run_expecting(project.envsift().args(["mask", "--", "cat", ".env"]), 0);
     assert_eq!(stdout, shown);
 
     // Line by line, with something in front.
-    let script = "while IFS= read -r line; do echo \"> $line\"; done < .env";
+    let script = "while IFS= read -r line; do echo \"> $line\"; done < .env; \
+                  sed 's/.*n\\([^n]*==\\)/\\1/' .env";
     let mut command = project.envsift();
     let (stdout, _) = run_expecting(command.args(["mask", "--", "sh", "-c", script]), 0);
-    for key in [&key, &old] {
+    for key in keys {
         assert_hidden(&stdout, &key.secrets());
     }
     let one_by_one = "> TLS_KEY=[TLS_KEY]\n> [TLS_KEY]\n> [TLS_KEY]\n> [TLS_KEY]\n> -----END";
@@ -156,12 +161,12 @@ fn agents_see_neither_names_nor_text_of_a_key() {
         ("run_with_env", json!({ "command": ["cat", ".env"] })),
     ];
     let (results, transcript) = project.mcp(&calls);
-    for key in [&key, &old] {
+    for key in keys {
         assert_hidden(&transcript, &key.secrets());
     }
     let variables = &results[0]["structuredContent"]["variables"];
     let names = variables.as_array().unwrap().iter();
     let names: Vec<&str> = names.map(|it| it["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["A", "B", "TLS_KEY"]);
+    assert_eq!(names, ["A", "B", "JSON", "TLS_KEY"]);
     assert_eq!(results[1]["structuredContent"]["stdout"], shown);
 }

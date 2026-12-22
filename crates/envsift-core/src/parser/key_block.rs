@@ -93,13 +93,15 @@ pub(super) fn is_key_line(name: &str, value: &str) -> bool {
     name.len() >= LONGEST_WORD || (has_lowercase && (is_padded || is_generated(name)))
 }
 
-/// The lines between the markers when `value` is a key or a certificate.
+/// The lines between the markers when `value` is a key or a certificate, also when it is on one
+/// line with `\n` written out.
 pub(crate) fn body(value: &str) -> Option<impl Iterator<Item = &str>> {
     let begin = BEGIN.find(value)?;
     let is_key = bare(&value[..begin.start()]).is_empty();
     is_key.then(|| {
         value
             .lines()
+            .flat_map(|line| line.split("\\n"))
             .map(bare)
             .filter(|line| !line.starts_with("--"))
     })
