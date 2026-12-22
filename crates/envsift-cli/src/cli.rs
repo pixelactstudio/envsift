@@ -84,7 +84,7 @@ pub enum Command {
     Trace(trace::TraceArgs),
     /// Find secrets exposed on this machine.
     Exposed(exposed::ExposedArgs),
-    /// Install git hooks that block committed secrets.
+    /// Install git hooks that block secrets in commits and pushes.
     Guard(guard::GuardArgs),
     /// Recover from a committed `.env` file.
     Panic(panic::PanicArgs),
