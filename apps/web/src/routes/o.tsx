@@ -272,7 +272,7 @@ function OpenPage() {
   const merged = useMemo(
     () =>
       plaintext !== undefined && existing.trim()
-        ? mergeEnvs(existing, plaintext, winner)
+        ? mergeEnvs(existing, plaintext, winner, {}, "left")
         : undefined,
     [existing, plaintext, winner]
   )
@@ -574,7 +574,7 @@ function OpenPage() {
               tool="open"
               id="open-merged"
               label="Merged .env"
-              description="Sorted, with duplicates removed."
+              description="Your comments and order stay; new variables go at the end."
               value={merged?.output ?? ""}
               filename=".env"
               error={merged?.error}

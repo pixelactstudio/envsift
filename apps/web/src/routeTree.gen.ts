@@ -26,6 +26,7 @@ import { Route as ExampleRouteImport } from './routes/example'
 import { Route as ConvertRouteImport } from './routes/convert'
 import { Route as CompareRouteImport } from './routes/compare'
 import { Route as CliRouteImport } from './routes/cli'
+import { Route as AgentsRouteImport } from './routes/agents'
 import { Route as R404RouteImport } from './routes/404'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as GuidesSlugRouteImport } from './routes/guides_.$slug'
@@ -115,6 +116,11 @@ const CliRoute = CliRouteImport.update({
   path: '/cli',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AgentsRoute = AgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const R404Route = R404RouteImport.update({
   id: '/404',
   path: '/404',
@@ -134,6 +140,7 @@ const GuidesSlugRoute = GuidesSlugRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/404': typeof R404Route
+  '/agents': typeof AgentsRoute
   '/cli': typeof CliRoute
   '/compare': typeof CompareRoute
   '/convert': typeof ConvertRoute
@@ -156,6 +163,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/404': typeof R404Route
+  '/agents': typeof AgentsRoute
   '/cli': typeof CliRoute
   '/compare': typeof CompareRoute
   '/convert': typeof ConvertRoute
@@ -179,6 +187,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/404': typeof R404Route
+  '/agents': typeof AgentsRoute
   '/cli': typeof CliRoute
   '/compare': typeof CompareRoute
   '/convert': typeof ConvertRoute
@@ -203,6 +212,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/404'
+    | '/agents'
     | '/cli'
     | '/compare'
     | '/convert'
@@ -225,6 +235,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/404'
+    | '/agents'
     | '/cli'
     | '/compare'
     | '/convert'
@@ -247,6 +258,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/404'
+    | '/agents'
     | '/cli'
     | '/compare'
     | '/convert'
@@ -270,6 +282,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   R404Route: typeof R404Route
+  AgentsRoute: typeof AgentsRoute
   CliRoute: typeof CliRoute
   CompareRoute: typeof CompareRoute
   ConvertRoute: typeof ConvertRoute
@@ -411,6 +424,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CliRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/agents': {
+      id: '/agents'
+      path: '/agents'
+      fullPath: '/agents'
+      preLoaderRoute: typeof AgentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/404': {
       id: '/404'
       path: '/404'
@@ -438,6 +458,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   R404Route: R404Route,
+  AgentsRoute: AgentsRoute,
   CliRoute: CliRoute,
   CompareRoute: CompareRoute,
   ConvertRoute: ConvertRoute,
