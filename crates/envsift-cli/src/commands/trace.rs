@@ -33,8 +33,10 @@ use envsift_core::envfiles;
 use envsift_core::trace::{self, Access, Runtime, TraceEvent, TraceSummary};
 use serde::Serialize;
 
-use self::allow::{AllowFile, DEFAULT_ALLOW_FILE};
+use self::allow::AllowFile;
+pub use self::allow::DEFAULT_ALLOW_FILE;
 use self::hooks::{InstalledHooks, Native};
+pub use self::print::{deeds, why_unseen};
 
 use super::{CommandResult, Context};
 
@@ -556,6 +558,13 @@ fn read_allow_file(
             Ok(None)
         }
     }
+}
+
+/// Adds what packages did in a run in `root` to the default allow file, as `--save` does.
+pub fn accept(root: &Path, accesses: &[Access]) -> Result<Saved, CliError> {
+    let path = root.join(DEFAULT_ALLOW_FILE);
+    let mut allow = AllowFile::read(&path)?.unwrap_or_default();
+    save(&mut allow, &path, accesses)
 }
 
 /// Adds what the run did to the allow file, and writes it when that changed something.

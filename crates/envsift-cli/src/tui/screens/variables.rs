@@ -10,7 +10,7 @@ use ratatui_core::layout::Rect;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 use zeroize::Zeroizing;
 
-use super::step_for;
+use super::{search_line, step_for};
 use crate::tui::app::{Action, Effect, View};
 use crate::tui::fuzzy;
 use crate::tui::input::Input;
@@ -416,15 +416,7 @@ impl Variables {
 
         let mut top = inner;
         if self.is_typing || !self.query.is_empty() {
-            let mut field = inner;
-            field.x += 2;
-            field.width = field.width.saturating_sub(2);
-            canvas.text(inner, 0, &accent("/ "));
-            let (shown, column) = self.query.shown(usize::from(field.width), false);
-            canvas.text(field, 0, &shown);
-            if self.is_typing {
-                canvas.cursor(field, column, 0);
-            }
+            search_line(canvas, inner, &self.query, self.is_typing);
             top.y += 1;
             top.height = top.height.saturating_sub(1);
         }
@@ -658,7 +650,7 @@ fn describe(value: &Value) -> Text {
     }
     let mut text = dim("••••••••  ");
     match shape.mode {
-        Some(KeyMode::Live) => text += badge(Tone::Bad, "live") + " ",
+        Some(KeyMode::Live) => text += badge(live(value), "live") + " ",
         Some(KeyMode::Test) => text += badge(Tone::Good, "test") + " ",
         None => {}
     }
@@ -675,6 +667,15 @@ fn describe(value: &Value) -> Text {
         text += warn(format!(", valid until {}", end.get(..10).unwrap_or(end)));
     }
     text
+}
+
+/// The tone of a live key: bad only when it must stay secret.
+fn live(value: &Value) -> Tone {
+    if value.is_secret {
+        Tone::Bad
+    } else {
+        Tone::Warn
+    }
 }
 
 /// The kind of a value in a word or two.
@@ -706,6 +707,9 @@ fn missing(view: &View<'_>, variable: &Variable) -> Text {
     if let Some(who) = variable.elsewhere {
         return Text::from("set by ") + who;
     }
+    if variable.is_optional {
+        return dim("not set, optional");
+    }
     match view.app {
         Some(_) => dim("not set for this app"),
         None => dim("not set"),
@@ -721,6 +725,7 @@ fn apps(project: &Project, variable: &Variable) -> Vec<Text> {
             Cell::Set(_) | Cell::Elsewhere => label,
             Cell::Empty => label + warn(" empty"),
             Cell::Missing => label + bad(" missing"),
+            Cell::Optional => label + dim(" optional"),
             Cell::Unset | Cell::None => label + dim(" not set"),
         }
     })
@@ -924,7 +929,7 @@ fn busiest(project: &Project, count: usize) -> Vec<usize> {
 fn short(value: &Value, is_secret: bool) -> Text {
     let shape = &value.shape;
     match shape.mode {
-        Some(KeyMode::Live) => bad("live key"),
+        Some(KeyMode::Live) => Text::toned(live(value), "live key"),
         Some(KeyMode::Test) => good("test key"),
         None if shape.kind == ShapeKind::Empty => warn("empty"),
         None if is_secret && matches!(shape.kind, ShapeKind::Text | ShapeKind::Hex) => {
@@ -939,12 +944,13 @@ fn state(cell: Cell<'_>) -> Text {
     match cell {
         Cell::None => Text::new(),
         Cell::Set(value) => match value.shape.mode {
-            Some(KeyMode::Live) => bad("live"),
+            Some(KeyMode::Live) => Text::toned(live(value), "live"),
             Some(KeyMode::Test) => good("test"),
             None => good("✓"),
         },
         Cell::Empty => warn("empty"),
         Cell::Unset => dim("not set"),
+        Cell::Optional => dim("optional"),
         Cell::Missing => bad("missing"),
         Cell::Elsewhere => dim("auto"),
     }

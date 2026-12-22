@@ -23,11 +23,13 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 `envsift` without a command opens the terminal app; `envsift ui` does the same. Without a terminal,
 for example in a script, `envsift` prints its help.
 
-| Screen    | What it shows                                                                        |
-| --------- | ------------------------------------------------------------------------------------ |
-| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing. |
+| Screen    | What it shows                                                                         |
+| --------- | ------------------------------------------------------------------------------------- |
+| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing.  |
 | Variables | Every name, where each app gets its value from, who reads it and which files list it. |
 | Agents    | What AI agents run, live, and the commands that wait for you to allow them.           |
+| Trace     | Runs a command and shows live who reads which variable, and what packages can see.    |
+| Leaks     | Secrets that lie around on this machine, and which of them AI tools have seen.        |
 
 Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
 works too; hold Shift to select text. Env files are read again when they change; press `R` after
@@ -36,11 +38,24 @@ changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 co
 The app shows names, files and what values look like. `r` shows the value of the selected variable
 for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
 New values are written like `envsift setup` writes them: only your user can read the file, and git
-ignores it.
+ignores it. The app does not write through a link that leads out of the repository.
+
+For a name that an example file or `turbo.json` lacks, an env file that git does not ignore, and a
+misspelled name, Enter on Home first shows the lines that `envsift fix` would change. A second Enter
+adds names; a rename needs `y`.
 
 Only a person can open the app. For an AI agent, or a command that an agent runs, it does not start.
 An answer to an agent counts like one in `envsift agent approve`, and only when the whole question
-was on the screen for a moment.
+was on the screen for a moment. Agents also shows what `envsift agent status` prints, next to the log
+or with Tab. `p` pauses every agent at once; pressing it twice lets them work again.
+
+A traced command gets no input. `s` stops it, and it also ends when you quit the app. Afterwards `w`
+saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`. A run with code
+that could not be seen, such as Bun code, is not saved and gets no check mark.
+
+Leaks looks through your home folder only after you press Enter. Secrets are always masked there, and
+the ones that an AI got and that your env files still have come first. When the search left files out,
+for example because they are too large, it gets no check mark and `n` names them.
 
 `o` opens a file with `$VISUAL` or `$EDITOR`.
 
