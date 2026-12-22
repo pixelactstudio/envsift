@@ -116,6 +116,14 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        // After a failed check the app would stay. Without its terminal it ends.
+        let _killed = self.child.kill();
+        let _ended = self.child.wait();
+    }
+}
+
 /// What a terminal shows after `output`: enough of one for this app, which moves the cursor to
 /// every place that changes.
 fn screen(output: &str) -> String {

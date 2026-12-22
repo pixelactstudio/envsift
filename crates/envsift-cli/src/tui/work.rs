@@ -59,6 +59,8 @@ type Report = Result<(String, bool), CliError>;
 pub struct Work {
     /// The repository that paths are relative to. Empty until it was found.
     root: PathBuf,
+    /// Effects that were asked for before that.
+    waiting: Vec<Effect>,
     /// Settings for commands that run behind the screen.
     ctx: Context,
     person: Arc<Person>,
@@ -77,6 +79,7 @@ impl Work {
     ) -> Self {
         Self {
             root: PathBuf::new(),
+            waiting: Vec::new(),
             ctx: Context {
                 output: ctx.output.silent(),
                 ..ctx.clone()
@@ -93,12 +96,30 @@ impl Work {
         if self.root != root {
             self.root = root.to_path_buf();
             self.look_at_setup();
+            for effect in std::mem::take(&mut self.waiting) {
+                self.start(effect);
+            }
         }
     }
 
-    /// The path of a file of the repository.
+    /// There is no repository to find. Then everything is about the folder that the app was
+    /// started in.
+    pub fn found_none(&mut self) {
+        if !self.has_root() {
+            let start = self.ctx.root.clone();
+            self.found(&start);
+        }
+    }
+
+    fn has_root(&self) -> bool {
+        !self.root.as_os_str().is_empty()
+    }
+
+    /// The path of a file or a folder of the repository.
     pub fn path(&self, file: &str) -> PathBuf {
-        self.root.join(file)
+        let is_known = self.has_root();
+        let root = if is_known { &self.root } else { &self.ctx.root };
+        root.join(file)
     }
 
     /// Runs `job` in the background and sends what it returns.
@@ -112,6 +133,12 @@ impl Work {
 
     /// Starts an effect. The ones that need the terminal are not for this function.
     pub fn start(&mut self, effect: Effect) {
+        // Without the root they would be about the wrong folder or the wrong project.
+        let needs_root = !matches!(effect, Effect::Answer { .. } | Effect::Browse(_));
+        if needs_root && !self.has_root() {
+            self.waiting.push(effect);
+            return;
+        }
         let root = self.root.clone();
         match effect {
             Effect::Reveal { file, name } => self.send(move || {
@@ -188,7 +215,7 @@ impl Work {
     /// Runs a command in a folder of the repository under the hooks of `envsift trace`.
     fn trace(&mut self, command: &str, folder: &str) {
         let ctx = Context {
-            root: self.root.join(folder),
+            root: self.path(folder),
             ..self.ctx.clone()
         };
         let mut args = TraceArgs::of(words(command));
@@ -217,6 +244,9 @@ impl Work {
 
     /// Reads which environments agents may use right now.
     fn look_at_grants(&self) {
+        if !self.has_root() {
+            return;
+        }
         let grants = Grants::for_project(&self.ctx.paths.state, &self.root);
         self.send(move || {
             // The change that made this necessary is being written at the same time.
@@ -247,7 +277,7 @@ impl Work {
         print_line(&format!("$ {line}\n"));
         let status = Command::new(program)
             .arg("-C")
-            .arg(self.root.join(folder))
+            .arg(self.path(folder))
             .args(words)
             .status()
             .map_err(|error| CliError::io(format!("could not run `{line}`"), error))?;
@@ -523,7 +553,11 @@ fn editor_arguments(program: &str, path: &str, line: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
+    use crate::config::Paths;
+    use crate::output::Output;
 
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -602,6 +636,39 @@ mod tests {
     }
 
     #[test]
+    fn effects_wait_for_the_repository() {
+        let dir = project(&[(".env.example", "A=\n")]);
+        let own = tempfile::tempdir().unwrap();
+        let ctx = Context {
+            output: Output::plain(),
+            paths: Paths {
+                config: own.path().to_path_buf(),
+                state: own.path().to_path_buf(),
+            },
+            root: dir.path().join("elsewhere"),
+        };
+        let (sender, inbox) = mpsc::channel();
+        let person = Arc::new(Person::for_tests());
+        let mut work = Work::new(&ctx, person, sender, Arc::default());
+        work.start(Effect::Document {
+            file: ".env.example".to_owned(),
+            names: vec!["B".to_owned()],
+        });
+        // Nor can it take back what agents may use in a project that it does not know.
+        work.start(Effect::Revoke);
+        let is_quiet = inbox.recv_timeout(Duration::from_millis(100)).is_err();
+        assert!(is_quiet, "an effect did not wait");
+        work.found(dir.path());
+        loop {
+            let msg = inbox.recv_timeout(Duration::from_secs(30)).unwrap();
+            if matches!(msg, Msg::Done(Ok((text, _))) if text == "Added 1 name to .env.example") {
+                break;
+            }
+        }
+        assert_eq!(read(&dir, ".env.example"), "A=\nB=\n");
+    }
+
+    #[test]
     fn makes_lines_of_raw_output() {
         let mut lines = Lines::default();
         assert_eq!(lines.add(b"\x1b[32mrea"), [] as [&str; 0]);
@@ -613,7 +680,7 @@ mod tests {
         // Without an end a line does not take all memory.
         let long = lines.add(&vec![b'x'; LONGEST + 1]);
         assert_eq!(long.len(), 1);
-        assert!(lines.open.is_empty());
+        assert_eq!(lines.open, [] as [u8; 0]);
     }
 
     #[test]

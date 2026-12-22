@@ -143,8 +143,10 @@ impl Session {
                 if let Msg::News(News::Event(event)) = &msg {
                     asked |= matches!(**event, Event::Asked(_));
                 }
-                if let Msg::Project(project) = &msg {
-                    self.work.found(&project.root);
+                match &msg {
+                    Msg::Project(project) => self.work.found(&project.root),
+                    Msg::Read(Err(_)) => self.work.found_none(),
+                    _ => {}
                 }
                 let effect = self.app.receive(msg, Instant::now());
                 if self.carry_out(effect, screen)? {
