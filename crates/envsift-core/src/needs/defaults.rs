@@ -367,7 +367,11 @@ mod tests {
                 "C_A",
             ),
             ("a.java", "@Value(\"${A:x}\") @Value(\"${B:}\")", "A B!"),
-            ("application.yml", "a: ${A:${B:x}}\nb: ${C:${D}}", "A B C! D!"),
+            (
+                "application.yml",
+                "a: ${A:${B:x}}\nb: ${C:${D}}",
+                "A B C! D!",
+            ),
             ("a.rs", "env::var(\"A\").unwrap_or(\"x\".into())", "A"),
             (
                 "a.rs",

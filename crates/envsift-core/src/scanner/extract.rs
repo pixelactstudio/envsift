@@ -215,6 +215,7 @@ pub(super) enum Group {
     SvelteDynamic,
     CreateEnv,
     Python,
+    PythonEnviron,
     PythonAlias,
     PythonRead,
     Decouple,
@@ -324,7 +325,11 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         Server,
     ),
     // `private readonly config: ConfigService` and `const config = app.get(ConfigService)`
-    (Group::NestObject, r"\b{name}\s*[?!]?\s*:\s*\w*ConfigService\b", Server),
+    (
+        Group::NestObject,
+        r"\b{name}\s*[?!]?\s*:\s*\w*ConfigService\b",
+        Server,
+    ),
     (
         Group::NestObject,
         r"\b(?:const|let|var)\s+{name}\s*=[^;\n]*\bConfigService\b",
@@ -396,7 +401,11 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         ),
         Unknown,
     ),
-    (Group::WorkerObject, r"\b(?:c|ctx|context|this)\.env\b", Server),
+    (
+        Group::WorkerObject,
+        r"\b(?:c|ctx|context|this)\.env\b",
+        Server,
+    ),
     (
         Group::WorkerObject,
         r"\benv\s*(?:<[^()]*?>)?\(\s*(?:c|ctx|context)\s*(?:,[^()]*)?\)",
@@ -438,19 +447,35 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
     ),
     (Group::SvelteDynamic, r"\benv\.{name}", Unknown),
     (Group::CreateEnv, r"\bcreateEnv\s*\(", Unknown),
+    // Not `request.environ`, which has the headers of a request.
     (
         Group::Python,
-        r#"\b(?:os\.)?environ\[\s*["']{name}["']\s*\]"#,
+        r#"os\.environ\[\s*["']{name}["']\s*\]"#,
         Server,
     ),
     (
         Group::Python,
-        r#"\b(?:os\.)?environ\.(?:get|setdefault|pop)\(\s*["']{name}["']"#,
+        r#"os\.environ\.(?:get|setdefault|pop)\(\s*["']{name}["']"#,
         Server,
     ),
     (
         Group::Python,
-        r#"["']{name}["']\s+(?:not\s+)?in\s+(?:os\.)?environ\b"#,
+        r#"["']{name}["']\s+(?:not\s+)?in\s+\w*os\.environ\b"#,
+        Server,
+    ),
+    (
+        Group::PythonEnviron,
+        r#"(?:^|[^.\w])environ\[\s*["']{name}["']\s*\]"#,
+        Server,
+    ),
+    (
+        Group::PythonEnviron,
+        r#"(?:^|[^.\w])environ\.(?:get|setdefault|pop)\(\s*["']{name}["']"#,
+        Server,
+    ),
+    (
+        Group::PythonEnviron,
+        r#"["']{name}["']\s+(?:not\s+)?in\s+environ\b"#,
         Server,
     ),
     (
@@ -511,11 +536,7 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
     ),
     // `env:"API_KEY,required"` of caarlos0/env, go-envconfig, cleanenv and go-flags,
     // `envconfig:"API_KEY"`, and `mapstructure:"API_KEY"` of viper
-    (
-        Group::GoTag,
-        r#"\b(?:env|envconfig):"([^"\n]*)""#,
-        Server,
-    ),
+    (Group::GoTag, r#"\b(?:env|envconfig):"([^"\n]*)""#, Server),
     (
         Group::GoTag,
         r#"\bmapstructure:"([A-Z][A-Z0-9_]*)[",]"#,
@@ -751,13 +772,7 @@ pub(super) fn extract(language: Language, path: &str, text: &str) -> Source {
     source
 }
 
-fn finish(
-    language: Language,
-    path: &str,
-    text: &str,
-    mut hits: Vec<Hit>,
-    source: &mut Source,
-) {
+fn finish(language: Language, path: &str, text: &str, mut hits: Vec<Hit>, source: &mut Source) {
     // Without a condition first, so that such a mention is the one that stays.
     hits.sort_by_key(|hit| (hit.offset, hit.condition.is_some()));
     let lines = LineIndex::new(text);

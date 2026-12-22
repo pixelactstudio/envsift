@@ -137,7 +137,9 @@ mod tests {
             let file = path.strip_prefix(root).unwrap().to_string_lossy();
             let file = file.replace('\\', "/");
             for (index, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
-                let same = line.split_once(" reads: ").map(|(_, names)| (index + 1, names));
+                let same = line
+                    .split_once(" reads: ")
+                    .map(|(_, names)| (index + 1, names));
                 let below = line.split_once(" reads below: ");
                 let below = below.map(|(_, names)| (index + 2, names));
                 if let Some((line, names)) = same.or(below) {
@@ -199,14 +201,29 @@ mod tests {
     fn helpers_only_count_when_they_read_the_env() {
         let cases = [
             ("const f = name => process.env[name]\nf('A')", "A"),
-            ("const f = async (name) => {\n  g()\n  return process.env[name]!\n}\nf(`A`)", "A"),
-            ("export function f<T>(name: T): string { return Bun.env[name] }\nf<X>('A')", "A"),
-            ("const f = (name: string) => (process.env as Any)[name]\nf('A')", "A"),
+            (
+                "const f = async (name) => {\n  g()\n  return process.env[name]!\n}\nf(`A`)",
+                "A",
+            ),
+            (
+                "export function f<T>(name: T): string { return Bun.env[name] }\nf<X>('A')",
+                "A",
+            ),
+            (
+                "const f = (name: string) => (process.env as Any)[name]\nf('A')",
+                "A",
+            ),
             ("const f = (name) => Deno.env.get(name)\nf('A')", "A"),
             // Another parameter, another function and a name that is not known.
             ("const f = (kind, name) => process.env[name]\nf('A', b)", ""),
-            ("const f = (name) => name\nconst g = (name) => process.env[name]\nf('A')", ""),
-            ("const f = (name) => process.env[name]\nx.f('A'); f(A); f('a')", ""),
+            (
+                "const f = (name) => name\nconst g = (name) => process.env[name]\nf('A')",
+                "",
+            ),
+            (
+                "const f = (name) => process.env[name]\nx.f('A'); f(A); f('a')",
+                "",
+            ),
             ("import { f } from './f'\nprocess.env.B; f('A')", "B"),
         ];
         for (text, expected) in cases {

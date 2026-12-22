@@ -530,9 +530,7 @@ mod tests {
             }
             assert_eq!(take_text(&shown).0, "Name of v");
             // It was the first letter of the secret after all.
-            sender
-                .send((0, b"alue-that-is-secret\n".to_vec()))
-                .unwrap();
+            sender.send((0, b"alue-that-is-secret\n".to_vec())).unwrap();
             drop(sender);
             assert_eq!(writer.join().unwrap().hidden, 1);
             assert_eq!(take_text(&shown).0, "Name of v[TOKEN]\n");

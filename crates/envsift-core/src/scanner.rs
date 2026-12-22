@@ -52,6 +52,7 @@ pub const SKIP_DIRS: &[&str] = &[
 /// Folders with tests.
 const TEST_DIRS: &[&str] = &[
     "__checks__",
+    "__e2e__",
     "__fixtures__",
     "__mocks__",
     "__tests__",
@@ -159,6 +160,7 @@ impl Scope {
                 ".e2e-spec.",
             ])
             || name.starts_with("test_")
+            || matches!(name, "tests.rs" | "tests.py")
             || word == "conftest";
         if is_test { Self::Test } else { Self::App }
     }
@@ -320,7 +322,10 @@ fn scan_file(
         }
         (Err(reason), Some(_), _) => {
             let file = path.to_owned();
-            lock(collected).0.unreadable.push(Unreadable { file, reason });
+            lock(collected)
+                .0
+                .unreadable
+                .push(Unreadable { file, reason });
         }
         _ => {}
     }
@@ -550,6 +555,9 @@ mod tests {
             ("spec/pay_spec.rb", Scope::Test),
             ("api/conftest.py", Scope::Test),
             ("api/test_app.py", Scope::Test),
+            ("shop/tests.py", Scope::Test),
+            ("src/http/tests.rs", Scope::Test),
+            ("app/__e2e__/pay.ts", Scope::Test),
             ("pkg/env_test.go", Scope::Test),
             ("apps/web/playwright.config.ts", Scope::Test),
             (".github/workflows/ci.yml", Scope::Ci),

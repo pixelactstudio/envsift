@@ -58,8 +58,10 @@ pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>, source: &mut Source) {
     } else {
         Vec::new()
     };
-    let mut aliases: BTreeMap<&str, bool> =
-        worker_aliases.iter().map(|it| (it.as_str(), true)).collect();
+    let mut aliases: BTreeMap<&str, bool> = worker_aliases
+        .iter()
+        .map(|it| (it.as_str(), true))
+        .collect();
     aliases.extend(named_objects(text).into_iter().map(|name| (name, false)));
     let mut is_passed_on = false;
 
