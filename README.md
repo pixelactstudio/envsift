@@ -63,11 +63,16 @@ envsift send --to octocat          # encrypt .env to a GitHub user's SSH keys, g
 envsift open 'https://envsift.damnlabs.com/o#v2...' --merge   # into the env files your app reads
 envsift team init && envsift team add octocat --env development
 envsift agent init                 # give AI agents the envsift MCP server instead of your .env
+envsift agent run -- claude        # Linux: start an agent in a lock, where env files look empty
 envsift exec -- npm test           # run with env or team values; secrets in output become [NAME]
 envsift mask -- docker compose up  # hide secret values in any command's output
 envsift trace -- node server.js    # which files load and which packages read which variables
 envsift setup                      # fill .env from .env.example or the code, compose services and team
 envsift check --base origin/main   # PR check: new variables missing from .env.example
+envsift drift --vercel             # variables that your hosting platform lacks, per environment
+envsift exposed --ai               # which secrets your AI chats have already seen
+envsift guard install              # git hooks that keep secrets out of commits and pushes
+envsift panic                      # an env file was committed: what to rotate, how to remove it
 ```
 
 Every command takes `--json`, `--quiet`, `--verbose`, `--no-color` and `-C <dir>`. Exit code 0
@@ -142,6 +147,7 @@ The exact events and properties are in [docs/telemetry.md](./docs/telemetry.md).
 | `packages/npm`                 | npm launcher and per-platform binary packages              |
 | `crates/envsift-core`          | Rust parser, rules, scanner, scrubber and report model     |
 | `crates/envsift-crypto`        | Rust encryption, signing and team mode                     |
+| `crates/envsift-proxy`         | Local proxy that puts the real key in place of a fake one  |
 | `crates/envsift-cli`           | The `envsift` binary                                       |
 | `crates/envsift-trace-preload` | Linux `LD_PRELOAD` shim for tracing native programs        |
 | `tooling/typescript-config`    | Shared `tsconfig` presets                                  |
