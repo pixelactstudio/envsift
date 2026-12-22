@@ -97,7 +97,7 @@ function GroupCard({
           <RichText text={detail} />
         </p>
       ) : null}
-      <p className="esr-fix">
+      <p>
         <strong>Fix:</strong> <RichText text={group.action} />
       </p>
       {group.command ? <CommandBlock command={group.command} /> : null}

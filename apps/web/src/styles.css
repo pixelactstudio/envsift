@@ -149,3 +149,11 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }
+
+/* The hosted report takes the site's square shapes and heading weight. */
+#content .esr {
+  --esr-radius: 0px;
+  --esr-radius-control: 0px;
+  --esr-radius-pill: 0px;
+  --esr-heading-weight: 600;
+}

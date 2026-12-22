@@ -30,6 +30,10 @@
   --esr-g6: #c2410c;
   --esr-g7: #4b5563;
   --esr-radius: 12px;
+  /* Buttons, fields and small boxes; pills. A host page can square them. */
+  --esr-radius-control: 8px;
+  --esr-radius-pill: 999px;
+  --esr-heading-weight: bold;
   --esr-mono: ui-monospace, Menlo, Consolas, monospace;
 
   color-scheme: light;
@@ -99,6 +103,13 @@
   list-style: none;
 }
 
+.esr h1,
+.esr h2,
+.esr h3,
+.esr h4 {
+  font-weight: var(--esr-heading-weight);
+}
+
 .esr code,
 .esr kbd {
   font-family: var(--esr-mono);
@@ -116,7 +127,7 @@
   padding: 0 0.3rem;
   border: 1px solid var(--esr-border);
   border-bottom-width: 2px;
-  border-radius: 5px;
+  border-radius: calc(var(--esr-radius-control) * 0.6);
   background: var(--esr-subtle);
   color: var(--esr-muted);
   font-size: 0.72rem;
@@ -206,7 +217,7 @@
   min-height: 2.1rem;
   padding: 0 0.8rem;
   border: 1px solid var(--esr-border);
-  border-radius: 8px;
+  border-radius: var(--esr-radius-control);
   background: var(--esr-card);
   cursor: pointer;
   font-size: 0.82rem;
@@ -244,6 +255,7 @@
   background: none;
   color: var(--esr-primary);
   cursor: pointer;
+  text-align: left;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -273,7 +285,7 @@
   gap: 0.45rem;
   padding: 0.45rem 0.8rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--esr-radius-control);
   background: transparent;
   color: var(--esr-muted);
   cursor: pointer;
@@ -300,12 +312,13 @@
   place-items: center;
   min-width: 1.3rem;
   padding: 0 0.35rem;
-  border-radius: 999px;
-  background: var(--esr-primary-soft);
-  color: var(--esr-primary);
+  border: 1px solid var(--esr-border);
+  border-radius: var(--esr-radius-pill);
+  background: var(--esr-card);
+  color: var(--esr-fg);
   font-size: 0.72rem;
   font-weight: 600;
-  line-height: 1.3rem;
+  line-height: 1.2rem;
 }
 
 .esr-help {
@@ -382,7 +395,7 @@
 .esr-empty {
   padding: 1.5rem 1rem;
   border: 1px dashed var(--esr-border);
-  border-radius: 10px;
+  border-radius: calc(var(--esr-radius-control) * 1.25);
   color: var(--esr-muted);
   text-align: center;
 }
@@ -392,7 +405,7 @@
   align-items: center;
   padding: 0.05rem 0.45rem;
   border: 1px solid var(--esr-border);
-  border-radius: 999px;
+  border-radius: var(--esr-radius-pill);
   background: var(--esr-subtle);
   color: var(--esr-fg);
   font-size: 0.7rem;
@@ -662,7 +675,7 @@
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.6rem;
-  border-radius: 8px;
+  border-radius: var(--esr-radius-control);
   background: var(--esr-subtle);
 }
 
@@ -703,7 +716,7 @@
   min-height: 2.3rem;
   padding: 0 0.7rem;
   border: 1px solid var(--esr-border);
-  border-radius: 8px;
+  border-radius: var(--esr-radius-control);
   background: var(--esr-card);
   color: var(--esr-muted);
 }
@@ -734,7 +747,7 @@
   min-height: 2.1rem;
   padding: 0 0.7rem;
   border: 1px solid var(--esr-border);
-  border-radius: 999px;
+  border-radius: var(--esr-radius-pill);
   background: var(--esr-card);
   cursor: pointer;
   font-size: 0.8rem;
@@ -764,7 +777,7 @@
   min-height: 2.1rem;
   padding: 0 0.5rem;
   border: 1px solid var(--esr-border);
-  border-radius: 8px;
+  border-radius: var(--esr-radius-control);
   background: var(--esr-card);
 }
 
@@ -884,7 +897,7 @@
 
 .esr-files code {
   padding: 0.05rem 0.35rem;
-  border-radius: 5px;
+  border-radius: calc(var(--esr-radius-control) * 0.6);
   background: var(--esr-subtle);
 }
 
@@ -954,7 +967,7 @@
   padding: 0.9rem 1rem;
   border: 1px solid var(--esr-border);
   border-left-width: 3px;
-  border-radius: 10px;
+  border-radius: calc(var(--esr-radius-control) * 1.25);
   background: var(--esr-card);
 }
 
@@ -1007,18 +1020,12 @@
   justify-self: start;
 }
 
-.esr-fix {
-  padding: 0.5rem 0.7rem;
-  border-radius: 8px;
-  background: var(--esr-primary-soft);
-}
-
 .esr-command {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   padding: 0.35rem 0.35rem 0.35rem 0.7rem;
-  border-radius: 8px;
+  border-radius: var(--esr-radius-control);
   background: var(--esr-subtle);
 }
 
@@ -1047,12 +1054,18 @@
   text-align: center;
 }
 
+/* Wide enough to read a name on a phone; longer ones wrap. */
+.esr-matrix tbody th code {
+  display: inline-block;
+  min-width: 9rem;
+}
+
 .esr-cell-swatch {
   display: inline-grid;
   place-items: center;
   width: 1.5rem;
   height: 1.5rem;
-  border-radius: 6px;
+  border-radius: calc(var(--esr-radius-control) * 0.75);
   background: var(--esr-g0);
   color: #ffffff;
   font-family: var(--esr-mono);
@@ -1119,7 +1132,7 @@
   display: grid;
   gap: 0.45rem;
   padding: 0.7rem 0.8rem;
-  border-radius: 10px;
+  border-radius: calc(var(--esr-radius-control) * 1.25);
   background: var(--esr-subtle);
 }
 
@@ -1142,7 +1155,7 @@
   gap: 0.75rem;
   padding: 3rem 1.25rem;
   border: 2px dashed var(--esr-border);
-  border-radius: calc(var(--esr-radius) + 4px);
+  border-radius: calc(var(--esr-radius) * 4 / 3);
   background: var(--esr-card);
   text-align: center;
   transition:
@@ -1179,7 +1192,7 @@
 
 .esr-error {
   padding: 0.5rem 0.8rem;
-  border-radius: 8px;
+  border-radius: var(--esr-radius-control);
   background: var(--esr-critical-soft);
   color: var(--esr-critical);
   font-size: 0.85rem;
@@ -1264,6 +1277,14 @@
   }
 }
 
+/* A card keeps the name, tags and first use; a tap shows the rest. */
+@media screen and (max-width: 640px) {
+  .esr-variables-table td[data-label="Shape"],
+  .esr-variables-table td[data-label="Defined in"] {
+    display: none;
+  }
+}
+
 /* Keyboard shortcuts are of no use without a keyboard. */
 @media (hover: none) {
   .esr-shortcuts-button {
@@ -1306,6 +1327,11 @@
     color-scheme: light;
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
+  }
+
+  .esr .esr-button,
+  .esr .esr-icon-button {
+    display: none;
   }
 
   .esr-no-print {

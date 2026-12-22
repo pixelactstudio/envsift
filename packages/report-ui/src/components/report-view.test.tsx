@@ -229,6 +229,8 @@ describe("ReportView", () => {
     expect(count("Defined in .env.production:5, value A")).toBe(1)
     expect(count("Defined in .env:6, value A")).toBe(1)
     expect(count("Not in .env.example")).toBeGreaterThan(0)
+    // The grey cells have a name in the legend too.
+    expect(screen.getByText("Defined, nothing to compare")).toBeTruthy()
   })
 
   it("shows trace readers and machine locations", () => {

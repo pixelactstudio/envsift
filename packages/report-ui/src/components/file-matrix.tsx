@@ -152,6 +152,10 @@ export function FileMatrix({
           <span>Defined with a different value</span>
         </li>
         <li>
+          <span className="esr-cell-swatch" data-group="x" />
+          <span>Defined, nothing to compare</span>
+        </li>
+        <li>
           <span className="esr-cell-swatch" data-absent="" />
           <span>Not defined</span>
         </li>
