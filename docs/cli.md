@@ -557,7 +557,9 @@ envsift mask -- docker compose config
 
 ```text
 envsift trace [--save [<FILE>] | --check [<FILE>]] [--summary <FILE>] [--out <FILE>]
+              [--live] [--for <TIME>] [--package <NAME>] [--var <NAME>] [--unused]
               [--raw] -- <COMMAND>...
+envsift trace --compare <OLD> <NEW>
 ```
 
 Runs a command and records which env files load, which variables are read and which programs
@@ -587,18 +589,34 @@ expected to read the variables of the files they load, so that is not reported. 
 Python, package managers (npm, pnpm, Yarn) and native code read for their own needs is counted,
 and listed with `--verbose`, as are all programs that were started.
 
-| Flag               | Effect                                                                       |
-| ------------------ | ---------------------------------------------------------------------------- |
-| `--save [<FILE>]`  | Add what packages did to the allow file. Default: `.envsift/packages.toml`.  |
-| `--check [<FILE>]` | Fail when a package reads or starts something the allow file does not list.  |
-| `--summary <FILE>` | Also write the result as JSON to FILE.                                       |
-| `--out <FILE>`     | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`.       |
-| `--raw`            | Do not scrub the output. Only for a person at a terminal.                    |
+| Flag                | Effect                                                                      |
+| ------------------- | --------------------------------------------------------------------------- |
+| `--save [<FILE>]`   | Add what packages did to the allow file. Default: `.envsift/packages.toml`. |
+| `--check [<FILE>]`  | Fail when a package reads or starts something the allow file does not list. |
+| `--summary <FILE>`  | Also write the result as JSON to FILE.                                      |
+| `--out <FILE>`      | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`.      |
+| `--raw`             | Do not scrub the output. Only for a person at a terminal.                   |
+| `--live`            | Print each env file, read, listing and program as it happens.               |
+| `--for <TIME>`      | Stop the command after this long (`500ms`, `10s`, `2m`).                    |
+| `--package <NAME>`  | Show only what this package did, with where (`app` for your own code).      |
+| `--var <NAME>`      | Show only who read this variable, with where.                               |
+| `--unused`          | List every variable of your env files that nothing read.                    |
+| `--compare <A> <B>` | Show what trace file B does that A did not, and the other way round.        |
+
+`--for` is for servers, in CI too: `envsift trace --check --for 30s -- npm start`. The command
+runs without input and in a process group of its own. After the time it gets Ctrl-C, and
+SIGTERM and SIGKILL five seconds apart if something stays; on Windows the whole tree is ended.
+Being stopped this way counts as success. A run with `--for` proves nothing about what a package
+does later than that.
+
+`--package` and `--var` change what is shown and written with `--json` or `--summary`, not the
+trace file. `--compare` reads two trace files (`--out` of earlier runs) and runs nothing.
 
 Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
 did something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
 Node.js or Python process besides the package manager could be traced, for example when
-`npm test` runs Bun.
+`npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
+its install scripts, so one that runs none passes. Ctrl-C stops a server and the result follows.
 
 `--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
 standard output then goes to stderr, so stdout holds one JSON document. Use `--summary` to keep
@@ -608,6 +626,9 @@ the command's output where it is. Feed the trace file to `envsift report --trace
 envsift trace -- npm run dev
 envsift trace --save -- npm test     # write .envsift/packages.toml, then commit it
 envsift trace --check -- npm test    # in CI, for example after dependency updates
+envsift trace --live --for 30s -- npm start
+envsift trace --out before.jsonl -- npm test   # update a dependency, trace to after.jsonl
+envsift trace --compare before.jsonl after.jsonl
 ```
 
 #### Package watch
@@ -632,7 +653,8 @@ env file, and starting a program that gets secrets, also from an install script.
 variables and plain settings such as `NODE_ENV` and `PORT` are left out. A shell that runs one
 command counts as that command (`sh -c env` is `run:env`), a shell that runs several as
 itself (`run:sh`), and a worker that runs code from a string, or has its own environment or
-flags, as `run:worker`. `--save` adds and never removes, so delete the entries you no longer
+flags, as `run:worker`. What code from a string does in a worker counts for the package that
+started it. `--save` adds and never removes, so delete the entries you no longer
 want. A failed check names the package, version, file and line, and the command that accepts it.
 
 Not checked: code a bundler copies into your app's own output counts as your app (`next build`
