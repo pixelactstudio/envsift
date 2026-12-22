@@ -9,7 +9,8 @@
 //! Three rules surprise people, so they are on purpose and reported as issues or documented:
 //!
 //! - An unquoted value ends at the first `#`, also without a space before it (`A=abc#def` is
-//!   `abc`). Docker Compose and shells keep `abc#def`; see [`Entry::other_reading`].
+//!   `abc`), as in Ruby and PHP. Docker Compose, Python, Go and shells keep `abc#def`; see
+//!   [`Entry::other_reading`].
 //! - Double quotes only turn `\n` and `\r` into line breaks. `\"` keeps its backslash.
 //! - The lines of a key without quotes are never names. Dotenv reads the last one, `dGFpbA==`, as
 //!   a variable, and everything that lists names would show it. See [`KeyText`].
@@ -55,12 +56,14 @@ pub struct Entry {
     pub last_line: usize,
     /// Byte in the last line where the value ends, quotes included. Only a comment can follow.
     pub value_end: usize,
-    /// Quote around the value, if any. Docker Compose, shells, Ruby and Python do not expand
-    /// `$VAR` inside single quotes.
+    /// Quote around the value, if any.
     pub quote: Option<char>,
-    /// The value as Docker Compose, Python, Ruby or shells read it, when that is not `value`:
-    /// they keep `#` inside a word and decode `\"` and `\\` in double quotes.
+    /// The value as Docker Compose, Python, Go or shells read it, when that is not `value`: they
+    /// keep `#` inside a word and decode `\"` and `\\` in double quotes. [`crate::loader`] knows
+    /// what each of them does.
     pub other_reading: Option<Zeroizing<String>>,
+    /// The text of the assignment behind the `=`, with quotes and comment.
+    pub(crate) written: Zeroizing<String>,
 }
 
 impl Entry {
@@ -286,6 +289,7 @@ pub fn parse(source: &str) -> Document {
             value_end: stop - text[..end].rfind('\n').map_or(0, |at| at + 1),
             quote: value.quote,
             other_reading: value.other,
+            written: Zeroizing::new(text[start + assignment.separator_end..value.end].to_owned()),
         });
         start = end + 1;
         line = last_line + 1;
@@ -385,6 +389,8 @@ fn line_end(text: &str, from: usize) -> usize {
 
 struct Assignment<'a> {
     key: &'a str,
+    /// Where the `=` or `:` ends in the line.
+    separator_end: usize,
     /// Where the value starts in the line.
     value_start: usize,
     /// Written as `KEY: value`.
@@ -413,9 +419,11 @@ fn assignment(line: &str) -> Option<Assignment<'_>> {
                 .trim_start_matches(is_js_whitespace)
                 .strip_prefix('=')?,
         };
+        let separator_end = line.len() - value.len();
         let value = value.trim_start_matches(is_js_whitespace);
         Some(Assignment {
             key,
+            separator_end,
             value_start: line.len() - value.len(),
             colon: after_colon.is_some(),
         })
@@ -541,7 +549,7 @@ fn decode(raw: &str, double: bool) -> Zeroizing<String> {
     value
 }
 
-/// Double quotes as Docker Compose, Python, Ruby and shells read them.
+/// Double quotes as most of the others read them.
 fn unescape(raw: &str) -> Zeroizing<String> {
     let mut value = Zeroizing::new(String::with_capacity(raw.len()));
     let mut chars = raw.chars();

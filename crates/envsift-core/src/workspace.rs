@@ -14,13 +14,12 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use serde::Serialize;
-use zeroize::Zeroizing;
 
 use self::loads::{Hint, Load, Target};
 use crate::envfiles::{self, EnvFile, EnvFilesError, canonical, is_home_or_top, repository_of};
-use crate::expand::expand;
 use crate::frameworks::{Framework, framework, frameworks};
-use crate::parser::Entry;
+use crate::loader::{self, Loader, Shell, Values};
+use crate::parser::{Document, Entry};
 use crate::scanner::{MAX_FILE_BYTES, relative_path};
 
 /// The tool that ties the packages of a repository together.
@@ -85,6 +84,35 @@ pub struct App {
     loads: Vec<Load>,
 }
 
+impl App {
+    /// The library that reads the file at `path` for this app. `None` when nothing says which.
+    pub fn loader(&self, path: &str) -> Option<Loader> {
+        if file_name(path).starts_with(".dev.vars") {
+            return Some(Loader::Dotenv);
+        }
+        let mut loads = self.loads.iter().filter(|load| load.path == path).peekable();
+        let is_compose = |load: &Load| matches!(load.reason, LoadReason::Compose { .. });
+        if !self.has_in_load_order(path) && loads.peek().is_some() && loads.all(is_compose) {
+            return Some(Loader::Compose);
+        }
+        let own = self.framework.and_then(|framework| framework.loader);
+        // Django has none of its own.
+        let mut others = self.frameworks.iter().filter_map(|it| it.loader);
+        own.or_else(|| others.find(|loader| *loader == Loader::PythonDotenv))
+    }
+
+    /// Whether the framework itself loads `path`, in any mode.
+    fn has_in_load_order(&self, path: &str) -> bool {
+        let name = file_name(path);
+        let is_known = |file: &String| match file.split_once("{mode}") {
+            Some((start, end)) => name.starts_with(start) && name.ends_with(end),
+            None => name == file,
+        };
+        let framework = self.framework.filter(|_| join(&self.dir, name) == path);
+        framework.is_some_and(|framework| framework.load_order.iter().any(is_known))
+    }
+}
+
 /// An env file an app loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,6 +171,27 @@ pub struct AppVariable<'a> {
     pub file: &'a EnvFile,
     /// Other files the app loads that set the variable too, but lose.
     pub overridden: Vec<&'a EnvFile>,
+}
+
+/// What `app` gets from env files, highest precedence first, each with its path relative to the
+/// root. Without a known loader the values are read like dotenv does it.
+pub fn values_in(app: Option<&App>, files: &[(&str, &Document)], shell: Shell<'_>) -> Values {
+    let mut winners: BTreeMap<&str, Loader> = BTreeMap::new();
+    let mut groups: BTreeMap<Loader, Vec<&Document>> = BTreeMap::new();
+    for (path, document) in files {
+        let loader = app.and_then(|app| app.loader(path));
+        let loader = loader.unwrap_or(Loader::Dotenv);
+        groups.entry(loader).or_default().push(document);
+        for entry in &document.entries {
+            winners.entry(&entry.key).or_insert(loader);
+        }
+    }
+    let mut found = Values::new();
+    for (loader, files) in groups {
+        let values = loader::values(loader, &files, shell);
+        found.extend(values.into_iter().filter(|(name, _)| winners[name.as_str()] == loader));
+    }
+    found
 }
 
 /// File names that say something about a package, besides env files.
@@ -352,24 +401,14 @@ impl Workspace {
         variables.into_values().collect()
     }
 
-    /// Names and values as `app` sees them in `mode`, sorted by name: like
-    /// [`Workspace::variables_of`], with `$VAR` expanded when its framework does that. `shell`
-    /// returns the value of a variable that is set in the shell.
-    pub fn values_of(
-        &self,
-        app: &App,
-        mode: Option<&str>,
-        shell: &dyn Fn(&str) -> Option<String>,
-    ) -> Vec<(String, Zeroizing<String>)> {
-        let variables = self.variables_of(app, mode);
-        let entries: Vec<&Entry> = variables.iter().map(|variable| variable.entry).collect();
-        if let Some(syntax) = app.framework.and_then(|framework| framework.expand) {
-            return expand(&entries, syntax, shell);
-        }
-        entries
-            .into_iter()
-            .map(|entry| (entry.key.clone(), entry.value.clone()))
-            .collect()
+    /// Names and values as `app` gets them from its env files in `mode`: like
+    /// [`Workspace::variables_of`], but read by the loader of the app, with references filled in.
+    /// `shell` returns the value of a variable that is set in the shell.
+    pub fn values_of(&self, app: &App, mode: Option<&str>, shell: Shell<'_>) -> Values {
+        let files = self.env_files_of(app, mode);
+        let files = files.iter().filter_map(|file| self.env_file(&file.path));
+        let files = files.map(|file| (file.path.as_str(), &file.document));
+        values_in(Some(app), &files.collect::<Vec<_>>(), shell)
     }
 
     fn add_load(&self, found: &mut Vec<AppEnvFile>, app: &App, load: &Load, mode: Option<&str>) {

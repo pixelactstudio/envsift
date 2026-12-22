@@ -8,7 +8,7 @@
 //!
 //! - [`parser::parse`] parses `.env` text the way dotenv does, exactly like `@envsift/core`;
 //!   [`writer::format_entry`] writes a line it reads back unchanged.
-//! - [`expand::expand`] expands `$VAR` for the tools that do.
+//! - [`loader::values`] gives the values that a program gets from its env file loader.
 //! - [`workspace::Workspace::discover`] finds the apps of a repository and the env files each one
 //!   loads.
 //! - [`inventory::Inventory::read`] joins that with the code: who reads, sets and documents each
@@ -38,11 +38,11 @@ pub mod automatic;
 mod comments;
 pub mod compose;
 pub mod envfiles;
-pub mod expand;
 pub mod findings;
 pub mod fingerprint;
 pub mod frameworks;
 pub mod inventory;
+pub mod loader;
 pub mod needs;
 pub mod parser;
 pub mod project;
