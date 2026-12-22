@@ -203,6 +203,7 @@ mod tests {
                 key: Some("SUPABASE_SECRET_KEY".into()),
                 host: "abcdefghij.supabase.co".into(),
                 from: "SUPABASE_URL".into(),
+                other: None,
             }],
             runs: Runs {
                 total: 14,

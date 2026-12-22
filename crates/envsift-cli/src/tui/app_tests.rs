@@ -813,6 +813,7 @@ fn a_person_sees_where_a_key_would_go() {
         key: Some("SUPABASE_SECRET_KEY".into()),
         host: "abcdefghij.supabase.co".into(),
         from: "SUPABASE_URL".into(),
+        other: None,
     };
     // With a command that waits for more, and as a question of its own.
     for grants in [vec!["production".to_owned()], Vec::new()] {

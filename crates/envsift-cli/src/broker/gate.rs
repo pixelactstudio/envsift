@@ -208,10 +208,9 @@ pub fn release(
         return Err(refuse(ctx, entry, Outcome::Denied, denied(what)));
     }
     let project = project_base(&ctx.root).to_string_lossy().into_owned();
-    let mut fakes = (request.fake_keys || caller.gets_fake_keys()).then(|| {
-        let agreed = Agreed::for_base(&ctx.paths.state, &project).list();
-        Fakes::plan(&loaded.variables, &policy, &agreed)
-    });
+    let mut agreed = Agreed::for_base(&ctx.paths.state, &project).list();
+    let mut fakes = (request.fake_keys || caller.gets_fake_keys())
+        .then(|| Fakes::plan(&loaded.variables, &policy, &agreed));
     let mut question = Question {
         project,
         folder: printable(&entry.project),
@@ -228,10 +227,8 @@ pub fn release(
         destinations: Vec::new(),
     };
     if let Some(fakes) = &fakes {
-        question.fake = fakes.names();
-        question.real.clone_from(&fakes.real);
         question.destinations.clone_from(&fakes.open);
-        entry.fake.clone_from(&question.fake);
+        name_fakes(fakes, &mut question, &mut entry);
     }
     if question.grants.is_empty() {
         entry.approval = Some(Approval::Policy);
@@ -244,7 +241,9 @@ pub fn release(
     // Only these two come from somebody who has seen the hosts.
     let is_seen = matches!(entry.approval, Some(Approval::Person | Approval::Client));
     if let Some(fakes) = fakes.as_mut().filter(|_| is_seen) {
-        fakes.agree();
+        agreed.append(&mut fakes.open);
+        *fakes = Fakes::plan(&loaded.variables, &policy, &agreed);
+        name_fakes(fakes, &mut question, &mut entry);
     }
     entry.outcome = Outcome::Ran;
     Ok(Release {
@@ -255,6 +254,13 @@ pub fn release(
         question,
         entry,
     })
+}
+
+/// Says in the question and in the log which values are fakes.
+fn name_fakes(fakes: &Fakes, question: &mut Question, entry: &mut Entry) {
+    question.fake = fakes.names();
+    question.real.clone_from(&fakes.real);
+    entry.fake.clone_from(&question.fake);
 }
 
 /// Refuses everything while a person has paused the agents.
