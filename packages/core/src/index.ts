@@ -16,6 +16,7 @@ export type {
   EnvFormat,
   EnvIssue,
   EnvQuoteMode,
+  MergeLayout,
   MergeResolution,
   MergeWinner,
 } from "./env"

@@ -47,45 +47,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "compare-env-and-env-example",
-    related: ["inspect", "example", "merge"],
-  },
-  inspect: {
-    heading: "How to validate an .env file",
-    intro:
-      "The ENV validator checks portable dotenv syntax and common configuration mistakes before the file reaches an application or CI pipeline.",
-    steps: [
-      "Paste or load the ENV file you want to validate.",
-      "Fix syntax errors first, because malformed assignments cannot be interpreted safely.",
-      "Review warnings for duplicate keys, empty values, unresolved references, and whitespace that runtimes may handle differently.",
-    ],
-    handles: [
-      "Invalid or non-portable variable names",
-      "Lines without a valid key-value assignment",
-      "Duplicate keys and empty values",
-      "References such as ${HOST} when HOST is not defined in the same file",
-      "Leading or trailing whitespace that can change a value",
-    ],
-    example:
-      "API URL=https://example.com\nPORT=3000\nPORT=4000\nTOKEN=\nAPI_URL=${HOST}/v1\n\nResult: invalid key, duplicate PORT, empty TOKEN, and missing HOST",
-    faqs: [
-      {
-        question: "What does the ENV validator consider an error?",
-        answer:
-          "An error is a line EnvSift cannot safely parse as a portable key-value assignment. Warnings are valid assignments that may still cause unexpected behavior.",
-      },
-      {
-        question: "Does validation prove that credentials work?",
-        answer:
-          "No. EnvSift validates file structure and references. It cannot connect to databases, APIs, or deployment platforms to verify a credential.",
-      },
-      {
-        question: "Can I validate an .env.example file?",
-        answer:
-          "Yes. Empty values are expected in many templates, so review those warnings in context and focus on malformed or duplicate keys.",
-      },
-    ],
-    guide: "validate-env-before-deployment",
-    related: ["format", "compare", "example"],
+    related: ["score", "example", "merge"],
   },
   format: {
     heading: "How to format a dotenv file",
@@ -99,7 +61,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     handles: [
       "Consistent quoting for spaces and special characters",
       "Alphabetical ordering or original assignment order",
-      "Comment preservation or removal",
+      "Comments kept or removed; inline comments and export are kept too",
       "Duplicate keys collapsed to their last valid assignment",
       "Unsafe unquoted values rejected instead of silently changed",
     ],
@@ -119,11 +81,11 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Can comments stay in their original positions?",
         answer:
-          "Yes, when original order is selected. With alphabetical sorting, comments are collected above the sorted assignments so they are not attached to the wrong key.",
+          "Yes, keep the original order. When sorting, a comment block moves with the variable right below it, and other comments stay at the top.",
       },
     ],
     guide: "format-dotenv-node-docker-shell",
-    related: ["inspect", "convert", "merge"],
+    related: ["score", "convert", "merge"],
   },
   example: {
     heading: "How to create a safe .env.example",
@@ -135,7 +97,8 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       "Review comments for manually written secrets before committing the generated template.",
     ],
     handles: [
-      "Removal of every parsed assignment value",
+      "Removal of every value, also from commented-out assignments",
+      "Keys and passwords written inside comments are blanked",
       "Optional comment and blank-line preservation",
       "Sorted, deduplicated output when preferred",
       "Invalid and duplicate lines marked or omitted instead of copied as secrets",
@@ -146,7 +109,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Is the generated .env.example automatically safe to commit?",
         answer:
-          "Assignment values are removed, but comments are human-written and may contain sensitive text. Always review the output before committing it.",
+          "Values are removed, also from commented-out lines, and known key formats and URL passwords in comments are blanked. A secret written as free text stays, so read the output before committing it.",
       },
       {
         question: "Should optional variables be included?",
@@ -160,7 +123,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "compare-env-and-env-example",
-    related: ["inspect", "compare", "format"],
+    related: ["score", "compare", "format"],
   },
   merge: {
     heading: "How to merge and clean .env files",
@@ -169,17 +132,18 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     steps: [
       "Load the lower- and higher-priority ENV files into File A and File B.",
       "Choose a winning file for all conflicts, or select manual resolution.",
-      "Review conflicts and download the alphabetically sorted merged file.",
+      "Keep File A's layout or sort the result, then copy or download it.",
     ],
     handles: [
-      "Keys present in only one source file",
+      "Keys only in File B added at the end, with their comments",
+      "File A's comments, order and export keywords kept",
       "Identical assignments collapsed into one line",
       "Different values resolved by explicit precedence",
       "Duplicates within each file removed before merging",
       "Malformed input rejected with the source file and line number",
     ],
     example:
-      "File A\nPORT=3000\nLOG_LEVEL=debug\n\nFile B\nPORT=8080\nAPI_URL=https://api.example.com\n\nFile B wins\nAPI_URL=https://api.example.com\nLOG_LEVEL=debug\nPORT=8080",
+      "File A\n# Server\nPORT=3000\nLOG_LEVEL=debug\n\nFile B\nPORT=8080\nAPI_URL=https://api.example.com\n\nFile B wins, File A's layout\n# Server\nPORT=8080\nLOG_LEVEL=debug\n\nAPI_URL=https://api.example.com",
     faqs: [
       {
         question: "Which file wins conflicts by default?",
@@ -189,7 +153,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Does merging preserve comments?",
         answer:
-          "No. Merge output is a clean, sorted set of assignments. Use the formatter when preserving comments is important.",
+          "Yes, with File A's layout, which is the default. Sorted output is a clean list of assignments without comments.",
       },
       {
         question: "Can EnvSift merge more than two files at once?",
@@ -236,12 +200,12 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "format-dotenv-node-docker-shell",
-    related: ["format", "merge", "inspect"],
+    related: ["format", "merge", "score"],
   },
   score: {
-    heading: "How the ENV hygiene score works",
+    heading: "How to validate an .env file",
     intro:
-      "The score starts at 100 and loses points per finding, capped per category so one noisy problem cannot hide the rest. Each finding names the variable and the fix, never the value.",
+      "Every finding names the line, the variable and the fix, never the value: syntax errors, leaked and weak secrets, duplicates and names that differ from .env.example. The score starts at 100 and loses points per finding, capped per category.",
     steps: [
       "Paste or load a .env file, and optionally the matching .env.example.",
       "Read the category breakdown and fix the highest-severity findings first.",
@@ -252,7 +216,8 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       "Secrets behind public prefixes such as NEXT_PUBLIC_, VITE_, and EXPO_PUBLIC_",
       "Empty, short, and placeholder secrets like changeme",
       "Names missing from .env or .env.example",
-      "Duplicates, invalid lines, unclosed quotes, unquoted spaces, and naming",
+      "Invalid lines, unclosed quotes, # that cuts a value, and KEY: value",
+      "Duplicates, unquoted spaces, missing ${references} and naming",
     ],
     example:
       "NEXT_PUBLIC_STRIPE_SECRET=...\nJWT_SECRET=changeme\nPORT=3000\nPORT=4000\n\nResult: public secret, weak secret, and a duplicate",
@@ -274,7 +239,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "validate-env-before-deployment",
-    related: ["inspect", "example", "why"],
+    related: ["compare", "example", "why"],
   },
   why: {
     heading: "How to debug an undefined environment variable",
@@ -312,7 +277,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "why-is-my-env-var-undefined",
-    related: ["score", "compare", "inspect"],
+    related: ["score", "compare", "example"],
   },
   send: {
     heading: "How to send an .env file securely",

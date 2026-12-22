@@ -119,7 +119,7 @@ Buckets: counts are `0`, `1`, `2-10`, `11-50`, `51-100`, `101+` for variables an
 `3+` for recipients and keys. Input sizes are `empty`, `small` (up to 1,000 characters),
 `medium` (up to 10,000) and `large`.
 
-`tool` is one of `compare`, `example`, `inspect`, `merge`, `format`, `convert`, `score`, `why`,
+`tool` is one of `compare`, `example`, `merge`, `format`, `convert`, `score`, `why`,
 `send`, `open`, `request` or `report`. Error codes are `invalid_input`,
 `file_read_failed`, `copy_failed`, `lookup_failed`, `encrypt_failed`, `decrypt_failed` and
 `invalid_link`.
