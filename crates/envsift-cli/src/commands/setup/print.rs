@@ -39,7 +39,7 @@ pub struct SetupReport {
     filled: Vec<Filled>,
     /// Variables that had a value already.
     kept: Vec<String>,
-    /// The files that have these values, the strongest first.
+    /// The files that have these values: the one to write, then the strongest first.
     kept_in: Vec<String>,
     /// How many of them are not in the file to write.
     #[serde(skip)]

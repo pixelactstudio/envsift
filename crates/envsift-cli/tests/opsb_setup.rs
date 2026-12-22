@@ -449,7 +449,10 @@ fn takes_values_from_another_file() {
 /// An app that takes all but one of its values from two files.
 fn with_values_in_two_files() -> Project {
     let project = Project::empty();
-    project.write("package.json", r#"{ "dependencies": { "next": "16.0.0" } }"#);
+    project.write(
+        "package.json",
+        r#"{ "dependencies": { "next": "16.0.0" } }"#,
+    );
     project.write(".env.example", "API_URL=\nAPP_TOKEN=\nREGION=\n");
     project.write("mail.js", "send(process.env.MAIL_KEY);\n");
     project.write(".env.local", "API_URL=http://localhost:1\nMAIL_KEY=m\n");
@@ -460,7 +463,10 @@ fn with_values_in_two_files() -> Project {
 #[test]
 fn a_named_file_gets_no_copy_that_nobody_asked_for() {
     let project = with_values_in_two_files();
-    project.write(".env.local", "API_URL=http://localhost:1\nAPP_TOKEN=t\nREGION=us\n");
+    project.write(
+        ".env.local",
+        "API_URL=http://localhost:1\nAPP_TOKEN=t\nREGION=us\n",
+    );
     let args = ["--yes", "--out", "new.env"];
     let nothing = report(&project, &args, 0);
     assert_eq!(nothing["file"], json!("new.env"));
@@ -475,8 +481,9 @@ fn a_named_file_gets_no_copy_that_nobody_asked_for() {
     assert!(printed.contains(copy), "{printed}");
     assert!(!project.root.join("new.env").exists());
 
+    // The file that `setup` writes comes first.
     let own = report(&project, &["--yes"], 0);
-    assert_eq!(own["keptIn"], json!([".env.local"]));
+    assert_eq!(own["keptIn"], json!([".env", ".env.local"]));
 }
 
 #[test]

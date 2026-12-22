@@ -49,6 +49,9 @@ const ASK_ALL_LIMIT: usize = 10;
 /// Names and values of one env file.
 pub type Values = Vec<(String, Zeroizing<String>)>;
 
+/// The values of env files, by the name of the file.
+type FileValues = Vec<(String, Values)>;
+
 /// Where a value came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -497,7 +500,7 @@ fn keep_only(items: &mut Vec<SchemaItem>, only: &[String]) -> Result<(), CliErro
 fn read_files<'a>(
     job: &Job,
     paths: impl IntoIterator<Item = &'a PathBuf>,
-) -> Result<Vec<(String, Values)>, CliError> {
+) -> Result<FileValues, CliError> {
     let mut files = Vec::new();
     for path in paths {
         if let Some(text) = read_optional(path)? {
@@ -509,10 +512,7 @@ fn read_files<'a>(
 }
 
 /// The values in `files` that are not in a `public` file for the same variable.
-fn without_public(
-    files: &[(String, Values)],
-    public: &[(String, Values)],
-) -> Vec<(String, Values)> {
+fn without_public(files: &[(String, Values)], public: &[(String, Values)]) -> FileValues {
     let public: BTreeSet<(&str, &str)> = public
         .iter()
         .flat_map(|(_, values)| values)
@@ -550,7 +550,7 @@ fn read_current(
     ctx: &Context,
     args: &SetupArgs,
     job: &Job,
-) -> Result<(Vec<(String, Values)>, Vec<(String, Values)>), CliError> {
+) -> Result<(FileValues, FileValues), CliError> {
     let target = &job.template.target;
     let beside = job.loaded.iter().filter(|path| *path != target);
     let mut current = read_files(job, std::iter::once(target).chain(beside))?;
