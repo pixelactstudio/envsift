@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use crate::scanner::{Language, MAX_FILE_BYTES, Usage, read};
 use crate::schema::constant_regex;
+use crate::tree::in_parallel;
 
 /// Folders with code that does not run when the app starts.
 const SKIPPED_FOLDERS: &[&str] = &[
@@ -79,27 +80,33 @@ pub fn find(
         .collect();
     files.extend(settings.map(String::as_str));
 
-    let mut needs: BTreeMap<String, Need> = BTreeMap::new();
-    for file in files.iter().filter(|file| runs_at_start(file)) {
+    let is_skipped = |file: &str| {
         let path = root.join(file);
-        if skipped.iter().any(|folder| path.starts_with(folder)) {
-            continue;
-        }
-        let Ok(bytes) = read(&path, MAX_FILE_BYTES) else {
-            continue;
-        };
-        for need in find_in_source(file, &String::from_utf8_lossy(&bytes), names) {
-            let known = needs.get(&need.variable);
-            if known.is_none_or(|known| need.required && !known.required) {
-                needs.insert(need.variable.clone(), need);
-            }
+        skipped.iter().any(|folder| path.starts_with(folder))
+    };
+    let files = files
+        .into_iter()
+        .filter(|file| runs_at_start(file) && !is_skipped(file));
+    let files: Vec<String> = files.map(str::to_owned).collect();
+    let found = in_parallel(&files, 0, |file| {
+        let bytes = read(&root.join(file), MAX_FILE_BYTES).ok()?;
+        Some(find_in_source(file, &String::from_utf8_lossy(&bytes), names))
+    });
+    let mut found: Vec<Need> = found.into_iter().flatten().collect();
+    // The first file that says something about a variable counts.
+    found.sort_by(|left, right| left.file.cmp(&right.file));
+
+    let mut needs: BTreeMap<String, Need> = BTreeMap::new();
+    for need in found {
+        let known = needs.get(&need.variable);
+        if known.is_none_or(|known| need.required && !known.required) {
+            needs.insert(need.variable.clone(), need);
         }
     }
     let is_open = |usage: &&Usage| {
-        let path = root.join(&usage.file);
         names.contains(&usage.variable)
             && !needs.contains_key(&usage.variable)
-            && !skipped.iter().any(|folder| path.starts_with(folder))
+            && !is_skipped(&usage.file)
     };
     let optional = defaults::find(root, usages.iter().filter(is_open));
     needs.extend(optional.into_iter().map(|it| (it.variable.clone(), it)));
