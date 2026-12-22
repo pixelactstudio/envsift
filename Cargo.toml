@@ -86,6 +86,8 @@ rustls = { version = "0.23", default-features = false, features = [
   "std",
   "tls12",
 ] }
+schannel = "0.1.31"
+security-framework = { version = "3", default-features = false }
 webpki-root-certs = "1"
 
 # Test-only

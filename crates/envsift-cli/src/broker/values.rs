@@ -192,15 +192,22 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
         .filter(|file| file.environment == canonical && !order.contains(&file.path))
         .filter(|file| !file.path.starts_with(".dev.vars"))
         .collect();
-    loaded.extend(order.iter().filter_map(|path| {
+    // A plain `.dev.vars` holds development values.
+    let order = order.iter();
+    let order = order.filter(|path| canonical == DEFAULT_ENV || *path != ".dev.vars");
+    loaded.extend(order.filter_map(|path| {
         let mut files = candidates.iter().copied();
         files.find(|file| file.path == *path)
     }));
     if canonical != DEFAULT_ENV && !loaded.iter().any(|file| file.environment == canonical) {
         return Err(missing_env(root, env, &candidates));
     }
-    if framework.is_some_and(|framework| framework.exclusive) {
-        loaded.truncate(1);
+    let alone = framework.and_then(|framework| {
+        let mut files = loaded.iter();
+        files.position(|file| framework.loads_alone(&file.path))
+    });
+    if let Some(last) = alone {
+        loaded.truncate(last + 1);
     }
 
     let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();
@@ -494,6 +501,23 @@ mod tests {
         let (source, names) = defined_names(root, "development").unwrap();
         assert_eq!(source, Source::Files);
         assert_eq!(names, ["A", "B"]);
+    }
+
+    #[test]
+    fn dev_vars_are_loaded_alone_and_only_for_development() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("wrangler.toml"), "").unwrap();
+        fs::write(root.join(".env"), "A=base\n").unwrap();
+        fs::write(root.join(".env.local"), "A=local\n").unwrap();
+        fs::write(root.join(".env.staging"), "A=staging\n").unwrap();
+        let files = |env| from_files(root, env).unwrap().files;
+        assert_eq!(files("development"), [".env.local", ".env"]);
+        fs::write(root.join(".dev.vars"), "A=vars\n").unwrap();
+        assert_eq!(files("development"), [".dev.vars"]);
+        assert_eq!(files("staging"), [".env.staging", ".env.local", ".env"]);
+        fs::write(root.join(".dev.vars.staging"), "A=vars\n").unwrap();
+        assert_eq!(files("staging"), [".dev.vars.staging"]);
     }
 
     #[test]

@@ -1,8 +1,25 @@
-import { groupBySeverity } from "../derive"
-import { location } from "../format"
+import { useId, useState } from "react"
+import type { RefObject } from "react"
+
+import { countBySeverity, groupFindings, KIND_LABELS } from "../derive"
+import type { FindingGroup } from "../derive"
+import { DEFAULT_FINDING_QUERY, filterFindings } from "../filters"
+import type { FindingQuery } from "../filters"
+import { location, plural } from "../format"
 import { SEVERITY_LABELS } from "../markdown"
-import type { Finding } from "../report"
-import { CopyButton, EmptyState, SeverityBadge } from "./ui"
+import { SEVERITIES } from "../report"
+import type { Finding, Severity } from "../report"
+import { SearchIcon } from "./icons"
+import {
+  CommandBlock,
+  CopyButton,
+  EmptyState,
+  RichText,
+  SeverityBadge,
+} from "./ui"
+
+/** Items a group shows before "Show all". */
+const PREVIEW = 5
 
 function VariableRef({
   name,
@@ -19,79 +36,224 @@ function VariableRef({
   )
 }
 
-function FindingCard({
+function FindingItem({
   finding,
+  single,
+  showDetail,
   onSelectVariable,
 }: {
   finding: Finding
+  /** The only finding of its group, whose title is the group heading. */
+  single: boolean
+  showDetail: boolean
   onSelectVariable?: (name: string) => void
 }) {
   const where = location(finding.file, finding.line)
+  if (single && !finding.variable && !where) return null
   return (
-    <li className="esr-finding" data-tone={finding.severity}>
-      <div className="esr-finding-head">
-        <SeverityBadge severity={finding.severity} />
-        <h4>{finding.title}</h4>
-        <span className="esr-finding-kind">{finding.kind}</span>
-      </div>
-      <p>{finding.detail}</p>
-      {finding.variable || where ? (
-        <p className="esr-finding-where">
-          {finding.variable ? (
-            <VariableRef name={finding.variable} onSelect={onSelectVariable} />
-          ) : null}
-          {where ? <code>{where}</code> : null}
+    <li>
+      <p className="esr-finding-where">
+        {finding.variable ? (
+          <VariableRef name={finding.variable} onSelect={onSelectVariable} />
+        ) : single ? null : (
+          <span>{finding.title}</span>
+        )}
+        {where ? <code>{where}</code> : null}
+      </p>
+      {showDetail ? (
+        <p className="esr-muted">
+          <RichText text={finding.detail} />
         </p>
-      ) : null}
-      {finding.fix ? (
-        <p className="esr-fix">
-          <strong>Fix:</strong> {finding.fix}
-        </p>
-      ) : null}
-      {finding.command ? (
-        <div className="esr-command">
-          <code>{finding.command}</code>
-          <CopyButton text={finding.command} label="Copy command" compact />
-        </div>
       ) : null}
     </li>
   )
 }
 
+function GroupCard({
+  group,
+  expanded,
+  onSelectVariable,
+}: {
+  group: FindingGroup
+  expanded?: boolean
+  onSelectVariable?: (name: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const { findings, severity, kind } = group
+  const single = findings.length === 1
+  const detail = findings[0]!.detail
+  const sharedDetail = findings.every((finding) => finding.detail === detail)
+  const shown = expanded || open ? findings : findings.slice(0, PREVIEW)
+
+  return (
+    <li className="esr-finding" data-tone={severity}>
+      <div className="esr-finding-head">
+        <SeverityBadge severity={severity} />
+        <h3>{single ? findings[0]!.title : KIND_LABELS[kind]}</h3>
+        {single ? null : <span className="esr-count">{findings.length}</span>}
+      </div>
+      {sharedDetail ? (
+        <p>
+          <RichText text={detail} />
+        </p>
+      ) : null}
+      <p>
+        <strong>Fix:</strong> <RichText text={group.action} />
+      </p>
+      {group.command ? <CommandBlock command={group.command} /> : null}
+      {group.lines ? (
+        <div>
+          <CopyButton
+            text={group.lines}
+            label={`Copy ${plural(group.lines.split("\n").length, "line")} for the example file`}
+          />
+        </div>
+      ) : null}
+      <ul className="esr-finding-items">
+        {shown.map((finding) => (
+          <FindingItem
+            key={finding.id}
+            finding={finding}
+            single={single}
+            showDetail={!sharedDetail}
+            onSelectVariable={onSelectVariable}
+          />
+        ))}
+      </ul>
+      {findings.length > PREVIEW && !expanded ? (
+        <button
+          type="button"
+          className="esr-link esr-more"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? "Show fewer" : `Show all ${findings.length}`}
+        </button>
+      ) : null}
+    </li>
+  )
+}
+
+/** Findings grouped by severity and kind, one action per group. */
 export function FindingsList({
   findings,
   onSelectVariable,
+  expanded,
   emptyMessage = "No findings. This project looks clean.",
 }: {
   findings: readonly Finding[]
   onSelectVariable?: (name: string) => void
+  /** Show every item, e.g. when printing. */
+  expanded?: boolean
   emptyMessage?: string
 }) {
-  const groups = groupBySeverity(findings)
+  const groups = groupFindings(findings)
   if (groups.length === 0) return <EmptyState>{emptyMessage}</EmptyState>
   return (
-    <div className="esr-findings">
+    <ul className="esr-findings">
       {groups.map((group) => (
-        <section
-          key={group.severity}
-          className="esr-finding-group"
-          aria-labelledby={`esr-severity-${group.severity}`}
-        >
-          <h3 id={`esr-severity-${group.severity}`} data-tone={group.severity}>
-            {SEVERITY_LABELS[group.severity]}
-            <span className="esr-count">{group.findings.length}</span>
-          </h3>
-          <ul>
-            {group.findings.map((finding) => (
-              <FindingCard
-                key={finding.id}
-                finding={finding}
-                onSelectVariable={onSelectVariable}
-              />
-            ))}
-          </ul>
-        </section>
+        <GroupCard
+          key={group.id}
+          group={group}
+          expanded={expanded}
+          onSelectVariable={onSelectVariable}
+        />
       ))}
+    </ul>
+  )
+}
+
+/** The findings tab: search and severity filters over the grouped list. */
+export function FindingsPanel({
+  findings,
+  query,
+  onQueryChange,
+  searchRef,
+  expanded,
+  onSelectVariable,
+}: {
+  findings: readonly Finding[]
+  query: FindingQuery
+  onQueryChange: (query: FindingQuery) => void
+  searchRef?: RefObject<HTMLInputElement | null>
+  expanded?: boolean
+  onSelectVariable?: (name: string) => void
+}) {
+  const searchId = useId()
+  const counts = countBySeverity(findings)
+  const shown = filterFindings(findings, query)
+  const filtering = query.search !== "" || query.severities.length > 0
+
+  function toggle(severity: Severity) {
+    const severities = query.severities.includes(severity)
+      ? query.severities.filter((active) => active !== severity)
+      : [...query.severities, severity]
+    onQueryChange({ ...query, severities })
+  }
+
+  return (
+    <div className="esr-stack">
+      <h2 className="esr-sr-only">Findings</h2>
+      {findings.length > 0 ? (
+        <>
+          <div className="esr-toolbar esr-no-print">
+            <label className="esr-search" htmlFor={searchId}>
+              <SearchIcon />
+              <span className="esr-sr-only">Search findings</span>
+              <input
+                ref={searchRef}
+                id={searchId}
+                type="search"
+                placeholder="Search names, files, problems"
+                value={query.search}
+                onChange={(event) =>
+                  onQueryChange({ ...query, search: event.target.value })
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <kbd aria-hidden="true">/</kbd>
+            </label>
+            <div className="esr-chips" role="group" aria-label="Severity">
+              {SEVERITIES.filter((severity) => counts[severity] > 0).map(
+                (severity) => (
+                  <button
+                    key={severity}
+                    type="button"
+                    className="esr-chip"
+                    aria-pressed={query.severities.includes(severity)}
+                    onClick={() => toggle(severity)}
+                  >
+                    <span className="esr-dot" data-tone={severity} />
+                    {SEVERITY_LABELS[severity]}
+                    <span className="esr-chip-count">{counts[severity]}</span>
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+          <p className="esr-muted esr-result-count" aria-live="polite">
+            Showing {shown.length} of {plural(findings.length, "finding")}
+            {filtering ? (
+              <button
+                type="button"
+                className="esr-link esr-no-print"
+                onClick={() => onQueryChange(DEFAULT_FINDING_QUERY)}
+              >
+                Clear filters
+              </button>
+            ) : null}
+          </p>
+        </>
+      ) : null}
+      <FindingsList
+        findings={shown}
+        expanded={expanded}
+        onSelectVariable={onSelectVariable}
+        emptyMessage={
+          filtering ? "No findings match these filters." : undefined
+        }
+      />
     </div>
   )
 }

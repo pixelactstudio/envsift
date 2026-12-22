@@ -21,6 +21,7 @@ body {
 }
 
 .esr-app-empty {
+  box-sizing: border-box;
   display: grid;
   min-height: 100vh;
   place-items: center;
@@ -29,4 +30,12 @@ body {
 
 .esr-app-empty > .esr {
   max-width: 40rem;
+}
+
+@media print {
+  :root,
+  :root[data-theme="dark"] {
+    color-scheme: light;
+    background: #ffffff;
+  }
 }

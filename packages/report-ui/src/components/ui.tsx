@@ -35,6 +35,28 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
   return <Badge tone={severity}>{SEVERITY_LABELS[severity]}</Badge>
 }
 
+/** Renders the `backticked` parts of report text as code. */
+export function RichText({ text }: { text: string }) {
+  return (
+    <>
+      {text
+        .split("`")
+        .map((part, index) =>
+          index % 2 === 1 ? <code key={index}>{part}</code> : part
+        )}
+    </>
+  )
+}
+
+export function CommandBlock({ command }: { command: string }) {
+  return (
+    <div className="esr-command">
+      <code>{command}</code>
+      <CopyButton text={command} label="Copy command" compact />
+    </div>
+  )
+}
+
 export function CopyButton({
   text,
   label,

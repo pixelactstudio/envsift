@@ -185,6 +185,14 @@ jobs:
           test -f dist/client/index.html
           test -f dist/client/404.html
           test -f dist/client/sitemap.xml
+          # Cloudflare Pages redirects /page to /page/ when only page/index.html
+          # exists, so every sitemap URL needs its flat page.html.
+          grep -o '<loc>[^<]*' dist/client/sitemap.xml | sed 's|<loc>https://[^/]*||' |
+            while read -r path; do
+              file="dist/client${path%/}.html"
+              if [ -z "${path%/}" ]; then file="dist/client/index.html"; fi
+              test -f "$file" || { echo "::error::no $file for $path"; exit 1; }
+            done
 
   e2e:
     name: Website end-to-end
@@ -207,6 +215,15 @@ jobs:
 
       - name: Build the website and run Playwright
         run: vp exec turbo run test:e2e --filter=@envsift/e2e
+
+      - name: Upload the page screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: apps/e2e/screenshots/
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Upload the Playwright report
         if: failure()
@@ -381,10 +398,11 @@ jobs:
           tools: cargo-llvm-cov,cargo-nextest
           cache-key: coverage
 
+      # Some tests kill envsift on purpose, which can leave a broken profile. Skip those files.
       - name: Rust coverage
         run: >-
-          cargo llvm-cov nextest --workspace --lcov --output-path rust-lcov.info
-          -E 'not binary(/^system_/)'
+          cargo llvm-cov nextest --workspace --failure-mode all --lcov
+          --output-path rust-lcov.info -E 'not binary(/^system_/)'
 
       - name: TypeScript coverage
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

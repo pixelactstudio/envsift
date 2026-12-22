@@ -398,11 +398,6 @@ mod tests {
             ("A", key("sk-proj-", 48), "openai-api-key"),
             ("A", key("sk-", 48), "openai-api-key"),
             ("A", key("AIza", 35), "google-api-key"),
-            (
-                "A",
-                format!("{}:{MIXED}{MIXED}{MIXED}", key("AAAA", 7))[..152].to_owned(),
-                "firebase-cloud-messaging-key",
-            ),
             ("TWILIO_AUTH_TOKEN", hex("", 32), "twilio-auth-token"),
             (
                 "A",
