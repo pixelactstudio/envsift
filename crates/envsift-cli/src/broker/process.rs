@@ -393,8 +393,11 @@ mod tests {
                 thread::sleep(POLL);
             }
             assert_eq!(take_text(&shown).0, "Name of v");
+            // It was the first letter of the secret after all.
+            sender.send(b"alue-that-is-secret\n".to_vec()).unwrap();
             drop(sender);
-            assert_eq!(writer.join().unwrap(), 0);
+            assert_eq!(writer.join().unwrap(), 1);
+            assert_eq!(take_text(&shown).0, "Name of v[TOKEN]\n");
         });
     }
 

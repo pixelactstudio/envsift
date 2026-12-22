@@ -16,7 +16,7 @@
 //! process pipe. It only holds back bytes that may be the start of a secret, and
 //! [`ScrubStream::finish`] flushes the rest at the end of the stream. Matching is
 //! leftmost-longest (Aho-Corasick), so streaming output is identical to scrubbing the whole input
-//! at once.
+//! at once. Only [`ScrubStream::pause`] can show the first few bytes of a secret.
 //!
 //! This module is pure: no I/O, no allocation beyond the output and the held-back bytes.
 
@@ -39,7 +39,8 @@ pub use select::{is_secret_name, is_sensitive, secrets_in};
 pub const MIN_SECRET_LEN: usize = 6;
 
 /// While the output pauses, fewer held-back bytes than this are shown: they give nothing away,
-/// and without them prompts and the ends of lines would be missing.
+/// and without them prompts and the ends of lines would be missing. When the text goes on like a
+/// secret for at least this many bytes, the pause was inside one.
 const PAUSE_RELEASE: usize = 8;
 
 /// Longest terminal color code. Anything longer is text.
@@ -143,6 +144,8 @@ impl Scrubber {
             text: Vec::new(),
             runs: Vec::new(),
             normalized: 0,
+            done: 0,
+            in_secret: false,
             line_start: false,
             replaced: 0,
         }
@@ -182,6 +185,24 @@ impl Scrubber {
         self.patterns
             .get(next)
             .is_some_and(|pattern| pattern.starts_with(text))
+    }
+
+    /// How many bytes at the start of `text` are also the start of a pattern, and the label of
+    /// the pattern with the most of them. `None` when they are too few to be a secret.
+    fn common_start(&self, text: &[u8]) -> Option<(usize, usize)> {
+        // In sorted order, the patterns that have the most in common with `text` are next to it.
+        let next = self
+            .patterns
+            .partition_point(|pattern| pattern.as_slice() <= text);
+        let near = next.saturating_sub(1)..self.patterns.len().min(next + 1);
+        let common = near.rev().map(|index| {
+            let pairs = self.patterns[index].iter().zip(text);
+            let len = pairs.take_while(|(left, right)| left == right).count();
+            (len, self.label_of[index])
+        });
+        common
+            .max_by_key(|&(len, _)| len)
+            .filter(|&(len, _)| len >= PAUSE_RELEASE)
     }
 }
 
@@ -302,13 +323,18 @@ impl Heads {
 /// Scrubs a stream chunk by chunk. Create one with [`Scrubber::stream`].
 pub struct ScrubStream<'a> {
     scrubber: &'a Scrubber,
-    /// Bytes that are not emitted yet.
+    /// Bytes that may be the start of a secret.
     raw: Vec<u8>,
     /// The normalized form of `raw[..normalized]`.
     text: Vec<u8>,
     /// Where each contiguous run of `text` comes from.
     runs: Vec<Run>,
     normalized: usize,
+    /// How many bytes of `raw` have their output already: a pause showed them, or they are the
+    /// rest of a secret that was in a pause. The search still needs them.
+    done: usize,
+    /// Whether `raw` ends inside such a secret, so that the next bytes belong to it too.
+    in_secret: bool,
     /// Whether the last byte seen was a line break or the indentation after one.
     line_start: bool,
     replaced: usize,
@@ -331,7 +357,12 @@ impl ScrubStream<'_> {
             output.extend_from_slice(chunk);
             return;
         }
+        let start = self.raw.len();
         self.raw.extend_from_slice(chunk);
+        if self.in_secret {
+            self.done = end_of_secret(&self.raw, start);
+            self.in_secret = self.done == self.raw.len();
+        }
         self.normalized = normalize(
             &self.raw,
             self.normalized,
@@ -344,16 +375,17 @@ impl ScrubStream<'_> {
     }
 
     /// Call this when the output pauses. Emits held-back bytes that are too few to give a secret
-    /// away, so prompts and the ends of lines show up.
+    /// away, so prompts and the ends of lines show up. When they turn out to be the start of a
+    /// secret, the rest of it is hidden, up to the next byte that cannot be in a key.
     pub fn pause(&mut self, output: &mut Vec<u8>) {
-        if !self.raw.is_empty() && self.text.len() < PAUSE_RELEASE {
-            self.release(self.text.len(), output);
+        if self.text.len() < PAUSE_RELEASE {
+            self.emit(self.text.len(), output);
         }
     }
 
     /// Number of bytes held back.
     pub fn held_back(&self) -> usize {
-        self.raw.len()
+        self.raw.len() - self.done
     }
 
     /// How many secrets were replaced so far.
@@ -366,26 +398,43 @@ impl ScrubStream<'_> {
     pub fn finish(mut self, output: &mut Vec<u8>) -> usize {
         self.release(self.text.len(), output);
         // An unfinished color code.
-        output.extend_from_slice(&self.raw);
+        output.extend_from_slice(&self.raw[self.done..]);
         self.replaced
     }
 
-    /// Emits everything before `text[hold]`, scrubbed. `hold` moves when a secret ends after it.
-    fn release(&mut self, mut hold: usize, output: &mut Vec<u8>) {
+    /// Emits everything before `text[hold]`, scrubbed, and drops it.
+    fn release(&mut self, hold: usize, output: &mut Vec<u8>) {
+        let (text_end, raw_end) = self.emit(hold, output);
+        self.forget(text_end, raw_end);
+    }
+
+    /// Emits everything before `text[hold]` that has no output yet, scrubbed. `hold` moves when a
+    /// secret ends after it. Returns where it is in `text` and in `raw`.
+    fn emit(&mut self, mut hold: usize, output: &mut Vec<u8>) -> (usize, usize) {
         let Some(automaton) = &self.scrubber.automaton else {
-            return;
+            return (0, 0);
         };
-        let mut done = 0;
+        let mut done = self.done;
+        if let Some((end, label)) = self.rest_of_secret(hold) {
+            output.extend_from_slice(&self.scrubber.labels[label]);
+            self.replaced += 1;
+            self.in_secret = end == self.raw.len();
+            done = end;
+        }
         for found in automaton.find_iter(&self.text) {
             // Nothing before `hold` can still grow into a longer secret.
             if found.start() >= hold {
                 break;
             }
-            output.extend_from_slice(&self.raw[done..self.raw_index(found.start())]);
-            let label = self.scrubber.label_of[found.pattern().as_usize()];
-            output.extend_from_slice(&self.scrubber.labels[label]);
-            self.replaced += 1;
-            done = self.raw_index(found.end() - 1) + 1;
+            let start = self.raw_index(found.start());
+            let end = self.raw_index(found.end() - 1) + 1;
+            if end > done {
+                output.extend_from_slice(&self.raw[done.min(start)..start]);
+                let label = self.scrubber.label_of[found.pattern().as_usize()];
+                output.extend_from_slice(&self.scrubber.labels[label]);
+                self.replaced += 1;
+                done = end;
+            }
             if hold < found.end() {
                 hold = self.scrubber.held_from(&self.text, found.end());
             }
@@ -395,8 +444,22 @@ impl ScrubStream<'_> {
         } else {
             self.raw_index(hold)
         };
-        output.extend_from_slice(&self.raw[done..end]);
-        self.forget(hold, end);
+        output.extend_from_slice(&self.raw[done.min(end)..end]);
+        self.done = done.max(end);
+        (hold, end)
+    }
+
+    /// Where a secret before `text[hold]` ends in `raw`, and its label, when a pause showed its
+    /// first bytes. It counts as one even when the text does not go on like the secret to the end.
+    fn rest_of_secret(&self, hold: usize) -> Option<(usize, usize)> {
+        (0..hold)
+            .take_while(|&at| self.raw_index(at) < self.done)
+            .find_map(|at| {
+                let (len, label) = self.scrubber.common_start(&self.text[at..])?;
+                let known = self.raw_index(at + len - 1) + 1;
+                let end = end_of_secret(&self.raw, known.max(self.done));
+                (end > self.done).then_some((end, label))
+            })
     }
 
     /// The position in `raw` of `text[at]`.
@@ -409,6 +472,7 @@ impl ScrubStream<'_> {
     fn forget(&mut self, text_end: usize, raw_end: usize) {
         self.raw.drain(..raw_end);
         self.normalized -= raw_end;
+        self.done -= raw_end;
         if text_end == self.text.len() {
             self.text.clear();
             self.runs.clear();
@@ -436,6 +500,13 @@ impl fmt::Debug for ScrubStream<'_> {
             .field("replaced", &self.replaced)
             .finish_non_exhaustive()
     }
+}
+
+/// The first position at or after `from` with a byte that is neither in a key nor in its base64,
+/// hex or percent form.
+fn end_of_secret(raw: &[u8], from: usize) -> usize {
+    let is_inside = |byte: &&u8| byte.is_ascii_alphanumeric() || b"+/=_-.~%".contains(byte);
+    from + raw[from..].iter().take_while(is_inside).count()
 }
 
 /// The normalized form of a pattern.
@@ -551,6 +622,30 @@ mod tests {
         }
         stream.finish(&mut output);
         output
+    }
+
+    /// Scrubs `input` with a pause at each of the given positions.
+    fn scrub_with_pauses(scrubber: &Scrubber, input: &[u8], pauses: &[usize]) -> Vec<u8> {
+        let mut stream = scrubber.stream();
+        let mut output = Vec::new();
+        let mut start = 0;
+        for &at in pauses {
+            stream.push(&input[start..at], &mut output);
+            stream.pause(&mut output);
+            start = at;
+        }
+        stream.push(&input[start..], &mut output);
+        stream.finish(&mut output);
+        output
+    }
+
+    /// Positions that cut `len` bytes into chunks of the given sizes (cycled).
+    fn cuts(len: usize, sizes: &[usize]) -> Vec<usize> {
+        let ends = sizes.iter().cycle().scan(0, |end, size| {
+            *end += size;
+            Some(*end)
+        });
+        ends.take_while(|&end| end < len).collect()
     }
 
     #[test]
@@ -742,6 +837,92 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_inside_a_secret_shows_only_its_first_bytes() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let keys = [
+            ["a1B2c3D4e5F6g", "7H8i9J0k1L2m3"].concat(),
+            "p@ss w/rd+\"q\"&<'$".to_owned(),
+            ["eyJhbGciOiJub25lIn0", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join("."),
+            format!("{begin}\na1B2c3D4e5F6g7H8\n{end}"),
+        ];
+        for key in &keys {
+            let scrubber = scrubber(&[("KEY", key.as_str())]);
+            for form in encoded_forms(key) {
+                let input = format!("({form}) after");
+                let check = |pauses: &[usize]| {
+                    let shown = pauses.iter().rev().find(|&&at| at < PAUSE_RELEASE);
+                    let shown = &form[..shown.copied().unwrap_or(0)];
+                    // The bracket comes first.
+                    let pauses: Vec<usize> = pauses.iter().map(|at| at + 1).collect();
+                    let output = scrub_with_pauses(&scrubber, input.as_bytes(), &pauses);
+                    let output = String::from_utf8(output).unwrap();
+                    assert_eq!(output, format!("({shown}[KEY]) after"), "{form} {pauses:?}");
+                };
+                for first in 1..form.len() {
+                    check(&[first]);
+                    for second in first + 1..form.len().min(20) {
+                        check(&[first, second]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hides_the_rest_of_a_secret_that_a_pause_cut() {
+        let scrubber = scrubber(&[("KEY", "a1b2c3d4e5f6")]);
+        // `|` is a pause.
+        for (input, expected) in [
+            ("a1b2|c3|d4|e5f6, b", "a1b2c3[KEY], b"),
+            ("a1b2\n|c3d4e5f6\nb", "a1b2\n[KEY]\nb"),
+            // It goes on in another way, or stops.
+            ("x a1b2|c3d4XYZ|more|-1 and a", "x a1b2[KEY] and a"),
+            ("x a1b2|c3d4", "x a1b2[KEY]"),
+            // Too little to be the secret, and no pause inside it.
+            ("x a1b2|c3 and", "x a1b2c3 and"),
+            ("x |a1b2c3d4XYZ and|", "x a1b2c3d4XYZ and"),
+        ] {
+            let mut pauses = Vec::new();
+            for part in input.split('|') {
+                pauses.push(pauses.last().unwrap_or(&0) + part.len());
+            }
+            let input = input.replace('|', "");
+            let output = scrub_with_pauses(&scrubber, input.as_bytes(), &pauses);
+            assert_eq!(String::from_utf8(output).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn shows_prompts_and_progress_at_once() {
+        let scrubber = scrubber(&[
+            ("A", "Password1"),
+            ("B", "[####-abc"),
+            ("C", "45%abcdef"),
+            ("D", "yes-please"),
+        ]);
+        let mut stream = scrubber.stream();
+        let mut output = Vec::new();
+        let mut expected = String::new();
+        for text in [
+            "Password: ",
+            "\n[##        ]  10%",
+            "\r[####      ]  45%",
+            "\nContinue? [y/N] ",
+            "y",
+            "e",
+            "s",
+            "\n",
+            "Done.\n",
+        ] {
+            stream.push(text.as_bytes(), &mut output);
+            stream.pause(&mut output);
+            expected.push_str(text);
+            assert_eq!(String::from_utf8_lossy(&output), expected);
+        }
+        assert_eq!(stream.finish(&mut output), 0);
+    }
+
+    #[test]
     fn debug_output_shows_names_only() {
         let scrubber = scrubber(&[("KEY", "abcdefgh")]);
         let mut stream = scrubber.stream();
@@ -839,6 +1020,26 @@ mod tests {
         }
 
         #[test]
+        fn pauses_never_show_eight_bytes_of_a_secret(
+            secret in SECRET,
+            form in any::<prop::sample::Index>(),
+            before in FILLER,
+            after in FILLER,
+            sizes in proptest::collection::vec(1usize..12, 1..12),
+        ) {
+            let scrubber = scrubber(&[("KEY", secret.as_str())]);
+            let forms = encoded_forms(&secret);
+            let form = &forms[form.index(forms.len())];
+            let input = format!("{before}{form}{after}");
+            let pauses = cuts(input.len(), &sizes);
+            let output = scrub_with_pauses(&scrubber, input.as_bytes(), &pauses);
+            for shown in form.as_bytes().windows(PAUSE_RELEASE.min(form.len())) {
+                let is_out = output.windows(shown.len()).any(|part| part == shown);
+                prop_assert!(!is_out, "{form} in {}", String::from_utf8_lossy(&output));
+            }
+        }
+
+        #[test]
         fn text_without_secrets_is_unchanged(
             text in proptest::collection::vec(any::<u8>(), 0..512),
             sizes in proptest::collection::vec(1usize..64, 1..8),
@@ -847,6 +1048,8 @@ mod tests {
             let scrubber = scrubber(&[("KEY", "\u{1}\u{2}\u{3}\u{4}\u{5}\u{6}\u{7}")]);
             let contains = text.windows(7).any(|window| window == b"\x01\x02\x03\x04\x05\x06\x07");
             prop_assume!(!contains);
+            let pauses = cuts(text.len(), &sizes);
+            prop_assert_eq!(&scrub_with_pauses(&scrubber, &text, &pauses), &text);
             prop_assert_eq!(scrub_chunked(&scrubber, &text, &sizes), text);
         }
     }
