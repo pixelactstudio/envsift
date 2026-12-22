@@ -84,7 +84,11 @@ function RequestPage() {
       }
     >
       <PrivacyNote>
-        <li>The request link holds variable names and public keys only.</li>
+        <li>
+          The request link is not encrypted. It holds the variable names,
+          comments, example values that do not look secret, your note and public
+          keys.
+        </li>
       </PrivacyNote>
       {linkError ? (
         <p role="alert" className="mb-4 text-xs text-destructive">

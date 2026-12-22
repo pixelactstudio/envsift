@@ -32,13 +32,23 @@ export type HomeGroup = {
 // Score and why live in the Check group, not with the file tools.
 const CHECK_TOOL_IDS: readonly string[] = ["score", "why"]
 
+// "Open validate" does not read, so each file tool names its own action.
+const FILE_ACTIONS: Partial<Record<string, string>> = {
+  compare: "Compare files",
+  example: "Make an example",
+  inspect: "Validate a file",
+  merge: "Merge files",
+  format: "Format a file",
+  convert: "Convert a file",
+}
+
 const FILE_TOOLS = TOOLS.filter((tool) => !CHECK_TOOL_IDS.includes(tool.id))
 const FILE_ENTRIES: readonly HomeEntry[] = FILE_TOOLS.map((tool) => ({
   id: tool.id,
   to: tool.to,
   title: tool.title,
   description: tool.description,
-  cta: `Open ${tool.nav.toLowerCase()}`,
+  cta: FILE_ACTIONS[tool.id] ?? tool.title,
   icon: tool.icon,
 }))
 

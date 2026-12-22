@@ -409,7 +409,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Does the request link contain any secrets?",
         answer:
-          "No. It holds variable names, help text, and your public keys. Values are only ever typed into the form and encrypted before they leave the page.",
+          "It can: the link is not encrypted, and holds the variable names, their comments, example values that do not look secret, your note and your public keys. Keep secrets out of those. The answers are encrypted before they leave the form.",
       },
       {
         question: "Does the other person need an account?",
