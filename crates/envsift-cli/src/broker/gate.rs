@@ -20,7 +20,7 @@ use envsift_core::time::now_unix;
 use sha2::{Digest, Sha256};
 
 use super::agreed::{Agreed, Destination};
-use super::approvals::{Answer, Approvals, Question};
+use super::approvals::{Answer, Approvals, Question, capitalized};
 use super::audit::{self, Approval, Entry, Outcome};
 use super::caller::{BROKER_ENV, Caller, Person, refuse_agents};
 use super::display::{command_line, names, printable, shorten};
@@ -105,6 +105,7 @@ impl Release {
                 names(&self.left_out)
             ));
         }
+        notes.extend(self.values.unclear().map(|unclear| capitalized(&unclear) + "."));
         notes
     }
 
@@ -193,14 +194,14 @@ pub fn release(
     let scrubber = values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
     let mut left_out = Vec::new();
     loaded.variables.retain(|variable| {
-        let is_given = policy.rule(&variable.name).allows_command(request.argv);
+        let is_given = policy.rule_for(variable).allows_command(request.argv);
         if !is_given {
-            left_out.push(variable.name.clone());
+            left_out.push(variable.label());
         }
         is_given
     });
     let mut entry = new_entry(ctx, request, &caller, &scrubber);
-    entry.variables = loaded.names();
+    entry.variables = loaded.labels();
 
     let needs = Needs::new(&policy, request.env, &loaded);
     if let Some(what) = &needs.denied {
@@ -341,8 +342,14 @@ impl Needs {
         needs.live_keys = loaded
             .variables
             .iter()
-            .filter(|variable| is_live_key(variable))
-            .map(|variable| variable.name.clone())
+            .filter(|variable| {
+                let mut held = variable.holds.iter();
+                let mut names = variable.secrets_from().into_iter();
+                is_live_key(&variable.name, &variable.value)
+                    || held.any(|(name, value)| is_live_key(name, value))
+                    || names.any(|name| is_live_key(name, &variable.value))
+            })
+            .map(Variable::label)
             .collect();
         if needs.live_keys.is_empty() {
             return needs;
@@ -358,8 +365,7 @@ impl Needs {
 
 /// Whether a value can move real money or touch real users: the provider says it is a live key, or
 /// the name or the value says so.
-fn is_live_key(variable: &Variable) -> bool {
-    let (name, value) = (&variable.name, variable.value.as_str());
+fn is_live_key(name: &str, value: &str) -> bool {
     if let Some(rule) = rules().provider_rule(name, value) {
         match rule.mode {
             _ if !rule.is_secret() => return false,
@@ -510,6 +516,11 @@ fn fingerprint(ctx: &Context, request: &Request<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::process::Command;
+
+    use tempfile::TempDir;
     use zeroize::Zeroizing;
 
     use super::*;
@@ -526,6 +537,8 @@ mod tests {
                     value: Zeroizing::new((*value).into()),
                     other_reading: None,
                     defined_in: vec![".env".into()],
+                    holds: Vec::new(),
+                    holds_changed: BTreeSet::new(),
                 })
                 .collect(),
             files: Vec::new(),
@@ -541,6 +554,101 @@ mod tests {
 
     fn live_key() -> String {
         ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_")
+    }
+
+    /// What an agent gets for `argv` in a project with these files.
+    fn released(files: &[(&str, &str)], argv: &[&str]) -> (TempDir, Context, Release) {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context {
+            output: crate::output::Output::plain(),
+            paths: crate::config::Paths {
+                config: dir.path().join("config"),
+                state: dir.path().join("state"),
+            },
+            root: dir.path().join("project"),
+        };
+        for (path, text) in files {
+            let path = ctx.root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+        let request = Request {
+            via: "mcp",
+            env: "development",
+            argv: &argv,
+            identity: None,
+            fake_keys: true,
+        };
+        let release = release(&ctx, &request, None).unwrap();
+        (dir, ctx, release)
+    }
+
+    /// It fills in `${NAME}`.
+    const NEXT: (&str, &str) = ("package.json", r#"{"dependencies": {"next": "16"}}"#);
+
+    #[test]
+    fn no_value_has_the_real_key_of_a_fake_in_it() {
+        let key = ["sk", "test", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        let env = "AUTH=Bearer ${STRIPE_SECRET_KEY}\n\
+                   FALLBACK=${ENVSIFT_NOT_SET:-${NOTE}}\n\
+                   LINK=https://me:${STRIPE_SECRET_KEY}@example.com/\n\
+                   NOTE=${STRIPE_SECRET_KEY}\n\
+                   PORT=3000\n";
+        let env = format!("{env}STRIPE_SECRET_KEY={key}\n");
+        let (_dir, ctx, mut release) = released(&[NEXT, (".env", &env)], &["true"]);
+        let copies = ["AUTH", "FALLBACK", "LINK", "NOTE"];
+        let mut faked = copies.map(|name| format!("{name} (from STRIPE_SECRET_KEY)")).to_vec();
+        faked.push("STRIPE_SECRET_KEY".into());
+        assert_eq!(release.question.fake, faked);
+        assert_eq!(release.question.real, Vec::<String>::new());
+        assert_eq!(release.entry.fake, faked);
+
+        let mut launch = Launch::from(Command::new("true"));
+        release.apply(&ctx, &mut launch).unwrap();
+        let given = launch.variables();
+        assert!(given.values().all(|value| !value.contains(&key)));
+        let fake = &given["STRIPE_SECRET_KEY"];
+        assert!(envsift_proxy::is_fake(fake));
+        assert_eq!(given["AUTH"], format!("Bearer {fake}"));
+        assert_eq!(given["LINK"], format!("https://me:{fake}@example.com/"));
+        assert_eq!([&given["NOTE"], &given["FALLBACK"]], [fake, fake]);
+        assert_eq!(given["PORT"], "3000");
+        let finished = Finished {
+            exit_code: 0,
+            hidden: 0,
+            looks_refused: false,
+        };
+        release.finish(&ctx, &finished);
+    }
+
+    #[test]
+    fn a_secret_under_another_name_is_still_that_secret() {
+        let env = "DB_PASSWORD=hunter2hunter2\nNOTE=<${DB_PASSWORD}>\nPORT=3000\n";
+        let names = ["DB_PASSWORD", "NOTE (from DB_PASSWORD)"];
+        let (_dir, _, release) = released(&[NEXT, (".env", env)], &["true"]);
+        assert_eq!(release.question.real, names);
+        assert_eq!(release.entry.variables, [names[0], names[1], "PORT"]);
+
+        let rule = "[variables.DB_PASSWORD]\ncommands = [\"npm test\"]\n";
+        let files = [NEXT, (".env", env), (".envsift/agent.toml", rule)];
+        let (_dir, _, release) = released(&files, &["true"]);
+        assert_eq!(release.values.names(), ["PORT"]);
+        let notes = release.notes();
+        let left_out = format!("Left out: {}.", names.join(", "));
+        assert!(notes[0].starts_with(&left_out), "{notes:?}");
+        let (_dir, _, release) = released(&files, &["npm", "test"]);
+        assert_eq!(release.values.names(), ["DB_PASSWORD", "NOTE", "PORT"]);
+    }
+
+    #[test]
+    fn says_which_values_are_not_clear() {
+        let env = "PHRASE=abc#def\nPORT=3000\n";
+        let (_dir, _, release) = released(&[(".env", env)], &["true"]);
+        let notes = release.notes();
+        assert!(notes[0].starts_with("Tools do not agree on the value of PHRASE,"));
+        let (_dir, _, release) = released(&[NEXT, (".env", env)], &["true"]);
+        assert_eq!(release.notes(), Vec::<String>::new());
     }
 
     #[test]
@@ -563,28 +671,27 @@ mod tests {
         assert_eq!(allowed, Needs::default());
         let forbidden = needs("live_keys = \"deny\"", "development", &pairs);
         assert_eq!(forbidden.denied.as_deref(), Some("live key"));
+
+        // Only the name of the other variable says that it is a live key.
+        let mut copied = values("development", &[("NOTE", "hunter2hunter2")]);
+        let secret = Zeroizing::new("hunter2hunter2".to_owned());
+        copied.variables[0].holds = vec![("PROD_DB_PASSWORD".into(), secret)];
+        let found = Needs::new(&Policy::default(), "development", &copied);
+        assert_eq!(found.live_keys, ["NOTE (from PROD_DB_PASSWORD)"]);
     }
 
     #[test]
     fn names_can_mark_a_live_key() {
-        let live = |name: &str, value: &str| {
-            is_live_key(&Variable {
-                name: name.into(),
-                value: Zeroizing::new(value.into()),
-                other_reading: None,
-                defined_in: Vec::new(),
-            })
-        };
-        assert!(live(
+        assert!(is_live_key(
             "PROD_DATABASE_URL",
             "postgres://app:hunter2hunter2@db/app"
         ));
-        assert!(live("MOLLIE_KEY", "live_hunter2hunter2"));
-        assert!(!live("PRODUCTION_URL", "https://example.com"));
-        assert!(!live("PRODUCT_TOKEN", "hunter2hunter2"));
-        assert!(!live("LIVE_RELOAD", "enabled"));
+        assert!(is_live_key("MOLLIE_KEY", "live_hunter2hunter2"));
+        assert!(!is_live_key("PRODUCTION_URL", "https://example.com"));
+        assert!(!is_live_key("PRODUCT_TOKEN", "hunter2hunter2"));
+        assert!(!is_live_key("LIVE_RELOAD", "enabled"));
         let publishable = ["pk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
-        assert!(!live("STRIPE_PUBLISHABLE_KEY", &publishable));
+        assert!(!is_live_key("STRIPE_PUBLISHABLE_KEY", &publishable));
     }
 
     #[test]

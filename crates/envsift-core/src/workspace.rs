@@ -18,7 +18,7 @@ use serde::Serialize;
 use self::loads::{Hint, Load, Target};
 use crate::envfiles::{self, EnvFile, EnvFilesError, canonical, is_home_or_top, repository_of};
 use crate::frameworks::{Framework, framework, frameworks};
-use crate::loader::{self, Loader, Shell, Values};
+use crate::loader::{self, Loaded, Loader, Shell, Values};
 use crate::parser::{Document, Entry};
 use crate::scanner::{MAX_FILE_BYTES, ScanOptions};
 use crate::tree::{self, Code, relative_path};
@@ -180,7 +180,7 @@ pub struct AppVariable<'a> {
 
 /// What `app` gets from env files, highest precedence first, each with its path relative to the
 /// root. Without a known loader the values are read like dotenv does it.
-pub fn values_in(app: Option<&App>, files: &[(&str, &Document)], shell: Shell<'_>) -> Values {
+pub fn load_in(app: Option<&App>, files: &[(&str, &Document)], shell: Shell<'_>) -> Loaded {
     let mut winners: BTreeMap<&str, Loader> = BTreeMap::new();
     let mut groups: BTreeMap<Loader, Vec<&Document>> = BTreeMap::new();
     for (path, document) in files {
@@ -191,14 +191,12 @@ pub fn values_in(app: Option<&App>, files: &[(&str, &Document)], shell: Shell<'_
             winners.entry(&entry.key).or_insert(loader);
         }
     }
-    let mut found = Values::new();
+    let mut found = Loaded::default();
     for (loader, files) in groups {
-        let values = loader::values(loader, &files, shell);
-        found.extend(
-            values
-                .into_iter()
-                .filter(|(name, _)| winners[name.as_str()] == loader),
-        );
+        let mut own = loader::load(loader, &files, shell);
+        own.values
+            .retain(|name, _| winners[name.as_str()] == loader);
+        found.add(own);
     }
     found
 }
@@ -429,10 +427,15 @@ impl Workspace {
     /// [`Workspace::variables_of`], but read by the loader of the app, with references filled in.
     /// `shell` returns the value of a variable that is set in the shell.
     pub fn values_of(&self, app: &App, mode: Option<&str>, shell: Shell<'_>) -> Values {
+        self.load_of(app, mode, shell).values
+    }
+
+    /// [`Workspace::values_of`], and what the values are made of.
+    pub fn load_of(&self, app: &App, mode: Option<&str>, shell: Shell<'_>) -> Loaded {
         let files = self.env_files_of(app, mode);
         let files = files.iter().filter_map(|file| self.env_file(&file.path));
         let files = files.map(|file| (file.path.as_str(), &file.document));
-        values_in(Some(app), &files.collect::<Vec<_>>(), shell)
+        load_in(Some(app), &files.collect::<Vec<_>>(), shell)
     }
 
     fn add_load(&self, found: &mut Vec<AppEnvFile>, app: &App, load: &Load, mode: Option<&str>) {

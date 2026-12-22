@@ -136,7 +136,8 @@ impl Question {
     }
 }
 
-fn capitalized(text: &str) -> String {
+/// `text` with a capital first letter.
+pub(super) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()

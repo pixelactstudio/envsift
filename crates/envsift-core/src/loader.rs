@@ -7,7 +7,7 @@
 //!
 //! Some loaders also run the command in `$(...)`. Nothing here does: it stays as text.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -26,6 +26,42 @@ const MAX_STEPS: usize = 200;
 
 /// Names and values. A name is there once.
 pub type Values = BTreeMap<String, Zeroizing<String>>;
+
+/// What a program gets when its loader loads env files.
+#[derive(Debug, Clone, Default)]
+pub struct Loaded {
+    /// The values.
+    pub values: Values,
+    /// By name: the variables that a reference in the value was filled in from.
+    sources: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Loaded {
+    /// The variables whose values went into the one of `name`, also through others. Their text
+    /// can have changed on the way: some loaders take a `$` in it for another reference.
+    pub fn sources_of(&self, name: &str) -> BTreeSet<&str> {
+        let mut found = BTreeSet::new();
+        let mut open = vec![name];
+        while let Some(name) = open.pop() {
+            for source in self.sources.get(name).into_iter().flatten() {
+                if found.insert(source.as_str()) {
+                    open.push(source);
+                }
+            }
+        }
+        found
+    }
+
+    /// Adds what a weaker file gives.
+    pub(crate) fn add(&mut self, other: Self) {
+        for (name, value) in other.values {
+            self.values.entry(name).or_insert(value);
+        }
+        for (name, sources) in other.sources {
+            self.sources.entry(name).or_default().extend(sources);
+        }
+    }
+}
 
 /// Returns the value of a variable of the process, such as one that the shell sets.
 pub type Shell<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -74,11 +110,16 @@ pub struct Reference {
     pub drops: bool,
 }
 
-/// The values that a program gets when `loader` loads `files`, highest precedence first.
+/// The values that a program gets when `loader` loads `files`. See [`load`].
+pub fn values(loader: Loader, files: &[&Document], shell: Shell<'_>) -> Values {
+    load(loader, files, shell).values
+}
+
+/// What a program gets when `loader` loads `files`, highest precedence first.
 ///
 /// `shell` answers for the process that loads them. References look there in the order of the
 /// loader, but a variable of the files is in the result even when the shell sets it too.
-pub fn values(loader: Loader, files: &[&Document], shell: Shell<'_>) -> Values {
+pub fn load(loader: Loader, files: &[&Document], shell: Shell<'_>) -> Loaded {
     if loader == Loader::Compose {
         let lines = files.iter().rev().flat_map(|file| &file.entries);
         return expand(loader, lines.collect(), shell);
@@ -86,11 +127,11 @@ pub fn values(loader: Loader, files: &[&Document], shell: Shell<'_>) -> Values {
     if loader.merges_files() {
         return expand(loader, winners(files), shell);
     }
-    let mut found = Values::new();
+    let mut found = Loaded::default();
     for file in files {
         // What an earlier file set is in the process now, so this one finds it there.
         let process = |name: &str| {
-            let set = || found.get(name).map(|value| value.as_str().to_owned());
+            let set = || found.values.get(name).map(|value| value.as_str().to_owned());
             shell(name).or_else(set)
         };
         let lines = if loader.reads_objects() {
@@ -99,9 +140,7 @@ pub fn values(loader: Loader, files: &[&Document], shell: Shell<'_>) -> Values {
             file.entries.iter().collect()
         };
         let own = expand(loader, lines, &process);
-        for (name, value) in own {
-            found.entry(name).or_insert(value);
-        }
+        found.add(own);
     }
     found
 }
@@ -122,16 +161,20 @@ fn winners<'a>(files: &[&'a Document]) -> Vec<&'a Entry> {
     lines
 }
 
-fn expand(loader: Loader, lines: Vec<&Entry>, process: Shell<'_>) -> Values {
+fn expand(loader: Loader, lines: Vec<&Entry>, process: Shell<'_>) -> Loaded {
     let mut expander = Expander::new(loader, process);
     if loader.looks_ahead() {
         let ahead = lines.iter().map(|entry| (entry.key.as_str(), *entry));
         expander.ahead = ahead.collect();
     }
-    lines
+    let values = lines
         .into_iter()
         .map(|entry| (entry.key.clone(), expander.entry(entry)))
-        .collect()
+        .collect();
+    Loaded {
+        values,
+        sources: expander.sources,
+    }
 }
 
 impl Loader {
@@ -422,6 +465,10 @@ struct Expander<'a> {
     /// Finished values, and `None` for the ones being worked on.
     done: HashMap<&'a str, Option<Zeroizing<String>>>,
     depth: usize,
+    /// The names of the values being worked on.
+    working: Vec<&'a str>,
+    /// See [`Loaded::sources_of`].
+    sources: BTreeMap<String, BTreeSet<String>>,
     /// What the values refer to, when somebody wants to know.
     references: Option<Vec<Reference>>,
 }
@@ -434,6 +481,8 @@ impl<'a> Expander<'a> {
             ahead: HashMap::new(),
             done: HashMap::new(),
             depth: 0,
+            working: Vec::new(),
+            sources: BTreeMap::new(),
             references: None,
         }
     }
@@ -446,6 +495,7 @@ impl<'a> Expander<'a> {
             }
             self.done.insert(key, None);
         }
+        self.working.push(key);
         let (text, quote) = self.loader.split(entry);
         let value = match self.loader {
             Loader::Dotenv => Zeroizing::new(text.to_owned()),
@@ -453,6 +503,7 @@ impl<'a> Expander<'a> {
             Loader::DotenvExpand | Loader::Vite | Loader::Wrangler => self.by_first_reference(text),
             loader => self.text(&loader.without_escapes(text, quote), quote),
         };
+        self.working.pop();
         self.done.insert(key, Some(value.clone()));
         value
     }
@@ -495,13 +546,18 @@ impl<'a> Expander<'a> {
             }
             self.refers_to(name, default.is_empty());
             let set = self.in_process(name);
-            let value = match set {
-                Some(value) if !value.is_empty() => value,
-                // The default comes before a value from the files.
-                _ if !default.is_empty() => Zeroizing::new(default.to_owned()),
-                Some(empty) => empty,
-                None => self.in_files(name).unwrap_or_default(),
+            // The default comes before a value from the files.
+            let is_default =
+                !default.is_empty() && set.as_ref().is_none_or(|value| value.is_empty());
+            let value = if is_default {
+                Zeroizing::new(default.to_owned())
+            } else {
+                let set = set.or_else(|| self.in_files(name));
+                set.unwrap_or_default()
             };
+            if !is_default {
+                self.fills_in(name, &value);
+            }
             result = replace_first(&result, written, &value);
         }
         Zeroizing::new(result.replace("\\$", "$"))
@@ -524,6 +580,9 @@ impl<'a> Expander<'a> {
             let value = value.filter(|value| !value.is_empty());
             let is_loop = |value: &Zeroizing<String>| *value == result || seen.contains(value);
             let is_alternative = sign.is_some_and(|at| inside[at..].starts_with('+'));
+            if let Some(value) = value.as_ref().filter(|_| !is_alternative) {
+                self.fills_in(name, value);
+            }
             let new = match &value {
                 Some(_) if is_alternative => other,
                 None if is_alternative => "",
@@ -607,6 +666,7 @@ impl<'a> Expander<'a> {
         let keeps = self.loader.keeps_unset();
         self.refers_to(name, !keeps);
         let value = self.variable(name);
+        self.fills_in(name, value.as_ref().map_or("", |value| value.as_str()));
         if keeps {
             value
         } else {
@@ -643,6 +703,7 @@ impl<'a> Expander<'a> {
         let default = default.strip_prefix('-')?;
         self.refers_to(name, false);
         let value = self.variable(name);
+        self.fills_in(name, value.as_ref().map_or("", |value| value.as_str()));
         let value = value.unwrap_or_else(|| Zeroizing::new(default.to_owned()));
         Some((value, tail))
     }
@@ -656,11 +717,25 @@ impl<'a> Expander<'a> {
         };
         let value = self.variable(name);
         let value = value.filter(|value| empty_counts || !value.is_empty());
+        if !operator.ends_with('+') {
+            self.fills_in(name, value.as_ref().map_or("", |value| value.as_str()));
+        }
         match operator.trim_start_matches(':') {
             "+" if value.is_some() => self.text(other, None),
             "-" | "=" => value.unwrap_or_else(|| self.text(other, None)),
             "?" => value.unwrap_or_default(),
             _ => Zeroizing::default(),
+        }
+    }
+
+    /// Remembers that `value` of the variable `name` becomes a part of the current value.
+    fn fills_in(&mut self, name: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        for key in &self.working {
+            let sources = self.sources.entry((*key).to_owned()).or_default();
+            sources.insert(name.to_owned());
         }
     }
 
@@ -756,6 +831,42 @@ mod tests {
             }
             assert_eq!(differs, case.differs, "{case:?}");
         }
+    }
+
+    #[test]
+    fn knows_what_went_into_a_value() {
+        let shell = BTreeMap::from([("H".to_owned(), "from-$shell-xyz".to_owned())]);
+        for loader in ALL {
+            for secret in ["ab12-cd34-xyz", "'ab$cd-xyz'", "ab\\$cd-xyz", "\"ab$$cd-xyz\""] {
+                for form in [
+                    "${S}",
+                    "<$S>",
+                    "\"${S}\"",
+                    "${NO:-${S}}",
+                    "${NO:-$S}",
+                    "${S:+yes}",
+                    "$H",
+                    "${NO}",
+                    "plain",
+                ] {
+                    let text = format!("S={secret}\nV={form}\nW=${{V}}\n");
+                    let document = parse(&text);
+                    let look_up = |name: &str| shell.get(name).cloned();
+                    let loaded = load(loader, &[&document], &look_up);
+                    let source = if form == "$H" { "H" } else { "S" };
+                    for name in ["V", "W"] {
+                        let is_there = loaded.values[name].contains("xyz");
+                        let sources = loaded.sources_of(name);
+                        let case = format!("{loader:?}: {text} gives {:?}", loaded.values[name]);
+                        assert_eq!(sources.contains(source), is_there, "{case}");
+                    }
+                    assert!(loaded.sources_of("S").is_empty());
+                }
+            }
+        }
+        let texts = ["V=${S}\n", "S=${T}\nT=1\n"].map(parse);
+        let loaded = load(Loader::Next, &[&texts[1], &texts[0]], &|_| None);
+        assert!(loaded.sources_of("V").into_iter().eq(["S", "T"]));
     }
 
     #[test]

@@ -9,11 +9,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of};
-use envsift_core::loader::Values;
-use envsift_core::parser::{Document, parse};
+use envsift_core::loader::Loaded;
+use envsift_core::parser::{Document, is_env_name, parse};
 use envsift_core::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
-use envsift_core::workspace::{App, Workspace, values_in};
+use envsift_core::shape::{Shape, ShapeKind, shape};
+use envsift_core::workspace::{App, Workspace, load_in};
 use envsift_crypto::identity::Identities;
 use envsift_crypto::team::{self, Team};
 use serde::Serialize;
@@ -66,6 +67,69 @@ pub struct Variable {
     pub other_reading: Option<Zeroizing<String>>,
     /// Files that define it, the one that wins first.
     pub defined_in: Vec<String>,
+    /// Secrets of other variables that are in the value, by name, the longest first. An env file
+    /// can say `NOTE=${API_KEY}`: then everything that counts for `API_KEY` counts for `NOTE`.
+    pub holds: team_env::Values,
+    /// The names of those that are in it in another form, because the loader took a `$` in the
+    /// secret for one more reference.
+    pub holds_changed: BTreeSet<String>,
+}
+
+impl Variable {
+    /// The variables whose secrets are in the value.
+    pub fn secrets_from(&self) -> BTreeSet<&str> {
+        let holds = self.holds.iter().map(|(name, _)| name);
+        holds
+            .chain(&self.holds_changed)
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The name for people and for the log: `NOTE (from API_KEY)`.
+    pub fn label(&self) -> String {
+        let is_in_another = |value: &str| {
+            let mut others = self.holds.iter();
+            others.any(|(_, other)| other.len() > value.len() && other.contains(value))
+        };
+        let holds = self.holds.iter();
+        let names: BTreeSet<&str> = holds
+            .filter(|(_, value)| !is_in_another(value.trim()))
+            .map(|(name, _)| name)
+            .chain(&self.holds_changed)
+            .map(String::as_str)
+            .collect();
+        if names.is_empty() {
+            return self.name.clone();
+        }
+        let names: Vec<&str> = names.into_iter().collect();
+        format!("{} (from {})", self.name, names.join(", "))
+    }
+
+    /// What the value looks like. A secret of another variable that is in it does not show, as it
+    /// would in the host of `http://${API_KEY}/`.
+    pub fn shape(&self) -> Shape {
+        let holds = self.holds.iter();
+        let (copied, inside): (Vec<_>, Vec<_>) = holds.partition(|(_, value)| *value == self.value);
+        let mut text = self.value.clone();
+        for (_, secret) in inside {
+            text = Zeroizing::new(text.replace(secret.trim(), "hidden"));
+        }
+        let name = copied.first().map_or(&self.name, |(name, _)| name);
+        let mut found = shape(name, &text);
+        let is_opaque = matches!(
+            found.kind,
+            ShapeKind::Text | ShapeKind::Base64 | ShapeKind::Hex
+        );
+        if is_opaque && !self.secrets_from().is_empty() {
+            found.kind = ShapeKind::Secret;
+        }
+        if !self.holds_changed.is_empty() {
+            found.host = None;
+        }
+        found.length = self.value.chars().count();
+        found.public = rules::rules().public_prefix(&self.name).is_some();
+        found
+    }
 }
 
 impl fmt::Debug for Variable {
@@ -102,6 +166,11 @@ impl EnvValues {
             .iter()
             .map(|variable| variable.name.clone())
             .collect()
+    }
+
+    /// [`Variable::label`] of every variable.
+    pub fn labels(&self) -> Vec<String> {
+        self.variables.iter().map(Variable::label).collect()
     }
 
     /// Says which values the app may read in another way. `None` when there are none.
@@ -186,13 +255,17 @@ fn from_team(env: &str, values: team_env::Values) -> EnvValues {
             value,
             other_reading: None,
             defined_in: vec![file.clone()],
+            holds: Vec::new(),
+            holds_changed: BTreeSet::new(),
         };
         by_name.insert(name, variable);
     }
+    let mut variables: Vec<Variable> = by_name.into_values().collect();
+    find_held_secrets(&mut variables, Vec::new(), &Loaded::default());
     EnvValues {
         env: env.to_owned(),
         source: Source::Team,
-        variables: by_name.into_values().collect(),
+        variables,
         files: Vec::new(),
         real_files: Vec::new(),
         workspace: None,
@@ -239,7 +312,7 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
         .iter()
         .map(|(path, document)| (*path, &**document))
         .collect();
-    let mut values = values_for_command(app, &files);
+    let mut found = load_for_command(app, &files);
     let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();
     for (path, document) in &files {
         let is_known = app.is_some_and(|app| app.loader(path).is_some());
@@ -250,12 +323,25 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
                 .and_modify(|variable| variable.defined_in.push((*path).to_owned()))
                 .or_insert_with(|| Variable {
                     name: entry.key.clone(),
-                    value: values.remove(&entry.key).unwrap_or_default(),
+                    value: found.values.remove(&entry.key).unwrap_or_default(),
                     other_reading: other,
                     defined_in: vec![(*path).to_owned()],
+                    holds: Vec::new(),
+                    holds_changed: BTreeSet::new(),
                 });
         }
     }
+    let mut variables: Vec<Variable> = by_name.into_values().collect();
+    // Also lines that another one overrides, and this process: a value can refer to all of them.
+    let mut known: team_env::Values = process_variables()
+        .filter(|(name, _)| is_env_name(name))
+        .map(|(name, value)| (name, Zeroizing::new(value)))
+        .collect();
+    for entry in files.iter().flat_map(|(_, document)| &document.entries) {
+        let readings = entry.readings();
+        known.extend(readings.map(|it| (entry.key.clone(), Zeroizing::new(it.to_owned()))));
+    }
+    find_held_secrets(&mut variables, known, &found);
     let files = loaded.iter().map(|file| file.path.clone()).collect();
     workspace.env_files.extend(others);
     // `Workspace` finds a file by its path in this order.
@@ -265,7 +351,7 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
     Ok(EnvValues {
         env: env.to_owned(),
         source: Source::Files,
-        variables: by_name.into_values().collect(),
+        variables,
         files,
         real_files,
         workspace: Some(workspace),
@@ -274,11 +360,62 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
 
 /// What the loader of `app` makes of `files`. The command gets the values of the files even where
 /// the shell has others, so a reference to such a variable finds the value of the files too.
-fn values_for_command(app: Option<&App>, files: &[(&str, &Document)]) -> Values {
+fn load_for_command(app: Option<&App>, files: &[(&str, &Document)]) -> Loaded {
     let entries = files.iter().flat_map(|(_, document)| &document.entries);
     let given: BTreeSet<&str> = entries.map(|entry| entry.key.as_str()).collect();
     let shell = |name: &str| process_env(name).filter(|_| !given.contains(name));
-    values_in(app, files, &shell)
+    load_in(app, files, &shell)
+}
+
+/// Fills in [`Variable::holds`] and [`Variable::holds_changed`]. `known` are the values, by name,
+/// that can be in one of `variables`, besides these themselves. `loaded` says what is in which.
+fn find_held_secrets(variables: &mut [Variable], known: team_env::Values, loaded: &Loaded) {
+    let mut secrets = known;
+    // Some only exist once they are put together, such as `KEY=${START}${END}`.
+    for variable in variables.iter() {
+        secrets.push((variable.name.clone(), variable.value.clone()));
+    }
+    secrets.retain(|(name, value)| is_sensitive(name, value));
+    secrets.sort_by(|(name, value), (other_name, other)| {
+        let by_length = other.len().cmp(&value.len());
+        by_length.then_with(|| (name, value.as_str()).cmp(&(other_name, other.as_str())))
+    });
+    secrets.dedup();
+
+    for variable in variables {
+        let (own, value) = (&variable.name, &variable.value);
+        let sources = loaded.sources_of(own).into_iter();
+        let sources: BTreeSet<&str> = sources.map(name_inside).collect();
+        // Two variables with the same secret in a file are the choice of a person. In a note, a
+        // secret counts however it got there.
+        let is_note = !is_sensitive(own, value);
+        let is_here = |secret: &str| value.contains(secret.trim());
+        let (holds, changed): (Vec<_>, Vec<_>) = secrets
+            .iter()
+            .filter(|(name, secret)| {
+                name != own && (sources.contains(name.as_str()) || is_note && is_here(secret))
+            })
+            .cloned()
+            .partition(|(_, secret)| is_here(secret));
+        let mut changed: BTreeSet<String> = changed.into_iter().map(|(name, _)| name).collect();
+        changed.retain(|name| !value.is_empty() && holds.iter().all(|(held, _)| held != name));
+        // With `A=${KEY}` and `B=${A}`, the value of B is that of KEY.
+        let is_source = |name: &str, of: &str| loaded.sources_of(of).contains(name);
+        let is_copy = |(name, secret): &(String, Zeroizing<String>)| {
+            holds.iter().any(|(other, same)| {
+                same == secret && is_source(other, name) && !is_source(name, other)
+            })
+        };
+        variable.holds = holds.iter().filter(|it| !is_copy(it)).cloned().collect();
+        variable.holds_changed = changed;
+    }
+}
+
+/// The variables of this process, by the names that a command knows. Leaves out what is not text.
+fn process_variables() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .map(|(name, value)| (name_inside(&name).to_owned(), value))
 }
 
 /// `folder` as env files name it: relative to the root of the workspace, empty for the root.
@@ -414,6 +551,9 @@ pub fn scrub_set(
 ) -> Result<Scrubber, CliError> {
     let mut pairs: team_env::Values = Vec::new();
     for variable in loaded.into_iter().flat_map(|loaded| &loaded.variables) {
+        for name in &variable.holds_changed {
+            pairs.push((name.clone(), variable.value.clone()));
+        }
         for value in std::iter::once(&variable.value).chain(&variable.other_reading) {
             pairs.push((variable.name.clone(), value.clone()));
         }
@@ -457,10 +597,7 @@ pub fn scrub_set(
     for folder in folders.iter().filter(|folder| Team::exists(folder)) {
         pairs.extend(team_pairs(ctx, folder, identity, identities)?);
     }
-    let process = std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .map(|(name, value)| (name_inside(&name).to_owned(), value));
-    pairs.extend(secret_process_env(process));
+    pairs.extend(secret_process_env(process_variables()));
     let pairs = pairs
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()));
@@ -482,9 +619,16 @@ fn filled_in(workspace: &Workspace) -> team_env::Values {
     // shortcut: only the default mode. A command that gets values of another one has them in
     // `loaded`; `mask` needs the other modes when it should hide what an app made of them.
     for app in &workspace.apps {
-        for pair in workspace.values_of(app, None, &process_env) {
-            if names.contains(pair.0.as_str()) && !found.contains(&pair) {
-                found.push(pair);
+        let loaded = workspace.load_of(app, None, &process_env);
+        for (name, value) in loaded.values.iter().filter(|(name, _)| names.contains(name.as_str()))
+        {
+            // The scrubber decides by the name, and this can be a secret with another one.
+            let sources = loaded.sources_of(name);
+            for name in sources.into_iter().chain([name.as_str()]) {
+                let pair = (name.to_owned(), value.clone());
+                if !found.contains(&pair) {
+                    found.push(pair);
+                }
             }
         }
     }
@@ -644,8 +788,7 @@ mod tests {
             files("development"),
             [".env.development.local", ".env.local", ".env"]
         );
-        let next = r#"{ "dependencies": { "next": "16.0.0" } }"#;
-        fs::write(dir.path().join("package.json"), next).unwrap();
+        fs::write(dir.path().join("package.json"), NEXT).unwrap();
         fs::write(dir.path().join(".env.development"), "A=1\n").unwrap();
         assert_eq!(
             files("development"),
@@ -758,6 +901,8 @@ mod tests {
         ];
         for (manifest, content, password, url) in cases {
             let dir = tempfile::tempdir().unwrap();
+            // Vite needs no config for a page.
+            fs::write(dir.path().join("index.html"), "").unwrap();
             fs::write(dir.path().join(".env"), text).unwrap();
             fs::write(dir.path().join(manifest), &content).unwrap();
             let loaded = from_files(dir.path(), "development").unwrap();
@@ -774,18 +919,105 @@ mod tests {
         }
     }
 
+    const NEXT: &str = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+
+    #[test]
+    fn a_secret_keeps_its_name_inside_other_values() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("package.json"), NEXT).unwrap();
+        let env = "PRICE_TOKEN=ab12\\$cd34-ef56\n\
+                   API_TOKEN=a1B2c3D4e5F6\n\
+                   AUTH=Bearer ${API_TOKEN}\n\
+                   BASE=http://localhost:${PORT}\n\
+                   DATABASE_URL=postgres://app:${DB_PASSWORD}@db.example.com/app\n\
+                   DB_PASSWORD=hunter2hunter2\n\
+                   DIRECT_URL=${DATABASE_URL}\n\
+                   FALLBACK=${ENVSIFT_NOT_SET:-$DB_PASSWORD}\n\
+                   LINK=http://${DB_PASSWORD}/x\n\
+                   MEMO=${NOTE}\n\
+                   MIXED=${PRICE_TOKEN}\n\
+                   NOTE=${DB_PASSWORD}\n\
+                   PORT=3000\n\
+                   REPLICA_URL=postgres://app:hunter2hunter2@replica.example.com/app\n";
+        fs::write(dir.path().join(".env"), env).unwrap();
+        let loaded = from_files(dir.path(), "development").unwrap();
+        assert_eq!(
+            loaded.labels(),
+            [
+                "API_TOKEN",
+                "AUTH (from API_TOKEN)",
+                "BASE",
+                "DATABASE_URL (from DB_PASSWORD)",
+                "DB_PASSWORD",
+                "DIRECT_URL (from DATABASE_URL)",
+                "FALLBACK (from DB_PASSWORD)",
+                "LINK (from DB_PASSWORD)",
+                "MEMO (from DB_PASSWORD)",
+                "MIXED (from PRICE_TOKEN)",
+                "NOTE (from DB_PASSWORD)",
+                "PORT",
+                "PRICE_TOKEN",
+                "REPLICA_URL",
+            ]
+        );
+        let shape_of = |name: &str| {
+            let mut variables = loaded.variables.iter();
+            variables.find(|it| it.name == name).unwrap().shape()
+        };
+        let mut variables = loaded.variables.iter();
+        let mixed = variables.find(|it| it.name == "MIXED").unwrap();
+        assert_eq!(mixed.value.as_str(), "ab12-ef56", "Next takes $cd34 for a reference");
+        assert_eq!(mixed.shape().kind, ShapeKind::Secret);
+        assert_eq!(shape_of("NOTE"), shape_of("DB_PASSWORD"));
+        assert_eq!(shape_of("AUTH").kind, ShapeKind::Secret);
+        assert_eq!(shape_of("AUTH").length, "Bearer a1B2c3D4e5F6".len());
+        for (name, host) in [
+            ("BASE", "localhost"),
+            ("DATABASE_URL", "db.example.com"),
+            ("DIRECT_URL", "db.example.com"),
+            ("LINK", "hidden"),
+        ] {
+            assert_eq!(shape_of(name).host.as_deref(), Some(host), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_note_with_a_secret_is_one_however_it_got_there() {
+        let variable = |name: &str, value: &str| Variable {
+            name: name.into(),
+            value: Zeroizing::new(value.into()),
+            other_reading: None,
+            defined_in: Vec::new(),
+            holds: Vec::new(),
+            holds_changed: BTreeSet::new(),
+        };
+        let mut variables = [
+            variable("DB_PASSWORD", "hunter2hunter2"),
+            variable("NOTE", "it is hunter2hunter2"),
+            variable("TEST_PASSWORD", "hunter2hunter2"),
+        ];
+        find_held_secrets(&mut variables, Vec::new(), &Loaded::default());
+        let labels = variables.each_ref().map(Variable::label);
+        let note = "NOTE (from DB_PASSWORD, TEST_PASSWORD)";
+        assert_eq!(labels, ["DB_PASSWORD", note, "TEST_PASSWORD"]);
+    }
+
     #[test]
     fn hides_values_that_are_put_together() {
         let dir = tempfile::tempdir().unwrap();
-        let next = r#"{ "dependencies": { "next": "16.0.0" } }"#;
-        fs::write(dir.path().join("package.json"), next).unwrap();
-        fs::write(dir.path().join(".env"), "A=x1\nTOKEN=${A}-y2\nB=1\n").unwrap();
+        fs::write(dir.path().join("package.json"), NEXT).unwrap();
+        let env = "A=x1\nTOKEN=${A}-y2\nB=1\nNOTE=<$TOKEN>\n";
+        fs::write(dir.path().join(".env"), env).unwrap();
         let found = filled_in(&Workspace::discover(dir.path()).unwrap());
         let found: Vec<(&str, &str)> = found
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
-        assert_eq!(found, [("TOKEN", "x1-y2")]);
+        // The scrubber hides those with the name of a secret.
+        for pair in [("TOKEN", "x1-y2"), ("TOKEN", "<x1-y2>"), ("NOTE", "<x1-y2>")] {
+            assert!(found.contains(&pair), "{pair:?} is not in {found:?}");
+        }
+        assert!(found.iter().all(|(name, _)| *name != "B"));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use envsift_core::envfiles::{self, environment_of, is_env_file_name};
 use envsift_core::parser::is_env_name;
 use envsift_core::rules;
 use envsift_core::scanner::{self, ScanOptions};
-use envsift_core::shape::{ShapeKind, shape};
+use envsift_core::shape::ShapeKind;
 use envsift_crypto::team::{self, Team};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
@@ -189,16 +189,22 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             .variables
             .iter()
             .map(|variable| {
-                let shape = shape(&variable.name, &variable.value);
-                let secret_like = shape.kind == ShapeKind::Secret
+                let shape = variable.shape();
+                let held = variable.secrets_from();
+                let secret_like = !held.is_empty()
+                    || shape.kind == ShapeKind::Secret
                     || rules.is_secret_name(&variable.name)
                     || rules.is_secret_value(&variable.name, &variable.value);
-                json!({
+                let mut described = json!({
                     "name": variable.name,
                     "shape": shape,
                     "definedIn": variable.defined_in,
                     "secretLike": secret_like,
-                })
+                });
+                if !held.is_empty() {
+                    described["secretsFrom"] = json!(held);
+                }
+                described
             })
             .collect();
         Ok(structured_result(&json!({

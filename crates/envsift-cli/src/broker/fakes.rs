@@ -16,6 +16,7 @@ use envsift_proxy::{
     start,
 };
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use super::GUIDE;
 use super::agreed::{Destination, contains};
@@ -40,6 +41,8 @@ const MAX_NOTES: usize = 5;
 pub struct Fakes {
     /// Longest real key first, so that a key which is a part of another one comes later.
     secrets: Vec<FakeSecret>,
+    /// Variables with a fake in them, see [`Variable::label`].
+    names: Vec<String>,
     /// Secrets that the command gets as they are.
     pub real: Vec<String>,
     /// Hosts and proxies that nobody has agreed to yet.
@@ -79,9 +82,27 @@ impl Fakes {
         };
         let mut fakes = Self::default();
         let mut kept = Vec::new();
+        // A copy comes after what it is a copy of, and gets the same fake.
+        let mut variables: Vec<&Variable> = variables.iter().collect();
+        variables.sort_by_key(|variable| variable.secrets_from().len());
         for variable in variables {
-            let rule = policy.rule(&variable.name);
-            let Some(mut secret) = fake_of(variable, &rule, &value_of) else {
+            let mut known = fakes.secrets.iter();
+            if !variable.holds.is_empty() && known.any(|secret| secret.real == variable.value) {
+                kept.push(variable);
+                continue;
+            }
+            // Something is left of a key that the command must not have, but it is not that key.
+            let mut known = fakes.secrets.iter();
+            if known.any(|secret| variable.holds_changed.contains(&secret.name)) {
+                if let Some(secret) = FakeSecret::new(&variable.name, &variable.value, Vec::new()) {
+                    fakes.names.push(variable.label());
+                    fakes.secrets.push(secret);
+                    continue;
+                }
+            }
+            let rule = policy.rule_for(variable);
+            let has_hosts = !policy.rule(&variable.name).hosts.is_empty();
+            let Some(mut secret) = fake_of(variable, &rule, has_hosts, &value_of) else {
                 kept.push(variable);
                 continue;
             };
@@ -97,18 +118,33 @@ impl Fakes {
                     fakes.open.push(destination);
                 }
             }
+            fakes.names.push(variable.label());
             fakes.secrets.push(secret);
         }
         fakes
             .secrets
             .sort_by_key(|secret| std::cmp::Reverse(secret.real.len()));
-        for Variable { name, value, .. } in kept {
+        for variable in kept {
+            let Variable { name, value, .. } = variable;
             // `Bearer <key>` is a fake by now.
-            let has_fake = fakes.without_real(name, value) != **value;
-            if is_sensitive(name, value) && !has_fake {
-                fakes.real.push(name.clone());
+            let given = Zeroizing::new(fakes.without_real(name, value));
+            let has_fake = given != *value;
+            let mut held = variable.holds.iter();
+            let holds_others = !variable.secrets_from().is_empty();
+            let is_real = if holds_others {
+                !variable.holds_changed.is_empty()
+                    || held.any(|(_, secret)| given.contains(secret.trim()))
+            } else {
+                is_sensitive(name, value) && !has_fake
+            };
+            if is_real {
+                fakes.real.push(variable.label());
+            } else if holds_others {
+                fakes.names.push(variable.label());
             }
         }
+        fakes.names.sort();
+        fakes.real.sort();
         if !fakes.secrets.is_empty() {
             fakes.find_company_proxy(agreed);
         }
@@ -147,15 +183,9 @@ impl Fakes {
         self.company_proxy = Some(proxy);
     }
 
-    /// Names of the variables with a fake, sorted.
+    /// The variables with a fake in them, sorted.
     pub fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .secrets
-            .iter()
-            .map(|secret| secret.name.clone())
-            .collect();
-        names.sort();
-        names
+        self.names.clone()
     }
 
     /// Counts what was open as agreed to, for this run.
@@ -231,10 +261,12 @@ impl Fakes {
     }
 }
 
-/// The fake for a variable. `None` when it cannot have one, or must not.
+/// The fake for a variable. `None` when it cannot have one, or must not. `has_hosts` says that a
+/// person named hosts for it, even when `rule` has none left. Then it stays fake everywhere.
 fn fake_of(
     variable: &Variable,
     rule: &Rule,
+    has_hosts: bool,
     value_of: &dyn Fn(&str) -> Option<String>,
 ) -> Option<FakeSecret> {
     if rule.real {
@@ -243,7 +275,7 @@ fn fake_of(
     let (name, value) = (&variable.name, variable.value.as_str());
     let mut secret = match plan(name, value, value_of) {
         Plan::Fake(secret) => secret,
-        Plan::Keep(_) if rule.hosts.is_empty() => return None,
+        Plan::Keep(_) if !has_hosts => return None,
         Plan::Keep(_) => {
             // A person says where it goes. Without more words that is the usual header and not,
             // for example, the text of a message that other people can read.
@@ -369,9 +401,8 @@ fn code(value: impl Serialize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::process::Command;
-
-    use zeroize::Zeroizing;
 
     use super::*;
 
@@ -391,6 +422,8 @@ mod tests {
             value: Zeroizing::new((*value).into()),
             other_reading: None,
             defined_in: vec![".env".into()],
+            holds: Vec::new(),
+            holds_changed: BTreeSet::new(),
         };
         pairs.iter().map(variable).collect()
     }
@@ -462,6 +495,34 @@ mod tests {
         let sent_in = format!("{hosts}sent_in = [\"header:x-api-key\", \"query:key\"]\n");
         let secret = &planned(&pairs, &sent_in, &[]).secrets[0];
         assert_eq!(secret.places, places(&["header:x-api-key", "query:key"]));
+    }
+
+    #[test]
+    fn a_name_does_not_send_the_key_of_another_one_to_its_hosts() {
+        let hosts = "[variables.ACME_API_KEY]\nhosts = [\"api.acme.example\"]\n";
+        let policy = Policy::parse(hosts).unwrap();
+        let key = stripe_key();
+        let copy = |value: &str, from: &str| Variable {
+            holds: vec![(from.into(), Zeroizing::new(value.into()))],
+            ..variables(&[("ACME_API_KEY", value)]).remove(0)
+        };
+        // ACME_API_KEY=${STRIPE_SECRET_KEY}
+        let mut all = variables(&[("STRIPE_SECRET_KEY", &key)]);
+        all.insert(0, copy(&key, "STRIPE_SECRET_KEY"));
+        let fakes = Fakes::plan(&all, &policy, &[]);
+        let Plan::Fake(known) = plan("STRIPE_SECRET_KEY", &key, &|_| None) else {
+            panic!("the rules know Stripe");
+        };
+        assert_eq!(fakes.secrets.len(), 1);
+        assert_eq!(fakes.secrets[0].hosts, known.hosts);
+        let names = ["ACME_API_KEY (from STRIPE_SECRET_KEY)", "STRIPE_SECRET_KEY"];
+        assert_eq!(fakes.names(), names);
+
+        // From the shell. The person named a host for it, so it does not become real either.
+        let fakes = Fakes::plan(&[copy(MIXED, "OTHER_TOKEN")], &policy, &[]);
+        assert_eq!(fakes.names(), ["ACME_API_KEY (from OTHER_TOKEN)"]);
+        assert_eq!(fakes.secrets[0].hosts, Vec::<String>::new());
+        assert_eq!(fakes.real, Vec::<String>::new());
     }
 
     #[test]

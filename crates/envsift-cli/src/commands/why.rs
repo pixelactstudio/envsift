@@ -18,7 +18,7 @@ use envsift_core::parser::{Entry, is_env_name};
 use envsift_core::quote::quote_name;
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::{Scope, UsageContext};
-use envsift_core::shape::{KeyMode, Shape, ShapeKind, shape};
+use envsift_core::shape::{KeyMode, Shape, ShapeKind, shape, shape_among};
 use envsift_core::suggest::{is_misspelling, suggestions};
 use envsift_core::workspace::{App, AppEnvFile, LoadReason};
 use serde::Serialize;
@@ -611,7 +611,9 @@ fn answer(
         shell_value.as_ref().map(|value| value.shape.clone())
     } else if winner.is_some() {
         let values = workspace.values_of(app, mode, shell);
-        values.get(name).map(|value| shape(name, value))
+        values
+            .get(name)
+            .map(|value| shape_among(name, value, &values))
     } else {
         None
     };

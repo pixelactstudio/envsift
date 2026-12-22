@@ -14,7 +14,7 @@ pub use envsift_core::inventory::Place;
 use envsift_core::inventory::{Inventory, Status};
 use envsift_core::rules::{Severity, known_var, rules};
 use envsift_core::scanner::{ScanOptions, ScanResult, Scope, UsageContext, scan};
-use envsift_core::shape::{Shape, shape};
+use envsift_core::shape::{Shape, shape_among};
 use envsift_core::time::now_unix;
 use envsift_core::workspace::{App, Workspace};
 
@@ -503,7 +503,7 @@ impl Variables {
             let overridden = found.overridden.iter();
             let in_app = self.get(&entry.key).apps.entry(position).or_default();
             in_app.value = Some(Value {
-                shape: shape(&entry.key, value),
+                shape: shape_among(&entry.key, value, &values),
                 place: place(
                     found.file.link_to.as_ref().unwrap_or(&found.file.path),
                     entry.line,
