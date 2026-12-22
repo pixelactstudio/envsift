@@ -5,10 +5,9 @@ use std::path::{Component, Path, PathBuf};
 use envsift_core::envfiles;
 use envsift_core::schema::{self, Schema};
 
-use super::SetupArgs;
 use crate::commands::Context;
 use crate::error::CliError;
-use crate::share::files::{read_optional, resolve};
+use crate::share::files::read_optional;
 
 /// Example files, in the order they are looked for.
 pub const EXAMPLE_FILES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
@@ -16,14 +15,18 @@ pub const EXAMPLE_FILES: &[&str] = &[".env.example", ".env.sample", ".env.templa
 /// Schema file read on top of the example file.
 pub const SCHEMA_FILE: &str = ".env.schema";
 
-/// The file `setup` writes when nothing else is asked for.
-const TARGET_FILE: &str = ".env";
-
 /// Endings of files that are templates and get committed.
-const TEMPLATE_ENDINGS: &[&str] = &[".example", ".sample", ".template", ".dist", ".schema"];
+const TEMPLATE_ENDINGS: &[&str] = &[
+    ".example",
+    ".sample",
+    ".template",
+    ".dist",
+    ".defaults",
+    ".schema",
+];
 
-/// Most other example files listed when the default one is missing.
-const MAX_LISTED: usize = 8;
+/// Most commands listed when it is not clear what to set up.
+pub const MAX_LISTED: usize = 8;
 
 /// The example file and what to do with it.
 pub struct Template {
@@ -37,71 +40,40 @@ pub struct Template {
     pub warnings: Vec<String>,
 }
 
-/// Reads the example file (or the one the user names) and works out which file to write.
-pub fn load(ctx: &Context, args: &SetupArgs) -> Result<Template, CliError> {
-    let (name, default_target, files) = if let Some(path) = &args.example {
-        let name = path.display().to_string();
-        let source = resolve(ctx, path);
-        let text = std::fs::read_to_string(&source)
-            .map_err(|error| CliError::io(format!("reading {name}"), error))?;
-        let parsed = parse(&name, &text);
-        (name.clone(), without_ending(&source), vec![(name, parsed)])
-    } else {
-        let files: Vec<(String, Schema)> = schema_files(&ctx.root)?
-            .into_iter()
-            .map(|(name, schema)| (name.to_owned(), schema))
-            .collect();
-        let Some((name, _)) = files.first() else {
-            return Err(no_example(ctx));
-        };
-        (name.clone(), Some(ctx.root.join(TARGET_FILE)), files)
-    };
-    let target = args.out.as_deref().map(|path| resolve(ctx, path));
-    let target = target.or(default_target).ok_or_else(|| {
-        CliError::Usage(format!("{name} does not end in .example"))
-            .next_step("say which file to write with `--out`")
-    })?;
-    if without_ending(&target).is_some() {
-        return Err(CliError::Usage(format!(
-            "{} is an example file that people commit",
-            relative(&ctx.root, &target)
-        ))
-        .next_step("write the values to another file"));
+impl Template {
+    /// Reads example and schema files, each with the name that people see. The first one names
+    /// the template. `root` is the folder that names are relative to.
+    pub fn read(
+        root: &Path,
+        target: PathBuf,
+        files: &[(String, PathBuf)],
+    ) -> Result<Self, CliError> {
+        if without_ending(&target).is_some() {
+            return Err(CliError::Usage(format!(
+                "{} is an example file that people commit",
+                relative(root, &target)
+            ))
+            .next_step("write the values to another file"));
+        }
+        let mut warnings = Vec::new();
+        let mut schema = Schema::default();
+        for (name, path) in files {
+            let text = std::fs::read_to_string(path)
+                .map_err(|error| CliError::io(format!("reading {name}"), error))?;
+            let parsed = parse(name, &text);
+            let ignored = parsed.warnings.iter();
+            warnings.extend(
+                ignored.map(|warning| format!("{name}:{}: {}", warning.line, warning.message)),
+            );
+            schema.merge(parsed);
+        }
+        Ok(Self {
+            name: files.first().map(|(name, _)| name.clone()).unwrap_or_default(),
+            target,
+            schema,
+            warnings,
+        })
     }
-
-    let mut warnings = Vec::new();
-    let mut schema = Schema::default();
-    for (file, parsed) in files {
-        warnings.extend(
-            parsed
-                .warnings
-                .iter()
-                .map(|warning| format!("{file}:{}: {}", warning.line, warning.message)),
-        );
-        schema.merge(parsed);
-    }
-    Ok(Template {
-        name,
-        target,
-        schema,
-        warnings,
-    })
-}
-
-/// The command that sets up the same file again.
-pub fn command(ctx: &Context, args: &SetupArgs) -> String {
-    let mut parts = vec!["envsift".to_owned()];
-    if ctx.root != Path::new(".") {
-        parts.extend(["-C".to_owned(), ctx.root.display().to_string()]);
-    }
-    parts.push("setup".to_owned());
-    if let Some(example) = &args.example {
-        parts.push(example.display().to_string());
-    }
-    if let Some(out) = &args.out {
-        parts.extend(["--out".to_owned(), out.display().to_string()]);
-    }
-    parts.join(" ")
 }
 
 /// The project's example and schema files merged, or `None` when there are none. Decorator
@@ -141,7 +113,7 @@ fn parse(name: &str, text: &str) -> Schema {
 }
 
 /// `.env.appStore` for `.env.appStore.example`; `None` for a file that is not a template.
-fn without_ending(path: &Path) -> Option<PathBuf> {
+pub fn without_ending(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     let base = TEMPLATE_ENDINGS
         .iter()
@@ -150,14 +122,24 @@ fn without_ending(path: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(base))
 }
 
-/// `path` relative to `root` with `/` separators, or as it is when it is somewhere else.
+/// `path` as seen from the folder `root`, with `/` separators. A path that has nothing in common
+/// with it stays as it is.
 pub fn relative(root: &Path, path: &Path) -> String {
-    let Ok(inside) = path.strip_prefix(root) else {
+    let shared = root
+        .ancestors()
+        .enumerate()
+        // The top of a disk is not worth a row of `../`.
+        .filter(|(ups, folder)| *ups == 0 || folder.parent().is_some())
+        .find_map(|(ups, folder)| Some((ups, path.strip_prefix(folder).ok()?)));
+    let Some((ups, inside)) = shared else {
         return path.display().to_string();
     };
-    let parts: Vec<String> = inside
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+    let parts: Vec<String> = std::iter::repeat_n("..".to_owned(), ups)
+        .chain(
+            inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned()),
+        )
         .collect();
     parts.join("/")
 }
@@ -172,7 +154,7 @@ pub fn is_inside(root: &Path, path: &Path) -> bool {
 }
 
 /// Says that there is no example file, with the command for every other one in the project.
-fn no_example(ctx: &Context) -> CliError {
+pub fn no_example(ctx: &Context) -> CliError {
     let place = if ctx.root == Path::new(".") {
         "this folder".to_owned()
     } else {
@@ -188,7 +170,7 @@ fn no_example(ctx: &Context) -> CliError {
         .iter()
         .filter(|file| without_ending(Path::new(file.file_name())).is_some())
         .map(|file| match (file.directory(), file.file_name()) {
-            ("", name) => format!("`envsift setup {name} --out {TARGET_FILE}`"),
+            ("", name) => format!("`envsift setup {name} --out .env`"),
             (folder, name) if EXAMPLE_FILES.contains(&name) => {
                 format!("`envsift -C {folder} setup`")
             }
@@ -229,6 +211,10 @@ mod tests {
         assert_eq!(relative(root, &root.join("apps").join(".env")), "apps/.env");
         assert_eq!(relative(Path::new("."), Path::new("./.env")), ".env");
         assert_eq!(relative(root, Path::new("other/.env")), "other/.env");
+        let app = Path::new("/work/shop/apps/web");
+        assert_eq!(relative(app, Path::new("/work/shop/.env")), "../../.env");
+        assert_eq!(relative(app, app), "");
+        assert_eq!(relative(app, Path::new("/tmp/.env")), "/tmp/.env");
         assert!(is_inside(Path::new("."), Path::new("./.env")));
         assert!(!is_inside(Path::new("."), Path::new("./../other/.env")));
     }

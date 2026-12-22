@@ -158,6 +158,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         "setup",
         &[
             ("envsift setup", "ask for what the app needs"),
+            ("envsift setup --app web", "one app of a monorepo"),
             ("envsift setup --dry-run", "look first, change nothing"),
             ("envsift setup --yes", "write what needs no answer"),
         ],

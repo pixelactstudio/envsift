@@ -5,10 +5,11 @@
 //! question, a person is only asked for what is left, and every answer is saved right away. The
 //! rest is optional and offered by group. Values are never printed.
 //!
-//! [`plan`] decides, [`session`] asks and saves, [`ask`] is the terminal, [`print`] the output
-//! and [`probe`] the `--check` flag.
+//! [`apps`] picks the files, [`plan`] decides about the values, [`session`] asks and saves,
+//! [`ask`] is the terminal, [`print`] the output and [`probe`] the `--check` flag.
 
 mod ask;
+mod apps;
 mod plan;
 mod print;
 mod probe;
@@ -18,7 +19,9 @@ mod template;
 use std::path::PathBuf;
 
 use clap::Args;
+use serde_json::json;
 
+use self::apps::{Job, Picked};
 use self::ask::Terminal;
 use self::plan::State;
 use self::print::SetupReport;
@@ -27,16 +30,25 @@ pub use self::template::{EXAMPLE_FILES, read_schema};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::share::gitignore;
-use crate::ui::{Spinner, prompt};
+use crate::ui::{Page, Spinner, dim, prompt, strong};
 
 /// Arguments for `envsift setup`.
+#[allow(clippy::struct_excessive_bools)] // One per flag.
 #[derive(Debug, Clone, Default, Args)]
 pub struct SetupArgs {
     /// Example file to fill in, such as `.env.dev.example` (default: `.env.example`).
     #[arg(value_name = "EXAMPLE")]
     pub example: Option<PathBuf>,
 
-    /// File to write (default: `.env`, or the name of EXAMPLE without `.example`).
+    /// Set up this app of a monorepo: its name or its folder. Repeat for more apps.
+    #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with_all = ["example", "all"])]
+    pub app: Vec<String>,
+
+    /// Set up every app that has an example file.
+    #[arg(long, conflicts_with = "example")]
+    pub all: bool,
+
+    /// File to write (default: the one the app loads, or EXAMPLE without `.example`).
     #[arg(long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 
@@ -69,9 +81,51 @@ pub struct SetupArgs {
     pub identity: Option<PathBuf>,
 }
 
+/// Most apps named in the hint about the other ones.
+const MAX_NAMED: usize = 3;
+
 /// Runs `envsift setup`.
 pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
-    let plan = plan::collect(ctx, args)?;
+    let Picked { jobs, more } = apps::pick(ctx, args)?;
+    let mut reports = Vec::new();
+    for job in &jobs {
+        if jobs.len() > 1 {
+            ctx.output.note("");
+            let mut heading = Page::new();
+            heading.line(strong(job.apps.join(", ")) + dim(format!("  {}", job.file())));
+            ctx.output.aside(&heading);
+        }
+        let (report, stopped) = set_up(ctx, args, job)?;
+        reports.push(report);
+        if stopped {
+            break;
+        }
+    }
+    if !more.is_empty() {
+        let names = more[..more.len().min(MAX_NAMED)].join(", ");
+        let rest = more.len().saturating_sub(MAX_NAMED);
+        let rest = (rest > 0).then(|| format!(" and {rest} more"));
+        let what = format!("sets up {names}{} too", rest.unwrap_or_default());
+        ctx.output.next_step(&apps::all_command(ctx), &what);
+    }
+    if ctx.output.is_json() {
+        // The shape follows from the flags, not from what is in the repository.
+        if args.all || args.app.len() > 1 || reports.len() > 1 {
+            ctx.output.json(&json!({ "files": reports }))?;
+        } else if let Some(report) = reports.first() {
+            ctx.output.json(report)?;
+        }
+    }
+    Ok(if reports.iter().any(SetupReport::has_problems) {
+        ExitStatus::Findings
+    } else {
+        ExitStatus::Success
+    })
+}
+
+/// Fills in one env file. Also returns whether the person stopped.
+fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bool), CliError> {
+    let plan = plan::collect(ctx, args, job)?;
     let to_do = plan.positions(|entry| matches!(entry.state, State::Ready(_) | State::Needed(_)));
     let interactive = !args.yes && !args.dry_run && prompt::interactive();
     if !args.yes && !args.dry_run && !interactive && !to_do.is_empty() {
@@ -87,10 +141,11 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
 
     let mut session = Session::new(ctx, &plan);
     if !args.dry_run {
-        if gitignore::is_tracked(&ctx.root, &plan.file) {
+        let name = template::relative(&plan.repository, &plan.target);
+        if gitignore::is_tracked(&plan.repository, &name) {
             ctx.output.warn(&format!(
                 "{} is tracked by git, so new values would be committed; write to another file \
-                 with --out .env.local",
+                 with --out",
                 plan.file
             ));
         }
@@ -112,15 +167,9 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
         None
     };
     let report = SetupReport::new(&session, &plan, checks, args.dry_run);
-    if ctx.output.is_json() {
-        ctx.output.json(&report)?;
-    } else {
+    if !ctx.output.is_json() {
         ctx.output.page(&report.page(&plan, &session));
         report.print_notes(ctx.output, &plan, &session);
     }
-    Ok(if report.has_problems() {
-        ExitStatus::Findings
-    } else {
-        ExitStatus::Success
-    })
+    Ok((report, session.stopped))
 }

@@ -301,7 +301,6 @@ fn values_in_env_local_count() {
 fn fills_in_other_example_files() {
     let project = Project::empty();
     project.write(".env.appStore.example", "PORT=3000\n");
-    project.write("apps/api/.env.example", "PORT=5555\n");
 
     // Without the usual example file, the error has the commands for the others.
     let run = output(project.envsift().args(["setup", "--yes"]), 2);
@@ -310,11 +309,14 @@ fn fills_in_other_example_files() {
         stderr.contains("envsift setup .env.appStore.example --out .env"),
         "{stderr}"
     );
-    assert!(stderr.contains("envsift -C apps/api setup"), "{stderr}");
 
     let first = report(&project, &[".env.appStore.example", "--yes"], 0);
     assert_eq!(first["file"], json!(".env.appStore"));
     assert_eq!(project.read(".env.appStore"), "PORT=3000\n");
+    // The only example file for an app needs no name.
+    project.write("apps/api/.env.example", "PORT=5555\n");
+    let only = report(&project, &["--dry-run"], 0);
+    assert_eq!(only["file"], json!("apps/api/.env"));
     let second = report(&project, &["apps/api/.env.example", "--yes"], 0);
     assert_eq!(second["file"], json!("apps/api/.env"));
     assert_eq!(project.read("apps/api/.env"), "PORT=5555\n");
