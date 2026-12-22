@@ -87,6 +87,11 @@ pub struct AppInfo {
 }
 
 impl AppInfo {
+    /// Whether it stands in lists of apps, which leave out the libraries.
+    pub fn is_listed(&self) -> bool {
+        self.is_app || !self.files.is_empty()
+    }
+
     fn loads(&self, path: &str) -> bool {
         self.files.iter().any(|file| file.path == path)
     }
@@ -135,6 +140,9 @@ pub struct Variable {
 pub struct About {
     pub description: String,
     pub url: Option<String>,
+    /// Whether a random value works. Others come from a provider or say something about the
+    /// project.
+    pub can_be_random: bool,
 }
 
 /// A mention in code.
@@ -290,6 +298,7 @@ impl Fix {
                 FixKind::Git | FixKind::Stale => "remove",
                 FixKind::Rename => "rename",
             },
+            Self::Run(words) if *words == ["scan"] => "list",
             Self::Run(_) => "run",
         }
     }
@@ -504,6 +513,7 @@ impl Variables {
             about: known_var(name).map(|known| About {
                 description: known.description.clone(),
                 url: known.docs_url.clone(),
+                can_be_random: known.generate.is_some(),
             }),
         })
     }
@@ -616,8 +626,21 @@ fn problems(inventory: &Inventory, project: &Project, changes: &[fix::Fix]) -> V
         }
         problems.extend(not_in_turbo(project, changes));
     }
-    for finding in &Facts::of_env_files(inventory).findings(now_unix()) {
+    let findings = Facts::of_env_files(inventory).findings(now_unix());
+    for finding in &findings {
+        let is_broken = finding.kind == FindingKind::InvalidLine;
+        let mut broken = findings.iter().filter(|other| {
+            is_broken && other.kind == finding.kind && other.file == finding.file
+        });
+        // The first broken line of a file stands for all of them.
+        if broken.next().is_some_and(|first| first.line != finding.line) {
+            continue;
+        }
         let mut problem = from_finding(finding, project, changes);
+        if let (Some(problem), others @ 1..) = (&mut problem, broken.count()) {
+            problem.what = format!("{} +{others} more", problem.what);
+            "lines that no app can read".clone_into(&mut problem.why);
+        }
         if finding.kind == FindingKind::LiveKeyInDev && is_publishable(inventory, finding) {
             if let Some(problem) = &mut problem {
                 problem.severity = Severity::Low;
@@ -799,7 +822,12 @@ fn from_finding(finding: &Finding, project: &Project, changes: &[fix::Fix]) -> O
         FindingKind::WeakValue => (
             name.clone(),
             format!("a placeholder in {file}"),
-            Fix::Generate { name, app },
+            // A key of a provider cannot be made up.
+            if known_var(&name).is_none_or(|known| known.generate.is_some()) {
+                Fix::Generate { name, app }
+            } else {
+                Fix::Set { name, app }
+            },
         ),
         FindingKind::Expiring => (
             name.clone(),
@@ -1140,6 +1168,41 @@ pub mod tests {
             "{:?}",
             project.problems
         );
+    }
+
+    #[test]
+    fn broken_lines_of_a_file_are_one_problem() {
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
+            ("a.js", "use(process.env.A)\n"),
+            (".env", "A=1\nB=\"\";\nC=\"\";\nD=\"\";\n"),
+        ]);
+        let problems = project.problems.iter();
+        let broken: Vec<&Problem> = problems
+            .filter(|it| it.why.contains("no app can read"))
+            .collect();
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert_eq!(broken[0].what, ".env:2 +2 more");
+        assert!(matches!(&broken[0].fix, Fix::Edit(place) if place.line == 2));
+    }
+
+    #[test]
+    fn a_key_of_a_provider_is_not_made_up() {
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
+            (
+                "a.js",
+                "use(process.env.OPENAI_API_KEY, process.env.JWT_SECRET)\n",
+            ),
+            (".env", "OPENAI_API_KEY=changeme\nJWT_SECRET=changeme\n"),
+        ]);
+        let fix = |name: &str| {
+            let mut problems = project.problems.iter();
+            let weak = problems.find(|it| it.what == name && it.why.contains("placeholder"));
+            weak.map(|it| it.fix.label())
+        };
+        assert_eq!(fix("OPENAI_API_KEY"), Some("set"));
+        assert_eq!(fix("JWT_SECRET"), Some("generate"));
     }
 
     #[test]

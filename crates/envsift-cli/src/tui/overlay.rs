@@ -13,7 +13,7 @@ use super::input::Input;
 use super::look::{Canvas, List, ListId, Rows, cells, chunks, ends};
 use super::project::{Filter, Fix, Project};
 use super::screens::step_for;
-use crate::commands::fix;
+use crate::commands::fix::{self, FixKind};
 use crate::ui::{Text, accent, bad, dim, good, marked, plural, strong, warn};
 
 /// Most rows in the palette.
@@ -63,7 +63,7 @@ impl Overlay {
     pub fn apps(project: &Project) -> Self {
         let mut items = vec![Item::new("All apps", "", Action::Choose(None))];
         for (position, app) in project.apps.iter().enumerate() {
-            if app.is_app || !app.files.is_empty() {
+            if app.is_listed() {
                 let framework = app.framework.clone().unwrap_or_default();
                 let action = Action::Choose(Some(position));
                 items.push(Item::new(&app.label, &framework, action));
@@ -188,6 +188,8 @@ pub struct Edit {
     name: String,
     about: Vec<Text>,
     is_secret: bool,
+    /// Whether a random value can be a good one.
+    can_be_random: bool,
     /// The file that sets it now.
     source: Option<String>,
     targets: Vec<Target>,
@@ -241,6 +243,7 @@ impl Edit {
         Self {
             about,
             is_secret: variable.is_none_or(|it| it.secret),
+            can_be_random: known.is_none_or(|it| it.can_be_random),
             source,
             targets,
             target: 0,
@@ -281,6 +284,8 @@ impl Edit {
     pub fn propose(&mut self, value: Zeroizing<String>) {
         self.input = Input::new(value);
         self.remark = Remark::Random;
+        // Whoever wants a random value wants one that nobody knows, whatever its name says.
+        self.is_secret = true;
     }
 
     /// Shows dots again instead of the value.
@@ -301,7 +306,7 @@ impl Edit {
             }
             KeyCode::Tab => self.target = (self.target + 1) % self.targets.len(),
             KeyCode::Char('r') if control => self.is_shown = !self.is_shown,
-            KeyCode::Char('g') if control => {
+            KeyCode::Char('g') if control && self.can_be_random => {
                 return self.wants_random().map_or(Outcome::Stay, Outcome::Ask);
             }
             _ => {
@@ -349,7 +354,9 @@ impl Edit {
         if self.is_secret {
             hints.push(("^r", if self.is_shown { "hide" } else { "show" }));
         }
-        hints.push(("^g", "random"));
+        if self.can_be_random {
+            hints.push(("^g", "random"));
+        }
         hints.push(("esc", "cancel"));
         lines.push(keys(&hints));
 
@@ -435,10 +442,10 @@ impl Change {
         }
         hints.push(("esc", "cancel"));
         below.push(keys(&hints));
-        let note = if self.fix.is_safe {
-            "only adds names"
-        } else {
-            ""
+        let note = match (self.fix.is_safe, self.fix.kind) {
+            (true, FixKind::Gitignore) => "only adds a line",
+            (true, _) => "only adds names",
+            (false, _) => "",
         };
         let height = shown + cells(below.len()) + 2;
         let area = canvas.popup(width, height, &marked(&self.fix.title), &dim(note));

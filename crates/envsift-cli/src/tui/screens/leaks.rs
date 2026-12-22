@@ -161,11 +161,19 @@ impl Leaks {
             State::Idle => vec![("↵", "look for them")],
             State::Found(found) if found.exposures.is_empty() => vec![("r", "look again")],
             State::Found(_) if self.has_left_out => vec![("esc", "back")],
-            State::Found(_) if self.places.is_some() => {
-                vec![("↵", "open"), ("esc", "back"), ("d", "where to rotate it")]
-            }
             State::Found(found) => {
-                let mut keys = vec![("↵", "every place"), ("d", "where to rotate it")];
+                let mut keys = if self.places.is_some() {
+                    vec![("↵", "open"), ("esc", "back")]
+                } else {
+                    vec![("↵", "every place")]
+                };
+                let secret = self.selected();
+                if secret.is_some_and(|it| it.revoke_url.is_some()) {
+                    keys.push(("d", "where to rotate it"));
+                }
+                if self.places.is_some() {
+                    return keys;
+                }
                 if !is_complete(found) {
                     keys.push(("n", "not checked"));
                 }

@@ -33,12 +33,14 @@ for example in a script, `envsift` prints its help.
 
 Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
 works too; hold Shift to select text. Env files are read again when they change; press `R` after
-changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 columns and 16 lines.
+changing code. Colors follow `NO_COLOR` and `--no-color`. Where the locale is not a UTF-8 one, such
+as `C`, the app draws with ASCII characters only. The window needs 60 columns and 16 lines.
 
 The app shows names, files and what values look like. `r` shows the value of the selected variable
 for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
 New values are written like `envsift setup` writes them: only your user can read the file, and git
-ignores it. The app does not write through a link that leads out of the repository.
+ignores it. The app does not write through a link that leads out of the repository. `g` proposes a
+random value, but not for a key that comes from a provider.
 
 For a name that an example file or `turbo.json` lacks, an env file that git does not ignore, and a
 misspelled name, Enter on Home first shows the lines that `envsift fix` would change. A second Enter
