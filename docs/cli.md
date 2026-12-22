@@ -5,6 +5,7 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 [README](../README.md#install). `envsift <command> --help` prints the same flags as this page.
 
 - [Global flags and exit codes](#global-flags-and-exit-codes)
+- [Env files](#env-files)
 - [Understand](#understand): `scan`, `why`, `report`
 - [Share](#share): `send`, `open`, `init`
 - [Team](#team): `team`, `run`
@@ -44,6 +45,32 @@ be piped safely.
 Apart from `envsift open`, which prints what you decrypt, commands never print values in full.
 Where one shows a value it is masked, for example `sk_t••••abc`.
 
+## Env files
+
+These files count as env files, up to eight folders below the root:
+
+- `.env` and `.env.<name>`
+- `<name>.env`, for example `docker.env`
+- `.dev.vars` and `.dev.vars.<name>` (Cloudflare Workers)
+
+A name that ends in `example`, `sample`, `template`, `dist`, `defaults` or `schema` is a template,
+also after another name: `.env.staging.example`. Links count when they lead to a file in the same
+repository. Dependency and build folders, and encrypted copies such as `.env.age`, are skipped.
+
+Values are read the way dotenv reads them, which most apps use to load their files:
+
+- Quotes are `"`, `'` or backticks. A quoted value can have several lines. Only a comment may
+  follow the closing quote.
+- Without quotes, the value ends at the first `#`: `KEY=abc#def` is `abc`. Docker Compose and shells
+  keep `abc#def`, so EnvSift warns about it. Put such values in quotes.
+- In double quotes, `\n` and `\r` are line breaks. Other backslashes stay as they are, so `\"`
+  keeps its backslash.
+- `export KEY=value` and `KEY: value` work too.
+- When a name is set twice, the last line wins.
+
+A value no env file can hold, such as one with all three kinds of quotes, a line break and a `#`,
+is refused instead of written wrongly.
+
 ## Understand
 
 ### `envsift scan`
@@ -79,11 +106,11 @@ envsift why <VAR> [--mode <MODE>]
 ```
 
 Explains where a variable's value comes from, or why it is undefined. It detects the framework
-(Next.js, Vite and its relatives, Node with dotenv, Docker Compose, Laravel, Rails, Django or
-generic), walks its env file load order and shows which file wins, which files are overridden,
-skipped or missing, whether the shell overrides them, where the code reads the variable (client
-or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or rebuild hints,
-and spelling suggestions for names that do not exist. Values are only shown masked.
+(Next.js, Vite and its relatives, NestJS, Node with dotenv, Cloudflare Workers, Docker Compose,
+Laravel, Rails, Django or generic), walks its env file load order and shows which file wins, which
+files are overridden, skipped or missing, whether the shell overrides them, where the code reads
+the variable (client or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or
+rebuild hints, and spelling suggestions for names that do not exist. Values are only shown masked.
 
 | Flag            | Effect                                                                                                    |
 | --------------- | --------------------------------------------------------------------------------------------------------- |
