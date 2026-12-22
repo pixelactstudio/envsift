@@ -15,10 +15,6 @@ const SAMPLE_REPORT = new URL(
   "../../../fixtures/reports/sample.json",
   import.meta.url
 )
-const SAMPLE_REPORT_V2 = new URL(
-  "../../../fixtures/reports/sample-v2.json",
-  import.meta.url
-)
 // The single file the CLI embeds, built before the website.
 const STANDALONE_REPORT = new URL(
   "../../../packages/report-ui/dist/report.html",
@@ -213,17 +209,17 @@ for (const { device, viewport, touch } of DEVICES) {
       await shootTabs(page, `report-sample-${device}`)
     })
 
-    test("every section of a version 2 report fits", async ({ page }) => {
+    test("every section of a version 1 report fits", async ({ page }) => {
       await page.goto("/report")
       await page.waitForLoadState("networkidle")
       await page
         .locator('input[type="file"]')
-        .setInputFiles(fileURLToPath(SAMPLE_REPORT_V2))
+        .setInputFiles(fileURLToPath(SAMPLE_REPORT))
       await expect(
-        page.getByRole("heading", { level: 1, name: "lumen-notes" })
+        page.getByRole("heading", { level: 1, name: "acme-shop" })
       ).toBeVisible()
 
-      await shootTabs(page, `report-v2-${device}`)
+      await shootTabs(page, `report-v1-${device}`)
     })
 
     test("the standalone report holds a large project", async ({ page }) => {
