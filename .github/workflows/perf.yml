@@ -15,7 +15,8 @@ on:
       - ".github/lighthouse/**"
       - ".github/workflows/perf.yml"
   push:
-    branches: [dev, main]
+    # Temporary: the branch that is being measured. Removed before it is merged.
+    branches: [dev, main, feat/next-protect-2]
     paths:
       - "apps/web/**"
       - "packages/**"
