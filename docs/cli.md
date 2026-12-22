@@ -647,6 +647,8 @@ arguments.
 
 Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
 adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
+While it records, Deno takes a stack trace at every permission check, which adds about 0.1 ms to
+each: unnoticed in most programs, about a second for ten thousand of them.
 Bun cannot be traced: `Bun.env` cannot be watched. When Bun runs code (not only a `node` script
 through `bun run`), or Deno records nothing, the result says so, never reports that all is well,
 and `--save` and `--check` fail.
@@ -746,6 +748,18 @@ variables; native programs and package managers are not packages; and Turborepo'
 drops `PYTHONPATH` and `BUN_OPTIONS`, so Python tasks under it are not traced and Bun there goes
 unnoticed (add `BUN_OPTIONS` to `globalPassThroughEnv`).
 `structuredClone(process.env)` fails under the trace.
+
+#### Why there is no `--block`
+
+`trace` reports reads and does not stop them. A hook that refused one would run in the same process
+as the value, and a package could still get it another way: from the env file, through a program it
+starts, or with native code. A blocked run would look protected without being so, and the package
+worth blocking is the one that would try.
+
+For packages that do not hide, `--check` does the job: it fails as soon as one does something new,
+and you look before you accept it. What keeps a key from a package is not giving the program the
+key at all. Deno can also refuse a variable itself (`--deny-env=NAME`), for the whole program, not
+for one package.
 
 ## Protect this machine and repository
 
