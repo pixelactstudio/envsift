@@ -15,7 +15,7 @@ use crate::tui::app::{Action, Effect};
 use crate::tui::look::{Canvas, List, ListId, Rows, cells, ends, focus};
 use crate::tui::project::tone;
 use crate::ui::{
-    Block, Pairs, Text, Tone, accent, bad, bar, dim, good, mark, plural, score, strong,
+    Block, Pairs, Text, Tone, accent, bad, bar, dim, good, mark, plural, score, strong, warn,
 };
 
 /// Lines of the details below the list, with the border.
@@ -166,8 +166,11 @@ impl Leaks {
         match &self.state {
             State::Idle => dim("not checked"),
             State::Looking(_) => dim("looking"),
-            State::Found(found) if found.exposures.is_empty() => good("none found"),
-            State::Found(found) => bad(format!("{} found", found.exposures.len())),
+            State::Found(found) if !found.exposures.is_empty() => {
+                bad(format!("{} found", found.exposures.len()))
+            }
+            State::Found(found) if found.ai.unreadable.is_empty() => good("none found"),
+            State::Found(_) => warn("not all checked"),
         }
     }
 
@@ -243,22 +246,32 @@ impl Leaks {
     }
 }
 
-/// What stands there when no secret was found.
+/// What stands there when no secret was found. Only a complete search gets a check mark.
 fn nothing(result: &Exposed, width: usize) -> Vec<Text> {
-    let mut lines = vec![Text::new(), good("✓ ") + strong("No exposed secrets found")];
-    lines.push(dim(format!("  Looked at {}.", plural(result.files, "file"))));
+    let title = if result.ai.unreadable.is_empty() {
+        good("✓ ") + strong("No exposed secrets found")
+    } else {
+        warn("! ") + strong("No exposed secrets found in what could be read")
+    };
+    let looked = dim(format!("  Looked at {}.", plural(result.files, "file")));
+    // The scan leaves these out without counting them.
+    let limits = dim("  Very large files and files your user cannot read are left out.");
+    let mut lines = vec![Text::new(), title, looked, limits.shorten(width)];
     lines.extend(unread(result, width));
+    let missing = result.ai.unreadable.iter();
+    lines.extend(missing.map(|store| dim(format!("  {store}")).shorten_path(width)));
     lines
 }
 
-/// Files of AI tools that envsift cannot read, so nobody takes silence for an answer.
+/// Says that envsift could not read everything, so that nobody takes silence for an answer.
 fn unread(result: &Exposed, width: usize) -> Vec<Text> {
     let count = result.ai.unreadable.len();
     if count == 0 {
         return Vec::new();
     }
-    let stores = plural(count, "AI store");
-    dim(format!("  {stores} cannot be read, so not checked.")).wrap(width)
+    let stores = plural(count, "store");
+    let line = format!("  Not checked: {stores} of AI tools that envsift cannot read.");
+    vec![warn(line).shorten(width)]
 }
 
 /// How many secrets there are and what is worst about them.

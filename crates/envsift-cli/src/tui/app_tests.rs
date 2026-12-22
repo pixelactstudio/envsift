@@ -832,6 +832,7 @@ fn traces_a_command_while_it_runs() {
     let screen = driver.screen();
     for shown in [
         "● running  3 s",
+        "it cannot read your keyboard",
         "2 variables read",
         "Loaded .env.local by dotenv",
         "! left-pad@1.3.0 lists every variable",
@@ -923,6 +924,30 @@ fn looks_for_leaks_only_when_asked() {
     assert_eq!(driver.keys("d"), Some(Effect::Browse(url)));
     driver.keys("1");
     assert!(driver.screen().contains("Leaks   2 found"));
+}
+
+#[test]
+fn an_incomplete_search_gets_no_check_mark() {
+    let found = |unreadable: &[&str]| {
+        let mut driver = driver();
+        driver.keys("5");
+        driver.press(KeyCode::Enter);
+        let mut result = exposed();
+        result.exposures.clear();
+        result.ai.unreadable = unreadable.iter().map(|&it| it.to_owned()).collect();
+        driver.receive(Msg::Leaks(leaks::News::Found(Ok(result))));
+        let screen = driver.screen();
+        driver.keys("1");
+        (screen, driver.screen())
+    };
+    let (leaks, home) = found(&[]);
+    assert!(leaks.contains("✓ No exposed secrets found"), "{leaks}");
+    assert!(home.contains("Leaks   none found"), "{home}");
+    let (leaks, home) = found(&["~/.cursor/state.vscdb"]);
+    assert!(!leaks.contains('✓'), "{leaks}");
+    assert!(leaks.contains("Not checked: 1 store"), "{leaks}");
+    assert!(leaks.contains("~/.cursor/state.vscdb"), "{leaks}");
+    assert!(home.contains("Leaks   not all checked"), "{home}");
 }
 
 #[test]

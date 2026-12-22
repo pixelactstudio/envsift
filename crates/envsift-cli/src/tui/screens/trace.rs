@@ -371,7 +371,12 @@ impl Trace {
     fn draw_second(&self, canvas: &mut Canvas<'_, '_>, area: Rect) {
         let row = self.rows.get(self.list.at).filter(|_| self.has_details);
         let Some(row) = row else {
-            let inner = canvas.panel(area, &Text::from("Output"), &Text::new(), focus(false));
+            let note = if self.is_running() {
+                dim("it cannot read your keyboard")
+            } else {
+                Text::new()
+            };
+            let inner = canvas.panel(area, &Text::from("Output"), &note, focus(false));
             let hidden = self.output.len().saturating_sub(usize::from(inner.height));
             let lines = self.output.iter().skip(hidden).map(Text::from);
             canvas.lines(inner, &lines.collect::<Vec<_>>());

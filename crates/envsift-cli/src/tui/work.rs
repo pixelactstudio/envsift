@@ -523,8 +523,6 @@ fn editor_arguments(program: &str, path: &str, line: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
