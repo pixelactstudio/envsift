@@ -45,7 +45,6 @@ const EXPECTED_COMMANDS = [
   "setup",
   "drift",
   "check",
-  "chaos",
   "telemetry",
   "completions",
 ]

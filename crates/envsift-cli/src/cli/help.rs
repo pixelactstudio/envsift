@@ -594,7 +594,6 @@ mod tests {
             ("envsift report --port abc", whole),
             ("envsift report --port=", whole),
             ("envsift report --port 99999", port),
-            ("envsift chaos --jobs abc", whole),
         ];
         for (line, why) in cases {
             let (_, advice) = explain(line);

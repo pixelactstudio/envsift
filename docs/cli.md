@@ -13,7 +13,7 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 - [Runtime](#runtime): `trace`
 - [Protect this machine and repository](#protect-this-machine-and-repository): `exposed`,
   `guard`, `panic`
-- [Set up and check](#set-up-and-check): `setup`, `drift`, `check`, `chaos`
+- [Set up and check](#set-up-and-check): `setup`, `drift`, `check`
 - [Utilities](#utilities): `telemetry`, `completions`
 - [Environment variables](#environment-variables)
 
@@ -736,37 +736,6 @@ The [GitHub Action](./github-action.md) runs this command on pull requests.
 
 ```sh
 envsift check --base origin/main
-```
-
-### `envsift chaos`
-
-```text
-envsift chaos --check <URL|CMD> [--timeout <DURATION>] [--jobs <N>] [--break]
-              [--port-env <VAR>] [--schema <zod|json>] -- <COMMAND>...
-```
-
-Learns which variables your app really needs. It starts the app once with every value (the
-baseline), then once per variable with that variable removed, and waits for the health check:
-an HTTP URL that must answer 2xx, or a command that must exit 0. Each variable is classified as
-`required`, `optional` or `unknown`, with the first error line the app printed (values
-redacted). The whole process tree is stopped after each run.
-
-| Flag                   | Effect                                                                                 |
-| ---------------------- | -------------------------------------------------------------------------------------- |
-| `--check <CHECK>`      | Health check: a URL or a command. Required.                                            |
-| `--timeout <DURATION>` | How long to wait for the health check, such as `500ms`, `20s` or `2m`. Default: `20s`. |
-| `--jobs <N>`           | Runs in parallel. Default: 1. Without `--port-env`, runs stay one at a time.           |
-| `--break`              | Also try an invalid value for each variable.                                           |
-| `--port-env <VAR>`     | Variable that holds the port, offset for parallel runs.                                |
-| `--schema <FORMAT>`    | Print a schema of the required variables: `zod` or `json`.                             |
-
-Exit codes: 0; 2 for bad flags; 3 when the baseline run fails the health check.
-
-`--json`: `{ baseline, variables, required, schema }`. With `--schema` in text mode only the
-schema goes to stdout, so you can redirect it to a file.
-
-```sh
-envsift chaos --check http://localhost:3000/health --port-env PORT --jobs 4 -- npm start
 ```
 
 ## Utilities

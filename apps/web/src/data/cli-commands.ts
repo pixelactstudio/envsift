@@ -377,15 +377,6 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     group: "ship",
   },
   {
-    name: "chaos",
-    usage:
-      "envsift chaos --check <url|cmd> [--timeout <s>] [--jobs <n>] -- <command>",
-    summary:
-      "Remove one variable at a time to learn which ones your app really needs.",
-    example: "envsift chaos --check http://localhost:3000/health -- npm start",
-    group: "ship",
-  },
-  {
     name: "telemetry",
     usage: "envsift telemetry <enable|disable|status>",
     summary: "Show or change anonymous usage telemetry.",

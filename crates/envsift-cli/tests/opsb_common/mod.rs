@@ -1,4 +1,4 @@
-//! Helpers for the setup, drift, check and chaos tests: temporary projects, git repositories
+//! Helpers for the setup, drift and check tests: temporary projects, git repositories
 //! and an isolated `envsift` command.
 
 #![allow(dead_code, clippy::unwrap_used)]
