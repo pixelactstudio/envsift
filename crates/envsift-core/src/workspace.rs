@@ -476,6 +476,20 @@ fn find_root(start: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// Whether `folder` belongs to a project: it or a folder above it is a repository or a package. The
+/// home folder is none, also when it is in git. A command that people run anywhere asks this
+/// first, because [`Workspace::discover`] reads everything below the folder.
+pub fn has_project(folder: &Path) -> bool {
+    let is_project = |folder: &Path| {
+        let mut names = packages::MANIFESTS.iter();
+        folder.join(".git").exists() || names.any(|name| folder.join(name).is_file())
+    };
+    canonical(folder)
+        .ancestors()
+        .take_while(|folder| !is_home_or_top(folder))
+        .any(is_project)
+}
+
 fn workspace_kind(folder: &Path) -> Option<WorkspaceKind> {
     let has = |name: &str| folder.join(name).is_file();
     let read = |name: &str| read_small(&folder.join(name)).unwrap_or_default();

@@ -295,6 +295,176 @@ fn merges_into_the_file_of_an_app() {
     assert!(stderr(&unknown).contains("did you mean `web`"));
 }
 
+/// A Next.js app with a local value and one that is only a default.
+fn next_app() -> Setup {
+    let setup = Setup::new();
+    setup.write(
+        "package.json",
+        r#"{"name":"shop","scripts":{"dev":"next dev"},"dependencies":{"next":"16.0.0"}}"#,
+    );
+    setup.write(".env.local", "DB_URL=mine # local\n");
+    setup.write(".env", "DB_URL=default\nPORT=3000\n");
+    setup
+}
+
+#[test]
+fn merges_every_variable_into_the_file_that_wins() {
+    let setup = next_app();
+    setup.write("incoming.env", "DB_URL=new\nPORT=4000\nTOKEN=t\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+
+    let asked = setup.open(&[link, "--merge"]);
+    assert_eq!(asked.status.code(), Some(2), "{}", stderr(&asked));
+    let shown = stdout(&asked);
+    for expected in [
+        ".env.local  0 new, 1 changed, 0 same\n  ~ DB_URL\n",
+        ".env  1 new, 1 changed, 0 same\n  + TOKEN\n  ~ PORT\n",
+    ] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+    assert_eq!(setup.read(".env"), "DB_URL=default\nPORT=3000\n");
+
+    let merged = setup.open(&[link, "--merge", "--yes", "--json"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    let report: Value = serde_json::from_slice(&merged.stdout).unwrap();
+    assert_eq!(report["merge"]["changed"], json!(["DB_URL", "PORT"]));
+    assert_eq!(report["files"][1]["added"], json!(["TOKEN"]));
+    assert_eq!(setup.read(".env.local"), "DB_URL=new # local\n");
+    assert_eq!(setup.read(".env"), "DB_URL=default\nPORT=4000\nTOKEN=t\n");
+
+    // Whoever names a file gets that one, and learns that it has no effect.
+    setup.write("incoming.env", "DB_URL=newer\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let named = setup.open(&[link, "--merge", ".env", "--yes"]);
+    let shown = stderr(&named);
+    let expected = "DB_URL in .env.local wins over the one in .env";
+    assert!(shown.contains(expected), "{shown}");
+    assert!(setup.read(".env").starts_with("DB_URL=newer\n"));
+}
+
+#[test]
+fn reads_only_one_env_file_without_a_project() {
+    let mut setup = Setup::new();
+    setup.work = tempfile::tempdir().unwrap();
+    // In a project, this example would say that new values go to `.env.local`.
+    setup.write(".env.local.example", "TOKEN=\n");
+    setup.write("a/b/c/d/package.json", "{}");
+    setup.write("a/b/c/d/.env", "TOKEN=deep\n");
+    setup.write("incoming.env", "TOKEN=t\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let merged = setup.open(&[link, "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert_eq!(setup.read(".env"), "TOKEN=t\n");
+
+    fs::remove_file(setup.work.path().join(".env")).unwrap();
+    setup.write("package.json", r#"{"dependencies":{"next":"16.0.0"}}"#);
+    // Without it, the root of a repository with other packages is no app of its own.
+    setup.write("next.config.js", "");
+    let merged = setup.open(&[link, "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert_eq!(setup.read(".env.local"), "TOKEN=t\n");
+}
+
+/// A message without its line breaks.
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Puts a file under version control.
+fn track(setup: &Setup, file: &str) {
+    let mut git = std::process::Command::new("git");
+    let git = git.args(["add", "-f", file]).current_dir(setup.work.path());
+    assert!(git.status().unwrap().success());
+}
+
+#[test]
+fn a_file_in_git_gets_no_values() {
+    let setup = next_app();
+    fs::remove_file(setup.work.path().join(".env.local")).unwrap();
+    track(&setup, ".env");
+    setup.write("incoming.env", "PORT=4000\nTOKEN=t\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    // Next.js loads `.env.local` over it.
+    let merged = setup.open(&[link, "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    let shown = stdout(&merged);
+    let expected = "instead of .env, which is in git";
+    assert!(shown.contains(expected), "{shown}");
+    assert_eq!(setup.read(".env.local"), "PORT=4000\nTOKEN=t\n");
+    assert_eq!(setup.read(".env"), "DB_URL=default\nPORT=3000\n");
+    assert!(setup.read(".gitignore").contains("/.env.local\n"));
+
+    // Without a framework there is only `.env`.
+    let setup = Setup::new();
+    setup.write(".env", "PORT=3000\n");
+    track(&setup, ".env");
+    setup.write("incoming.env", "PORT=4000\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let refused = setup.open(&[link, "--merge", "--yes"]);
+    assert_eq!(refused.status.code(), Some(3), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains(".env is in git"));
+    assert_eq!(setup.read(".env"), "PORT=3000\n");
+    let named = setup.open(&[link, "--merge", ".env", "--yes"]);
+    assert!(stderr(&named).contains("tracked by git"));
+    assert_eq!(setup.read(".env"), "PORT=4000\n");
+}
+
+#[test]
+fn a_key_never_arrives_with_only_its_first_line() {
+    let setup = Setup::new();
+    let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+    let text = format!("A=new\nKEY={begin}\nMIIE\ndGFpbA==\n{end}\n");
+    setup.write("incoming.env", &text);
+    let refused = setup.run(&["send", "incoming.env", "--to", "bob"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(stdout(&refused), "");
+    let shown = words(&stderr(&refused));
+    let expected = "KEY on line 2 of incoming.env is a key without quotes";
+    assert!(shown.contains(expected), "{shown}");
+    assert!(shown.contains("--except KEY"), "{shown}");
+    let sent = setup.send(&["incoming.env", "--except", "KEY"]);
+    assert_eq!(sent["names"], json!(["A"]));
+
+    // Older versions and the website send such a file.
+    let bob = envsift_crypto::keys::PublicKey::parse(&setup.bob.public).unwrap();
+    let old = envsift_crypto::seal::encrypt(&[bob], text.as_bytes()).unwrap();
+    fs::write(setup.work.path().join("old.age"), old).unwrap();
+    let local = format!("A=old\nKEY=\"{begin}\\nZm9v\\n{end}\"\n");
+    setup.write(".env", &local);
+    let merged = setup.open(&["old.age", "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert!(stderr(&merged).contains("KEY is left out"));
+    assert_eq!(setup.read(".env"), local.replace("A=old", "A=new"));
+    let only = setup.open(&["old.age", "--merge", "--yes", "--only", "KEY"]);
+    assert_eq!(only.status.code(), Some(3), "{}", stderr(&only));
+}
+
+#[cfg(unix)]
+#[test]
+fn does_not_write_through_a_link_that_came_with_the_repository() {
+    let setup = Setup::new();
+    let elsewhere = setup.config.path().join("elsewhere");
+    fs::write(&elsewhere, "A=1\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, setup.work.path().join(".env")).unwrap();
+    setup.write("incoming.env", "B=2\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let refused = setup.open(&[link, "--merge", "--yes"]);
+    assert_eq!(refused.status.code(), Some(3), "{}", stderr(&refused));
+    let shown = words(&stderr(&refused));
+    assert!(shown.contains("outside of the project"), "{shown}");
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "A=1\n");
+
+    let named = setup.open(&[link, "--merge", ".env", "--yes"]);
+    assert!(named.status.success(), "{}", stderr(&named));
+    assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "A=1\nB=2\n");
+}
+
 #[test]
 fn send_then_open_round_trip() {
     let config = tempfile::tempdir().unwrap();

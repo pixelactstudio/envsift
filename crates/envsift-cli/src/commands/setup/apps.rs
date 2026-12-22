@@ -26,7 +26,7 @@ use crate::share::select::matches;
 use crate::ui::{self, plural, prompt};
 
 /// The file `setup` writes when nothing says otherwise.
-const ENV: &str = ".env";
+pub(super) const ENV: &str = ".env";
 
 /// Env files for a developer's machine. The example file of another one, such as
 /// `.env.docker.example`, is only filled in when somebody names it.
@@ -198,35 +198,6 @@ pub fn pick(ctx: &Context, args: &SetupArgs) -> Result<Picked, CliError> {
     Ok(picked)
 }
 
-/// The env file where values for an app belong, and the root of the repository: of the files that
-/// the app loads and that are not in git, the one that the others win over.
-pub fn env_file_of(ctx: &Context, name: &str) -> Result<(PathBuf, PathBuf), CliError> {
-    let args = SetupArgs::default();
-    let repository = Repository::read(ctx, &args)?;
-    let workspace = &repository.workspace;
-    let Some(folder) = repository.folder(name) else {
-        return Err(repository.unknown(name));
-    };
-    let app = workspace.apps.iter().find(|app| app.dir == folder);
-    let is_private = |path: &&str| {
-        let file = workspace.env_file(path);
-        file.is_some_and(|file| !file.is_example() && !file.tracked)
-    };
-    let mut loaded = app.map_or_else(Vec::new, |app| workspace.env_files_of(app, None));
-    // The strongest file comes first.
-    loaded.reverse();
-    let known = loaded.iter().map(AppEnvFile::real_path).find(is_private);
-    let file = match known {
-        Some(path) => repository.path(path),
-        None => match repository.app(name) {
-            Ok(job) => job.template.target,
-            // Without an example file.
-            Err(_) => repository.path(&join(&folder, ENV)),
-        },
-    };
-    Ok((workspace.root.clone(), file))
-}
-
 /// The example file that the person names.
 fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, CliError> {
     let name = path.display().to_string();
@@ -308,7 +279,7 @@ fn local_name(example: &str) -> Option<&'static str> {
         .find(|known| Path::new(known) == name)
 }
 
-fn join(folder: &str, name: &str) -> String {
+pub(super) fn join(folder: &str, name: &str) -> String {
     if folder.is_empty() {
         name.to_owned()
     } else {
@@ -338,18 +309,18 @@ fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
 }
 
 /// The apps of the repository around the folder of the command.
-struct Repository<'a> {
+pub(super) struct Repository<'a> {
     ctx: &'a Context,
     args: &'a SetupArgs,
-    workspace: Workspace,
+    pub(super) workspace: Workspace,
     /// The same without the content of the env files, which makes it quick to copy.
     outline: Workspace,
     /// Folder of the command, relative to the root of the repository.
-    here: String,
+    pub(super) here: String,
 }
 
 impl<'a> Repository<'a> {
-    fn read(ctx: &'a Context, args: &'a SetupArgs) -> Result<Self, CliError> {
+    pub(super) fn read(ctx: &'a Context, args: &'a SetupArgs) -> Result<Self, CliError> {
         let workspace =
             Workspace::discover(&ctx.root).map_err(|error| CliError::Usage(error.to_string()))?;
         let mut outline = workspace.clone();
@@ -366,7 +337,7 @@ impl<'a> Repository<'a> {
         })
     }
 
-    fn path(&self, relative: &str) -> PathBuf {
+    pub(super) fn path(&self, relative: &str) -> PathBuf {
         if relative.is_empty() {
             self.workspace.root.clone()
         } else {
@@ -430,7 +401,7 @@ impl<'a> Repository<'a> {
     }
 
     /// The app that `--app` names.
-    fn app(&self, name: &str) -> Result<Job, CliError> {
+    pub(super) fn app(&self, name: &str) -> Result<Job, CliError> {
         let Some(folder) = self.folder(name) else {
             return Err(self.unknown(name));
         };
@@ -454,7 +425,7 @@ impl<'a> Repository<'a> {
     }
 
     /// The folder `--app` means: one of an app, or one with an example file.
-    fn folder(&self, name: &str) -> Option<String> {
+    pub(super) fn folder(&self, name: &str) -> Option<String> {
         if let Some(app) = self.workspace.app(name) {
             return Some(app.dir.clone());
         }
@@ -601,7 +572,7 @@ impl<'a> Repository<'a> {
     }
 
     /// The repository as it is when there is an env file at `path`.
-    fn outline_with(&self, path: &str) -> Workspace {
+    pub(super) fn outline_with(&self, path: &str) -> Workspace {
         let mut workspace = self.outline.clone();
         let files = &mut workspace.env_files;
         if let Err(at) = files.binary_search_by(|file| file.path.as_str().cmp(path)) {
@@ -699,7 +670,7 @@ impl<'a> Repository<'a> {
         format!("run one of these:\n{}", lines.join("\n"))
     }
 
-    fn unknown(&self, name: &str) -> CliError {
+    pub(super) fn unknown(&self, name: &str) -> CliError {
         let error = CliError::Usage(format!("there is no app {name} in this repository"));
         let names = self.workspace.apps.iter().map(|app| self.name_of(&app.dir));
         let names: BTreeSet<String> = names.collect();
