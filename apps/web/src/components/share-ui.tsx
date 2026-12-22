@@ -334,7 +334,8 @@ export function ShareResult({
   description: string
   link: string
   file: string
-  age: Uint8Array<ArrayBuffer>
+  /** Left out when the payload says more than a raw age file can hold. */
+  age?: Uint8Array<ArrayBuffer>
   filename: string
   children?: ReactNode
 }) {
@@ -365,13 +366,15 @@ export function ShareResult({
             filename={`${filename}.envsift`}
             label="Download .envsift"
           />
-          <DownloadAction
-            tool={tool}
-            data={age}
-            filename={`${filename}.age`}
-            type="application/octet-stream"
-            label="Download .age"
-          />
+          {age ? (
+            <DownloadAction
+              tool={tool}
+              data={age}
+              filename={`${filename}.age`}
+              type="application/octet-stream"
+              label="Download .age"
+            />
+          ) : null}
         </div>
         {children}
       </CardContent>
