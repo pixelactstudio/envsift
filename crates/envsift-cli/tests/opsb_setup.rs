@@ -220,6 +220,30 @@ fn a_dry_run_shows_the_plan_and_writes_nothing() {
     assert_eq!(names(&report["filled"]), ["DATABASE_URL", "AUTH_SECRET"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn does_not_write_through_a_link_that_came_with_the_repository() {
+    use std::os::unix::fs::symlink;
+
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\n");
+    let elsewhere = project.outside("elsewhere");
+    std::fs::write(&elsewhere, "A=1\n").unwrap();
+    symlink(&elsewhere, project.root.join(".env")).unwrap();
+    let run = output(project.envsift().args(["setup", "--yes"]), 3);
+    let printed = opsb_common::describe(&run);
+    assert!(printed.contains("elsewhere"), "{printed}");
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "A=1\n");
+
+    // Whoever names the file means it.
+    output(
+        project.envsift().args(["setup", "--yes", "--out", ".env"]),
+        0,
+    );
+    let text = std::fs::read_to_string(&elsewhere).unwrap();
+    assert_eq!(text, "A=1\nPORT=3000\n");
+}
+
 #[test]
 fn never_prints_a_password() {
     let project = Project::empty();

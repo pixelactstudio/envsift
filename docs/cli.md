@@ -294,21 +294,32 @@ Decrypts a link, a `.envsift` file or a raw `.age` file. Signed payloads are che
 sender's GitHub keys before anything is decrypted. In a terminal envsift asks what to do with
 variables; otherwise the text is printed to stdout.
 
-`--merge` and `--app` show which variables are new (`+`), change (`~`) or stay the same (`=`), and
-ask whether to take all of them, only the new ones, or some. The rest of the file stays as it is.
-In a git repository, envsift also makes sure that git ignores the file it writes, and warns when
-the file is tracked already.
+`--merge` puts every variable into the env file that your app takes it from: the file that wins in
+the load order, which `envsift why` shows, and `.env` or the file you set up for new ones. It shows,
+per file, which variables are new (`+`), change (`~`) or stay the same (`=`), and asks whether to
+take all of them, only the new ones, or some. The rest of the files stays as it is. `--app` does the
+same for another app of a monorepo. With `--merge <FILE>` everything goes into that file, and
+envsift says when another file wins over it.
 
-| Flag                      | Effect                                                                               |
-| ------------------------- | ------------------------------------------------------------------------------------ |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with.                                         |
-| `--print`                 | Print the decrypted text to stdout (the default without a terminal).                 |
-| `--write <FILE>`          | Write the decrypted text to a file.                                                  |
-| `--merge [FILE]`          | Preview and merge the decrypted values into a file. Default: `.env`.                 |
-| `--app <NAME>`            | The same for the env file that this app of a monorepo loads: its name or its folder. |
-| `--only <NAME>`           | Take only these variables. `*` matches any text.                                     |
-| `--except <NAME>`         | Take all variables but these.                                                        |
-| `-y`, `--yes`             | Do not ask before writing or merging.                                                |
+A file that is in git gets no values. When your framework loads a private file over it, such as
+`.env.local`, the values go there; otherwise envsift asks first. It also asks before it writes
+through a link that leads out of the project, because a cloned repository can contain one. `--yes`
+answers neither question: name the file to write there. In a git repository, envsift also makes sure
+that git ignores the files it writes.
+
+A private key over several lines without quotes gives programs only its first line. `send` refuses
+to send one, and `--merge` leaves it out.
+
+| Flag                      | Effect                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with.                                              |
+| `--print`                 | Print the decrypted text to stdout (the default without a terminal).                      |
+| `--write <FILE>`          | Write the decrypted text to a file.                                                       |
+| `--merge [FILE]`          | Preview and merge the values, each into the env file that wins, or all of them into FILE. |
+| `--app <NAME>`            | The same for another app of a monorepo: its name or its folder.                           |
+| `--only <NAME>`           | Take only these variables. `*` matches any text.                                          |
+| `--except <NAME>`         | Take all variables but these.                                                             |
+| `-y`, `--yes`             | Do not ask before writing or merging.                                                     |
 
 Without `-i`, envsift tries `ENVSIFT_IDENTITY`, your envsift identity, `~/.ssh/id_ed25519` and
 `~/.ssh/id_rsa`. Passphrase-protected keys are prompted for.
@@ -316,8 +327,9 @@ Without `-i`, envsift tries `ENVSIFT_IDENTITY`, your envsift identity, `~/.ssh/i
 Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or decrypted, or when
 the sender's end date has passed.
 
-`--json`: `{ from, to, kind, signature, note, expiresAt, text, written, merge }`. `signature` is
-`verified`, `unsigned` or `unchecked`; `text` is included only when nothing is written.
+`--json`: `{ from, to, kind, signature, note, expiresAt, text, written, merge, files }`. `signature`
+is `verified`, `unsigned` or `unchecked`; `text` is included only when nothing is written. After a
+merge, `files` has the names per file, `merge` those of all files, and `written` is the first file.
 
 ```sh
 envsift open ./from-octocat.envsift --merge
@@ -771,8 +783,9 @@ value anyway. At the end it offers to check that the local databases and service
 Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
 value in the file while `setup` asks for it, that value stays and the question comes again. The file
 is replaced in one step, so a full disk or a crash leaves the old one. `.env` is kept out of git,
-and values in `.env.local`, `.env.development` and `.env.development.local` count as set.
-Passwords and other secrets are never printed.
+and values in `.env.local`, `.env.development` and `.env.development.local` count as set. When the
+file is a link that leads out of the project, `setup` asks before it writes there; with `--yes` it
+stops, unless `--out` names the file. Passwords and other secrets are never printed.
 
 **In a repository with several apps**, `envsift setup` fills in the example file of the folder you
 are in. At the root of a repository where each app has its own, it asks which ones to set up.

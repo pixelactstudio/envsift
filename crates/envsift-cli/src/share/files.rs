@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::commands::Context;
 use crate::error::CliError;
+use crate::ui::prompt;
 
 /// Most links followed to find a file. The limit of Linux.
 const MAX_LINKS: usize = 40;
@@ -50,6 +51,50 @@ pub fn is_inside(root: &Path, path: &Path) -> bool {
     })
 }
 
+/// Whether writing to `path` changes a file of the project in `root`. A repository can have links
+/// that lead to other files of the person who cloned it, or into the folder of git.
+pub fn is_in_project(root: &Path, path: &Path) -> bool {
+    let target = follow_links(path);
+    let (Ok(root), Ok(folder), Some(name)) = (
+        root.canonicalize(),
+        folder_of(&target).canonicalize(),
+        target.file_name(),
+    ) else {
+        return false;
+    };
+    let is_git = |part: Component<'_>| part.as_os_str().eq_ignore_ascii_case(".git");
+    let target = folder.join(name);
+    let inside = target.strip_prefix(root);
+    inside.is_ok_and(|inside| !inside.components().any(is_git))
+}
+
+/// Refuses to write through a link that leads out of the project in `root`: whoever made the
+/// repository chose where it leads. Some people keep one env file elsewhere and link to it, so
+/// with `can_ask` they can say that the link is theirs. Not for a path that a person typed.
+pub fn check_link(root: &Path, file: &Path, can_ask: bool) -> Result<(), CliError> {
+    if is_in_project(root, file) {
+        return Ok(());
+    }
+    let real = file.canonicalize().unwrap_or_else(|_| follow_links(file));
+    let leads = format!("{} leads to {}", shown(file), real.display());
+    if !can_ask {
+        return Err(
+            CliError::failed("outside_project", format!("{leads}, outside of the project"))
+                .why("a repository can have links to any file on this machine")
+                .next_step(
+                    "if the link is yours, run this in a terminal without `--yes`, or name the \
+                     file to write",
+                ),
+        );
+    }
+    let question = format!("{leads}, outside of the project. Did you make that link?");
+    if prompt::confirm(&question, false)? {
+        Ok(())
+    } else {
+        Err(CliError::failed("cancelled", "nothing was written"))
+    }
+}
+
 /// A path as people see it: relative to the folder the command runs in.
 pub fn shown(path: &Path) -> String {
     let path = path.strip_prefix(".").unwrap_or(path);
@@ -83,10 +128,7 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         return OpenOptions::new().write(true).open(path)?.write_all(bytes);
     }
     let target = follow_links(path);
-    let folder = target
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let folder = folder_of(&target);
     fs::create_dir_all(folder)?;
     match rename_over(&target, folder, existing.as_ref(), bytes, private) {
         Err(error) if existing.is_some() && forbids_renaming(&error) => {
@@ -106,6 +148,13 @@ fn follow_links(path: &Path) -> PathBuf {
         target = target.parent().unwrap_or(Path::new("")).join(link);
     }
     target
+}
+
+/// The folder a file is in, `.` for a bare name.
+fn folder_of(file: &Path) -> &Path {
+    let folder = file.parent();
+    let folder = folder.filter(|folder| !folder.as_os_str().is_empty());
+    folder.unwrap_or(Path::new("."))
 }
 
 /// Writes a new file next to `target` and moves it over `target`. Its name starts with the name
@@ -326,6 +375,35 @@ mod tests {
         write_private(&app.join(".env"), b"AGAIN=1\n").unwrap();
         assert!(app.join(".env").is_symlink());
         assert_eq!(read(&shared), "AGAIN=1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn knows_which_links_lead_out_of_the_project() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir(dir.path().join("home")).unwrap();
+        fs::write(dir.path().join("home/notes"), "").unwrap();
+        for (name, target) in [
+            ("own", "shared.env"),
+            ("out", "../home/notes"),
+            ("absent", "../home/new"),
+            ("twice", "out"),
+            ("hook", ".git/config"),
+            ("folder", "../home"),
+        ] {
+            symlink(target, root.join(name)).unwrap();
+        }
+        for name in ["new", ".gitignore", "own"] {
+            assert!(is_in_project(&root, &root.join(name)), "{name}");
+        }
+        let outside = ["out", "absent", "twice", "hook", "folder/new", "missing/new"];
+        for name in outside {
+            assert!(!is_in_project(&root, &root.join(name)), "{name}");
+        }
     }
 
     #[cfg(unix)]

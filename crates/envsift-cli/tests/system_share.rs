@@ -110,6 +110,50 @@ fn open_asks_where_the_values_go() {
 }
 
 #[test]
+fn open_asks_before_it_writes_where_others_can_read_or_choose() {
+    let setup = Setup::new();
+    setup.write("incoming.env", "TOKEN=not-a-real-token\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let env = setup.work.path().join(".env");
+
+    // A file in git.
+    setup.write(".env", "TOKEN=old\n");
+    let mut git = std::process::Command::new("git");
+    let git = git.args(["add", ".env"]).current_dir(setup.work.path());
+    assert!(git.status().unwrap().success());
+    let question = "TOKEN would be committed. Write there anyway?";
+    let (code, screen) = open(&setup, &[link, "--merge"], &[(question, "\r")]);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(screen.contains("Nothing written."), "{screen}");
+    assert_eq!(setup.read(".env"), "TOKEN=old\n");
+    let yes = [(question, "y\r"), ("Merge into .env?", "\r")];
+    let (code, screen) = open(&setup, &[link, "--merge"], &yes);
+    assert_eq!(code, Some(0), "{screen}");
+    assert_eq!(setup.read(".env"), "TOKEN=not-a-real-token\n");
+
+    // A link to a file of the person.
+    let shared = setup.config.path().join("shared.env");
+    fs::write(&shared, "").unwrap();
+    fs::remove_file(&env).unwrap();
+    let mut git = std::process::Command::new("git");
+    let git = git.args(["rm", "-qf", "--cached", ".env"]);
+    assert!(git.current_dir(setup.work.path()).status().unwrap().success());
+    std::os::unix::fs::symlink(&shared, &env).unwrap();
+    let (merge, question) = ("Merge into .env?", "make that link?");
+    let no = [(merge, "\r"), (question, "\r")];
+    let (code, screen) = open(&setup, &[link, "--merge"], &no);
+    assert_eq!(code, Some(3), "{screen}");
+    assert_eq!(fs::read_to_string(&shared).unwrap(), "");
+    let yes = [(merge, "\r"), (question, "y\r")];
+    let (code, screen) = open(&setup, &[link, "--merge"], &yes);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(screen.contains("shared.env"), "{screen}");
+    let text = fs::read_to_string(&shared).unwrap();
+    assert_eq!(text, "TOKEN=not-a-real-token\n");
+}
+
+#[test]
 fn a_backup_needs_the_same_passphrase_twice() {
     let old = Setup::new();
     let new = Setup::new();
