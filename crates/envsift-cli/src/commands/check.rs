@@ -26,7 +26,7 @@ use self::markdown::{CheckOutcome, NewVariable};
 use super::drift::http::Http;
 use super::drift::providers::Provider;
 use super::drift::{self, Local, Request};
-use super::setup::{self, EXAMPLE_FILES};
+use super::setup::{self, EXAMPLE_FILE};
 use super::{CommandResult, Context};
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
@@ -54,7 +54,7 @@ pub fn run(ctx: &Context, args: &CheckArgs) -> CommandResult {
     let documented = documented_names(&ctx.root)?;
     let mut outcome = CheckOutcome {
         base: base.short().to_owned(),
-        example: example_name(&ctx.root).to_owned(),
+        example: example_name(&ctx.root),
         changed_files: files.len(),
         variables: new_variables(&ctx.root, &base.commit, &files, &documented),
         ..CheckOutcome::default()
@@ -82,12 +82,8 @@ pub fn run(ctx: &Context, args: &CheckArgs) -> CommandResult {
 }
 
 /// The example file in use, or `.env.example` when there is none.
-fn example_name(root: &Path) -> &'static str {
-    EXAMPLE_FILES
-        .iter()
-        .find(|name| root.join(name).is_file())
-        .copied()
-        .unwrap_or(EXAMPLE_FILES[0])
+fn example_name(root: &Path) -> String {
+    setup::example_file(root).unwrap_or_else(|| EXAMPLE_FILE.to_owned())
 }
 
 /// Names listed in the example/schema files and in the team files (`.envsift/*.env`).

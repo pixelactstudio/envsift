@@ -17,7 +17,7 @@ use envsift_core::compose::{self, COMPOSE_FILES, Service};
 use envsift_core::needs::{self, Need};
 use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
-use envsift_core::scanner::{ScanError, ScanOptions, scan, scan_source};
+use envsift_core::scanner::{ScanError, ScanOptions, Usage, scan, scan_source};
 use envsift_core::schema::{Certainty, Generate, GenerateError, SchemaItem, split_url};
 use envsift_core::suggest::suggestions;
 use zeroize::Zeroizing;
@@ -204,6 +204,8 @@ struct Sources<'a> {
     files: &'a [(String, Values)],
     /// Env files of the other apps.
     others: &'a [(String, Values)],
+    /// The same without the values that everybody can read in the repository.
+    private: &'a [(String, Values)],
     team: Option<&'a Values>,
     composes: &'a [ComposeFile],
     /// Variables the compose files read, such as `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}`.
@@ -238,11 +240,13 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         from.push(read_from(ctx, path)?);
     }
     let others = read_files(&job.base, &job.others)?;
+    let private = without_public(&others, &read_files(&job.base, &job.public)?);
     let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
     let team = read_team(ctx, args, &mut warnings);
     let sources = Sources {
         files: &from,
         others: &others,
+        private: &private,
         team: team.as_ref(),
         composes: &composes,
         compose_reads: &compose_reads,
@@ -313,15 +317,20 @@ fn keep_read(items: &mut Vec<SchemaItem>, job: &Job, example: &str) -> Result<()
     let mut read = BTreeSet::new();
     for folder in &job.code {
         let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
-        read.extend(report.usages.into_iter().map(|usage| usage.variable));
+        let is_own = |usage: &Usage| {
+            let path = folder.join(&usage.file);
+            !job.skipped.iter().any(|skipped| path.starts_with(skipped))
+        };
+        let own = report.usages.into_iter().filter(is_own);
+        read.extend(own.map(|usage| usage.variable));
     }
     items.retain(|item| read.contains(&item.name));
     if items.is_empty() {
         let app = job.apps.join(", ");
-        return Err(CliError::Usage(format!(
-            "{app} reads none of the variables in {example}"
-        ))
-        .next_step("it needs no env file, or an example file of its own"));
+        return Err(
+            CliError::Usage(format!("{app} reads none of the variables in {example}"))
+                .next_step("it needs no env file, or an example file of its own"),
+        );
     }
     Ok(())
 }
@@ -386,6 +395,22 @@ pub fn read_files<'a>(
         }
     }
     Ok(files)
+}
+
+/// The values in `files` that are not in a `public` file for the same variable.
+fn without_public(files: &[(String, Values)], public: &[(String, Values)]) -> Vec<(String, Values)> {
+    let public: BTreeSet<(&str, &str)> = public
+        .iter()
+        .flat_map(|(_, values)| values)
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let is_private = |pair: &&(String, Zeroizing<String>)| {
+        !public.contains(&(pair.0.as_str(), pair.1.as_str()))
+    };
+    files
+        .iter()
+        .map(|(file, values)| (file.clone(), values.iter().filter(is_private).cloned().collect()))
+        .collect()
 }
 
 /// The first file with a value for `name` that is not blank.
@@ -487,7 +512,8 @@ fn read_code(
     let _spinner = Spinner::start(ctx.output, "Reading what the code needs");
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for folder in &job.code {
-        let found = needs::find(folder, &open).map_err(|error| unreadable(&error))?;
+        let found = needs::find(folder, &open, &job.skipped);
+        let found = found.map_err(|error| unreadable(&error))?;
         for (name, mut need) in found {
             need.file = relative(&job.base, &folder.join(&need.file));
             let known = needs.get(&name);
@@ -577,13 +603,22 @@ fn propose(
     if let Some(spec) = item.generate_hint {
         return random(spec, "").map(|value| Some(Proposal { offer, ..value }));
     }
+    // The app next to it does not use the secret from the example, so this one must not either.
+    // Every server has a password of its own.
+    let is_password = item.name.ends_with("PASSWORD");
+    if default.is_some() && item.sensitive && !is_password {
+        if let Some((file, value)) = find_value(sources.private, &item.name) {
+            if item.validate(value).is_ok() {
+                return Ok(Some(found(value.clone(), Source::File(file.to_owned()))));
+            }
+        }
+    }
     if default.is_some() && !item.default_is_template() {
         return Ok(default);
     }
     let generator = known_generator(item, sources);
     // `${AUTH_SECRET:-secret}` in a compose file is a default that everybody can read, and Compose
     // takes the real value from this file. A database keeps its first password, so that one stays.
-    let is_password = item.name.ends_with("PASSWORD");
     let is_read = sources.compose_reads.contains(&item.name);
     if let Some((spec, prefix)) = generator.filter(|_| is_read && !is_password) {
         return random(spec, prefix).map(|value| Some(Proposal { offer, ..value }));
@@ -696,10 +731,17 @@ mod tests {
         let compose_reads = BTreeSet::from(compose_reads);
         let others = [(
             "apps/api/.env".to_owned(),
-            pairs(&[("JWT_SECRET", "api-secret"), ("PARTNER_ID", "7")]),
+            pairs(&[
+                ("JWT_SECRET", "api-secret"),
+                ("PARTNER_ID", "7"),
+                ("SIGNING_SECRET", "committed"),
+                ("SMTP_PASSWORD", "api-password"),
+            ]),
         )];
+        let public = [(String::new(), pairs(&[("SIGNING_SECRET", "committed")]))];
         let sources = Sources {
             others: &others,
+            private: &without_public(&others, &public),
             files,
             team: Some(team),
             composes: &composes,
@@ -782,6 +824,15 @@ mod tests {
                 "JWT_SECRET=api-secret (file:apps/api/.env)",
                 "SYNC_SECRET=0101 (generated)",
                 "PARTNER_ID=7 (file:apps/api/.env?)",
+            ]
+        );
+        // Also when the example has one, unless the other app took its own from an example too.
+        assert_eq!(
+            required("JWT_SECRET=a1b2c3d4\nSIGNING_SECRET=e5f6a7b8\nSMTP_PASSWORD=mail\n"),
+            [
+                "JWT_SECRET=api-secret (file:apps/api/.env)",
+                "SIGNING_SECRET=e5f6a7b8 (default)",
+                "SMTP_PASSWORD=mail (default)",
             ]
         );
     }

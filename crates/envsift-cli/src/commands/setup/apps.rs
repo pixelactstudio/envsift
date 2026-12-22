@@ -24,7 +24,7 @@ use super::template::{MAX_LISTED, SCHEMA_FILE, Template, no_example, relative, w
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::files::{read_optional, resolve};
-use crate::ui::{plural, prompt};
+use crate::ui::{self, plural, prompt};
 
 /// The file `setup` writes when nothing says otherwise.
 const ENV: &str = ".env";
@@ -59,6 +59,9 @@ const NOT_APPS: &[&str] = &[
 /// Apps shown at once.
 const ROWS: usize = 12;
 
+/// Room for the marks in front of a row and the longest [`Job::status`].
+const STATUS_WIDTH: usize = 40;
+
 /// One env file to fill in.
 pub struct Job {
     /// Names of the apps as `--app` takes them. Empty for the folder the command runs in.
@@ -73,8 +76,12 @@ pub struct Job {
     pub loaded: Vec<PathBuf>,
     /// Env files of the other apps.
     pub others: Vec<PathBuf>,
+    /// Env files with values that everybody can read, because they are examples or in git.
+    pub public: Vec<PathBuf>,
     /// Folders with the code that reads the values.
     pub code: Vec<PathBuf>,
+    /// Folders in there with code of other apps.
+    pub skipped: Vec<PathBuf>,
     /// Folders that may have compose files.
     pub services: Vec<PathBuf>,
     /// Whether the example is for other apps too, so that only what the code reads counts.
@@ -113,7 +120,11 @@ impl Job {
             return format!("{}, not set up yet", plural(items.len(), "variable"));
         };
         let document = parse(&text);
-        let is_set = |name: &str| document.get(name).is_some_and(|entry| !entry.value.is_empty());
+        let is_set = |name: &str| {
+            document
+                .get(name)
+                .is_some_and(|entry| !entry.value.is_empty())
+        };
         let set = items.iter().filter(|item| is_set(&item.name)).count();
         format!("{set} of {} set", items.len())
     }
@@ -167,10 +178,10 @@ pub fn pick(ctx: &Context, args: &SetupArgs) -> Result<Picked, CliError> {
         }
     };
     if args.out.is_some() && picked.jobs.len() > 1 {
-        return Err(
-            CliError::Usage("`--out` names one file, but there are several to write".into())
-                .next_step("pick one app with `--app`"),
-        );
+        return Err(CliError::Usage(
+            "`--out` names one file, but there are several to write".into(),
+        )
+        .next_step("pick one app with `--app`"));
     }
     let has_match = |job: &Job| {
         let items = &job.template.schema.items;
@@ -201,7 +212,9 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         base: ctx.root.clone(),
         repository: ctx.root.clone(),
         others: Vec::new(),
+        public: Vec::new(),
         code: vec![ctx.root.clone()],
+        skipped: Vec::new(),
         services: vec![ctx.root.clone()],
         only_read: false,
     })
@@ -221,6 +234,7 @@ fn joined(jobs: Vec<Job>) -> Vec<Job> {
         for (known, new) in [
             (&mut known.code, job.code),
             (&mut known.services, job.services),
+            (&mut known.skipped, job.skipped),
         ] {
             for folder in new {
                 if !known.contains(&folder) {
@@ -256,9 +270,6 @@ fn with_overrides(target: &Path, mut loaded: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// The env file a template stands for, when it is one for a developer's machine.
 fn local_name(example: &str) -> Option<&'static str> {
-    if matches!(example, "example.env" | ".example.env") {
-        return Some(ENV);
-    }
     let name = without_ending(Path::new(example))?;
     LOCAL_FILES
         .iter()
@@ -284,6 +295,21 @@ fn is_picked(picked: &[ListOption<&String>]) -> Result<Validation, CustomUserErr
     })
 }
 
+/// The env files `app` loads, when `path` is one of them.
+fn loaded_by(workspace: &Workspace, app: &App, path: &str) -> Option<Vec<String>> {
+    let is_it = |file: &AppEnvFile| file.path == path || file.real_path() == path;
+    let mut loaded = workspace.env_files_of(app, None);
+    if !loaded.iter().any(is_it) {
+        // `dotenv -- turbo dev` in the root package hands its file to every app.
+        let root = workspace.env_files_of(workspace.apps.first()?, None);
+        let is_shared =
+            |file: &AppEnvFile| is_it(file) && matches!(file.reason, LoadReason::Script { .. });
+        loaded.push(root.into_iter().find(is_shared)?);
+    }
+    let real = loaded.iter().map(|file| file.real_path().to_owned());
+    Some(real.collect())
+}
+
 /// Characters in the longest text.
 fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
     let lengths = texts.map(|text| text.chars().count());
@@ -295,20 +321,27 @@ struct Repository<'a> {
     ctx: &'a Context,
     args: &'a SetupArgs,
     workspace: Workspace,
+    /// The same without the content of the env files, which makes it quick to copy.
+    outline: Workspace,
     /// Folder of the command, relative to the root of the repository.
     here: String,
 }
 
 impl<'a> Repository<'a> {
     fn read(ctx: &'a Context, args: &'a SetupArgs) -> Result<Self, CliError> {
-        let workspace = Workspace::discover(&ctx.root)
-            .map_err(|error| CliError::Usage(error.to_string()))?;
+        let workspace =
+            Workspace::discover(&ctx.root).map_err(|error| CliError::Usage(error.to_string()))?;
+        let mut outline = workspace.clone();
+        for file in &mut outline.env_files {
+            file.document = Document::default();
+        }
         let full = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         Ok(Self {
             here: relative(&full(&workspace.root), &full(&ctx.root)),
             ctx,
             args,
             workspace,
+            outline,
         })
     }
 
@@ -382,7 +415,8 @@ impl<'a> Repository<'a> {
         };
         let app = self.workspace.apps.iter().find(|app| app.dir == folder);
         let example = match app {
-            Some(app) => self.example_for(app),
+            // Whoever names an app means it, whatever its example file is called.
+            Some(app) => self.example_for(app).or_else(|| self.any_example_of(app)),
             None => self.example_in(&folder),
         };
         let Some(example) = example else {
@@ -433,20 +467,22 @@ impl<'a> Repository<'a> {
 
     /// The example file for an app: its own, else the closest one above it.
     fn example_for(&self, app: &App) -> Option<&EnvFile> {
-        let own = || {
-            let example = self.workspace.env_file(app.example.as_deref()?)?;
-            (example.directory() == app.dir).then_some(example)
-        };
         Path::new(&app.dir)
             .ancestors()
             .filter_map(Path::to_str)
             .find_map(|folder| self.example_in(folder))
-            .or_else(own)
+    }
+
+    /// The example file in the folder of an app, also one that is not for a developer's machine.
+    fn any_example_of(&self, app: &App) -> Option<&EnvFile> {
+        let example = self.workspace.env_file(app.example.as_deref()?)?;
+        (example.directory() == app.dir).then_some(example)
     }
 
     fn job_for(&self, app: &App, example: &EnvFile) -> Result<Job, CliError> {
-        // The code of a library runs in the apps that use it, with their values.
-        if !app.is_app && example.directory() != app.dir {
+        // The code of a library runs in the apps that use it, with their values, and the root of
+        // a repository stands for everything that has no example file of its own.
+        if !app.is_app {
             return self.place(example);
         }
         self.job(example, &app.dir, &[app])
@@ -468,7 +504,10 @@ impl<'a> Repository<'a> {
         let own = local_name(example.file_name()).unwrap_or(ENV);
         let candidates = [join(home, own), join(home, ENV), join(folder, ENV)];
         let found = candidates.into_iter().find_map(|path| {
-            let loaded = apps.iter().find_map(|app| self.loaded_with(app, &path))?;
+            let workspace = self.outline_with(&path);
+            let loaded = apps
+                .iter()
+                .find_map(|app| loaded_by(&workspace, app, &path))?;
             Some((path, loaded))
         });
         let (file, loaded) = found.unwrap_or_else(|| {
@@ -503,14 +542,19 @@ impl<'a> Repository<'a> {
 
         let mut code = vec![folder];
         let used = apps.iter().flat_map(|app| &app.uses).map(String::as_str);
-        for used in used.collect::<BTreeSet<&str>>() {
-            let is_known = |known: &&str| Path::new(used).starts_with(known);
-            if !code.iter().any(is_known) {
-                code.push(used);
-            }
-        }
+        let used: BTreeSet<&str> = used.collect();
+        code.extend(used.iter().filter(|used| !Path::new(used).starts_with(folder)));
+        let skipped = self.workspace.apps.iter().filter(|other| {
+            other.dir != folder
+                && Path::new(&other.dir).starts_with(folder)
+                && !used.contains(other.dir.as_str())
+                && !apps.iter().any(|app| app.dir == other.dir)
+        });
+        let skipped = skipped.map(|other| self.path(&other.dir)).collect();
         let mut services = vec![
-            target.parent().map_or_else(|| base.clone(), Path::to_path_buf),
+            target
+                .parent()
+                .map_or_else(|| base.clone(), Path::to_path_buf),
             self.path(folder),
             base.clone(),
             self.workspace.root.clone(),
@@ -525,15 +569,16 @@ impl<'a> Repository<'a> {
             base,
             repository: self.workspace.root.clone(),
             others: Vec::new(),
+            public: Vec::new(),
             code: code.into_iter().map(|folder| self.path(folder)).collect(),
+            skipped,
             services,
         })
     }
 
-    /// The env files `app` loads when there is one at `path`. `None` when it does not load that
-    /// one.
-    fn loaded_with(&self, app: &App, path: &str) -> Option<Vec<String>> {
-        let mut workspace = self.workspace.clone();
+    /// The repository as it is when there is an env file at `path`.
+    fn outline_with(&self, path: &str) -> Workspace {
+        let mut workspace = self.outline.clone();
         let files = &mut workspace.env_files;
         if let Err(at) = files.binary_search_by(|file| file.path.as_str().cmp(path)) {
             let name = path.rsplit('/').next().unwrap_or(path);
@@ -547,32 +592,35 @@ impl<'a> Repository<'a> {
             };
             files.insert(at, missing);
         }
-        let is_it = |file: &AppEnvFile| file.path == path || file.real_path() == path;
-        let mut loaded = workspace.env_files_of(app, None);
-        if !loaded.iter().any(is_it) {
-            // `dotenv -- turbo dev` in the root package hands its file to every app.
-            let root = workspace.apps.first()?;
-            let shared = workspace.env_files_of(root, None).into_iter().find(|file| {
-                is_it(file) && matches!(file.reason, LoadReason::Script { .. })
-            })?;
-            loaded.push(shared);
-        }
-        let real = loaded.iter().map(|file| file.real_path().to_owned());
-        Some(real.collect())
+        workspace
     }
 
     /// Lets every job know the env files of the other apps, also the ones that come first now.
     fn add_others(&self, jobs: &mut [Job]) {
-        let loaded = self.workspace.apps.iter().flat_map(|app| &app.env_files);
-        let loaded = loaded.filter(|file| {
-            let real = self.workspace.env_file(file.real_path());
-            real.is_none_or(|file| !file.is_example())
-        });
-        let mut known: BTreeSet<PathBuf> = loaded.map(|file| self.path(file.real_path())).collect();
+        let (public, private): (Vec<&EnvFile>, Vec<&EnvFile>) = self
+            .workspace
+            .env_files
+            .iter()
+            .filter(|file| !file.is_link())
+            .partition(|file| file.is_example() || file.tracked);
+        let public: Vec<PathBuf> = public.iter().map(|file| self.path(&file.path)).collect();
+        let loaded: BTreeSet<&str> = self
+            .workspace
+            .apps
+            .iter()
+            .flat_map(|app| &app.env_files)
+            .map(AppEnvFile::real_path)
+            .collect();
+        let mut known: BTreeSet<PathBuf> = private
+            .iter()
+            .filter(|file| loaded.contains(file.path.as_str()))
+            .map(|file| self.path(&file.path))
+            .collect();
         known.extend(jobs.iter().map(|job| job.template.target.clone()));
         for job in jobs {
             let is_other = |path: &&PathBuf| !job.loaded.contains(path);
             job.others = known.iter().filter(is_other).cloned().collect();
+            job.public.clone_from(&public);
         }
     }
 
@@ -589,12 +637,16 @@ impl<'a> Repository<'a> {
             .collect();
         let name_width = widest(rows.iter().map(|(name, _)| name));
         let file_width = widest(rows.iter().map(|(_, file)| file));
+        // A row that is too long goes on in the next line, which is hard to read.
+        let has_room = name_width + file_width + STATUS_WIDTH <= ui::stderr_width();
         let options: Vec<String> = rows
             .iter()
             .zip(&jobs)
             .map(|((name, file), job)| {
+                let file = if has_room { file.as_str() } else { "" };
+                let file_width = if has_room { file_width + 2 } else { 0 };
                 let status = job.status();
-                format!("{name:<name_width$}  {file:<file_width$}  {status}")
+                format!("{name:<name_width$}  {file:<file_width$}{status}")
             })
             .collect();
         let answer = MultiSelect::new("Which ones do you want to set up?", options)
@@ -623,8 +675,11 @@ impl<'a> Repository<'a> {
             let apps = job.apps.join(",");
             format!("`{base} --app {apps}`")
         });
-        let commands: Vec<String> = std::iter::once(all).chain(apps).collect();
-        format!("run one of these:\n{}", commands.join("\n"))
+        let mut lines: Vec<String> = std::iter::once(all).chain(apps).collect();
+        if jobs.len() > MAX_LISTED {
+            lines.push(format!("and {} more", jobs.len() - MAX_LISTED));
+        }
+        format!("run one of these:\n{}", lines.join("\n"))
     }
 
     fn unknown(&self, name: &str) -> CliError {

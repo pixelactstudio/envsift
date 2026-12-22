@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use ignore::WalkBuilder;
@@ -61,9 +61,13 @@ pub struct Need {
     pub line: usize,
 }
 
-/// Evidence for `names` in the code under `root`. A variable that one file requires and another
-/// calls optional is required.
-pub fn find(root: &Path, names: &BTreeSet<String>) -> Result<BTreeMap<String, Need>, ScanError> {
+/// Evidence for `names` in the code under `root`, without the folders in `skipped`. A variable
+/// that one file requires and another calls optional is required.
+pub fn find(
+    root: &Path,
+    names: &BTreeSet<String>,
+    skipped: &[PathBuf],
+) -> Result<BTreeMap<String, Need>, ScanError> {
     let mut files: BTreeSet<String> = scan(root, &ScanOptions::default())?
         .usages
         .into_iter()
@@ -74,7 +78,11 @@ pub fn find(root: &Path, names: &BTreeSet<String>) -> Result<BTreeMap<String, Ne
 
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for file in files.iter().filter(|file| runs_at_start(file)) {
-        let Ok(bytes) = fs::read(root.join(file)) else {
+        let path = root.join(file);
+        if skipped.iter().any(|folder| path.starts_with(folder)) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path) else {
             continue;
         };
         for need in find_in_source(file, &String::from_utf8_lossy(&bytes), names) {
@@ -318,11 +326,13 @@ fn is_required(text: &str, entry: &str, follow: usize) -> Option<bool> {
             .as_str()
             .trim_start_matches([' ', '\n', '?', ':', '('])
             .to_ascii_lowercase();
-        return Some(if library.starts_with("yup") || library.starts_with("joi") {
-            entry.contains(".required(")
-        } else {
-            !JS_OPTIONAL.is_match(entry)
-        });
+        return Some(
+            if library.starts_with("yup") || library.starts_with("joi") {
+                entry.contains(".required(")
+            } else {
+                !JS_OPTIONAL.is_match(entry)
+            },
+        );
     }
     let name = JS_NAME.captures(entry)?.get(1)?.as_str();
     if JS_OPTIONAL.is_match(entry) {
@@ -388,6 +398,25 @@ static PYDANTIC_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(r"(?m)^(?:\t| {2,4})([A-Za-z_]\w*)[ \t]*:[ \t]*([^=\n#]+)(=.*)?$")
 });
 
+/// `env_prefix="APP_"` in the configuration of a settings class.
+static PYDANTIC_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r#"\benv_prefix\s*=\s*["'](\w*)["']"#));
+
+/// `validation_alias="NAME"` and `validation_alias=AliasChoices("A", "B")`.
+static PYDANTIC_ALIAS: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(
+        r#"\b(?:validation_)?alias\s*=\s*(?:AliasChoices\(([^)]*)\)|["'](\w+)["'])"#,
+    )
+});
+
+static PYTHON_WORD: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\w+"));
+
+/// `Field(gt=0)`: the first argument has a name, so it is no default.
+static PYTHON_NAMED: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"^(?:\w+\s*=[^=]|$)"));
+
+static PYDANTIC_DEFAULT: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r"\bdefault(?:_factory)?\s*="));
+
 /// Classes with typed fields that are not read from the environment.
 const NOT_SETTINGS: &[&str] = &["BaseModel", "Enum", "NamedTuple", "Protocol", "TypedDict"];
 
@@ -400,38 +429,60 @@ fn pydantic_fields(text: &str, found: &mut Vec<(String, bool, usize)>) {
         let Some(name) = captures.get(1) else {
             continue;
         };
-        if !in_settings_class(&text[..name.start()]) {
+        let Some(class) = settings_class(text, name.start()) else {
+            continue;
+        };
+        let value = captures.get(3).map(|value| text[value.start() + 1..].trim_start());
+        let field = value.and_then(|value| value.strip_prefix("Field("));
+        let field = field.map(|rest| arguments(rest).trim_start());
+        let required = match field {
+            Some(field) => {
+                field.starts_with("...")
+                    || (PYTHON_NAMED.is_match(field) && !PYDANTIC_DEFAULT.is_match(field))
+            }
+            None => value.is_none(),
+        };
+        if let Some(alias) = field.and_then(|field| PYDANTIC_ALIAS.captures(field)) {
+            let names = alias.get(1).or_else(|| alias.get(2));
+            for alias in names.iter().flat_map(|names| PYTHON_WORD.find_iter(names.as_str())) {
+                found.push((alias.as_str().to_owned(), required, name.start()));
+            }
             continue;
         }
-        let default = captures.get(3).map(|default| default.as_str());
-        let required = match default.map(|text| text.trim_start_matches('=').trim()) {
-            None => true,
-            Some(field) if field.starts_with("Field(") => {
-                if field.starts_with("Field(...") {
-                    true
-                } else if field.contains("default") {
-                    false
-                } else {
-                    // The default may be on another line.
-                    continue;
-                }
-            }
-            Some(_) => false,
-        };
-        found.push((name.as_str().to_ascii_uppercase(), required, name.start()));
+        let prefix = PYDANTIC_PREFIX.captures(class);
+        let prefix = prefix.as_ref().and_then(|prefix| prefix.get(1));
+        let prefix = prefix.map_or("", |prefix| prefix.as_str());
+        let name_in_env = format!("{prefix}{}", name.as_str()).to_ascii_uppercase();
+        found.push((name_in_env, required, name.start()));
     }
 }
 
-/// Whether the last class that starts in `before` has a base class that may be a settings class.
-fn in_settings_class(before: &str) -> bool {
-    let class = before
+/// The arguments of a call, up to the bracket that closes it.
+fn arguments(text: &str) -> &str {
+    let mut end = 0;
+    loop {
+        end += entry_text(&text[end..]).len();
+        if !text[end..].starts_with(',') {
+            return &text[..end];
+        }
+        end += 1;
+    }
+}
+
+/// The class around `at`, when its base class may be a settings class.
+fn settings_class(text: &str, at: usize) -> Option<&str> {
+    let before = &text[..at];
+    let start = before
         .rfind("\nclass ")
-        .map(|at| &before[at + 1..])
-        .or_else(|| before.starts_with("class ").then_some(before));
-    let bases = class
-        .and_then(|class| class.split_once(':'))
-        .and_then(|(header, _)| header.split_once('('));
-    bases.is_some_and(|(_, bases)| !NOT_SETTINGS.iter().any(|name| bases.contains(name)))
+        .map(|line| line + 1)
+        .or_else(|| before.starts_with("class ").then_some(0))?;
+    let (header, _) = text[start..].split_once(':')?;
+    let (_, bases) = header.split_once('(')?;
+    if NOT_SETTINGS.iter().any(|name| bases.contains(name)) {
+        return None;
+    }
+    let end = text[at..].find("\nclass ").map_or(text.len(), |end| at + end);
+    Some(&text[start..end])
 }
 
 #[cfg(test)]
@@ -451,6 +502,52 @@ mod tests {
                 format!("{}{mark}{}", need.variable, need.line)
             })
             .collect()
+    }
+
+    #[test]
+    fn reads_prefixes_and_aliases_of_settings() {
+        let text = "\
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+class Settings(BaseSettings):
+    api_url: str
+    api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices('APP_API_KEY', 'OLD_API_KEY'),
+    )
+    port: int = Field(
+        gt=0,
+        description='The port, there is no default',
+    )
+    region: str = Field('eu', description='x')
+    token: str = Field(..., alias='TOKEN')
+    model_config = SettingsConfigDict(env_prefix='APP_', extra='ignore')
+
+class Plain(BaseSettings):
+    port: int = 1
+";
+        let wanted = [
+            "APP_API_URL",
+            "API_URL",
+            "APP_API_KEY",
+            "OLD_API_KEY",
+            "APP_PORT",
+            "APP_REGION",
+            "TOKEN",
+            "PORT",
+        ];
+        assert_eq!(
+            found("settings.py", text, &wanted),
+            [
+                "APP_API_URL!4",
+                "APP_API_KEY?5",
+                "OLD_API_KEY?5",
+                "APP_PORT!9",
+                "APP_REGION?13",
+                "TOKEN!14",
+                "PORT?18"
+            ]
+        );
     }
 
     #[test]
@@ -637,7 +734,7 @@ export const env = createEnv({
         write("packages/api/env.ts", optional);
 
         let wanted = names(&["WEB_KEY", "TEST_KEY", "SCRIPT_KEY", "DEP_KEY", "DB_URL"]);
-        let needs = find(root, &wanted).unwrap();
+        let needs = find(root, &wanted, &[]).unwrap();
         let found: Vec<(&str, &str, bool)> = needs
             .values()
             .map(|need| (need.variable.as_str(), need.file.as_str(), need.required))
