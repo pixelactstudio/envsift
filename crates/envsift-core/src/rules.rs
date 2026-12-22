@@ -1,15 +1,17 @@
 //! Secret detection rules and known variables shared with the website.
 //!
-//! The rules live in `packages/rules/secret-rules.json`. They are compiled once, on first use.
-//! A [`RegexSet`] of each rule's keywords runs first, so only rules whose keywords appear in
-//! the text run their full pattern.
+//! The rules live in `packages/rules/secret-rules.json`. A [`RegexSet`] of each rule's keywords
+//! runs first, so only rules whose keywords appear in the text run their full pattern. Each
+//! pattern is compiled once, on first use: a short command needs only a few of them, and compiling
+//! all would take most of its time.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
 
+use crate::schema::constant_regex;
 use crate::shape::{KeyMode, jwt_payload};
 
 /// Raw `packages/rules/secret-rules.json`.
@@ -75,7 +77,7 @@ pub enum Unswappable {
     Identifier,
 }
 
-/// One compiled secret rule.
+/// One secret rule.
 #[derive(Debug, Clone)]
 pub struct SecretRule {
     /// Stable id, for example `stripe-live-secret`.
@@ -116,13 +118,13 @@ pub struct SecretRule {
     pub sent_in: Vec<String>,
     /// Why the key cannot be swapped into a request.
     pub unswappable: Option<Unswappable>,
-    regex: Regex,
+    regex: OnceLock<Regex>,
 }
 
 impl SecretRule {
     /// The compiled pattern.
     pub fn regex(&self) -> &Regex {
-        &self.regex
+        self.regex.get_or_init(|| constant_regex(&self.pattern))
     }
 
     /// Whether a leak of this value matters (everything but `info` rules).
@@ -190,15 +192,9 @@ pub enum RulesError {
     /// The file has a version this crate does not understand.
     #[error("unsupported rules version {0}")]
     Version(u64),
-    /// A pattern does not compile.
-    #[error("rule {id} has an invalid pattern: {source}")]
-    Pattern {
-        /// Rule id.
-        id: String,
-        /// Compile error.
-        #[source]
-        source: regex::Error,
-    },
+    /// The keywords of the rules do not compile.
+    #[error("the rules have invalid keywords: {0}")]
+    Keywords(#[from] regex::Error),
 }
 
 #[derive(Debug, Deserialize)]
@@ -246,35 +242,31 @@ struct RuleDefinition {
     unswappable: Option<Unswappable>,
 }
 
-impl RuleDefinition {
-    fn compile(self) -> Result<SecretRule, RulesError> {
-        let regex = Regex::new(&self.pattern).map_err(|source| RulesError::Pattern {
-            id: self.id.clone(),
-            source,
-        })?;
-        Ok(SecretRule {
-            id: self.id,
-            provider: self.provider,
-            label: self.label,
-            pattern: self.pattern,
-            mode: self.mode,
-            severity: self.severity,
-            revoke_url: self.revoke_url,
-            docs_url: self.docs_url,
-            keywords: self.keywords,
-            names: self.names,
-            jwt_claims: self.jwt_claims,
-            generic: self.generic,
-            hosts: self.hosts,
-            host_vars: self.host_vars,
-            sent_in: self.sent_in,
-            unswappable: self.unswappable,
-            regex,
-        })
+impl From<RuleDefinition> for SecretRule {
+    fn from(rule: RuleDefinition) -> Self {
+        Self {
+            id: rule.id,
+            provider: rule.provider,
+            label: rule.label,
+            pattern: rule.pattern,
+            mode: rule.mode,
+            severity: rule.severity,
+            revoke_url: rule.revoke_url,
+            docs_url: rule.docs_url,
+            keywords: rule.keywords,
+            names: rule.names,
+            jwt_claims: rule.jwt_claims,
+            generic: rule.generic,
+            hosts: rule.hosts,
+            host_vars: rule.host_vars,
+            sent_in: rule.sent_in,
+            unswappable: rule.unswappable,
+            regex: OnceLock::new(),
+        }
     }
 }
 
-/// The compiled secret rules plus the shared name and value lists.
+/// The secret rules plus the shared name and value lists.
 #[derive(Debug, Clone)]
 pub struct Rules {
     /// Format version of the rules file.
@@ -308,17 +300,13 @@ impl Default for Rules {
 }
 
 impl Rules {
-    /// Parses and compiles a rules file.
+    /// Parses a rules file.
     pub fn from_json(json: &str) -> Result<Self, RulesError> {
         let file: RulesFile = serde_json::from_str(json)?;
         if file.version != SECRET_RULES_VERSION {
             return Err(RulesError::Version(file.version));
         }
-        let rules = file
-            .rules
-            .into_iter()
-            .map(RuleDefinition::compile)
-            .collect::<Result<Vec<_>, _>>()?;
+        let rules: Vec<SecretRule> = file.rules.into_iter().map(SecretRule::from).collect();
 
         let mut keyword_patterns = Vec::new();
         let mut prefiltered = Vec::new();
@@ -335,10 +323,7 @@ impl Rules {
                 prefiltered.push(index);
             }
         }
-        let prefilter = RegexSet::new(keyword_patterns).map_err(|source| RulesError::Pattern {
-            id: "keywords".to_owned(),
-            source,
-        })?;
+        let prefilter = RegexSet::new(keyword_patterns)?;
 
         Ok(Self {
             version: file.version,
@@ -375,7 +360,7 @@ impl Rules {
         let mut found: Vec<SecretMatch<'_>> = Vec::new();
         for index in candidates {
             let rule = &self.rules[index];
-            for hit in rule.regex.find_iter(text) {
+            for hit in rule.regex().find_iter(text) {
                 let overlaps = found
                     .iter()
                     .any(|kept| hit.start() < kept.end && kept.start < hit.end());
@@ -398,7 +383,7 @@ impl Rules {
         let mut found: Vec<SecretMatch<'_>> = self
             .rules
             .iter()
-            .filter(|rule| rule.applies_to(name) && rule.regex.is_match(value))
+            .filter(|rule| rule.applies_to(name) && rule.regex().is_match(value))
             .map(|rule| SecretMatch {
                 rule,
                 start: 0,
@@ -587,6 +572,10 @@ mod tests {
         assert_eq!(rules.rules.len(), super::rules().rules.len());
         let ids: HashSet<&str> = rules.rules.iter().map(|rule| rule.id.as_str()).collect();
         assert_eq!(ids.len(), rules.rules.len(), "rule ids must be unique");
+        // A bad one would only show when a command needs it.
+        for rule in &rules.rules {
+            assert!(Regex::new(&rule.pattern).is_ok(), "{}", rule.id);
+        }
     }
 
     #[test]
@@ -759,9 +748,5 @@ mod tests {
         let wrong_version = r#"{"version": 2, "rules": []}"#;
         let result = Rules::from_json(wrong_version);
         assert!(matches!(result, Err(RulesError::Version(2))));
-        let bad_pattern = r#"{"version": 1, "rules": [{"id": "x", "provider": "p",
-            "label": "l", "pattern": "(", "severity": "low"}]}"#;
-        let result = Rules::from_json(bad_pattern);
-        assert!(matches!(result, Err(RulesError::Pattern { .. })));
     }
 }
