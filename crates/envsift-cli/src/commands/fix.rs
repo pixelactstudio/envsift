@@ -378,16 +378,16 @@ impl Planner<'_> {
         findings: impl Iterator<Item = &'f Finding>,
         fixes: &mut Vec<Fix>,
     ) -> Result<(), CliError> {
-        let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut by_file: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for finding in findings {
             let names = finding.variables.iter().chain(&finding.variable);
             for name in names.filter(|name| self.filter.has_name(name)) {
                 let file = finding.file.clone();
                 let file = file.unwrap_or_else(|| self.new_template(name));
-                files.entry(file).or_default().insert(name.clone());
+                by_file.entry(file).or_default().insert(name.clone());
             }
         }
-        for (file, names) in files {
+        for (file, names) in by_file {
             let count = plural(names.len(), "name");
             let is_new = !self.root().join(&file).exists();
             let title = if is_new {
@@ -438,14 +438,14 @@ impl Planner<'_> {
         fixes: &mut Vec<Fix>,
     ) -> Result<(), CliError> {
         let findings = findings.filter(|finding| self.is_about_names(finding));
-        let files: Vec<String> = findings.filter_map(|it| it.file.clone()).collect();
-        let title = match files.as_slice() {
+        let paths: Vec<String> = findings.filter_map(|it| it.file.clone()).collect();
+        let title = match paths.as_slice() {
             [] => return Ok(()),
             [file] => format!("Keep {file} out of git"),
-            files => format!("Keep {} env files out of git", files.len()),
+            paths => format!("Keep {} env files out of git", paths.len()),
         };
         let fix = Fix::new(FixKind::Gitignore, title, GITIGNORE);
-        fixes.extend(fix.with(self.root(), Edit::Ignore(files))?);
+        fixes.extend(fix.with(self.root(), Edit::Ignore(paths))?);
         Ok(())
     }
 
@@ -540,16 +540,16 @@ impl Planner<'_> {
         findings: impl Iterator<Item = &'f Finding>,
         fixes: &mut Vec<Fix>,
     ) -> Result<(), CliError> {
-        let mut files: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut by_file: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for finding in findings {
             let (Some(file), Some(name)) = (&finding.file, &finding.variable) else {
                 continue;
             };
             if self.filter.has_name(name) {
-                files.entry(file).or_default().push(name.clone());
+                by_file.entry(file).or_default().push(name.clone());
             }
         }
-        for (file, names) in files {
+        for (file, names) in by_file {
             let count = plural(names.len(), "name");
             let title = format!("Remove {count} from {file}");
             let edit = Edit::Remove(names.clone());

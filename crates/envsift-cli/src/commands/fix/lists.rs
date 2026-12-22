@@ -26,15 +26,15 @@ pub fn add(text: &str, place: &[&str], names: &[String]) -> Option<String> {
     let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
     names.retain(|name| !known.iter().any(|item| name_at(item) == *name));
     names.sort_unstable();
-    let Some(last) = known.last() else {
+    let Some(tail) = known.last() else {
         let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
         let (before, after) = (&text[..list.start], &text[list.end..]);
         return Some(format!("{before}[{}]{after}", names.join(", ")));
     };
 
     // Between two names there is a line break with the same indent, or only a space.
-    let line = text[..last.start].rfind('\n').map_or(0, |at| at + 1);
-    let indent = &text[line..last.start];
+    let line = text[..tail.start].rfind('\n').map_or(0, |at| at + 1);
+    let indent = &text[line..tail.start];
     let gap = if line <= list.start || !indent.trim().is_empty() {
         " ".to_owned()
     } else if text[..line].ends_with("\r\n") {
@@ -49,7 +49,7 @@ pub fn add(text: &str, place: &[&str], names: &[String]) -> Option<String> {
         let next = known.iter().find(|item| name < name_at(item));
         let (at, entry) = match next.filter(|_| is_sorted) {
             Some(next) => (next.start, format!("\"{name}\",{gap}")),
-            None => (last.end, format!(",{gap}\"{name}\"")),
+            None => (tail.end, format!(",{gap}\"{name}\"")),
         };
         added.push_str(&text[copied..at]);
         added.push_str(&entry);
