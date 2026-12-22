@@ -6,18 +6,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::mem::MaybeUninit;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use envsift_core::time::now_unix;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -25,18 +28,21 @@ use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::io::Errno;
 use rustix::net::sockopt::socket_peercred;
 
-use super::find::{EnvFiles, holds_values, identity};
+use super::find::{EnvFiles, Identity, holds_values, identity};
 use super::folder::Folder;
 use super::hidden::Hidden;
 use super::namespace::Entered;
 use super::protocol::{Reply, Request, Run, Work, is_timeout, receive, write_line};
 use super::{INSIDE_VARIABLE, LOCK_ENV, Spec, own_program};
+use crate::config::{CONFIG_DIR_ENV, Paths, STATE_DIR_ENV};
 use crate::share::child::exit_code;
 
 /// How often a running command is looked after.
 const POLL: Duration = Duration::from_millis(20);
 /// How long a command may take to stop when the program that asked for it is gone.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long to wait until nobody inside has a file open that gets a value.
+const OPEN_PATIENCE: Duration = Duration::from_secs(1);
 /// How often the project is searched for env files in folders that had none.
 const SEARCH_EVERY: Duration = Duration::from_secs(5);
 
@@ -57,6 +63,20 @@ struct Shared {
     hiding: Mutex<()>,
     /// Ids of the envsift processes that run for the inside.
     working: Mutex<HashSet<u32>>,
+    own: Vec<OwnFolder>,
+    /// Whether one of them was moved.
+    was_moved: AtomicBool,
+}
+
+/// One of envsift's own folders. The lock hides it, but a program inside can move a folder above
+/// it and put another one in its place.
+#[derive(Debug)]
+struct OwnFolder {
+    /// The variable that names it.
+    variable: &'static str,
+    path: PathBuf,
+    /// The real one, wherever it is by now.
+    open: File,
 }
 
 impl Broker {
@@ -64,9 +84,22 @@ impl Broker {
     pub fn start(
         folder: Folder,
         spec: Spec,
+        paths: &Paths,
         hidden: Hidden,
         watched: impl IntoIterator<Item = PathBuf>,
     ) -> io::Result<Self> {
+        let own = [
+            (STATE_DIR_ENV, &paths.state),
+            (CONFIG_DIR_ENV, &paths.config),
+        ];
+        let own = own.into_iter().map(|(variable, path)| {
+            Ok(OwnFolder {
+                variable,
+                path: path::absolute(path)?,
+                open: File::open(path)?,
+            })
+        });
+        let own = own.collect::<io::Result<Vec<_>>>()?;
         let listener = UnixListener::bind(folder.socket())?;
         let shared = Arc::new(Shared {
             folder,
@@ -75,8 +108,13 @@ impl Broker {
             entered: Mutex::default(),
             hiding: Mutex::default(),
             working: Mutex::default(),
+            own,
+            was_moved: AtomicBool::new(false),
         });
-        let watch = Watch::start(watched)?;
+        let mut watch = Watch::start(watched)?;
+        for own in &shared.own {
+            watch.add_above(&own.path);
+        }
         let weak = Arc::downgrade(&shared);
         thread::spawn(move || watch.run(&weak));
         let weak = Arc::downgrade(&shared);
@@ -94,11 +132,10 @@ impl Broker {
     pub fn hidden(&self) -> &Hidden {
         &self.shared.hidden
     }
-}
 
-impl Drop for Broker {
-    /// Ends what the inside left running outside, and lets it write its log entries.
-    fn drop(&mut self) {
+    /// Ends what the inside left running outside, and lets it write its log entries. Returns
+    /// whether a program inside has moved envsift's own files.
+    pub fn stop(&self) -> bool {
         let started = Instant::now();
         let mut signal = Signal::SIGTERM;
         while self.shared.signal_working(signal) {
@@ -108,6 +145,14 @@ impl Drop for Broker {
             }
         }
         self.shared.folder.remove();
+        self.shared.keep_own_folders();
+        self.shared.was_moved.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -121,7 +166,8 @@ impl Shared {
             Request::Enter => peer
                 .map_err(io::Error::from)
                 .and_then(|peer| self.enter(peer.unsigned_abs())),
-            Request::Hide { path } => self.hide_for_writing(&path),
+            Request::Hide { path, identity } => self.hide_for_writing(&path, identity),
+            Request::Use { path, identity } => self.may_use(&path, identity),
             Request::Run(run) => self.run(&run, files, &mut reader),
         };
         let reply = reply.unwrap_or_else(|error| Reply::Refused {
@@ -153,13 +199,62 @@ impl Shared {
         change(&mut self.entered.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn hide_for_writing(&self, path: &Path) -> io::Result<Reply> {
-        let path = fs::canonicalize(path)?;
+    /// Hides an env file that gets a value next. Afterwards nobody inside can read it, also not
+    /// through something that they made before it was hidden.
+    fn hide_for_writing(&self, path: &Path, file: Identity) -> io::Result<Reply> {
+        let refused = |reason: &str| Err(io::Error::other(format!("{} {reason}", path.display())));
         if !path.starts_with(&self.spec.project) || !path.file_name().is_some_and(holds_values) {
-            return Err(io::Error::other("not an env file of this project"));
+            return refused("is not an env file of this project");
         }
-        self.hide(&path)?;
+        self.hide(path)?;
+        let found = fs::metadata(path)?;
+        if identity(&found) != file {
+            return refused("was replaced while envsift had it open");
+        }
+        if !self.hidden.covers_all(file, found.nlink()) {
+            return refused("has another name (a hard link), where its values could be read");
+        }
+        let started = Instant::now();
+        let locks = self.running();
+        while locks.iter().any(|lock| lock.has_open(file)) {
+            if started.elapsed() > OPEN_PATIENCE {
+                return refused("is open in a program that must not read it");
+            }
+            thread::sleep(POLL);
+        }
         Ok(Reply::Done)
+    }
+
+    fn may_use(&self, path: &Path, file: Identity) -> io::Result<Reply> {
+        if self.hidden.is_ours(path, file) {
+            return Ok(Reply::Done);
+        }
+        let message = format!("{} is not an env file of this project", path.display());
+        Err(io::Error::other(message))
+    }
+
+    /// Locks with something running in them.
+    fn running(&self) -> Vec<Arc<Entered>> {
+        self.all_entered(|all| {
+            all.retain(|entered| entered.is_running());
+            all.clone()
+        })
+    }
+
+    /// Checks that envsift's own folders are where they belong. When one is not, a program in a
+    /// lock wants the next envsift to read files that it wrote itself. Then this ends every lock
+    /// and puts the folder back.
+    fn keep_own_folders(&self) {
+        let _turn = self.hiding.lock().unwrap_or_else(PoisonError::into_inner);
+        for own in self.own.iter().filter(|own| !own.is_in_place()) {
+            self.was_moved.store(true, Ordering::SeqCst);
+            for lock in self.running() {
+                lock.stop();
+            }
+            self.signal_working(Signal::SIGKILL);
+            // What still runs could move it again. The next turn finds that.
+            let _restored = own.put_back();
+        }
     }
 
     /// Hides an env file that is new, or was replaced, from every running lock.
@@ -169,10 +264,7 @@ impl Shared {
         if covers.is_empty() {
             return Ok(());
         }
-        let running = self.all_entered(|all| {
-            all.retain(|entered| entered.is_running());
-            all.clone()
-        });
+        let running = self.running();
         // The usual view first: it is the one that counts most, and it is quick.
         let usual = running
             .iter()
@@ -232,6 +324,11 @@ impl Shared {
         for (name, value) in &run.variables {
             command.env(format!("{INSIDE_VARIABLE}{name}"), value);
         }
+        for own in &self.own {
+            // Leads to the real folder, whatever is at its path by now.
+            let open = format!("/proc/{}/fd/{}", std::process::id(), own.open.as_raw_fd());
+            command.env(own.variable, open);
+        }
         let child = command
             .env(LOCK_ENV, self.folder.path())
             .current_dir(folder)
@@ -259,6 +356,27 @@ impl Shared {
             send_signal(*id, Some(signal));
         }
         !working.is_empty()
+    }
+}
+
+impl OwnFolder {
+    fn is_in_place(&self) -> bool {
+        let found = fs::metadata(&self.path).map(|found| identity(&found));
+        let real = self.open.metadata().map(|real| identity(&real));
+        matches!((found, real), (Ok(found), Ok(real)) if found == real)
+    }
+
+    fn put_back(&self) -> io::Result<()> {
+        let real = fs::read_link(format!("/proc/self/fd/{}", self.open.as_raw_fd()))?;
+        if fs::symlink_metadata(&self.path).is_ok() {
+            let mut other = self.path.clone().into_os_string();
+            other.push(format!(".not-from-envsift-{}", now_unix()));
+            fs::rename(&self.path, other)?;
+        }
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(real, &self.path)
     }
 }
 
@@ -321,10 +439,21 @@ impl Watch {
             | WatchFlags::MOVED_TO
             | WatchFlags::CLOSE_WRITE
             | WatchFlags::MOVE_SELF
+            | WatchFlags::MASK_ADD
             | WatchFlags::ONLYDIR;
         for folder in folders {
             if let Ok(id) = inotify::add_watch(&self.events, &folder, kinds) {
                 self.folders.insert(id, folder);
+            }
+        }
+    }
+
+    /// Notices when a folder above `path` is moved.
+    fn add_above(&mut self, path: &Path) {
+        let kinds = WatchFlags::MOVE_SELF | WatchFlags::MASK_ADD | WatchFlags::ONLYDIR;
+        for folder in path.ancestors().skip(1) {
+            if let Ok(id) = inotify::add_watch(&self.events, folder, kinds) {
+                self.folders.insert(id, folder.to_path_buf());
             }
         }
     }
@@ -337,6 +466,7 @@ impl Watch {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
+            shared.keep_own_folders();
             for file in files {
                 shared.hide_noticed(&file);
             }

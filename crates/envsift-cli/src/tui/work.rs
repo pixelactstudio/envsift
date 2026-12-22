@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use super::app::{Effect, Msg};
 use super::screens::agents::{News, Setup};
 use super::screens::variables::Revealed;
-use crate::broker::approvals::{Approvals, Decision};
+use crate::broker::approvals::{Approvals, Decision, Request};
 use crate::broker::caller::Person;
 use crate::broker::grants::Grants;
 use crate::broker::policy::{self, FolderPolicy};
@@ -103,10 +103,10 @@ impl Work {
                 Msg::Done(ignored.map(|_| (format!("git ignores `{file}` now"), true)))
             }),
             Effect::Browse(url) => self.send(move || Msg::Done(browse(&url))),
-            Effect::Answer { id, decision } => {
+            Effect::Answer { request, decision } => {
                 let person = Arc::clone(&self.person);
                 let queue = Approvals::new(&self.state);
-                self.send(move || Msg::Done(answer(&queue, &person, &id, decision)));
+                self.send(move || Msg::Done(answer(&queue, &person, &request, decision)));
                 self.look_at_grants();
             }
             Effect::Revoke => {
@@ -250,9 +250,10 @@ fn browse(url: &str) -> Report {
     Ok((format!("{verb} {url}"), false))
 }
 
-fn answer(queue: &Approvals, person: &Person, id: &str, decision: Decision) -> Report {
-    let request = queue.answer(person, id, decision)?;
+fn answer(queue: &Approvals, person: &Person, shown: &Request, decision: Decision) -> Report {
+    let request = queue.answer(person, shown, decision)?;
     let text = match decision {
+        Decision::Once if request.question.is_about_hosts() => "Allowed from now on".to_owned(),
         Decision::Once => "Allowed once".to_owned(),
         Decision::For { minutes } => {
             let envs = request.question.grants.join(" and ");

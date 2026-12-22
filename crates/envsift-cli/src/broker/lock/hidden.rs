@@ -1,6 +1,6 @@
 //! The env files that a lock hides, and their copies.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,8 @@ struct HiddenFile {
 #[derive(Debug)]
 pub struct Hidden {
     project: PathBuf,
+    /// Files outside the project that a link in it led to when the lock started.
+    linked: BTreeSet<PathBuf>,
     /// Folder of the copies.
     copies: PathBuf,
     /// Decides whose configuration stays readable: the environments agents may use anyway.
@@ -39,9 +41,10 @@ pub struct Hidden {
 }
 
 impl Hidden {
-    pub fn new(project: &Path, copies: PathBuf, policy: Policy) -> Self {
+    pub fn new(project: &Path, linked: BTreeSet<PathBuf>, copies: PathBuf, policy: Policy) -> Self {
         Self {
             project: project.to_path_buf(),
+            linked,
             copies,
             policy,
             files: Mutex::default(),
@@ -71,8 +74,11 @@ impl Hidden {
             || self.copies.join(files.len().to_string()),
             |known| known.copy.clone(),
         );
-        // In place: what is mounted is this file, not its path.
-        fs::write(&copy, text)?;
+        // Only when it changed: a dev server that watches the file restarts on every write. In
+        // place, because what is mounted is this file and not its path.
+        if fs::read(&copy).ok().as_deref() != Some(text.as_bytes()) {
+            fs::write(&copy, text)?;
+        }
         let identity = identity(&found);
         if known.is_some_and(|known| known.identity == identity) {
             return Ok(Vec::new());
@@ -114,6 +120,22 @@ impl Hidden {
         let show_config =
             path.starts_with(&self.project) && self.policy.allow(environment) == Allow::Auto;
         without_secrets(&String::from_utf8_lossy(&bytes), show_config)
+    }
+
+    /// Whether the project may use a file, by the path that it has now. A program in the lock can
+    /// make links and move whole folders, so a file of another project stays one wherever it is.
+    pub fn is_ours(&self, path: &Path, file: Identity) -> bool {
+        let is_here = |path: &Path| path.starts_with(&self.project) || self.linked.contains(path);
+        let files = self.files();
+        let mut known = files.iter().filter(|(_, hidden)| hidden.identity == file);
+        is_here(path) && known.all(|(path, _)| is_here(path))
+    }
+
+    /// Whether every name of a file is hidden. `names` is how many it has.
+    pub fn covers_all(&self, file: Identity, names: u64) -> bool {
+        let files = self.files();
+        let hidden = files.values().filter(|hidden| hidden.identity == file);
+        hidden.count() as u64 >= names
     }
 
     /// Everything to cover in a new lock.
@@ -158,7 +180,7 @@ mod tests {
         let project = fs::canonicalize(dir.path()).unwrap();
         let copies = project.join("copies");
         fs::create_dir(&copies).unwrap();
-        let hidden = Hidden::new(&project, copies.clone(), Policy::default());
+        let hidden = Hidden::new(&project, BTreeSet::new(), copies.clone(), Policy::default());
         let env = project.join(".env");
         assert_eq!(hidden.add(&env).unwrap(), Vec::<Cover>::new());
 
@@ -166,18 +188,71 @@ mod tests {
         let covers = hidden.add(&env).unwrap();
         assert_eq!(covers[0], (copies.join("0"), env.clone()));
         let copy = || fs::read_to_string(copies.join("0")).unwrap();
-        assert!(copy().ends_with("PORT=3000\nAPI_TOKEN=hidden-by-envsift\n"));
+        assert!(copy().starts_with("PORT=3000\nAPI_TOKEN=hidden-by-envsift\n"));
+
+        // Another look does not touch the copy: programs inside may watch it.
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        let written = || fs::metadata(copies.join("0")).unwrap().modified().unwrap();
+        let open = fs::File::options().write(true).open(copies.join("0"));
+        open.unwrap().set_modified(old).unwrap();
+        assert_eq!(hidden.add(&env).unwrap(), Vec::<Cover>::new());
+        assert_eq!(written(), old);
 
         // An edit in place only changes the copy.
         fs::write(&env, "PORT=4000\n").unwrap();
         assert_eq!(hidden.add(&env).unwrap(), Vec::<Cover>::new());
-        assert!(copy().ends_with("PORT=4000\n"));
+        assert!(copy().starts_with("PORT=4000\n"));
         // Most editors write another file and move it over the old one.
         fs::write(project.join("new"), "PORT=5000\n").unwrap();
         fs::rename(project.join("new"), &env).unwrap();
         assert_eq!(hidden.add(&env).unwrap(), covers);
-        assert!(copy().ends_with("PORT=5000\n"));
+        assert!(copy().starts_with("PORT=5000\n"));
         assert_eq!(hidden.count(), (1, 0));
+    }
+
+    #[test]
+    fn a_file_of_another_project_stays_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        for folder in ["copies", "project", "other", "shared"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        let write = |path: &str| {
+            fs::write(root.join(path), "API_TOKEN=1\n").unwrap();
+            root.join(path)
+        };
+        let (own, other, shared) = (
+            write("project/.env"),
+            write("other/.env"),
+            write("shared/.env"),
+        );
+        let hidden = Hidden::new(
+            &root.join("project"),
+            BTreeSet::from([shared.clone()]),
+            root.join("copies"),
+            Policy::default(),
+        );
+        for path in [&own, &other, &shared] {
+            hidden.add(path).unwrap();
+        }
+        let is_ours = |path: &Path| {
+            let file = identity(&fs::metadata(path).unwrap());
+            hidden.is_ours(path, file)
+        };
+        assert!(is_ours(&own) && is_ours(&shared));
+        assert!(!is_ours(&other));
+        // Moved in, and found there.
+        fs::rename(root.join("other"), root.join("project/moved")).unwrap();
+        let moved = root.join("project/moved/.env");
+        assert!(!is_ours(&moved));
+        hidden.add(&moved).unwrap();
+        assert!(!is_ours(&moved));
+        // The project can have new files.
+        assert!(is_ours(&write("project/.env.local")));
+
+        let file = |path: &Path| identity(&fs::metadata(path).unwrap());
+        assert!(hidden.covers_all(file(&own), 1));
+        assert!(!hidden.covers_all(file(&own), 2));
     }
 
     #[test]
@@ -187,7 +262,7 @@ mod tests {
         fs::create_dir(&copies).unwrap();
         let project = dir.path().join("project");
         fs::create_dir(&project).unwrap();
-        let hidden = Hidden::new(&project, copies.clone(), Policy::default());
+        let hidden = Hidden::new(&project, BTreeSet::new(), copies.clone(), Policy::default());
         for path in [
             project.join(".env.production"),
             dir.path().join(".env"),

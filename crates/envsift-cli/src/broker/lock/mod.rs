@@ -43,21 +43,25 @@ mod terminal;
 #[cfg(not(target_os = "linux"))]
 mod unavailable;
 
+use std::collections::BTreeMap;
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
+pub use bubblewrap::check;
+#[cfg(target_os = "linux")]
 use linux::{HELPER, LOCK_ENV, Spec, own_program};
 #[cfg(target_os = "linux")]
 pub use linux::{
-    command_in, exec_outside, helper, is_inside, locked, mcp_outside, run, start_work, works_for,
-    write_env_file,
+    change_env_file, command_in, exec_outside, helper, is_inside, locked, mcp_outside,
+    read_env_file, run, start_work, works_for,
 };
 #[cfg(not(target_os = "linux"))]
 pub use unavailable::{
-    command_in, exec_outside, helper, is_inside, locked, mcp_outside, run, start_work, works_for,
-    write_env_file,
+    change_env_file, check, command_in, exec_outside, helper, is_inside, locked, mcp_outside,
+    read_env_file, run, start_work, works_for,
 };
 
 use crate::error::CliError;
@@ -85,6 +89,25 @@ impl Launch {
         } else {
             self.command.env(name, value);
         }
+    }
+
+    /// Every variable the command would get, by the name it knows. Leaves out what is not text.
+    pub fn variables(&self) -> BTreeMap<String, String> {
+        let inherited = (!self.is_locked).then(env::vars_os).into_iter().flatten();
+        let set = self.command.get_envs();
+        let set = set.filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())));
+        inherited
+            .chain(set)
+            .filter_map(|(name, value)| {
+                let name = name.into_string().ok()?;
+                let name = if self.is_locked {
+                    name.strip_prefix(INSIDE_VARIABLE)?.to_owned()
+                } else {
+                    name
+                };
+                Some((name, value.into_string().ok()?))
+            })
+            .collect()
     }
 }
 

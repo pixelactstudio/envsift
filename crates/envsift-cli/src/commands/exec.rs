@@ -2,7 +2,8 @@
 //!
 //! The gate decides whether the command may have the values (see `docs/agents.md`). The child gets
 //! them in its environment and nothing is written to disk. Its output goes through the scrubber,
-//! and every run is written to the audit log (names only).
+//! and every run is written to the audit log (names only). Commands of agents get fake keys where
+//! that works, and a proxy that puts the real ones into requests to their hosts.
 
 use std::path::PathBuf;
 
@@ -30,6 +31,11 @@ pub struct ExecArgs {
     /// people: agents cannot use it.
     #[arg(long)]
     pub raw: bool,
+
+    /// Give the command fake keys. The real ones are only put into its requests to the hosts they
+    /// belong to. Always on for agents.
+    #[arg(long)]
+    pub fake_keys: bool,
 
     /// Command to run, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
@@ -59,8 +65,9 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
         env: &env,
         argv: &args.command,
         identity: args.identity.as_deref(),
+        fake_keys: args.fake_keys,
     };
-    let release = gate::release(ctx, &request, None)?;
+    let mut release = gate::release(ctx, &request, None)?;
     if release.values.variables.is_empty() {
         ctx.output
             .warn(&format!("no values found for the {env} environment"));
@@ -70,16 +77,22 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
         release.values.variables.len(),
         release.values.source.as_str()
     ));
+    for note in release.notes() {
+        ctx.output.note(&note);
+    }
     let mut launch = lock::launch(program, rest, &ctx.root)?;
-    release.apply(&mut launch);
+    release.apply(ctx, &mut launch)?;
     let finished = if args.raw {
         Finished {
             exit_code: child::run(&mut launch.command, program)?,
             hidden: 0,
+            looks_refused: false,
         }
     } else {
         process::run_streaming(&mut launch, program, &release.scrubber)?
     };
-    release.finish(ctx, finished.exit_code, finished.hidden);
+    for note in release.finish(ctx, &finished) {
+        ctx.output.warn(&note);
+    }
     Ok(ExitStatus::Code(finished.exit_code))
 }

@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of};
+use envsift_core::parser::parse;
 use envsift_core::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
 use envsift_core::workspace::Workspace;
@@ -16,7 +17,7 @@ use envsift_crypto::team::{self, Team};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::lock::name_inside;
+use super::lock::{self, name_inside};
 use super::policy::canonical_env;
 use super::project_base;
 use crate::commands::Context;
@@ -84,8 +85,11 @@ pub struct EnvValues {
     pub variables: Vec<Variable>,
     /// Env files the values were read from, highest precedence first. Empty in team mode.
     pub files: Vec<String>,
-    /// The folder that the paths of files start from.
-    pub root: PathBuf,
+    /// The same files by their real path, which says more when one is a link.
+    pub real_files: Vec<PathBuf>,
+    /// The repository with all its env files but the templates, as it was read for these values,
+    /// so that [`scrub_set`] does not read it again. `None` in team mode.
+    pub workspace: Option<Workspace>,
 }
 
 impl EnvValues {
@@ -172,7 +176,8 @@ fn from_team(env: &str, values: team_env::Values) -> EnvValues {
         source: Source::Team,
         variables: by_name.into_values().collect(),
         files: Vec::new(),
-        root: PathBuf::new(),
+        real_files: Vec::new(),
+        workspace: None,
     }
 }
 
@@ -199,8 +204,19 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
     }
 
     let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();
+    let mut real_files = Vec::new();
     for file in &loaded {
-        for entry in file.document.unique_entries() {
+        let path = workspace.root.join(&file.path);
+        let read;
+        let document = if let Some((real, text)) = lock::read_env_file(&path)? {
+            real_files.push(real);
+            read = parse(&text);
+            &read
+        } else {
+            real_files.push(std::fs::canonicalize(&path).unwrap_or(path));
+            &file.document
+        };
+        for entry in document.unique_entries() {
             by_name
                 .entry(entry.key.clone())
                 .and_modify(|variable| variable.defined_in.push(file.path.clone()))
@@ -212,12 +228,19 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
                 });
         }
     }
+    let files = loaded.iter().map(|file| file.path.clone()).collect();
+    workspace.env_files.extend(others);
+    // `Workspace` finds a file by its path in this order.
+    workspace
+        .env_files
+        .sort_by(|left, right| left.path.cmp(&right.path));
     Ok(EnvValues {
         env: env.to_owned(),
         source: Source::Files,
         variables: by_name.into_values().collect(),
-        files: loaded.iter().map(|file| file.path.clone()).collect(),
-        root: workspace.root.clone(),
+        files,
+        real_files,
+        workspace: Some(workspace),
     })
 }
 
@@ -323,9 +346,8 @@ fn missing_env(
 pub fn linked_envs(values: &EnvValues) -> Vec<String> {
     let own = canonical_env(&values.env);
     let linked: BTreeSet<String> = values
-        .files
+        .real_files
         .iter()
-        .filter_map(|file| std::fs::canonicalize(values.root.join(file)).ok())
         .filter_map(|target| {
             let name = target.file_name()?.to_str()?;
             Some(environment_of(name))
@@ -343,18 +365,25 @@ pub fn scrub_set(
     ctx: &Context,
     identity: Option<&Path>,
     identities: Option<&Identities>,
-    loaded: &[Variable],
+    loaded: Option<&EnvValues>,
 ) -> Result<Scrubber, CliError> {
     let mut pairs: team_env::Values = Vec::new();
-    for variable in loaded {
+    for variable in loaded.into_iter().flat_map(|loaded| &loaded.variables) {
         for value in std::iter::once(&variable.value).chain(&variable.other_reading) {
             pairs.push((variable.name.clone(), value.clone()));
         }
     }
+    let known = loaded.and_then(|loaded| loaded.workspace.as_ref());
     let mut folders = scrubbed_folders(&ctx.root);
     for folder in &folders {
-        let workspace =
-            Workspace::discover(folder).map_err(|error| failed("env_files", error.to_string()))?;
+        let read;
+        let workspace = if let Some(known) = known.filter(|known| known.root == *folder) {
+            known
+        } else {
+            read = Workspace::discover(folder)
+                .map_err(|error| failed("env_files", error.to_string()))?;
+            &read
+        };
         for file in &workspace.env_files {
             if file.is_example() {
                 continue;
@@ -720,9 +749,16 @@ mod tests {
             source: Source::Files,
             variables: Vec::new(),
             files: vec![".env.local".into()],
-            root: root.to_path_buf(),
+            real_files: vec![root.join(".env.production")],
+            workspace: None,
         };
         assert_eq!(linked_envs(&values), ["production"]);
+        let loaded = from_files(root, "development").unwrap();
+        assert_eq!(loaded.files, [".env.local"]);
+        // The scrubber hides the values of the other environments too.
+        let workspace = loaded.workspace.as_ref().unwrap();
+        assert!(workspace.env_file(".env.production").is_some());
+        assert_eq!(linked_envs(&loaded), ["production"]);
     }
 
     #[test]
