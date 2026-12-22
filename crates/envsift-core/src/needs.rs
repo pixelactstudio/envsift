@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use ignore::WalkBuilder;
-use regex::Regex;
+use regex::{Match, Regex};
 use serde::Serialize;
 
 use crate::scanner::{
@@ -280,8 +280,19 @@ static JS_OPTIONAL: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// `NAME: z.string().min(1)` in t3-env, zod, valibot and envalid schemas. yup and Joi values are
-/// optional until `.required()`.
+/// `const projectIds = z.string()`, a validator with a name of its own.
+static JS_NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(r"(?m)^(?:export )?(?:const|let|var) (\w+)(?:\s*:[^=\n]+)?\s*=\s*")
+});
+
+/// The use of one: `projectIds` or `projectIds.default("")`, but not `env.PORT`.
+static JS_NAME: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r"^([A-Za-z_$]\w*)\s*(?:\.\s*[a-z]\w*\(|//|$)"));
+
+/// How many named validators are followed to the one that decides.
+const MAX_NAMED: usize = 3;
+
+/// `NAME: z.string().min(1)` in t3-env, zod, valibot and envalid schemas.
 fn schema_entries(text: &str, found: &mut Vec<(String, bool, usize)>) {
     if !JS_SCHEMA_FILE.is_match(text) {
         return;
@@ -291,20 +302,48 @@ fn schema_entries(text: &str, found: &mut Vec<(String, bool, usize)>) {
             continue;
         };
         let entry = entry_text(&text[all.end()..]);
-        let Some(validator) = JS_VALIDATOR.find(entry) else {
-            continue;
-        };
+        if let Some(required) = is_required(text, entry, MAX_NAMED) {
+            found.push((name.as_str().to_owned(), required, name.start()));
+        }
+    }
+}
+
+/// Whether a validator refuses a missing value. `None` when `entry` is no validator. One that is
+/// defined elsewhere in the file counts too. yup and Joi values are optional until `.required()`.
+fn is_required(text: &str, entry: &str, follow: usize) -> Option<bool> {
+    // A definition with a validator somewhere inside, such as `createEnv({...})`, is none itself.
+    let is_validator = |found: &Match<'_>| found.start() == 0 || follow == MAX_NAMED;
+    if let Some(validator) = JS_VALIDATOR.find(entry).filter(is_validator) {
         let library = validator
             .as_str()
-            .trim_start_matches([' ', '\n', '?', ':', '(']);
-        let explicit = library.to_ascii_lowercase();
-        let required = if explicit.starts_with("yup") || explicit.starts_with("joi") {
+            .trim_start_matches([' ', '\n', '?', ':', '('])
+            .to_ascii_lowercase();
+        return Some(if library.starts_with("yup") || library.starts_with("joi") {
             entry.contains(".required(")
         } else {
             !JS_OPTIONAL.is_match(entry)
-        };
-        found.push((name.as_str().to_owned(), required, name.start()));
+        });
     }
+    let name = JS_NAME.captures(entry)?.get(1)?.as_str();
+    if JS_OPTIONAL.is_match(entry) {
+        return Some(false);
+    }
+    let follow = follow.checked_sub(1)?;
+    let definition = JS_NAMED
+        .captures_iter(text)
+        .find(|named| named.get(1).is_some_and(|known| known.as_str() == name))?
+        .get(0)?;
+    is_required(text, definition_text(&text[definition.end()..]), follow)
+}
+
+/// The rest of a top-level definition: up to the next line that starts a new statement.
+fn definition_text(text: &str) -> &str {
+    let goes_on = |c: char| c.is_whitespace() || ".)]}?:".contains(c);
+    let end = text
+        .match_indices('\n')
+        .map(|(at, _)| at)
+        .find(|at| !text[at + 1..].starts_with(goes_on));
+    &text[..end.unwrap_or(text.len())]
 }
 
 /// An object entry: up to the comma or bracket that ends it, outside strings and comments.
@@ -412,6 +451,40 @@ mod tests {
                 format!("{}{mark}{}", need.variable, need.line)
             })
             .collect()
+    }
+
+    #[test]
+    fn follows_validators_with_a_name() {
+        let text = "\
+const flag = z
+  .string()
+  .default('')
+  .transform((value) => value === 'true');
+
+export const ids: z.ZodType = flag.refine((value) => value.length > 0, {
+  message: 'none',
+});
+const port = z.coerce.number()
+const later = z.string().optional()
+
+const schema = z.object({
+  FLAG: flag,
+  IDS: ids, // a list
+  PORT: port,
+  SIZE: port.default(3),
+  HOST: imported.default('localhost'),
+  OTHER: imported,
+});
+const env = schema.parse(process.env);
+export const shown = {
+  SHOWN: env.SHOWN,
+};
+";
+        let wanted = ["FLAG", "IDS", "PORT", "SIZE", "HOST", "OTHER", "SHOWN"];
+        assert_eq!(
+            found("env.ts", text, &wanted),
+            ["FLAG?13", "IDS?14", "PORT!15", "SIZE?16", "HOST?17"]
+        );
     }
 
     #[test]
