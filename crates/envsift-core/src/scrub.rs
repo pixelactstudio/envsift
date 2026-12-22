@@ -24,8 +24,8 @@ mod forms;
 mod local;
 mod select;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use aho_corasick::{AhoCorasick, MatchKind};
@@ -34,8 +34,11 @@ use memchr::{memchr3, memmem};
 pub use forms::encoded_forms;
 pub(crate) use forms::is_generated;
 use forms::{embedded_forms, fragments};
-pub use local::Together;
+pub use local::{LOCAL_ENVIRONMENTS, Together};
 pub use select::{is_secret_name, is_sensitive, secrets_in};
+
+/// The name of a secret that has none. When a variable has the same secret, its name counts.
+pub const UNNAMED: &str = "SECRET";
 
 /// Values shorter than this many bytes are not scrubbed: they match too much ordinary text.
 pub const MIN_SECRET_LEN: usize = 6;
@@ -122,16 +125,18 @@ impl Scrubber {
     /// that only repeats a word next to it (`CLICKHOUSE_PASSWORD=clickhouse`) stays readable,
     /// unless another file has it for something that is not local.
     pub fn for_files(files: &[Together<'_>]) -> Result<Self, ScrubError> {
-        let secrets: Vec<(&str, Vec<String>)> = files.iter().flat_map(Together::secrets).collect();
-        let mut patterns = Patterns::default();
+        let found: Vec<(&str, Vec<String>)> = files.iter().flat_map(Together::secrets).collect();
         // `DB_PASSWORD` says more about a password than `DATABASE_URL`, which has it inside.
-        for (name, secrets) in &secrets {
-            patterns.add(name, secrets.first().map_or("", String::as_str));
-        }
-        for (name, secrets) in &secrets {
-            for secret in secrets.iter().skip(1) {
-                patterns.add(name, secret);
-            }
+        let texts = found.iter().flat_map(|(name, secrets)| {
+            let rank = |at: usize, is_named: bool| if is_named { at.min(1) } else { 2 };
+            let texts = secrets.iter().enumerate();
+            texts.map(move |(at, text)| (rank(at, *name != UNNAMED), *name, text))
+        });
+        let mut texts: Vec<(usize, &str, &String)> = texts.collect();
+        texts.sort_by_key(|(rank, ..)| *rank);
+        let mut patterns = Patterns::default();
+        for (_, name, text) in texts {
+            patterns.add(name, text);
         }
         patterns.build()
     }
@@ -269,12 +274,14 @@ struct Patterns {
     /// Normalized pattern to index in `names`.
     label_of: HashMap<Vec<u8>, usize>,
     names: Vec<String>,
+    /// Secrets that are in already. A project often has the same one in several files.
+    known: HashSet<String>,
 }
 
 impl Patterns {
     fn add(&mut self, name: &str, secret: &str) {
         let secret = secret.trim();
-        if secret.len() < MIN_SECRET_LEN {
+        if secret.len() < MIN_SECRET_LEN || !self.known.insert(secret.to_owned()) {
             return;
         }
         let known = self.names.iter().rposition(|known| known == name);
@@ -560,8 +567,8 @@ fn known_start(pattern: &[u8]) -> usize {
     }
     let is_scheme = |byte: &&u8| byte.is_ascii_alphanumeric() || b"+-.".contains(byte);
     let scheme = pattern.iter().take_while(is_scheme).count();
-    // As it is, in JSON of PHP and in a query string.
-    let separators: [&[u8]; 3] = [b"://", br":\/\/", b"%3a%2f%2f"];
+    // As it is, in JSON of PHP, in a query string and in HTML.
+    let separators: [&[u8]; 4] = [b"://", br":\/\/", b"%3a%2f%2f", b":&#x2f;&#x2f;"];
     let rest = &pattern[scheme..];
     let separator = separators.iter().find(|it| rest.starts_with(it));
     separator.map_or(0, |separator| scheme + separator.len())

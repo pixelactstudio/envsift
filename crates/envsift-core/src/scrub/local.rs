@@ -9,7 +9,7 @@ use super::select::{Url, secrets_in};
 use crate::schema::{is_private_host, split_url};
 
 /// Environments that run on the computer of a developer.
-const LOCAL_ENVIRONMENTS: &[&str] = &["default", "development", "local", "test"];
+pub const LOCAL_ENVIRONMENTS: &[&str] = &["default", "development", "local", "test"];
 /// Values that say otherwise, as in `NODE_ENV=production`.
 const DEPLOYED: &[&str] = &["live", "preview", "prod", "production", "stage", "staging"];
 const PASSWORD_ENDINGS: &[&str] = &["PASSWORD", "PASSWD", "PASS", "PWD"];
@@ -22,8 +22,8 @@ const DATABASES: &[&str] = &[
     "DATABASE", "DB", "MARIADB", "MYSQL", "PG", "POSTGRES", "SQL",
 ];
 
-/// Variables that stand together, such as those of one env file. They hold secrets, so there is
-/// no `Debug`.
+/// Variables that stand together, such as those of the local env files in a folder. They hold
+/// secrets, so there is no `Debug`.
 pub struct Together<'a> {
     /// The environment they are for, as `envfiles::environment_of` calls it. `None` when nobody
     /// knows.

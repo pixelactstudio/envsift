@@ -365,6 +365,7 @@ fn write_scrubbed(chunks: &Receiver<Chunk>, mut sinks: Vec<Sink<'_>>) -> Passed 
             sinks[index].push(&chunk);
         }
     }
+    sinks.iter_mut().for_each(Sink::finish);
     let passed = sinks.iter().map(|sink| sink.passed);
     passed.fold(Passed::default(), Passed::and)
 }

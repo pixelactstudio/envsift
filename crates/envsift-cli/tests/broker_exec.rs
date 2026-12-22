@@ -80,6 +80,17 @@ fn local_passwords_that_repeat_a_word_stay_readable() {
     // Somebody else's database has the same one.
     project.write(".env.production", "CLICKHOUSE_PASSWORD=clickhouse\n");
     assert_eq!(run(), "connecting to http://[CLICKHOUSE_PASSWORD]:8123\n");
+
+    // The file next to it says that the database is not here.
+    let project = Project::empty();
+    project.write(".env", "CLICKHOUSE_PASSWORD=clickhouse\n");
+    let mask = |expected: &str| {
+        let args = ["mask", "--", "echo", "clickhouse"];
+        assert_eq!(run_expecting(project.envsift().args(args), 0).0, expected);
+    };
+    mask("clickhouse\n");
+    project.write(".env.local", "CLICKHOUSE_HOST=ch.example.com\n");
+    mask("[CLICKHOUSE_PASSWORD]\n");
 }
 
 #[cfg(unix)]
