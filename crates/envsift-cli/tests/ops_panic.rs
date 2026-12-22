@@ -402,3 +402,52 @@ fn the_steps_for_what_was_pushed_clean_the_remote() {
     follow(&sandbox, &repo);
     kept_and_cleaned(&sandbox, &repo, &remote);
 }
+
+/// Each remote is cleaned from its own clone, so that their branches stay their own.
+#[cfg(unix)]
+#[test]
+fn the_steps_clean_every_remote_that_has_the_files() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_and_changed(&sandbox);
+    for name in ["origin", "fork"] {
+        let bare = format!("{name}.git");
+        sandbox.git(&sandbox.work, &["init", "-q", "--bare", &bare]);
+        let url = sandbox.work.join(&bare);
+        sandbox.git(&repo, &["remote", "add", name, url.to_str().unwrap()]);
+        sandbox.git(&repo, &["push", "-q", name, "main", "v1"]);
+    }
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (_, stderr) = run(&mut command, 1);
+    assert!(stderr.contains("nobody may push"), "{stderr}");
+    assert!(stderr.contains("the files (origin, fork)"), "{stderr}");
+    follow(&sandbox, &repo);
+    for bare in ["origin.git", "fork.git"] {
+        kept_and_cleaned(&sandbox, &repo, &sandbox.work.join(bare));
+    }
+}
+
+#[test]
+fn names_the_other_worktrees_that_the_steps_leave_to_reset() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    let repo = leaked_on_a_branch(&sandbox, &key);
+    let side = sandbox.work.join("side");
+    let side = side.to_str().unwrap();
+    sandbox.git(&repo, &["worktree", "add", "-q", side, "leak"]);
+    // `main` never had the file, so the steps do not touch a branch made from it.
+    let apart = sandbox.work.join("apart");
+    let apart = apart.to_str().unwrap();
+    sandbox.git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "other", apart, "main"],
+    );
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (stdout, _) = run(&mut command, 1);
+    let line = stdout
+        .lines()
+        .find(|line| line.starts_with("Run `git reset` in "));
+    let line = line.expect("a line about the other worktree");
+    assert!(line.contains("side") && !line.contains("apart"), "{line}");
+}

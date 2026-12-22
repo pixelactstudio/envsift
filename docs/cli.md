@@ -985,8 +985,11 @@ says how many versions it could not read, and how to get them.
 
 The purge commands rewrite a throwaway clone next to the repository (`<name>-purge.git`), so your
 uncommitted work and env files stay where they are. When a remote has the files, the clone is of
-the remote and is force-pushed back to it: push work that is only here first, then clone again.
-When nothing was pushed, the clone is of your folder and its branches and tags are fetched back.
+the remote and is force-pushed back to it. Push work that is only here first, ask everyone not to
+push until you are done (the force-push overwrites what they push), and take the protection off a
+protected branch, then clone again. When several remotes have the files, each is cleaned from a
+clone of its own. When nothing was pushed, the clone is of your folder and its branches and tags
+are fetched back: run `git reset` in any other worktree that `panic` names.
 
 For each file it also says, from this clone alone, which remote branches (as of the last fetch),
 tags and local branches still lead to it, which of them still have a secret in their files, and
