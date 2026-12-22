@@ -1,13 +1,18 @@
-import { Fragment, useId, useMemo, useState } from "react"
+import { Fragment, useDeferredValue, useId, useMemo, useState } from "react"
 import type { KeyboardEvent, RefObject } from "react"
 
 import type { VariableSummary } from "../derive"
-import { countByFilter, filterVariables, VARIABLE_FILTERS } from "../filters"
+import {
+  countByFilter,
+  DEFAULT_QUERY,
+  filterVariables,
+  VARIABLE_FILTERS,
+} from "../filters"
 import type { VariableFilter, VariableQuery, VariableSort } from "../filters"
-import { location, plural } from "../format"
-import type { EnvFile, PerFileEntry } from "../report"
+import { appName, location, plural } from "../format"
+import type { App, EnvFile, PerFileEntry } from "../report"
 import { ChevronIcon, SearchIcon } from "./icons"
-import { Badge, EmptyState, SeverityBadge } from "./ui"
+import { AppSelect, Badge, EmptyState, SeverityBadge } from "./ui"
 
 const SORT_LABELS: Record<VariableSort, string> = {
   severity: "Severity",
@@ -33,6 +38,14 @@ function VariableBadges({ summary }: { summary: VariableSummary }) {
       {flags.unused ? <Badge tone="medium">unused</Badge> : null}
       {variable.secretLike ? <Badge tone="info">secret</Badge> : null}
       {variable.public ? <Badge tone="low">public</Badge> : null}
+      {variable.optional && variable.status === "missing" ? (
+        <Badge title="The code can do without it">not set, optional</Badge>
+      ) : null}
+      {variable.status === "automatic" ? (
+        <Badge title="The system, a platform or a tool sets it">
+          automatic
+        </Badge>
+      ) : null}
       {summary.providers.map((provider) => (
         <Badge key={provider} tone="accent">
           {provider}
@@ -61,9 +74,12 @@ function describeEntry(entry: PerFileEntry | undefined) {
 function VariableDetail({
   summary,
   envFiles,
+  showApps,
 }: {
   summary: VariableSummary
   envFiles: readonly EnvFile[]
+  /** Whether to name the app of each reader. */
+  showApps: boolean
 }) {
   const { variable } = summary
   return (
@@ -95,6 +111,35 @@ function VariableDetail({
           </p>
         ) : null}
       </div>
+      {variable.apps?.length ? (
+        <div>
+          <h4>{showApps ? "Apps that read it" : "Value comes from"}</h4>
+          <ul className="esr-detail-list">
+            {variable.apps.map((reader) => (
+              <li
+                key={reader.app}
+                data-present={reader.source ? "" : undefined}
+              >
+                {showApps ? <code>{appName(reader.app)}</code> : null}
+                {reader.source ? (
+                  <code>
+                    {location(reader.source.file, reader.source.line)}
+                  </code>
+                ) : reader.source === null ? (
+                  <span className="esr-muted">
+                    {variable.status === "automatic"
+                      ? "set for you"
+                      : "no value"}
+                  </span>
+                ) : null}
+                {reader.direct === false ? (
+                  <Badge>through a package</Badge>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div>
         <h4>Read in</h4>
         {variable.usages.length > 0 ? (
@@ -151,12 +196,15 @@ function moveRowFocus(event: KeyboardEvent<HTMLButtonElement>) {
 export function VariablesTable({
   summaries,
   envFiles,
+  apps,
   query,
   onQueryChange,
   searchRef,
 }: {
   summaries: readonly VariableSummary[]
   envFiles: readonly EnvFile[]
+  /** Given when there are several, to narrow the list to one. */
+  apps?: readonly App[]
   query: VariableQuery
   onQueryChange: (query: VariableQuery) => void
   searchRef?: RefObject<HTMLInputElement | null>
@@ -164,11 +212,21 @@ export function VariablesTable({
   const [expanded, setExpanded] = useState<string | null>(null)
   const searchId = useId()
   const sortId = useId()
-  const counts = useMemo(() => countByFilter(summaries), [summaries])
-  const rows = useMemo(
-    () => filterVariables(summaries, query),
-    [summaries, query]
+  const counts = useMemo(
+    () =>
+      countByFilter(
+        filterVariables(summaries, { ...DEFAULT_QUERY, app: query.app })
+      ),
+    [summaries, query.app]
   )
+  // Keeps typing responsive with hundreds of rows.
+  const deferredQuery = useDeferredValue(query)
+  const rows = useMemo(
+    () => filterVariables(summaries, deferredQuery),
+    [summaries, deferredQuery]
+  )
+  const filtering =
+    query.search !== "" || query.filters.length > 0 || query.app !== undefined
 
   function toggleFilter(filter: VariableFilter) {
     const filters = query.filters.includes(filter)
@@ -179,7 +237,8 @@ export function VariablesTable({
 
   return (
     <div className="esr-variables">
-      <div className="esr-toolbar">
+      <h2 className="esr-sr-only">Variables</h2>
+      <div className="esr-toolbar esr-no-print">
         <label className="esr-search" htmlFor={searchId}>
           <SearchIcon />
           <span className="esr-sr-only">Search variables</span>
@@ -212,6 +271,13 @@ export function VariablesTable({
             </button>
           ))}
         </div>
+        {apps ? (
+          <AppSelect
+            apps={apps}
+            value={query.app}
+            onChange={(app) => onQueryChange({ ...query, app })}
+          />
+        ) : null}
         <label className="esr-sort" htmlFor={sortId}>
           <span>Sort</span>
           <select
@@ -235,13 +301,33 @@ export function VariablesTable({
 
       <p className="esr-muted esr-result-count" aria-live="polite">
         Showing {rows.length} of {plural(summaries.length, "variable")}
+        {filtering ? (
+          <button
+            type="button"
+            className="esr-link esr-no-print"
+            onClick={() =>
+              onQueryChange({ ...DEFAULT_QUERY, sort: query.sort })
+            }
+          >
+            Clear filters
+          </button>
+        ) : null}
       </p>
 
       {rows.length === 0 ? (
-        <EmptyState>No variables match these filters.</EmptyState>
+        <EmptyState>
+          {filtering
+            ? "No variables match these filters."
+            : "This report has no variables."}
+        </EmptyState>
       ) : (
-        <div className="esr-table-wrap">
-          <table className="esr-table">
+        <div
+          className="esr-table-wrap"
+          role="region"
+          aria-label="Variable list"
+          tabIndex={0}
+        >
+          <table className="esr-table esr-variables-table">
             <thead>
               <tr>
                 <th scope="col">Variable</th>
@@ -280,14 +366,14 @@ export function VariablesTable({
                         </button>
                         <VariableBadges summary={summary} />
                       </th>
-                      <td>
+                      <td data-label="Shape">
                         {summary.shape ? (
                           <code className="esr-shape">{summary.shape}</code>
                         ) : (
                           <span className="esr-muted">unknown</span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Defined in">
                         {summary.definedIn.length > 0 ? (
                           <span className="esr-files">
                             {summary.definedIn.map((path) => (
@@ -295,10 +381,14 @@ export function VariablesTable({
                             ))}
                           </span>
                         ) : (
-                          <span className="esr-muted">nowhere</span>
+                          <span className="esr-muted">
+                            {variable.status === "automatic"
+                              ? "set for you"
+                              : "nowhere"}
+                          </span>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Read in">
                         {firstUsage ? (
                           <span className="esr-files">
                             <code>
@@ -321,6 +411,7 @@ export function VariablesTable({
                           <VariableDetail
                             summary={summary}
                             envFiles={envFiles}
+                            showApps={apps !== undefined}
                           />
                         </td>
                       </tr>

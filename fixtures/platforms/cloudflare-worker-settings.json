@@ -1,0 +1,20 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": {
+    "placement": {},
+    "compatibility_date": "2025-01-01",
+    "compatibility_flags": ["nodejs_compat"],
+    "usage_model": "standard",
+    "tags": [],
+    "tail_consumers": null,
+    "logpush": false,
+    "bindings": [
+      { "name": "BUCKET", "type": "r2_bucket", "bucket_name": "sample-bucket" },
+      { "name": "DB", "type": "d1", "id": "00000000-0000-4000-8000-000000000007" },
+      { "name": "REGION", "type": "plain_text", "text": "sample-region" },
+      { "name": "STRIPE_KEY", "type": "secret_text" }
+    ]
+  }
+}

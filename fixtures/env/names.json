@@ -1,0 +1,23 @@
+{
+  "name": "names with dashes, dots and digits first",
+  "input": "MY-VAR=1\nmy.var=2\n1ST=3\nTWO WORDS=4\nKEY:nospace=5",
+  "expected": {
+    "entries": [
+      { "key": "MY-VAR", "value": "1", "line": 1 },
+      { "key": "my.var", "value": "2", "line": 2 },
+      { "key": "1ST", "value": "3", "line": 3 }
+    ],
+    "issues": [
+      { "severity": "warning", "line": 1, "key": "MY-VAR" },
+      { "severity": "warning", "line": 2, "key": "my.var" },
+      { "severity": "warning", "line": 3, "key": "1ST" },
+      { "severity": "error", "line": 4 },
+      { "severity": "error", "line": 5 }
+    ],
+    "duplicateKeys": []
+  },
+  "node": {
+    "KEY:nospace": "5",
+    "TWO WORDS": "4"
+  }
+}

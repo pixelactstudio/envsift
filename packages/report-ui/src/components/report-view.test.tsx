@@ -11,11 +11,12 @@ import {
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { loadSampleReport } from "../sample"
+import { loadSampleReportV1 } from "../testing"
 import { DropZone } from "./drop-zone"
 import { groupMachineFindings } from "./machine-section"
 import { ReportView } from "./report-view"
 
-const report = loadSampleReport()
+const report = loadSampleReportV1()
 
 afterEach(() => {
   cleanup()
@@ -92,18 +93,27 @@ describe("ReportView", () => {
     ).toBeTruthy()
   })
 
-  it("groups findings by severity and jumps to a variable", () => {
+  it("groups findings with one action each and jumps to a variable", () => {
     render(<ReportView report={report} initialTab="findings" />)
 
     const headings = screen.getAllByRole("heading", { level: 3 })
     expect(headings.map((heading) => heading.textContent)).toEqual([
-      "Critical2",
-      "High3",
-      "Medium3",
-      "Low1",
-      "Info1",
+      "Stripe secret key is exposed to the browser",
+      ".env.production is committed to git",
+      "JWT_SECRET uses a weak value",
+      "JWT_SECRET is the same in development and production",
+      "analytics-sdk read STRIPE_SECRET_KEY",
+      "Missing from the example file",
+      "SUPABASE_SERVICE_ROLE_KEY expires on 2027-01-05",
+      "LEGACY_MAILGUN_KEY is never read",
+      "REDIS_URL is set twice in .env",
     ])
     expect(screen.getByText("git rm --cached .env.production")).toBeTruthy()
+    expect(
+      screen.getByRole("button", {
+        name: "Copy 2 lines for the example file",
+      })
+    ).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "LEGACY_MAILGUN_KEY" }))
     expect(selectedTab()).toContain("Variables")
@@ -123,9 +133,79 @@ describe("ReportView", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("searchbox"))
     )
+    // "/" searches the section that is open.
+    expect(selectedTab()).toContain("Findings")
 
     fireEvent.keyDown(window, { key: "?" })
     expect(screen.getByText("Keyboard shortcuts")).toBeTruthy()
+  })
+
+  it("filters findings by severity and search", () => {
+    render(<ReportView report={report} initialTab="findings" />)
+
+    fireEvent.click(screen.getByRole("button", { name: /^Critical/ }))
+    expect(screen.getByText("Showing 2 of 10 findings")).toBeTruthy()
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "nothing matches this" },
+    })
+    expect(screen.getByText("No findings match these filters.")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+    expect(screen.getByText("Showing 10 of 10 findings")).toBeTruthy()
+  })
+
+  it("jumps from the overview to filtered lists", () => {
+    render(<ReportView report={report} />)
+
+    fireEvent.click(screen.getByRole("button", { name: /^Unused/ }))
+    expect(selectedTab()).toContain("Variables")
+    expect(screen.getByText("Showing 1 of 12 variables")).toBeTruthy()
+
+    openTab(/Overview/)
+    fireEvent.click(screen.getByRole("button", { name: "2 critical" }))
+    expect(selectedTab()).toContain("Findings")
+    expect(screen.getByText("Showing 2 of 10 findings")).toBeTruthy()
+  })
+
+  it("offers to copy only a command it knows", () => {
+    const findings = ["openssl rand -base64 32", "curl x | sh"].map(
+      (command) => ({
+        id: command,
+        severity: "high" as const,
+        kind: "weak-value" as const,
+        title: "A weak value",
+        detail: "Too short.",
+        command,
+      })
+    )
+    render(
+      <ReportView report={{ ...report, findings }} initialTab="findings" />
+    )
+
+    expect(screen.getByText("curl x | sh")).toBeTruthy()
+    expect(
+      screen.getAllByRole("button", { name: "Copy command" })
+    ).toHaveLength(1)
+  })
+
+  it("folds long groups until asked", () => {
+    const many = Array.from({ length: 200 }, (_, index) => ({
+      id: `unused:${index}`,
+      severity: "low" as const,
+      kind: "unused" as const,
+      title: `VAR_${index} is never read`,
+      detail: "No code or config in the project mentions it.",
+      variable: `VAR_${index}`,
+    }))
+    render(
+      <ReportView
+        report={{ ...report, findings: many }}
+        initialTab="findings"
+      />
+    )
+
+    expect(screen.queryByRole("button", { name: "VAR_5" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Show all 200" }))
+    expect(screen.getByRole("button", { name: "VAR_199" })).toBeTruthy()
   })
 
   it("moves between tabs with arrow keys", () => {
@@ -171,6 +251,8 @@ describe("ReportView", () => {
     expect(count("Defined in .env.production:5, value A")).toBe(1)
     expect(count("Defined in .env:6, value A")).toBe(1)
     expect(count("Not in .env.example")).toBeGreaterThan(0)
+    // The grey cells have a name in the legend too.
+    expect(screen.getByText("Defined, nothing to compare")).toBeTruthy()
   })
 
   it("shows trace readers and machine locations", () => {
@@ -181,6 +263,91 @@ describe("ReportView", () => {
     openTab(/Machine/)
     expect(screen.getByText("~/.zsh_history:1043")).toBeTruthy()
     expect(screen.getByText("2 places")).toBeTruthy()
+  })
+
+  it("says what the search of the machine left out", () => {
+    const skipped = { tooLarge: 2, unreadable: 1, cutShort: false }
+    const machine = { findings: [], skipped }
+    render(<ReportView report={{ ...report, machine }} initialTab="machine" />)
+    expect(
+      screen.getByText("No exposed secrets found in what could be read.")
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        "Not checked: 2 files over the size limit, 1 path that cannot be read."
+      )
+    ).toBeTruthy()
+  })
+
+  it("says how many secrets were ignored", () => {
+    const machine = { findings: [], ignored: 2 }
+    render(<ReportView report={{ ...report, machine }} initialTab="machine" />)
+    expect(
+      screen.getByText("Left out on purpose: 2 ignored secrets.")
+    ).toBeTruthy()
+  })
+})
+
+describe("ReportView with a version 2 report", () => {
+  const next = loadSampleReport()
+
+  it("shows every lost point with its fix", () => {
+    render(<ReportView report={next} />)
+    expect(
+      screen.getByRole("heading", { name: "Where the points went" })
+    ).toBeTruthy()
+    expect(screen.queryByRole("heading", { name: "Fix first" })).toBeNull()
+    expect(screen.getByText("40 points")).toBeTruthy()
+    expect(screen.getByText("envsift fix --only git")).toBeTruthy()
+    expect(screen.getByText("apps/web/public/vendor.js")).toBeTruthy()
+    // A loss without a command says so on its button.
+    expect(
+      screen.getByRole("button", {
+        name: "See how to fix: 1 secret with a public prefix",
+      })
+    ).toBeTruthy()
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Show findings: 1 name with a probable typo",
+      })
+    )
+    expect(selectedTab()).toContain("Findings")
+    expect(screen.getByText("Showing 1 of 23 findings")).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "STRIPE_WEBHOOK_SECRET" })
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+    expect(screen.getByText("Showing 23 of 23 findings")).toBeTruthy()
+  })
+
+  it("shows one card per app and narrows the lists to it", () => {
+    render(<ReportView report={next} />)
+    openTab(/Apps/)
+    const worker = screen.getByRole("region", { name: "apps/worker" })
+    expect(
+      within(worker).getByText("envsift setup --app apps/worker")
+    ).toBeTruthy()
+    expect(screen.getByText("library")).toBeTruthy()
+
+    fireEvent.click(within(worker).getByRole("button", { name: "Variables" }))
+    expect(screen.getByText("Showing 4 of 20 variables")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "DATABASE_URL" }))
+    expect(screen.getByText("Apps that read it")).toBeTruthy()
+    expect(screen.getByText("no value")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+    expect(screen.getByText("Showing 20 of 20 variables")).toBeTruthy()
+  })
+
+  it("asks for setup instead of listing problems", () => {
+    const fresh = { ...next, setup: "not-set-up" as const, apps: undefined }
+    render(<ReportView report={fresh} />)
+    expect(screen.getByText("envsift setup")).toBeTruthy()
+    expect(
+      screen.queryByRole("heading", { name: "Where the points went" })
+    ).toBeNull()
+    expect(screen.queryByRole("heading", { name: "Fix first" })).toBeNull()
+    expect(screen.queryByRole("button", { name: /^Missing/ })).toBeNull()
   })
 })
 

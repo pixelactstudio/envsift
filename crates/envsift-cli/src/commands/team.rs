@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
+use envsift_core::parser::{is_env_name, parse};
+use envsift_core::writer::render;
 use envsift_crypto::github::{GitHub, Origin, lookup_user, validate_username};
 use envsift_crypto::identity::Identities;
 use envsift_crypto::keys::{KeyType, PublicKey};
@@ -14,11 +16,13 @@ use envsift_crypto::team::{
     DEFAULT_ENV, DataKey, EnvFile, KeysLock, Member, OffboardingItem, Team, TeamConfig,
     is_valid_env_name, is_valid_member_name, offboarding_list, rekey,
 };
-use envsift_crypto::{dotenv, time};
+use envsift_crypto::time;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
+use crate::broker::gate::refuse_plain_copy;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, write_private};
@@ -263,7 +267,7 @@ fn init(ctx: &Context, identity: Option<&Path>, env: &str, user: Option<&str>) -
             return Err(failed(
                 "no_keys",
                 "none of your keys has a known public key; pass --user <GitHub username> \
-                 or use an envsift identity (`envsift init`)",
+                 or use an envsift identity (`envsift key`)",
             ));
         }
         let name = local_member_name();
@@ -289,7 +293,7 @@ fn init(ctx: &Context, identity: Option<&Path>, env: &str, user: Option<&str>) -
     let local_name = local_file_name(env);
     let local_path = ctx.root.join(&local_name);
     let values = match read_optional(&local_path)?.map(Zeroizing::new) {
-        Some(text) => dotenv::to_pairs(dotenv::parse(&text)),
+        Some(text) => parse(&text).into_pairs(),
         None => Vec::new(),
     };
     let readers = team.readers(env)?;
@@ -918,6 +922,7 @@ struct PullReport {
 
 fn pull(ctx: &Context, identity: Option<&Path>, env: Option<&str>, yes: bool) -> CommandResult {
     let TeamValues { env, values } = team_env::decrypt(ctx, env, identity)?;
+    refuse_plain_copy(ctx, &env)?;
     let name = local_file_name(&env);
     let path = ctx.root.join(&name);
 
@@ -933,7 +938,7 @@ fn pull(ctx: &Context, identity: Option<&Path>, env: Option<&str>, yes: bool) ->
             ];
             let header: Vec<&str> = header.iter().map(String::as_str).collect();
             let plan = merge::plan("", &values);
-            (dotenv::render(&header, &values), plan)
+            (render(&header, &values)?, plan)
         }
         Some(current) => {
             let plan = merge::plan(current, &values);
@@ -950,7 +955,7 @@ fn pull(ctx: &Context, identity: Option<&Path>, env: Option<&str>, yes: bool) ->
                     return Ok(ExitStatus::Success);
                 }
             }
-            (merge::apply(current, &values), plan)
+            (merge::apply(current, &values)?, plan)
         }
     };
     let written = existing.is_none() || plan.has_changes();
@@ -985,7 +990,7 @@ fn pull(ctx: &Context, identity: Option<&Path>, env: Option<&str>, yes: bool) ->
 // set, unset, edit, rotate-key
 
 fn set(ctx: &Context, identity: Option<&Path>, variable: &str, env: Option<&str>) -> CommandResult {
-    if !dotenv::is_valid_name(variable) {
+    if !is_env_name(variable) {
         return Err(CliError::Usage(format!(
             "`{variable}` is not a valid variable name"
         )));
@@ -1021,6 +1026,7 @@ fn unset(ctx: &Context, variable: &str, env: Option<&str>) -> CommandResult {
 }
 
 fn edit(ctx: &Context, identity: Option<&Path>, env: Option<&str>) -> CommandResult {
+    refuse_agents("open an editor with decrypted values")?;
     let team = Team::load(&ctx.root)?;
     let env = resolve_env(&team, env)?;
     let file = team.read_env(&env)?;
@@ -1033,9 +1039,9 @@ fn edit(ctx: &Context, identity: Option<&Path>, env: Option<&str>) -> CommandRes
             .to_owned(),
     ];
     let header: Vec<&str> = header.iter().map(String::as_str).collect();
-    let original = dotenv::render(&header, &values);
+    let original = render(&header, &values)?;
     let edited = edit_in_editor(&original)?;
-    let updated = dotenv::to_pairs(dotenv::parse(&edited));
+    let updated = parse(&edited).into_pairs();
 
     let plan = merge::plan(&original, &updated);
     let removed = plan.local_only.clone();

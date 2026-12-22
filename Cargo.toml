@@ -3,20 +3,22 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.86"
 license = "Apache-2.0"
 repository = "https://github.com/pixelactstudio/envsift"
 homepage = "https://envsift.damnlabs.com"
 authors = ["Pixelact Studio"]
 
 [workspace.dependencies]
-envsift-core = { path = "crates/envsift-core", version = "0.3.1" }
-envsift-crypto = { path = "crates/envsift-crypto", version = "0.3.1" }
+envsift-core = { path = "crates/envsift-core", version = "0.4.0" }
+envsift-crypto = { path = "crates/envsift-crypto", version = "0.4.0" }
+envsift-proxy = { path = "crates/envsift-proxy", version = "0.4.0" }
 
 aho-corasick = "1.1"
-anstream = "0.6"
+anstream = "1"
+anstyle = "1"
 clap = { version = "4.5", features = ["derive", "wrap_help"] }
 clap_complete = "4.5"
 ctrlc = "3.4"
@@ -28,17 +30,36 @@ inquire = { version = "0.9", default-features = false, features = [
   "crossterm",
 ] }
 libc = "0.2"
+memchr = "2.7"
 nix = { version = "0.30", default-features = false, features = [
+  "fs",
+  "poll",
   "process",
   "signal",
 ] }
-owo-colors = "4"
+ratatui-core = { version = "0.1", features = ["std"] }
+ratatui-crossterm = { version = "0.1", default-features = false, features = [
+  "crossterm_0_29",
+] }
 regex = "1.10"
+regex-syntax = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rustix = { version = "1.1", features = [
+  "event",
+  "fs",
+  "mount",
+  "net",
+  "process",
+  "pty",
+  "termios",
+  "thread",
+] }
 signal-hook = "0.3"
+terminal_size = "0.4"
 thiserror = "2"
 tiny_http = "0.12"
+unicode-width = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = { version = "0.11", default-features = false }
@@ -48,6 +69,7 @@ age = { version = "0.11.1", features = ["armor", "ssh"] }
 age-core = "0.11"
 base64 = "0.22"
 chacha20poly1305 = "0.10.1"
+miniz_oxide = "0.9"
 rand_core = { version = "0.6.4", features = ["getrandom"] }
 rpassword = "7.3"
 sha2 = "0.10"
@@ -60,6 +82,20 @@ ssh-key = { version = "0.6.7", default-features = false, features = [
 ] }
 toml = "1"
 zeroize = "1.8"
+
+# Fake keys proxy. aws-lc-rs is the TLS library ureq already brings in.
+aws-lc-rs = { version = "1.16", default-features = false, features = [
+  "aws-lc-sys",
+] }
+httparse = "1.10"
+rustls = { version = "0.23", default-features = false, features = [
+  "aws_lc_rs",
+  "std",
+  "tls12",
+] }
+schannel = "0.1.31"
+security-framework = { version = "3", default-features = false }
+webpki-root-certs = "1"
 
 # Test-only
 assert_cmd = "2"

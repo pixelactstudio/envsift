@@ -1,0 +1,20 @@
+{
+  "name": "text after the closing quote",
+  "input": "WORDS=\"two\" words\nINNER=\"a\"b\"\nNEXT=1",
+  "expected": {
+    "entries": [
+      { "key": "WORDS", "value": "\"two\" words", "line": 1 },
+      { "key": "INNER", "value": "a\"b", "line": 2 },
+      { "key": "NEXT", "value": "1", "line": 3 }
+    ],
+    "issues": [
+      { "severity": "error", "line": 1, "key": "WORDS" },
+      { "severity": "error", "line": 2, "key": "INNER" }
+    ],
+    "duplicateKeys": []
+  },
+  "node": {
+    "WORDS": "two",
+    "INNER": "a"
+  }
+}

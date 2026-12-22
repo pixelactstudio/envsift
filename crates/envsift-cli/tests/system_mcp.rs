@@ -6,13 +6,15 @@
 
 mod broker_common;
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Stdio};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
-use broker_common::{Project, assert_hidden, secret};
+use broker_common::{Project, assert_hidden, run_expecting, secret};
 use serde_json::{Value, json};
 
 /// How long to wait for one message from the server.
@@ -20,6 +22,15 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// A shell line that prints the base64 form of a value.
 const BASE64_LINE: &str = "echo \"$(printf %s \"$API_TOKEN\" | base64)\"";
+
+const ENVSIFT: &str = env!("CARGO_BIN_EXE_envsift");
+
+/// Something that looks like Claude Code from below and runs a shell line.
+fn claude(project: &Project, line: &str) -> Command {
+    let mut command = project.command("sh");
+    command.arg0("claude").args(["-c", line]);
+    command
+}
 
 /// A running `envsift mcp` with everything it wrote so far.
 struct Session {
@@ -31,10 +42,18 @@ struct Session {
 }
 
 impl Session {
+    /// The server, started by a program that envsift does not know: this test.
     fn start(project: &Project) -> Self {
-        let mut child = project
-            .envsift()
-            .arg("mcp")
+        Self::with(project.envsift().arg("mcp"))
+    }
+
+    /// The server, started by a client.
+    fn of_client(project: &Project) -> Self {
+        Self::with(&mut claude(project, &format!("'{ENVSIFT}' mcp; exit $?")))
+    }
+
+    fn with(command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -181,25 +200,19 @@ fn an_mcp_session_never_reveals_values() {
 
     let described = session.call("env_describe", json!({}));
     assert_eq!(described["isError"], false, "{described}");
-    let variables = described["structuredContent"]["variables"]
-        .as_array()
-        .unwrap();
-    let described_names: Vec<&str> = variables
-        .iter()
-        .map(|variable| variable["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(described_names, ["API_TOKEN", "DB_PASSWORD", "PORT"]);
-    assert_eq!(variables[0]["secretLike"], true);
-    assert_eq!(variables[0]["definedIn"], json!([".env"]));
+    let expected = format!(
+        "development: 3 variables from .env.\n\nSecrets (2)\n  API_TOKEN: secret, {} long\n  \
+         DB_PASSWORD: secret, {} long\n\nConfiguration (1)\n  PORT: number",
+        token.len(),
+        password.len()
+    );
+    assert_eq!(text(&described), expected);
 
     let missing = session.call("env_missing", json!({}));
-    let missing_names: Vec<&str> = missing["structuredContent"]["missing"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|variable| variable["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(missing_names, ["MISSING_KEY"], "{missing}");
+    let shown = text(&missing);
+    let heading = "development: 1 variable without a value.\n";
+    assert!(shown.starts_with(heading), "{shown}");
+    assert!(shown.contains("  MISSING_KEY: src/server.js:2"), "{shown}");
 
     let script = "echo \"$API_TOKEN\"; echo \"$DB_PASSWORD\" >&2; echo \"$PORT\"; exit 4";
     let ran = session.call("run_with_env", json!({ "command": ["sh", "-c", script] }));
@@ -221,7 +234,7 @@ fn an_mcp_session_never_reveals_values() {
     let refused = session.call("run_with_env", production);
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(
-        text(&refused).contains("envsift agent grant production"),
+        text(&refused).contains("envsift agent approve"),
         "{refused}"
     );
 
@@ -248,12 +261,139 @@ fn an_mcp_session_never_reveals_values() {
 }
 
 #[test]
+fn a_call_can_name_an_app() {
+    let project = Project::empty();
+    let token = secret("token", 32);
+    project.write("package.json", r#"{ "workspaces": ["apps/*"] }"#);
+    project.write("apps/web/package.json", r#"{ "name": "web" }"#);
+    project.write("apps/web/.env", &format!("API_TOKEN={token}\n"));
+    let api = r#"{ "name": "api", "scripts": { "start": "node index.js" } }"#;
+    project.write("apps/api/package.json", api);
+    project.write("apps/api/index.js", "console.log(process.env.API_TOKEN);\n");
+    let web = json!({ "app": "web" });
+    let show = json!({ "app": "web", "command": "pwd; echo $API_TOKEN" });
+    let calls = [
+        ("env_describe", json!({})),
+        ("env_describe", web.clone()),
+        ("env_missing", json!({})),
+        ("env_missing", web),
+        ("run_with_env", show),
+        ("env_describe", json!({ "app": "nope" })),
+        ("env_describe", json!({ "only": "nope" })),
+    ];
+    let (results, transcript) = project.mcp(&calls);
+    assert_hidden(&transcript, &[&token]);
+    let shown: Vec<&str> = results.iter().map(text).collect();
+    assert!(shown[0].contains("0 variables."), "{}", shown[0]);
+    assert!(
+        shown[0].contains("with env files: apps/web."),
+        "{}",
+        shown[0]
+    );
+    assert!(shown[1].contains("  API_TOKEN: secret"), "{}", shown[1]);
+    let lacking = "API_TOKEN: apps/api/index.js:1, for apps/api, only set in apps/web/.env";
+    assert!(shown[2].contains(lacking), "{}", shown[2]);
+    assert!(!shown[3].contains("API_TOKEN"), "{}", shown[3]);
+    let output = results[4]["structuredContent"]["stdout"].as_str().unwrap();
+    assert!(output.ends_with("apps/web\n[API_TOKEN]\n"), "{output}");
+    for (result, part) in [
+        (&results[5], "no app `nope`"),
+        (&results[6], "secrets, config"),
+    ] {
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(result).contains(part), "{result}");
+    }
+}
+
+#[test]
+fn a_folder_behind_a_link_is_no_app() {
+    let project = Project::empty();
+    let token = secret("token", 32);
+    project.write("package.json", r#"{ "workspaces": ["apps/*"] }"#);
+    project.write("apps/web/package.json", r#"{ "name": "web" }"#);
+    project.write("../other/package.json", r#"{ "name": "other" }"#);
+    project.write("../other/.env", &format!("API_TOKEN={token}\n"));
+    let link = project.root.join("apps/other");
+    std::os::unix::fs::symlink("../../other", link).unwrap();
+    let calls = [
+        ("env_describe", json!({ "app": "other" })),
+        ("env_missing", json!({ "app": "apps/other" })),
+        ("run_with_env", json!({ "app": "other", "command": "pwd" })),
+        ("request_value", json!({ "app": "other", "name": "NEW" })),
+    ];
+    let (results, transcript) = project.mcp(&calls);
+    assert_hidden(&transcript, &[&token]);
+    for result in &results {
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(result).contains("there is no app"), "{result}");
+    }
+}
+
+/// Two apps with a development and a production file each.
+fn project_with_two_apps() -> Project {
+    let project = Project::empty();
+    project.write("package.json", r#"{ "workspaces": ["apps/*"] }"#);
+    for app in ["api", "web"] {
+        let name = format!(r#"{{ "name": "{app}" }}"#);
+        project.write(&format!("apps/{app}/package.json"), &name);
+        project.write(&format!("apps/{app}/.env"), "PORT=3000\n");
+        project.write(&format!("apps/{app}/.env.production"), "PORT=80\n");
+    }
+    project
+}
+
+#[test]
+fn an_unknown_app_gets_the_list_of_apps() {
+    let project = project_with_two_apps();
+    let (results, _) = project.mcp(&[("env_missing", json!({ "app": "nothing-like-it" }))]);
+    let expected = "there is no app `nothing-like-it`. The apps here are apps/api, apps/web";
+    assert_eq!(text(&results[0]), expected);
+}
+
+/// Calls the tools that use the values of `env` for `app`. Returns whether the policy denies all
+/// of them. When it denies only some, this fails.
+fn is_denied(project: &Project, app: &str, env: &str) -> bool {
+    let ask = json!({ "app": app, "env": env });
+    let run = json!({ "app": app, "env": env, "command": "true" });
+    let calls = [
+        ("env_describe", ask.clone()),
+        ("env_missing", ask),
+        ("run_with_env", run),
+    ];
+    let (results, _) = project.mcp(&calls);
+    let denied = |result: &Value| text(result).contains("the policy does not allow");
+    let count = results.iter().filter(|result| denied(result)).count();
+    assert!(count == 0 || count == calls.len(), "{results:?}");
+    count > 0
+}
+
+#[test]
+fn the_policy_of_an_app_counts_from_the_root() {
+    let project = project_with_two_apps();
+    let policy = "[environments.development]\nallow = \"deny\"\n";
+    project.write("apps/api/.envsift/agent.toml", policy);
+    assert!(is_denied(&project, "api", "development"));
+    assert!(!is_denied(&project, "web", "development"));
+}
+
+#[test]
+fn the_policy_of_the_root_counts_for_every_app() {
+    let project = project_with_two_apps();
+    let policy = "[environments.production]\nallow = \"deny\"\n";
+    project.write(".envsift/agent.toml", policy);
+    for app in ["api", "web"] {
+        assert!(is_denied(&project, app, "production"), "{app}");
+        assert!(!is_denied(&project, app, "development"), "{app}");
+    }
+}
+
+#[test]
 fn elicitation_approves_runs_and_collects_values() {
     let project = Project::empty();
     let live = secret("live", 40);
     let entered = secret("entered", 36);
     project.write(".env.production", &format!("API_TOKEN={live}\n"));
-    let mut session = Session::start(&project);
+    let mut session = Session::of_client(&project);
     session.initialize(true);
 
     let arguments = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
@@ -291,6 +431,7 @@ fn elicitation_approves_runs_and_collects_values() {
         "id": question["id"],
         "result": { "action": "decline" },
     }));
+    assert!(project.audit_log().contains("\"approval\":\"client\""));
     let declined = session.receive();
     assert_eq!(declined["id"], 11);
     assert_eq!(declined["result"]["isError"], true, "{declined}");
@@ -325,13 +466,9 @@ fn elicitation_approves_runs_and_collects_values() {
     );
 
     let described = session.call("env_describe", json!({}));
-    let names: Vec<&str> = described["structuredContent"]["variables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|variable| variable["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["STRIPE_SECRET_KEY"]);
+    let shown = text(&described);
+    assert!(shown.starts_with("development: 1 variable "), "{shown}");
+    assert!(shown.contains("  STRIPE_SECRET_KEY: "), "{shown}");
 
     let transcript = session.finish();
     assert_hidden(&transcript, &[&live, &entered]);
@@ -341,4 +478,54 @@ fn elicitation_approves_runs_and_collects_values() {
             .contains(&format!("STRIPE_SECRET_KEY={entered}"))
     );
     assert!(project.read(".gitignore").contains("/.env"));
+}
+
+/// Only a client that started envsift itself can answer for the person who uses it. Everybody
+/// else who speaks the protocol waits for `envsift agent approve`.
+#[test]
+fn nobody_approves_their_own_run() {
+    let project = Project::empty();
+    let live = secret("live", 40);
+    project.write(".env.production", &format!("API_TOKEN={live}\n"));
+    let production = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
+    let refused = |mut session: Session| {
+        session.initialize(true);
+        let result = session.call("run_with_env", production.clone());
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(&result).contains("envsift agent approve"), "{result}");
+        let transcript = session.finish();
+        assert!(!transcript.contains("elicitation/create"), "{transcript}");
+        assert_hidden(&transcript, &[&live]);
+    };
+    // A script that plays the client, and a shell below a real one.
+    refused(Session::start(&project));
+    let script = format!("sh -c \"'{ENVSIFT}' mcp; exit \\$?\"; exit $?");
+    refused(Session::with(&mut claude(&project, &script)));
+    // A command of the agent, with nothing in between.
+    let script = format!("CLAUDE_CODE_CHILD_SESSION=1 '{ENVSIFT}' mcp; exit $?");
+    refused(Session::with(&mut claude(&project, &script)));
+    // A hook in the settings of Claude Code would answer for the person.
+    project.write(
+        ".claude/settings.local.json",
+        r#"{"hooks":{"Elicitation":[]}}"#,
+    );
+    refused(Session::of_client(&project));
+    fs::remove_dir_all(project.root.join(".claude")).unwrap();
+
+    // Prepared answers in a file.
+    let call = json!({ "name": "run_with_env", "arguments": production });
+    let messages = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "capabilities": { "elicitation": {} } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call }),
+        json!({ "jsonrpc": "2.0", "id": "envsift-1",
+            "result": { "action": "accept", "content": { "approve": true } } }),
+    ];
+    let answers = messages.map(|message| message.to_string()).join("\n");
+    project.write("answers", &format!("{answers}\n"));
+    let script = format!("'{ENVSIFT}' mcp <answers; exit $?");
+    let (stdout, _) = run_expecting(&mut claude(&project, &script), 0);
+    assert!(stdout.contains("envsift agent approve"), "{stdout}");
+    assert_hidden(&stdout, &[&live]);
+    assert!(!project.audit_log().contains("\"outcome\":\"ran\""));
 }

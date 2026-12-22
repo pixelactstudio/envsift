@@ -13,6 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
 import {
   Table,
   TableBody,
@@ -32,6 +33,7 @@ import { copyText } from "@/lib/clipboard"
 import { compareManyEnvs, formatEnv, parseEnv } from "@envsift/core"
 import type { EnvEntry } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
+import { plural } from "@/lib/utils"
 
 type CompareFile = { id: number; name: string; content: string }
 type CompareRow = { key: string; entries: Array<EnvEntry | undefined> }
@@ -144,6 +146,7 @@ function ComparisonTable({
 function ComparePage() {
   const [files, setFiles] = useState<CompareFile[]>(INITIAL_COMPARE_FILES)
   const [showValues, setShowValues] = useState(false)
+  const [filter, setFilter] = useState("")
   const documents = useMemo(
     () => files.map(({ content }) => parseEnv(content)),
     [files]
@@ -152,6 +155,10 @@ function ComparePage() {
     () => compareManyEnvs(files.map(({ content }) => content)),
     [files]
   )
+  // A real project has hundreds of names, so each list can be narrowed.
+  const needle = filter.trim().toUpperCase()
+  const shown = (rows: CompareRow[]) =>
+    needle ? rows.filter(({ key }) => key.toUpperCase().includes(needle)) : rows
   const hasInput = files.some(({ content }) => content.trim())
   const inputCount = files.filter(({ content }) => content.trim()).length
   const hasError = documents.some((document) =>
@@ -189,8 +196,8 @@ function ComparePage() {
     >
       <div className="mb-4 flex items-center justify-between gap-4">
         <p className="text-xs text-muted-foreground">
-          {files.length} environments · {comparison.rows.length} unique
-          variables
+          {plural(files.length, "environment")} ·{" "}
+          {plural(comparison.rows.length, "unique variable")}
         </p>
         <Button type="button" variant="outline" size="sm" onClick={addFile}>
           <PlusIcon data-icon="inline-start" />
@@ -206,7 +213,7 @@ function ComparePage() {
             key={file.id}
             id={`compare-${file.id}`}
             label={file.name}
-            description={`${documents[index].entries.length} variables · ${documents[index].issues.length} findings`}
+            description={`${plural(documents[index].entries.length, "variable")} · ${plural(documents[index].issues.length, "finding")}`}
             value={file.content}
             onChange={(content) => updateFile(file.id, { content })}
             onFileLoad={(name) => updateFile(file.id, { name })}
@@ -227,7 +234,9 @@ function ComparePage() {
                 </Button>
               ) : null
             }
-            placeholder="# Paste or load an ENV file\nDATABASE_URL=...\nAPI_URL=..."
+            placeholder={
+              "# Paste or load an ENV file\nDATABASE_URL=...\nAPI_URL=..."
+            }
           />
         ))}
       </div>
@@ -261,26 +270,40 @@ function ComparePage() {
             </div>
           ) : (
             <div className="space-y-8">
+              <Input
+                type="search"
+                aria-label="Filter variables by name"
+                placeholder="Filter by name"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                className="max-w-xs font-mono"
+              />
               <section className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-medium">Missing variables</h2>
                   <Badge variant="secondary">{comparison.missing.length}</Badge>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {files.map((file, index) => (
-                    <CopyButton
-                      tool="compare"
-                      key={file.id}
-                      text={formatEnv(comparison.missingByFile[index])}
-                      label={`Copy ${comparison.missingByFile[index].length} for ${file.name}`}
-                    />
-                  ))}
+                  {files.map((file, index) =>
+                    comparison.missingByFile[index].length ? (
+                      <CopyButton
+                        tool="compare"
+                        key={file.id}
+                        text={formatEnv(comparison.missingByFile[index])}
+                        label={`Copy ${comparison.missingByFile[index].length} for ${file.name}`}
+                      />
+                    ) : null
+                  )}
                 </div>
                 <ComparisonTable
-                  rows={comparison.missing}
+                  rows={shown(comparison.missing)}
                   files={files}
                   showValues={showValues}
-                  empty="No file is missing a variable."
+                  empty={
+                    needle
+                      ? "No missing variable matches."
+                      : "No file is missing a variable."
+                  }
                 />
               </section>
 
@@ -290,10 +313,14 @@ function ComparePage() {
                   <Badge variant="outline">{comparison.different.length}</Badge>
                 </div>
                 <ComparisonTable
-                  rows={comparison.different}
+                  rows={shown(comparison.different)}
                   files={files}
                   showValues={showValues}
-                  empty="No complete variables have different values."
+                  empty={
+                    needle
+                      ? "No different value matches."
+                      : "No complete variables have different values."
+                  }
                 />
               </section>
 
@@ -303,8 +330,12 @@ function ComparePage() {
                   <Badge variant="outline">{comparison.same.length}</Badge>
                 </div>
                 <KeyList
-                  keys={comparison.same.map(({ key }) => key)}
-                  empty="No variables match across every file yet."
+                  keys={shown(comparison.same).map(({ key }) => key)}
+                  empty={
+                    needle
+                      ? "No matching variable is the same everywhere."
+                      : "No variables match across every file yet."
+                  }
                 />
               </section>
             </div>

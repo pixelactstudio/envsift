@@ -1,0 +1,15 @@
+{
+  "name": "only \\n and \\r are escapes, and only in double quotes",
+  "input": "WINDOWS=\"C:\\new\\temp\"\nTAB=\"a\\tb\"\nDOUBLED=\"a\\\\b\"\nLITERAL='a\\nb'\nBARE=a\\nb",
+  "expected": {
+    "entries": [
+      { "key": "WINDOWS", "value": "C:\new\\temp", "line": 1 },
+      { "key": "TAB", "value": "a\\tb", "line": 2 },
+      { "key": "DOUBLED", "value": "a\\\\b", "line": 3 },
+      { "key": "LITERAL", "value": "a\\nb", "line": 4 },
+      { "key": "BARE", "value": "a\\nb", "line": 5 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

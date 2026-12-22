@@ -1,21 +1,21 @@
-//! `envsift exec`: run a command with values from the secret broker.
+//! `envsift exec` (also `envsift run`): run a command with values from the secret broker.
 //!
-//! The policy in `.envsift/agent.toml` decides whether the environment may be used (see
-//! `envsift agent grant`). The child gets the values in its environment, its output goes
-//! through the scrubber, and every run is written to the audit log (names only).
+//! The gate decides whether the command may have the values (see `docs/agents.md`). The child gets
+//! them in its environment and nothing is written to disk. Its output goes through the scrubber,
+//! and every run is written to the audit log (names only). Commands of agents get fake keys where
+//! that works, and a proxy that puts the real ones into requests to their hosts.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use clap::Args;
-use envsift_core::time::now_unix;
 
 use super::{CommandResult, Context};
-use crate::broker::audit::{Entry, Outcome};
-use crate::broker::grants::Grants;
-use crate::broker::policy::{Policy, Refusal, authorize};
-use crate::broker::{log_run, process, values};
+use crate::broker::caller::Person;
+use crate::broker::process::Finished;
+use crate::broker::{gate, lock, process, values};
 use crate::error::{CliError, ExitStatus};
+use crate::share::child;
+use crate::ui::Page;
 
 /// Arguments for `envsift exec`.
 #[derive(Debug, Clone, Args)]
@@ -28,6 +28,16 @@ pub struct ExecArgs {
     #[arg(short, long, value_name = "FILE")]
     pub identity: Option<PathBuf>,
 
+    /// Do not hide secrets in the output, and connect the command to your terminal. Only for
+    /// people: agents cannot use it.
+    #[arg(long)]
+    pub raw: bool,
+
+    /// Give the command fake keys. The real ones are only put into its requests to the hosts they
+    /// belong to. Always on for agents.
+    #[arg(long)]
+    pub fake_keys: bool,
+
     /// Command to run, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,
@@ -38,39 +48,54 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let env = values::env_name(args.env.as_deref())?;
-    let policy = Policy::load(&ctx.root)?;
-    let grants = Grants::for_project(&ctx.paths.state, &ctx.root);
-    if let Err(refusal) = authorize(&policy, &grants, &env, now_unix()) {
-        let outcome = match refusal {
-            Refusal::Denied => Outcome::Denied,
-            Refusal::NeedsGrant => Outcome::NotGranted,
-        };
-        log_run(ctx, &Entry::new("exec", &ctx.root, &env, program, outcome));
-        return Err(refusal.into_error(&env));
+    if args.raw {
+        Person::at_terminal()?;
     }
-
-    let loaded = values::load(ctx, &env, args.identity.as_deref())?;
-    if loaded.variables.is_empty() {
+    if args.identity.is_some() && lock::is_inside() {
+        return Err(CliError::Usage("`-i` does not work inside a lock".into())
+            .why("the lock hides your keys from every program inside")
+            .next_step("set `ENVSIFT_IDENTITY` before you start `envsift agent run`"));
+    }
+    let outside = lock::exec_outside(ctx, args.env.as_deref(), &args.command);
+    if let Some(result) = outside {
+        return result;
+    }
+    let env = values::env_name(&ctx.root, args.env.as_deref())?;
+    let request = gate::Request {
+        via: "exec",
+        env: &env,
+        argv: &args.command,
+        identity: args.identity.as_deref(),
+        fake_keys: args.fake_keys,
+    };
+    let mut release = gate::release(ctx, &request, None)?;
+    if release.values.variables.is_empty() {
         ctx.output
             .warn(&format!("no values found for the {env} environment"));
     }
     ctx.output.detail(&format!(
         "Running {program} with {} variables from {env} ({})",
-        loaded.variables.len(),
-        loaded.source.as_str()
+        release.values.variables.len(),
+        release.values.source.as_str()
     ));
-    let scrubber = loaded.scrubber()?;
-    let mut command = Command::new(program);
-    command.args(rest).current_dir(&ctx.root);
-    for variable in &loaded.variables {
-        command.env(&variable.name, variable.value.as_str());
+    let mut notes = Page::new();
+    for note in release.notes(ctx.output.is_verbose()) {
+        notes.line(note);
     }
-    let code = process::run_streaming(&mut command, program, &scrubber)?;
-
-    let mut entry = Entry::new("exec", &ctx.root, &env, program, Outcome::Ran);
-    entry.variables = loaded.names();
-    entry.exit_code = Some(code);
-    log_run(ctx, &entry);
-    Ok(ExitStatus::Code(code))
+    ctx.output.aside(&notes);
+    let mut launch = lock::launch(program, rest, &ctx.root)?;
+    release.apply(ctx, &mut launch)?;
+    let finished = if args.raw {
+        Finished {
+            exit_code: child::run(&mut launch.command, program)?,
+            hidden: 0,
+            looks_refused: false,
+        }
+    } else {
+        process::run_streaming(&mut launch, program, &release.scrubber)?
+    };
+    for note in release.finish(ctx, &finished) {
+        ctx.output.warn(&note);
+    }
+    Ok(ExitStatus::Code(finished.exit_code))
 }

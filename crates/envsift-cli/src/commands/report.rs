@@ -1,7 +1,10 @@
-//! `envsift report`: build the report and serve it locally, or export it.
+//! `envsift report`: build the report, say what it lost points for, and serve it locally or
+//! export it.
 //!
 //! The report holds names, shapes and salted fingerprints, never values. The local server
 //! listens on 127.0.0.1 only and answers only requests addressed to that host.
+
+mod page;
 
 use std::error::Error;
 use std::fs;
@@ -11,13 +14,17 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use clap::Args;
-use envsift_core::report::{Report, ReportBuilder, Trace, TraceLoad, TraceRead};
+use envsift_core::findings::Finding;
+use envsift_core::fingerprint::Fingerprinter;
+use envsift_core::report::{Machine, Report, ReportBuilder, Trace, TraceLoad, TraceRead};
 use envsift_core::trace;
 use tiny_http::{Header, Request, Response, Server};
 
 use super::exposed::{new_fingerprinter, scan_options};
-use super::scan::{plural, report_error};
+use super::project::{AppArg, Project};
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
+use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ops;
 use crate::report_page::REPORT_HTML;
@@ -61,26 +68,40 @@ pub struct ReportArgs {
     /// Merge a runtime trace recorded with `envsift trace`.
     #[arg(long, value_name = "FILE")]
     pub trace: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub app: AppArg,
+}
+
+/// What goes into a report besides the project.
+#[derive(Debug, Default)]
+pub struct Options {
+    /// Makes the fingerprints. Without one they only compare within this report.
+    pub fingerprinter: Option<Fingerprinter>,
+    /// What a program loaded and read.
+    pub trace: Option<Trace>,
+    /// Secrets found on this machine, with the findings about them.
+    pub machine: Option<(Machine, Vec<Finding>)>,
 }
 
 /// Runs `envsift report`.
 pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
-    // One salt for the project and the machine scan, so equal values get equal fingerprints.
-    let fingerprinter = new_fingerprinter()?;
-    let mut builder = ReportBuilder::new(&ctx.root)
-        .tool_version(env!("CARGO_PKG_VERSION"))
-        .fingerprinter(fingerprinter.clone());
+    let project = Project::read(ctx, &args.app)?;
+    let mut options = Options::default();
     if args.machine {
-        let options = scan_options(&ctx.root, &[], None, true)?;
-        let exposed = ops::exposed::scan(&options, &fingerprinter);
-        builder = builder
-            .machine(exposed.machine())
-            .findings(exposed.findings());
+        // The report names every place a secret lies on this machine.
+        refuse_agents("add the secrets of this machine to a report")?;
+        // One salt for the project and the machine scan, so equal values get equal fingerprints.
+        let fingerprinter = new_fingerprinter()?;
+        let places = scan_options(&ctx.root, &[], None, true)?;
+        let exposed = ops::exposed::scan(&places, &fingerprinter);
+        options.machine = Some((exposed.machine(), exposed.findings()));
+        options.fingerprinter = Some(fingerprinter);
     }
     if let Some(file) = &args.trace {
-        builder = builder.trace(load_trace(&ctx.root, file)?);
+        options.trace = Some(load_trace(&ctx.root, file)?);
     }
-    let report = builder.build().map_err(report_error)?;
+    let report = collect(&project, options)?;
     let json = serde_json::to_string_pretty(&report)?;
 
     let mut exported = false;
@@ -100,22 +121,32 @@ pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
         ctx.output.json(&report)?;
         return Ok(ExitStatus::Success);
     }
-    ctx.output.line(&summary(&report));
+    ctx.output.page(&page::page(&report));
     if exported {
         return Ok(ExitStatus::Success);
     }
     serve(ctx, args, &json)
 }
 
-/// `Score 72 (C): 4 findings, 9 variables, 3 env files`.
-fn summary(report: &Report) -> String {
-    let score = report.score;
-    let findings = plural(report.findings.len(), "finding");
-    let variables = plural(report.variables.len(), "variable");
-    let files = plural(report.env_files.len(), "env file");
-    let grade = score.grade.as_str();
-    let value = score.value;
-    format!("Score {value} ({grade}): {findings}, {variables}, {files}")
+/// Builds the report about the project, or about the app the user looks at.
+pub fn collect(project: &Project, options: Options) -> Result<Report, CliError> {
+    let in_shell = |name: &str| process_env(name).is_some();
+    let mut builder = ReportBuilder::new(&project.inventory)
+        .app(project.app())
+        .in_shell(&in_shell);
+    if let Some(fingerprinter) = options.fingerprinter {
+        builder = builder.fingerprinter(fingerprinter);
+    }
+    if let Some(trace) = options.trace {
+        builder = builder.trace(trace);
+    }
+    if let Some((machine, findings)) = options.machine {
+        builder = builder.machine(machine).findings(findings);
+    }
+    builder.build().map_err(|error| {
+        let source = io::Error::other(error);
+        CliError::io("could not create a fingerprint salt", source)
+    })
 }
 
 /// The report's `trace` section from a file recorded with `envsift trace`. Relative paths are
@@ -198,8 +229,8 @@ where
     CliError::io("could not start the report server", source)
 }
 
-/// Opens the URL in the default browser without blocking the server.
-fn open_browser(ctx: &Context, url: &str) {
+/// The command that opens a URL in the default browser.
+pub(crate) fn browser(url: &str) -> Command {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {
@@ -214,6 +245,12 @@ fn open_browser(ctx: &Context, url: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    command
+}
+
+/// Opens the URL in the default browser without blocking the server.
+fn open_browser(ctx: &Context, url: &str) {
+    let mut command = browser(url);
     let output = ctx.output;
     let url = url.to_owned();
     thread::spawn(move || {

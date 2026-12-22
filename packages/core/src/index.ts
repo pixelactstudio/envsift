@@ -8,7 +8,9 @@ export {
   generateExample,
   mergeEnvs,
   parseEnv,
+  pickAssignments,
 } from "./env"
+export { isCutKey } from "./key-block"
 export type {
   DockerValueMode,
   EnvDocument,
@@ -16,6 +18,7 @@ export type {
   EnvFormat,
   EnvIssue,
   EnvQuoteMode,
+  MergeLayout,
   MergeResolution,
   MergeWinner,
 } from "./env"

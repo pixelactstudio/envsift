@@ -22,8 +22,8 @@ pub enum Error {
     BadResponse(String),
     /// The user has no key envsift can encrypt to.
     #[error(
-        "`{0}` has no supported keys on GitHub (ssh-ed25519, ssh-rsa, or an age key in a public \
-         gist file named envsift.pub)"
+        "`{0}` has no key on GitHub that envsift can encrypt to (ssh-ed25519, ssh-rsa, or an \
+         envsift key in a public gist). Ask them to run `envsift key publish`"
     )]
     NoKeys(String),
     /// A public key could not be parsed.

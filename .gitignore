@@ -22,6 +22,7 @@ lcov.info
 playwright-report
 test-results
 blob-report
+screenshots
 
 # env files
 .env*

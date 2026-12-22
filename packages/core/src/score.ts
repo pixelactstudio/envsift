@@ -447,11 +447,22 @@ function checkFormat(
         category: "format",
         severity: "high",
         title: issue.key
-          ? "Quoted value is never closed"
+          ? "The quotes around the value do not add up"
           : `Line ${issue.line} is not a valid KEY=value assignment`,
         fix: issue.key
-          ? "Add the closing quote. Everything after it is being swallowed into this value."
+          ? "Close the quote and put nothing but a comment after it. Loaders disagree on what this line means."
           : "Use KEY=value with letters, digits and underscores in the name.",
+        variable: issue.key,
+        line: issue.line,
+        file: "env",
+      })
+    } else if (issue.message.startsWith("Not every tool reads KEY: value")) {
+      findings.add({
+        id: `format:colon:${issue.line}`,
+        category: "format",
+        severity: "low",
+        title: "Written as KEY: value",
+        fix: "Write KEY=value. dotenv reads the colon form, but shells and many other tools do not.",
         variable: issue.key,
         line: issue.line,
         file: "env",
@@ -463,6 +474,17 @@ function checkFormat(
         severity: "low",
         title: "Stray whitespace around the line",
         fix: "Trim the line. Some loaders keep the spaces, others drop them.",
+        variable: issue.key,
+        line: issue.line,
+        file: "env",
+      })
+    } else if (issue.message.startsWith("The value stops at #")) {
+      findings.add({
+        id: `format:hash:${issue.line}`,
+        category: "format",
+        severity: "medium",
+        title: "The value is cut off at #",
+        fix: "Put the value in quotes. dotenv and Node drop everything from the #, other loaders keep it.",
         variable: issue.key,
         line: issue.line,
         file: "env",
@@ -486,7 +508,7 @@ function checkFormat(
 
   for (const entry of entries) {
     const raw = rawValueAt(lines, entry.line)
-    const quoted = raw.startsWith('"') || raw.startsWith("'")
+    const quoted = /^["'`]/.test(raw)
     if (!quoted && /\s/.test(entry.value)) {
       findings.add({
         id: `format:${entry.key}:unquoted-spaces`,

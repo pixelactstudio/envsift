@@ -124,6 +124,16 @@ describe("link and file codec", () => {
     }
   })
 
+  it("tags packed envelopes with v2 and refuses newer versions", () => {
+    const packed = { ...envelope, packed: true }
+    const encoded = encodeEnvelope(packed)
+
+    expect(encoded).toMatch(/^v2\./)
+    expect(decodeEnvelope(encoded)).toEqual(packed)
+    expect(parsePayload(envelopeLink(packed))).toMatchObject({ packed: true })
+    expect(() => parsePayload(encoded.replace("v2", "v3"))).toThrow(/newer/)
+  })
+
   it("rejects malformed envelopes", () => {
     const inputs = ["", "v2.a.b", "v1.a", "v1.@@@.AAAA", "https://x/o#v1..AA"]
     for (const input of inputs) {

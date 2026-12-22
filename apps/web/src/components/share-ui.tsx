@@ -69,6 +69,10 @@ export function PrivacyNote({ children }: { children?: ReactNode }) {
           send that part to any server, including ours.
         </li>
         <li>
+          To find public keys, this page asks GitHub about the usernames it
+          shows.
+        </li>
+        <li>
           Analytics only counts actions. Values, usernames, keys, and
           fingerprints are never sent.
         </li>
@@ -294,6 +298,25 @@ export function DownloadAction({
   )
 }
 
+/** Chat apps split or cut very long messages. */
+const LONG_LINK = 4000
+
+export function LongLinkNote({
+  link,
+  advice,
+}: {
+  link: string
+  advice: string
+}) {
+  if (link.length <= LONG_LINK) return null
+  return (
+    <p className="text-xs text-amber-700 dark:text-amber-400">
+      This link is {link.length.toLocaleString("en")} characters long, and some
+      chat apps cut links that long. {advice}
+    </p>
+  )
+}
+
 export function ShareResult({
   tool,
   id,
@@ -311,7 +334,8 @@ export function ShareResult({
   description: string
   link: string
   file: string
-  age: Uint8Array<ArrayBuffer>
+  /** Left out when the payload says more than a raw age file can hold. */
+  age?: Uint8Array<ArrayBuffer>
   filename: string
   children?: ReactNode
 }) {
@@ -334,6 +358,7 @@ export function ShareResult({
           spellCheck={false}
           className="env-scrollbar field-sizing-fixed! h-28! max-h-28! min-h-28! resize-none overflow-auto bg-muted/30 font-mono text-[13px] leading-6"
         />
+        <LongLinkNote link={link} advice="Send the .envsift file instead." />
         <div className="flex flex-wrap gap-2">
           <DownloadAction
             tool={tool}
@@ -341,13 +366,15 @@ export function ShareResult({
             filename={`${filename}.envsift`}
             label="Download .envsift"
           />
-          <DownloadAction
-            tool={tool}
-            data={age}
-            filename={`${filename}.age`}
-            type="application/octet-stream"
-            label="Download .age"
-          />
+          {age ? (
+            <DownloadAction
+              tool={tool}
+              data={age}
+              filename={`${filename}.age`}
+              type="application/octet-stream"
+              label="Download .age"
+            />
+          ) : null}
         </div>
         {children}
       </CardContent>

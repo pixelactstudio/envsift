@@ -11,6 +11,7 @@ use std::path::Path;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use envsift_core::fingerprint::Fingerprinter;
+use envsift_core::inventory::Inventory;
 use envsift_core::parser::parse;
 use envsift_core::report::ReportBuilder;
 use envsift_core::scanner::{ScanOptions, scan};
@@ -18,14 +19,34 @@ use envsift_core::scanner::{ScanOptions, scan};
 const DIRECTORIES: usize = 50;
 const FILES_PER_DIRECTORY: usize = 100;
 
-/// One file body per language the scanner reads. `NAME` becomes a variable name.
-const SOURCES: [(&str, &str); 6] = [
+/// One file body per way the scanner reads code. `NAME` becomes a variable name.
+const SOURCES: [(&str, &str); 11] = [
     ("ts", "export const value = process.env.NAME ?? \"\";\n"),
     ("tsx", "\"use client\";\nconst v = import.meta.env.NAME;\n"),
+    (
+        "mjs",
+        "const env = process.env;\nconst { NAME } = env;\nenv.NAME;\n",
+    ),
+    (
+        "js",
+        "const s = z.object({ NAME: z.string() });\ns.parse(process.env);\n",
+    ),
+    ("jsx", "export const Nothing = () => <p>{`${1}`}</p>;\n"),
     ("py", "import os\n\nVALUE = os.getenv(\"NAME\")\n"),
     ("go", "package main\n\nvar value = os.Getenv(\"NAME\")\n"),
     ("rb", "VALUE = ENV.fetch(\"NAME\")\n"),
-    ("sh", "#!/bin/sh\necho \"$NAME\"\n"),
+    (
+        "sh",
+        "#!/bin/sh\nLOCAL=\"$NAME\"\necho \"$LOCAL ${NAME:-x}\"\n",
+    ),
+    (
+        "dockerfile",
+        "ARG NAME\nENV A=1 \\\n    B=2\nRUN echo $NAME\n",
+    ),
+    (
+        "yml",
+        "apiVersion: v1\nkind: Pod\nspec:\n  env:\n    - name: NAME\n",
+    ),
 ];
 
 fn source(index: usize) -> (&'static str, String) {
@@ -79,9 +100,18 @@ fn benchmarks(c: &mut Criterion) {
     group.bench_function("scan 5k files", |b| {
         b.iter(|| scan(black_box(dir.path()), &options).expect("scan"));
     });
+    // What `envsift scan` and `envsift why` read: one walk for env files and code.
+    group.bench_function("inventory 5k files", |b| {
+        b.iter(|| {
+            let inventory = Inventory::read(black_box(dir.path())).expect("read");
+            let open = inventory.names().map(str::to_owned).collect();
+            (inventory.unread().len(), inventory.needs(&open).len())
+        });
+    });
     group.bench_function("report 5k files", |b| {
         b.iter(|| {
-            ReportBuilder::new(black_box(dir.path()))
+            let inventory = Inventory::read(black_box(dir.path())).expect("read the project");
+            ReportBuilder::new(&inventory)
                 .fingerprinter(Fingerprinter::with_salt(&[7; 32]))
                 .now(0)
                 .build()

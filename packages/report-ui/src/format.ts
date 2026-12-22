@@ -7,6 +7,20 @@ export function location(file?: string, line?: number) {
   return line ? `${file}:${line}` : file
 }
 
+/** An app's folder as a person reads it. */
+export function appName(app: string) {
+  return app === "." ? "root folder" : app
+}
+
+/** Single quotes: a report can come from somebody else, and people run this. */
+export function setupCommand(app = ".") {
+  if (app === ".") return "envsift setup"
+  const word = /^[\w./@-]+$/.test(app)
+    ? app
+    : `'${app.replaceAll("'", `'\\''`)}'`
+  return `envsift setup --app ${word}`
+}
+
 export function formatDate(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value

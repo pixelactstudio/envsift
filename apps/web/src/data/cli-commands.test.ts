@@ -8,51 +8,13 @@ import {
   INSTALL_METHODS,
 } from "./cli-commands"
 
-const EXPECTED_COMMANDS = [
-  "scan",
-  "why",
-  "report",
-  "trace",
-  "send",
-  "open",
-  "init",
-  "team init",
-  "team add",
-  "team remove",
-  "team list",
-  "team status",
-  "team pull",
-  "team set",
-  "team unset",
-  "team edit",
-  "team rotate-key",
-  "run",
-  "exposed",
-  "guard install",
-  "guard uninstall",
-  "guard run",
-  "panic",
-  "mask",
-  "agent init",
-  "agent grant",
-  "agent revoke",
-  "agent log",
-  "exec",
-  "mcp",
-  "setup",
-  "drift",
-  "check",
-  "chaos",
-  "telemetry",
-  "completions",
-]
-
 describe("CLI command reference", () => {
+  // Which commands exist is checked against the CLI itself, in
+  // `crates/envsift-cli/tests/web_cli_page.rs`.
   it("lists every command once", () => {
     const names = CLI_COMMANDS.map((command) => command.name)
 
     expect(new Set(names).size).toBe(names.length)
-    expect([...names].sort()).toEqual([...EXPECTED_COMMANDS].sort())
   })
 
   it("gives every command a unique anchor", () => {

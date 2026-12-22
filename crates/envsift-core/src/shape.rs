@@ -4,7 +4,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
+use crate::loader::Values;
 use crate::rules::{Severity, rules};
+use crate::scrub::is_sensitive;
 use crate::time::iso_from_unix;
 
 /// Shortest hex or base64 string that counts as an encoded value rather than text.
@@ -76,6 +78,9 @@ pub enum KeyMode {
     Test,
 }
 
+/// Stands in for a value in an env file, for programs in the lock of `envsift agent run`.
+pub const HIDDEN_VALUE: &str = "hidden-by-envsift";
+
 /// Description of a value that is safe to put in a report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +103,9 @@ pub struct Shape {
     /// Expiry of a JWT or certificate, as an ISO 8601 string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    /// Whether this is only [`HIDDEN_VALUE`]. Then nothing else here says anything.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Shape {
@@ -110,6 +118,7 @@ impl Shape {
             public,
             host: None,
             expires_at: None,
+            hidden: false,
         }
     }
 }
@@ -121,6 +130,12 @@ pub fn shape(name: &str, value: &str) -> Shape {
     let length = value.chars().count();
     if value.is_empty() {
         return Shape::new(ShapeKind::Empty, length, public);
+    }
+    if value == HIDDEN_VALUE {
+        return Shape {
+            hidden: true,
+            ..Shape::new(ShapeKind::Text, length, public)
+        };
     }
 
     let mut shape = structural_shape(value, length, public);
@@ -138,6 +153,22 @@ pub fn shape(name: &str, value: &str) -> Shape {
         shape.kind = ShapeKind::Secret;
     }
     shape
+}
+
+/// [`shape`] of one of the `values` that a program gets. Leaves out a host with the secret of
+/// another one in it, as in `http://${API_KEY}/`.
+pub fn shape_among(name: &str, value: &str, values: &Values) -> Shape {
+    let mut found = shape(name, value);
+    let is_secret = |host: &String| {
+        values.iter().any(|(other, value)| {
+            let secret = value.trim().to_ascii_lowercase();
+            other != name && is_sensitive(other, value) && host.contains(&secret)
+        })
+    };
+    if found.host.as_ref().is_some_and(is_secret) {
+        found.host = None;
+    }
+    found
 }
 
 fn structural_shape(value: &str, length: usize, public: bool) -> Shape {
@@ -426,6 +457,22 @@ mod der {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn a_host_made_of_a_secret_stays_out() {
+        let pairs = [
+            ("API_KEY", "a1B2c3D4e5F6"),
+            ("DB_HOST", "db.example.com"),
+            ("DB_URL", "postgres://app@db.example.com/app"),
+            ("NOTE", "http://a1B2c3D4e5F6.example.com/"),
+        ];
+        let value = |(name, value): (&str, &str)| (name.to_owned(), Zeroizing::new(value.into()));
+        let values: Values = pairs.into_iter().map(value).collect();
+        let host = |name: &str| shape_among(name, &values[name], &values).host;
+        assert_eq!(host("DB_URL").as_deref(), Some("db.example.com"));
+        assert_eq!(host("NOTE"), None);
+    }
 
     fn token(payload: &str) -> String {
         let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);

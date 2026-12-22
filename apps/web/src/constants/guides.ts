@@ -4,7 +4,7 @@ export type Guide = {
   description: string
   intro: string
   tool: {
-    to: "/compare" | "/validator" | "/format" | "/why"
+    to: "/compare" | "/score" | "/format" | "/why"
     label: string
   }
   sections: readonly {
@@ -61,7 +61,7 @@ export const GUIDES: readonly Guide[] = [
       "Validate dotenv syntax, duplicates, empty values, and missing references before configuration reaches production.",
     intro:
       "Environment configuration often fails at startup, far away from the commit that introduced the problem. A short validation pass catches structural mistakes before the deployment system or application has to interpret them.",
-    tool: { to: "/validator", label: "Validate an ENV file" },
+    tool: { to: "/score", label: "Validate an ENV file" },
     sections: [
       {
         heading: "Separate syntax checks from service checks",

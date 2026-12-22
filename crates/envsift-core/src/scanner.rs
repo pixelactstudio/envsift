@@ -1,22 +1,29 @@
 //! Static scanner: finds every env var mention in code and config.
 //!
-//! [`scan`] walks a project in parallel with the `ignore` crate (respecting `.gitignore` and
-//! skipping dependency and build folders) and runs the extractor for each file's language.
+//! [`scan`] walks a project (respecting `.gitignore` and skipping dependency and build folders)
+//! and runs the extractor for each file's language.
 //! [`scan_source`] does the same for one file already in memory.
 
+mod clues;
 mod extract;
+mod go;
+mod javascript;
+mod python;
+mod shell;
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
-use ignore::{DirEntry, WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 
 pub use extract::Language;
 
-/// Files larger than this are skipped by default.
+use self::clues::{Clues, Source};
+use crate::tree::{self, Code, in_parallel};
+
+/// Files larger than this are not read by default.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Folders that are never scanned: dependencies, build output, caches and virtualenvs.
@@ -28,6 +35,7 @@ pub const SKIP_DIRS: &[&str] = &[
     ".svelte-kit",
     ".turbo",
     ".venv",
+    ".yarn",
     "__pycache__",
     "build",
     "coverage",
@@ -37,6 +45,33 @@ pub const SKIP_DIRS: &[&str] = &[
     "vendor",
     "venv",
 ];
+
+/// Folders with tests.
+const TEST_DIRS: &[&str] = &[
+    "__checks__",
+    "__e2e__",
+    "__fixtures__",
+    "__mocks__",
+    "__tests__",
+    "cypress",
+    "e2e",
+    "fixtures",
+    "playwright",
+    "spec",
+    "test",
+    "testdata",
+    "testing",
+    "tests",
+];
+
+/// First words of the config and setup files of test runners.
+const TEST_RUNNERS: &[&str] = &["cypress", "jest", "karma", "playwright", "vitest"];
+
+/// Folders with the config of a CI service, or with what it runs.
+const CI_DIRS: &[&str] = &[".buildkite", ".circleci", ".github", ".gitlab", "ci"];
+
+/// Folders with code that people and tools start by hand. The app runs without it.
+const SCRIPT_DIRS: &[&str] = &[".agents", ".claude", ".cursor", ".devcontainer", "scripts"];
 
 /// Where a usage runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -67,6 +102,20 @@ impl UsageContext {
     }
 }
 
+/// What the code around a usage is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// The app: its code, build and deployment.
+    App,
+    /// Scripts that people start by hand, and the setup of their tools.
+    Script,
+    /// Tests and their setup.
+    Test,
+    /// CI workflows.
+    Ci,
+}
+
 /// One mention of an env var.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,10 +132,62 @@ pub struct Usage {
     pub context: UsageContext,
 }
 
+impl Usage {
+    /// What the file is for. Someone who runs the app does not need a variable without a usage in
+    /// [`Scope::App`], so the smallest scope of a name tells.
+    pub fn scope(&self) -> Scope {
+        Scope::of(&self.file)
+    }
+}
+
+impl Scope {
+    /// What a file is for, from its path relative to the root.
+    pub(crate) fn of(path: &str) -> Self {
+        let path = path.to_ascii_lowercase();
+        let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let is_in = |names: &[&str]| folders.split('/').any(|folder| names.contains(&folder));
+        if is_in(CI_DIRS) || matches!(name, "action.yml" | "action.yaml") {
+            return Self::Ci;
+        }
+        let word = name.split(['.', '-']).next().unwrap_or_default();
+        let is_marked = |marks: &[&str]| marks.iter().any(|mark| name.contains(mark));
+        let is_test = is_in(TEST_DIRS)
+            || TEST_RUNNERS.contains(&word)
+            || is_marked(&[
+                ".test.",
+                ".spec.",
+                ".e2e.",
+                "_test.",
+                "_spec.",
+                ".e2e-spec.",
+            ])
+            || name.starts_with("test_")
+            || matches!(name, "tests.rs" | "tests.py")
+            || word == "conftest";
+        if is_test {
+            Self::Test
+        } else if is_in(SCRIPT_DIRS) {
+            Self::Script
+        } else {
+            Self::App
+        }
+    }
+}
+
+/// A file or folder with code that could not be read, so usages in it are missing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unreadable {
+    /// Path relative to the project root, `.` for the root itself.
+    pub file: String,
+    /// Why, for example `no permission` or `larger than 1024 KB`.
+    pub reason: String,
+}
+
 /// Options for [`scan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanOptions {
-    /// Files larger than this many bytes are skipped.
+    /// Files larger than this many bytes are not read, see [`ScanResult::unreadable`].
     pub max_file_bytes: u64,
     /// Worker threads; 0 picks a number from the available CPUs.
     pub threads: usize,
@@ -111,6 +212,13 @@ pub struct ScanResult {
     pub usages: Vec<Usage>,
     /// Number of files read.
     pub files_scanned: usize,
+    /// Files that can read a variable, sorted: those the scanner reads, and those that start or
+    /// build a project.
+    pub files: Vec<String>,
+    /// Files and folders that should have been read but were not, sorted.
+    pub unreadable: Vec<Unreadable>,
+    /// What the code of apps and packages imports: the file, and the name or path in the import.
+    pub imports: Vec<(String, String)>,
 }
 
 impl ScanResult {
@@ -147,71 +255,114 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
     if !root.is_dir() {
         return Err(ScanError::NotADirectory(root.to_path_buf()));
     }
-    let respect = options.respect_gitignore;
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .hidden(false)
-        .git_ignore(respect)
-        .git_exclude(respect)
-        .git_global(false)
-        .ignore(respect)
-        .parents(respect)
-        .require_git(false)
-        .threads(options.threads)
-        .max_filesize(Some(options.max_file_bytes))
-        .filter_entry(|entry| !is_skipped_dir(entry));
+    Ok(read_code(root, tree::code_files(root, options), options))
+}
 
-    let collected: Mutex<Vec<Usage>> = Mutex::new(Vec::new());
-    let files_scanned = AtomicUsize::new(0);
-    builder.build_parallel().run(|| {
-        let collected = &collected;
-        let files_scanned = &files_scanned;
-        Box::new(move |result| {
-            let Ok(entry) = result else {
-                return WalkState::Continue;
-            };
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                return WalkState::Continue;
-            }
-            let Some(relative) = relative_path(root, entry.path()) else {
-                return WalkState::Continue;
-            };
-            let Some(language) = Language::detect(&relative) else {
-                return WalkState::Continue;
-            };
-            let Ok(bytes) = fs::read(entry.path()) else {
-                return WalkState::Continue;
-            };
-            files_scanned.fetch_add(1, Ordering::Relaxed);
-            let text = String::from_utf8_lossy(&bytes);
-            let usages = extract::extract(language, &relative, &text);
-            if !usages.is_empty() {
-                let mut all = collected.lock().unwrap_or_else(PoisonError::into_inner);
-                all.extend(usages);
-            }
-            WalkState::Continue
-        })
+/// Finds every env var mention in the files that a walk over `root` found.
+pub(crate) fn read_code(root: &Path, code: Code, options: &ScanOptions) -> ScanResult {
+    let found = in_parallel(&code.files, options.threads, |path| {
+        read_file(root, path, options.max_file_bytes)
     });
+    let mut result = ScanResult {
+        files: code.files,
+        unreadable: code.unreadable,
+        ..ScanResult::default()
+    };
+    let mut clues = Clues::default();
+    for file in found {
+        match file {
+            Found::Source(source, imports) => {
+                result.files_scanned += 1;
+                result.imports.extend(imports);
+                clues.add(source);
+            }
+            Found::Foreign(language, file) => clues.add_foreign(language, &file),
+            Found::Unreadable(unreadable) => result.unreadable.push(unreadable),
+        }
+    }
+    let (usages, foreign) = clues.finish();
+    result.usages = usages;
+    result.unreadable.extend(foreign);
+    sort_usages(&mut result.usages);
+    result.unreadable.sort();
+    result
+}
 
-    let usages = collected.into_inner();
-    let mut usages = usages.unwrap_or_else(PoisonError::into_inner);
-    sort_usages(&mut usages);
-    Ok(ScanResult {
-        usages,
-        files_scanned: files_scanned.into_inner(),
-    })
+/// What the scanner makes of one file.
+enum Found {
+    /// The mentions in it, and its imports.
+    Source(Source, Vec<(String, String)>),
+    /// It reads the env in this language, which the scanner cannot read.
+    Foreign(&'static str, String),
+    Unreadable(Unreadable),
+}
+
+fn read_file(root: &Path, path: &str, max_bytes: u64) -> Option<Found> {
+    let language = Language::detect(path);
+    let foreign = clues::foreign_language(path);
+    if language.is_none() && foreign.is_none() {
+        return None;
+    }
+    let file = path.to_owned();
+    let bytes = match read(&root.join(path), max_bytes) {
+        Ok(bytes) => bytes,
+        Err(reason) => return language.map(|_| Found::Unreadable(Unreadable { file, reason })),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if let Some(language) = language {
+        let is_app = Scope::of(path) == Scope::App;
+        let names = is_app.then(|| extract::imports(language, &text));
+        let names = names.unwrap_or_default().into_iter();
+        let imports = names.map(|name| (path.to_owned(), name)).collect();
+        let source = extract::extract(language, path, &text);
+        return Some(Found::Source(source, imports));
+    }
+    let foreign = foreign.filter(|language| clues::mentions_env(language, &text))?;
+    Some(Found::Foreign(foreign, file))
+}
+
+/// The bytes of a file, or why there are none.
+pub(crate) fn read(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let size = fs::metadata(path).map_err(|error| reason(&error))?.len();
+    if size > max_bytes {
+        return Err(format!("larger than {} KB", max_bytes / 1024));
+    }
+    fs::read(path).map_err(|error| reason(&error))
+}
+
+pub(crate) fn reason(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => "no permission".to_owned(),
+        _ => error.to_string(),
+    }
 }
 
 /// Finds env var mentions in one file. `path` is relative to the project root and decides the
-/// language and the client or server context.
+/// language and the client or server context. Other files are not known here, so a call of a
+/// function from one of them is no mention.
 pub fn scan_source(path: &str, text: &str) -> Vec<Usage> {
     let path = path.replace('\\', "/");
     let Some(language) = Language::detect(&path) else {
         return Vec::new();
     };
-    let mut usages = extract::extract(language, &path, text);
+    let mut clues = Clues::default();
+    clues.add(extract::extract(language, &path, text));
+    let (mut usages, _) = clues.finish();
     sort_usages(&mut usages);
     usages
+}
+
+/// Names that one file mentions or may mention: also those that only count when another file says
+/// so, such as `requireEnv("API_KEY")` with a function that is imported.
+pub fn possible_names(path: &str, text: &str) -> BTreeSet<String> {
+    let path = path.replace('\\', "/");
+    let Some(language) = Language::detect(&path) else {
+        return BTreeSet::new();
+    };
+    let source = extract::extract(language, &path, text);
+    let open = source.open.into_iter().map(|(_, usage)| usage);
+    let usages = source.usages.into_iter().chain(open);
+    usages.map(|usage| usage.variable).collect()
 }
 
 fn sort_usages(usages: &mut Vec<Usage>) {
@@ -221,22 +372,6 @@ fn sort_usages(usages: &mut Vec<Usage>) {
 
 fn sort_key(usage: &Usage) -> (&str, usize, &str) {
     (usage.file.as_str(), usage.line, usage.variable.as_str())
-}
-
-fn is_skipped_dir(entry: &DirEntry) -> bool {
-    let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-    let name = entry.file_name().to_string_lossy();
-    entry.depth() > 0 && is_dir && SKIP_DIRS.contains(&name.as_ref())
-}
-
-/// `path` relative to `root`, with `/` separators.
-pub(crate) fn relative_path(root: &Path, path: &Path) -> Option<String> {
-    let relative = path.strip_prefix(root).ok()?;
-    let parts: Vec<String> = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 #[cfg(test)]
@@ -258,6 +393,7 @@ mod tests {
         write(root, "src/app.tsx", client);
         write(root, "node_modules/pkg/index.js", "process.env.DEP\n");
         write(root, "dist/out.js", "process.env.BUILT\n");
+        write(root, ".yarn/releases/yarn.cjs", "process.env.YARN\n");
         write(root, "ignored/file.js", "process.env.IGNORED\n");
         write(root, ".gitignore", "ignored/\n");
         write(root, "README.md", "process.env.NOT_CODE\n");
@@ -270,6 +406,29 @@ mod tests {
         assert_eq!(client[0].line, 2);
         assert_eq!(client[0].context, UsageContext::Client);
         assert_eq!(client[0].language, "typescript");
+    }
+
+    #[test]
+    fn reads_ignored_files_that_git_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            let status = git.arg("-C").arg(root).args(args).status();
+            assert!(status.unwrap().success(), "{args:?}");
+        };
+        write(root, ".gitignore", "env/\ndist/\n");
+        write(root, "src/env/index.ts", "process.env.TRACKED\n");
+        write(root, "dist/index.js", "process.env.BUILT\n");
+        git(&["init", "-q"]);
+        git(&["add", "-f", "."]);
+        write(root, "src/env/local.ts", "process.env.NOT_TRACKED\n");
+
+        let result = scan(root, &ScanOptions::default()).unwrap();
+        assert_eq!(result.variables(), ["TRACKED"]);
+        assert_eq!(result.files_scanned, 1);
+        let below = scan(&root.join("src"), &ScanOptions::default()).unwrap();
+        assert_eq!(below.usages[0].file, "env/index.ts");
     }
 
     #[test]
@@ -288,6 +447,87 @@ mod tests {
         };
         let result = scan(root, &options).unwrap();
         assert_eq!(result.variables(), ["FROM_IGNORED"]);
+        let expected = Unreadable {
+            file: "big.js".to_owned(),
+            reason: "larger than 1 KB".to_owned(),
+        };
+        assert_eq!(result.unreadable, [expected]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tells_what_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "src/a.js", "process.env.A\n");
+        write(root, "src/b.js", "process.env.B\n");
+        write(root, "secret/c.js", "process.env.C\n");
+        write(root, "notes.txt", "");
+        let lock = |path: &str, mode: u32| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(root.join(path), mode).unwrap();
+        };
+        for path in ["src/b.js", "secret", "notes.txt"] {
+            lock(path, 0o000);
+        }
+        // Root can read everything.
+        let is_root = fs::read(root.join("src/b.js")).is_ok();
+        let result = scan(root, &ScanOptions::default()).unwrap();
+        lock("secret", 0o700);
+        if is_root {
+            return;
+        }
+        assert_eq!(result.variables(), ["A"]);
+        let unreadable: Vec<(&str, &str)> = result
+            .unreadable
+            .iter()
+            .map(|each| (each.file.as_str(), each.reason.as_str()))
+            .collect();
+        let expected = [("secret", "no permission"), ("src/b.js", "no permission")];
+        assert_eq!(unreadable, expected);
+    }
+
+    #[test]
+    fn files_decide_the_scope() {
+        let cases = [
+            ("src/app.ts", Scope::App),
+            ("src/latest.ts", Scope::App),
+            ("Dockerfile", Scope::App),
+            ("scripts/test.sh", Scope::Script),
+            ("web/scripts/seed.ts", Scope::Script),
+            (".devcontainer/Dockerfile", Scope::Script),
+            ("scripts/ci/merge-gate.mjs", Scope::Ci),
+            ("scripts/seed.test.ts", Scope::Test),
+            ("src/a.test.ts", Scope::Test),
+            ("tests/run.py", Scope::Test),
+            ("__checks__/home.ts", Scope::Test),
+            ("src/testing/setup.ts", Scope::Test),
+            ("src/hook.controller.e2e-spec.ts", Scope::Test),
+            ("spec/pay_spec.rb", Scope::Test),
+            ("api/conftest.py", Scope::Test),
+            ("api/test_app.py", Scope::Test),
+            ("shop/tests.py", Scope::Test),
+            ("src/http/tests.rs", Scope::Test),
+            ("app/__e2e__/pay.ts", Scope::Test),
+            ("pkg/env_test.go", Scope::Test),
+            ("apps/web/playwright.config.ts", Scope::Test),
+            (".github/workflows/ci.yml", Scope::Ci),
+            ("actions/setup/action.yml", Scope::Ci),
+        ];
+        for (path, scope) in cases {
+            let usage = Usage {
+                variable: "A".to_owned(),
+                file: path.to_owned(),
+                line: 1,
+                language: String::new(),
+                context: UsageContext::Unknown,
+            };
+            assert_eq!(usage.scope(), scope, "{path}");
+        }
+        assert!(Scope::App < Scope::Script && Scope::Script < Scope::Test);
+        assert!(Scope::Test < Scope::Ci);
     }
 
     #[test]
@@ -307,6 +547,12 @@ mod tests {
         assert_eq!(names, ["B", "A"]);
         assert_eq!(usages[0].file, "app/api/route.ts");
         assert_eq!(scan_source("notes.txt", "process.env.A"), []);
+
+        // Only the other file knows whether this is a read.
+        let text = "import { need } from './env'\nneed('A') + process.env.B";
+        assert_eq!(scan_source("a.ts", text).len(), 1);
+        let names: Vec<String> = possible_names("a.ts", text).into_iter().collect();
+        assert_eq!(names, ["A", "B"]);
     }
 
     #[test]

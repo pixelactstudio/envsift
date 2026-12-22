@@ -1,47 +1,87 @@
-//! `envsift setup`: fill in `.env` from `.env.example`, compose services and team values.
+//! `envsift setup`: fill in `.env` from `.env.example`.
 //!
-//! Reads `.env.example` (and `.env.schema`) with its decorator comments, proposes a value for
-//! every variable that `.env` does not have yet, asks for the rest (hidden input for secrets),
-//! then adds the answers to `.env` without touching existing lines and keeps `.env` out of git.
-//! Values are never printed.
+//! The example file and the code say which variables the app needs. Values that are known (the
+//! example's defaults, team mode, compose services, random secrets) are written after one
+//! question, a person is only asked for what is left, and every answer is saved right away. The
+//! rest is optional and offered by group. Values are never printed. Names that only the code has
+//! can go into the example file at the end, so that the next person gets them from there.
+//!
+//! [`apps`] picks the files, [`code`] knows what the app reads, [`plan`] decides about the values,
+//! [`stand_in`] about those that are no real keys, [`session`] asks and saves, [`ask`] is the
+//! terminal, [`print`] the output and [`probe`] the `--check` flag. [`files`] says where `envsift
+//! open` puts the values for an app.
 
+mod apps;
+mod ask;
+mod code;
+mod files;
 mod plan;
+mod print;
+mod probe;
+mod session;
+mod stand_in;
+mod template;
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use envsift_core::compose::{self, COMPOSE_FILES, Service};
-use envsift_core::schema::{self, Generate, Schema, SchemaItem};
-use envsift_crypto::dotenv;
-use inquire::validator::Validation;
-use inquire::{CustomUserError, InquireError, Password, PasswordDisplayMode, Text};
-use serde::Serialize;
-use zeroize::Zeroizing;
+use serde_json::json;
 
-use self::plan::{Proposal, Source, Sources};
+use self::apps::{Job, Picked};
+use self::ask::Terminal;
+pub use self::files::{AppFiles, Place, file_of_new, in_git};
+use self::plan::{Entry, Plan, State};
+pub(crate) use self::plan::{can_be_random, random_value};
+use self::print::SetupReport;
+use self::session::Session;
+pub use self::template::{EXAMPLE_FILE, example_file, read_schema};
+use super::fix::{self, Filter, FixKind};
+use super::project::{AppArg, Project};
 use super::{CommandResult, Context};
-use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
-use crate::share::files::{read_optional, write_private};
-use crate::share::team_env::{self, TeamValues};
-use crate::share::{failed, gitignore, hint, merge, note, prompt};
-
-/// Example files, in the order they are looked for.
-pub const EXAMPLE_FILES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
-
-/// Schema file read on top of the example file.
-pub const SCHEMA_FILE: &str = ".env.schema";
-
-/// The file `setup` writes.
-pub const TARGET_FILE: &str = ".env";
+use crate::share::files::{check_link, name_in, relative};
+use crate::share::gitignore;
+use crate::ui::{Page, Spinner, dim, prompt, strong};
 
 /// Arguments for `envsift setup`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct SetupArgs {
-    /// Accept suggested values without prompting; fail when a required value has none.
+    /// Example file to fill in, such as `.env.dev.example` (default: `.env.example`, or without
+    /// one the variables that the code reads).
+    #[arg(value_name = "EXAMPLE")]
+    pub example: Option<PathBuf>,
+
+    /// Set up this app of a monorepo: its name or its folder. Repeat for more apps.
+    #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with_all = ["example", "all"])]
+    pub app: Vec<String>,
+
+    /// Set up every app that has an example file.
+    #[arg(long, conflicts_with = "example")]
+    pub all: bool,
+
+    /// File to write (default: the one the app loads, or EXAMPLE without `.example`).
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+
+    /// Write every value that needs no answer, and list the ones that are still needed.
     #[arg(short, long)]
     pub yes: bool,
+
+    /// Show what would be written and what is still needed, and change nothing.
+    #[arg(long, conflicts_with = "yes")]
+    pub dry_run: bool,
+
+    /// Only these variables, also when they have a value. `*` matches any text (`STRIPE_*`).
+    #[arg(long, value_name = "NAME", value_delimiter = ',')]
+    pub only: Vec<String>,
+
+    /// Take values from another env file on this machine. Repeat for more files.
+    #[arg(long, value_name = "FILE")]
+    pub from: Vec<PathBuf>,
+
+    /// Check that the local databases and services in the file answer.
+    #[arg(long)]
+    pub check: bool,
 
     /// Team environment to take values from (default: development).
     #[arg(long, value_name = "NAME")]
@@ -52,343 +92,201 @@ pub struct SetupArgs {
     pub identity: Option<PathBuf>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SetupReport {
-    file: &'static str,
-    written: bool,
-    filled: Vec<Filled>,
-    kept: Vec<String>,
-    skipped: Vec<String>,
-    gitignore_updated: bool,
-}
-
-#[derive(Serialize)]
-struct Filled {
-    name: String,
-    source: String,
-}
+/// Most apps named in the hint about the other ones.
+const MAX_NAMED: usize = 3;
 
 /// Runs `envsift setup`.
 pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
-    let schema = load_schema(ctx)?;
-    if schema.items.is_empty() {
-        return Err(CliError::Usage(
-            "the example file lists no variables; nothing to set up".into(),
-        ));
-    }
-    let interactive = !args.yes && prompt::interactive();
-    if !args.yes && !interactive {
-        return Err(CliError::Usage(
-            "no terminal to ask questions; pass --yes to accept the suggested values".into(),
-        ));
-    }
-
-    let target = ctx.root.join(TARGET_FILE);
-    let existing_text = Zeroizing::new(read_optional(&target)?.unwrap_or_default());
-    let existing = dotenv::to_pairs(dotenv::parse(&existing_text));
-    let services = load_services(ctx, &existing);
-    let team = load_team(ctx, args);
-    let sources = Sources {
-        team: team.as_ref().map(|team| team.values.as_slice()),
-        services: &services,
-    };
-
-    let mut filled: Vec<(String, Zeroizing<String>, Source)> = Vec::new();
-    let mut kept = Vec::new();
-    let mut skipped = Vec::new();
-    let mut missing: Vec<&SchemaItem> = Vec::new();
-    for item in &schema.items {
-        if !plan::needs_value(&existing, &item.name) {
-            kept.push(item.name.clone());
-            continue;
+    let Picked { jobs, more } = apps::pick(ctx, args)?;
+    let mut reports = Vec::new();
+    for job in &jobs {
+        if jobs.len() > 1 {
+            ctx.output.note("");
+            let mut heading = Page::new();
+            heading.line(strong(job.apps.join(", ")) + dim(format!("  {}", job.file())));
+            ctx.output.aside(&heading);
         }
-        let proposal = plan::propose(item, &sources, &generate)
-            .map_err(|error| failed("generate", error.to_string()))?;
-        let answer = if interactive {
-            ask(item, proposal)?
-        } else {
-            proposal.map(|proposal| (proposal.value, proposal.source))
-        };
-        match answer {
-            Some((value, source)) => filled.push((item.name.clone(), value, source)),
-            None if item.required && !interactive => missing.push(item),
-            None => skipped.push(item.name.clone()),
-        }
-    }
-    if !missing.is_empty() {
-        return Err(failed("setup_incomplete", missing_message(&missing)));
-    }
-
-    let written = !filled.is_empty();
-    if written {
-        let values: Vec<(String, Zeroizing<String>)> = filled
-            .iter()
-            .map(|(name, value, _)| (name.clone(), value.clone()))
-            .collect();
-        let text = merge::apply(&existing_text, &values);
-        write_private(&target, text.as_bytes())?;
-    }
-    let gitignore_updated = gitignore::ensure_ignored(&ctx.root, TARGET_FILE)?;
-
-    let report = SetupReport {
-        file: TARGET_FILE,
-        written,
-        filled: filled
-            .iter()
-            .map(|(name, _, source)| Filled {
-                name: name.clone(),
-                source: source.label(),
-            })
-            .collect(),
-        kept,
-        skipped,
-        gitignore_updated,
-    };
-    print_report(ctx, &report)?;
-    Ok(ExitStatus::Success)
-}
-
-fn generate(spec: Generate) -> Result<String, schema::GenerateError> {
-    spec.generate()
-}
-
-/// The first example file and `.env.schema`, each parsed, in that order.
-fn schema_files(root: &Path) -> Result<Vec<(&'static str, Schema)>, CliError> {
-    let mut files = Vec::new();
-    for name in EXAMPLE_FILES {
-        if let Some(text) = read_optional(&root.join(name))? {
-            files.push((*name, schema::parse(&text)));
+        let (report, stopped) = set_up(ctx, args, job)?;
+        reports.push(report);
+        if stopped {
             break;
         }
     }
-    if let Some(text) = read_optional(&root.join(SCHEMA_FILE))? {
-        files.push((SCHEMA_FILE, schema::parse(&text)));
+    if !more.is_empty() {
+        let names = more[..more.len().min(MAX_NAMED)].join(", ");
+        let rest = more.len().saturating_sub(MAX_NAMED);
+        let rest = (rest > 0).then(|| format!(" and {rest} more"));
+        let what = format!("sets up {names}{} too", rest.unwrap_or_default());
+        if let Some(command) = apps::all_command(ctx) {
+            ctx.output.next_step(&command, &what);
+        }
     }
-    Ok(files)
-}
-
-fn merge_files(files: Vec<(&'static str, Schema)>) -> Option<Schema> {
-    files
-        .into_iter()
-        .map(|(_, schema)| schema)
-        .reduce(|mut base, next| {
-            base.merge(next);
-            base
-        })
-}
-
-/// The project's example and schema files merged, or `None` when there are none. Decorator
-/// warnings are dropped; `setup` prints them.
-pub fn read_schema(root: &Path) -> Result<Option<Schema>, CliError> {
-    Ok(merge_files(schema_files(root)?))
-}
-
-/// Reads the example file and `.env.schema` (one is required) and prints decorator warnings.
-fn load_schema(ctx: &Context) -> Result<Schema, CliError> {
-    let files = schema_files(&ctx.root)?;
-    for (name, parsed) in &files {
-        print_warnings(ctx, name, parsed);
+    if ctx.output.is_json() {
+        // The shape follows from the flags, not from what is in the repository.
+        if args.all || args.app.len() > 1 || reports.len() > 1 {
+            ctx.output.json(&json!({ "files": reports }))?;
+        } else if let Some(report) = reports.first() {
+            ctx.output.json(report)?;
+        }
     }
-    merge_files(files).ok_or_else(|| {
-        CliError::Usage(format!(
-            "no {} or {SCHEMA_FILE} in {}; create one that lists every variable",
-            EXAMPLE_FILES[0],
-            ctx.root.display()
-        ))
+    Ok(if reports.iter().any(SetupReport::has_problems) {
+        ExitStatus::Findings
+    } else {
+        ExitStatus::Success
     })
 }
 
-fn print_warnings(ctx: &Context, file: &str, schema: &Schema) {
-    for warning in &schema.warnings {
-        ctx.output
-            .warn(&format!("{file}:{}: {}", warning.line, warning.message));
-    }
-}
-
-/// Services from the compose files, with `${VAR}` resolved from the shell and `.env`.
-fn load_services(ctx: &Context, existing: &[(String, Zeroizing<String>)]) -> Vec<Service> {
-    let lookup = |name: &str| {
-        process_env(name).or_else(|| {
-            existing
-                .iter()
-                .rev()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.as_str().to_owned())
-        })
-    };
-    let mut services = Vec::new();
-    for name in COMPOSE_FILES {
-        let path = ctx.root.join(name);
-        let Ok(Some(text)) = read_optional(&path) else {
-            continue;
-        };
-        match compose::parse(&text, &lookup) {
-            Ok(found) => services.extend(found),
-            Err(error) => ctx.output.warn(&format!("{name}: {error}")),
-        }
-    }
-    services
-}
-
-/// Team values when the project uses team mode and this machine can open them.
-fn load_team(ctx: &Context, args: &SetupArgs) -> Option<TeamValues> {
-    if !team_env::exists(&ctx.root) {
-        return None;
-    }
-    match team_env::decrypt(ctx, args.env.as_deref(), args.identity.as_deref()) {
-        Ok(values) => {
-            ctx.output.detail(&format!(
-                "Using {} team values from {}",
-                values.values.len(),
-                values.env
-            ));
-            Some(values)
-        }
-        Err(error) => {
-            ctx.output
-                .warn(&format!("team values are not available: {error}"));
-            None
-        }
-    }
-}
-
-/// Asks for one value. Returns `None` when an optional variable is left empty.
-fn ask(
-    item: &SchemaItem,
-    proposal: Option<Proposal>,
-) -> Result<Option<(Zeroizing<String>, Source)>, CliError> {
-    let message = if item.required {
-        item.name.clone()
-    } else {
-        format!("{} (optional)", item.name)
-    };
-    let help = help_text(item, proposal.as_ref());
-    let has_proposal = proposal.is_some();
-    let rule = item.clone();
-    let validator = move |input: &str| -> Result<Validation, CustomUserError> {
-        if input.is_empty() && has_proposal {
-            return Ok(Validation::Valid);
-        }
-        Ok(match rule.validate(input) {
-            Ok(()) => Validation::Valid,
-            Err(message) => Validation::Invalid(message.into()),
-        })
-    };
-
-    let answer = if item.sensitive {
-        let mut question = Password::new(&message)
-            .without_confirmation()
-            .with_display_mode(PasswordDisplayMode::Hidden)
-            .with_validator(validator);
-        if let Some(help) = help.as_deref() {
-            question = question.with_help_message(help);
-        }
-        question.prompt()
-    } else {
-        let default = proposal.as_ref().map(|proposal| proposal.value.as_str());
-        let mut question = Text::new(&message).with_validator(validator);
-        if let Some(default) = default {
-            question = question.with_default(default);
-        }
-        if let Some(help) = help.as_deref() {
-            question = question.with_help_message(help);
-        }
-        question.prompt()
-    };
-    let answer = Zeroizing::new(answer.map_err(prompt_error)?);
-    if answer.is_empty() {
-        return Ok(proposal.map(|proposal| (proposal.value, proposal.source)));
-    }
-    let unchanged = proposal
-        .as_ref()
-        .is_some_and(|proposal| proposal.value.as_str() == answer.as_str());
-    let source = match proposal {
-        Some(proposal) if unchanged => proposal.source,
-        _ => Source::Input,
-    };
-    Ok(Some((answer, source)))
-}
-
-fn help_text(item: &SchemaItem, proposal: Option<&Proposal>) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(description) = plan::description_for(item) {
-        parts.push(description.to_owned());
-    }
-    if let Some(docs) = plan::docs_for(item) {
-        parts.push(format!("docs: {docs}"));
-    }
-    if let Some(proposal) = proposal {
-        if item.sensitive {
-            parts.push(format!("Enter keeps the {} value", proposal.source.label()));
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-fn prompt_error(error: InquireError) -> CliError {
-    match error {
-        InquireError::OperationCanceled | InquireError::OperationInterrupted => {
-            failed("cancelled", "setup cancelled; nothing was written")
-        }
-        InquireError::IO(source) => CliError::io("reading the answer", source),
-        other => failed("prompt", other.to_string()),
-    }
-}
-
-/// `cannot fill 2 required variables: ...` with docs links where known.
-fn missing_message(missing: &[&SchemaItem]) -> String {
-    let mut message = format!(
-        "cannot fill {} required variable(s) without a prompt:",
-        missing.len()
-    );
-    for item in missing {
-        let _written = match plan::docs_for(item) {
-            Some(docs) => write!(message, "\n  {} (see {docs})", item.name),
-            None => write!(message, "\n  {}", item.name),
-        };
-    }
-    message.push_str("\nAdd them to .env, or run `envsift setup` in a terminal.");
-    message
-}
-
-fn print_report(ctx: &Context, report: &SetupReport) -> Result<(), CliError> {
-    if ctx.output.is_json() {
-        return ctx.output.json(report);
-    }
-    for filled in &report.filled {
-        ctx.output
-            .line(&format!("+ {} ({})", filled.name, filled.source));
-    }
-    for name in &report.skipped {
-        ctx.output.line(&format!("- {name} (left empty)"));
-    }
-    if report.written {
-        ctx.output.success(&format!(
-            "Wrote {} new value(s) to {}; kept {} existing",
-            report.filled.len(),
-            report.file,
-            report.kept.len()
-        ));
-    } else {
-        ctx.output.success(&format!(
-            "{} already has every value ({} kept)",
-            report.file,
-            report.kept.len()
-        ));
-    }
-    if report.gitignore_updated {
-        note(ctx.output, &format!("Added {} to .gitignore", report.file));
-    }
-    if report
-        .filled
-        .iter()
-        .any(|filled| filled.source == "generated")
-    {
-        hint(
-            ctx.output,
-            "Generated secrets are for local use only; never reuse them in production.",
+/// Fills in one env file. Also returns whether the person stopped.
+fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bool), CliError> {
+    let plan = plan::collect(ctx, args, job)?;
+    let to_do = plan.positions(|entry| matches!(entry.state, State::Ready(_) | State::Needed(_)));
+    let interactive = !args.yes && !args.dry_run && prompt::interactive();
+    if !args.yes && !args.dry_run && !interactive && !to_do.is_empty() {
+        return Err(
+            CliError::Usage("there is no terminal to ask questions in".into()).next_step(
+                "pass `--yes` to write what needs no answer, or `--dry-run` to look first",
+            ),
         );
+    }
+    for warning in &plan.warnings {
+        ctx.output.warn(warning);
+    }
+    if plan.is_from_code {
+        ctx.output
+            .note("There is no example file, so these are the variables that the code reads.");
+    }
+
+    let mut session = Session::new(ctx, &plan);
+    let can_change = |entry: &Entry| match entry.state {
+        State::Set(_) => interactive && (entry.is_stand_in || !args.only.is_empty()),
+        State::Ready(_) => true,
+        State::Needed(_) | State::Optional => interactive || args.dry_run,
+    };
+    if plan.entries.iter().any(can_change) {
+        if let Some(error) = refusal(ctx, args, job, &plan, interactive)? {
+            if !ctx.output.is_json() {
+                ctx.output.failure(&error);
+            }
+            let report = SetupReport::stopped_by(&session, &plan, &error);
+            return Ok((report, false));
+        }
+    }
+    if !args.dry_run {
+        if interactive {
+            let mut terminal = Terminal::new(ctx.output);
+            session.run(&mut terminal, !args.only.is_empty())?;
+        } else {
+            session.write_ready()?;
+        }
+        if plan.target.is_file() {
+            session.keep_out_of_git()?;
+        }
+    }
+
+    let can_ask = interactive && !session.stopped && !session.filled.is_empty();
+    let question = "Check that the databases and services on this machine answer?";
+    let wants_check = args.check
+        || (can_ask
+            && probe::has_local(&plan)?
+            && prompt::confirm(question, true).unwrap_or(false));
+    let checks = if wants_check {
+        let _spinner = Spinner::start(ctx.output, "Checking the services");
+        Some(probe::check(&plan)?)
+    } else {
+        None
+    };
+    let report = SetupReport::new(&session, &plan, checks, args.dry_run);
+    if !ctx.output.is_json() {
+        ctx.output.page(&report.page(&plan, &session));
+        report.print_notes(ctx.output, &plan, &session);
+    }
+    if !session.stopped {
+        offer_example(ctx, job, &plan, interactive)?;
+    }
+    Ok((report, session.stopped))
+}
+
+/// Checks the file before the first value goes in, and asks what a person has to decide. Returns
+/// why nothing can be written when that needs a person and there is none.
+fn refusal(
+    ctx: &Context,
+    args: &SetupArgs,
+    job: &Job,
+    plan: &Plan,
+    interactive: bool,
+) -> Result<Option<CliError>, CliError> {
+    let file = &plan.file;
+    if args.out.is_some() {
+        // Whoever names the file means it.
+        if gitignore::is_in_git(&plan.target) {
+            ctx.output.warn(&format!(
+                "{file} is tracked by git, so the new values will be committed"
+            ));
+        }
+        return Ok(None);
+    }
+    if let Some(public) = &job.place.instead_of {
+        let public = relative(&job.base, public);
+        ctx.output.note(&format!(
+            "New values go to {file}, because {public} is in git."
+        ));
+    }
+    if args.dry_run {
+        if plan.is_public {
+            ctx.output.warn(&format!(
+                "{file} is in git: `setup` asks before it writes there, and stops with `--yes`"
+            ));
+        }
+        return Ok(None);
+    }
+    // Whoever names an example file also picked the folder that it is in.
+    let folder = plan.target.parent().unwrap_or(&plan.repository);
+    let is_inside = name_in(&plan.repository, &plan.target).is_some();
+    let root: &Path = if is_inside { &plan.repository } else { folder };
+    check_link(root, &plan.target, interactive)?;
+    if job.place.allows("new values", interactive)? {
+        return Ok(None);
+    }
+    if interactive {
+        return Err(CliError::failed("cancelled", "nothing was written"));
+    }
+    Ok(Some(in_git(file, "--out")))
+}
+
+/// Offers to put the names that only the code has into the example file, so that the next person
+/// gets them from there. Without a terminal it says which command does that.
+fn offer_example(ctx: &Context, job: &Job, plan: &Plan, interactive: bool) -> Result<(), CliError> {
+    let names = plan.undocumented();
+    let mut left = plan.unlisted.len();
+    if interactive && !names.is_empty() {
+        left -= names.len();
+        let app = AppArg {
+            app: job.only_app.clone(),
+        };
+        let project = Project::read(ctx, &app)?;
+        let filter = Filter {
+            names,
+            only: vec![FixKind::Example],
+        };
+        for fix in fix::plan(&project, &filter)? {
+            ctx.output.aside(&fix::page(&fix));
+            // Everything else is done, so stopping here is a no.
+            if !prompt::confirm(&format!("{}?", fix.title), true).unwrap_or(false) {
+                continue;
+            }
+            match fix::apply(&project.inventory.workspace.root, &fix) {
+                Ok(()) => ctx.output.note(&format!("Done: {}", fix.title)),
+                Err(error) => ctx.output.warn(&error.message()),
+            }
+        }
+    }
+    if let Some(command) = apps::fix_command(ctx, job).filter(|_| left > 0) {
+        let what = if plan.is_from_code {
+            "makes an example file with these names"
+        } else {
+            "adds the names to the example file that only the code has"
+        };
+        ctx.output.next_step(&command, what);
     }
     Ok(())
 }

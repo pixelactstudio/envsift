@@ -1,4 +1,4 @@
-//! Helpers for the setup, drift, check and chaos tests: temporary projects, git repositories
+//! Helpers for the setup, drift and check tests: temporary projects, git repositories
 //! and an isolated `envsift` command.
 
 #![allow(dead_code, clippy::unwrap_used)]
@@ -28,6 +28,7 @@ const CLEARED_ENV: &[&str] = &[
     "GH_TOKEN",
     "GITHUB_REPOSITORY",
     "GITHUB_EVENT_PATH",
+    "GITHUB_ACTIONS",
     "GITHUB_API_URL",
     "GITHUB_BASE_REF",
     "GITHUB_STEP_SUMMARY",
@@ -38,6 +39,9 @@ const CLEARED_ENV: &[&str] = &[
     "ENVSIFT_FLY_API",
     "ENVSIFT_GITHUB_API",
 ];
+
+/// The programs of [`Project::name_programs`].
+const PROGRAMS: &[&str] = &["clean", "config-hook", "hook", "monitor", "process"];
 
 /// A project in a temporary directory with its own config directory.
 pub struct Project {
@@ -130,6 +134,37 @@ impl Project {
     pub fn init_git(&self) {
         self.git(&["init", "--quiet", "--initial-branch=main"]);
         self.commit_all("initial");
+    }
+
+    /// Names a file monitor, filters and hooks in the git folder, as a repository from somebody
+    /// else can. Each of them leaves a file behind, see [`Project::started`].
+    #[cfg(unix)]
+    pub fn name_programs(&self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let program = |name: &str| format!(": > '{}'; cat", self.mark_of(name).display());
+        self.git(&["config", "core.fsmonitor", &program("monitor")]);
+        self.git(&["config", "filter.one.clean", &program("clean")]);
+        self.git(&["config", "filter.two.process", &program("process")]);
+        self.git(&["config", "hook.mine.event", "post-index-change"]);
+        self.git(&["config", "hook.mine.command", &program("config-hook")]);
+        self.write(".git/info/attributes", "*.js filter=one\n.env* filter=two");
+        let hook = ".git/hooks/post-index-change";
+        self.write(hook, &format!("#!/bin/sh\n{}\n", program("hook")));
+        let executable = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(self.root.join(hook), executable).unwrap();
+    }
+
+    /// The programs of [`Project::name_programs`] that ran.
+    pub fn started(&self) -> Vec<&'static str> {
+        let programs = PROGRAMS.iter().copied();
+        programs
+            .filter(|name| self.mark_of(name).exists())
+            .collect()
+    }
+
+    fn mark_of(&self, program: &str) -> PathBuf {
+        self.outside(&format!("{program}.started"))
     }
 
     /// Commits every change.

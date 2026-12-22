@@ -22,15 +22,38 @@ pub const AGENTS_MD: &str = "AGENTS.md";
 /// Name of the MCP server in `.mcp.json`.
 pub const SERVER_NAME: &str = "envsift";
 
-/// Claude Code permission rules that keep agents away from secrets.
+/// Claude Code permission rules that keep agents away from secrets. The order matters: a rule that
+/// starts with `!` takes files out of the rules before it, so templates stay readable. Names
+/// without a slash match in every folder. `//**` also covers folders above the one Claude Code
+/// was started in, but nothing can be taken out of it, so it only lists exact names.
 pub const DENY_RULES: &[&str] = &[
-    "Read(./.env*)",
+    "Read(.env)",
+    "Read(.env.*)",
+    "Read(.envrc)",
+    "Read(!.env.example)",
+    "Read(!.env.*.example)",
+    "Read(!.env.sample)",
+    "Read(!.env.template)",
+    "Read(!.env.dist)",
+    "Read(//**/.env)",
+    "Read(//**/.env.local)",
+    "Read(//**/.env.production)",
     "Read(~/.ssh/**)",
     "Read(~/.aws/**)",
-    "Bash(cat .env*)",
+    "Read(~/.config/envsift/**)",
+    "Read(~/Library/Application Support/envsift/**)",
+    "Edit(**/.envsift/agent.toml)",
+    "Edit(~/.local/state/envsift/**)",
     "Bash(printenv*)",
+    "Bash(envsift agent approve*)",
     "Bash(envsift agent grant*)",
+    "Bash(envsift agent trust*)",
+    "Bash(envsift agent unattended*)",
+    "Bash(envsift agent resume*)",
 ];
+
+/// Rules of earlier versions. They only covered the top folder, and they blocked templates.
+const OLD_RULES: &[&str] = &["Read(./.env*)", "Bash(cat .env*)"];
 
 /// First line of the envsift block in `AGENTS.md`.
 pub const BLOCK_START: &str = "<!-- envsift:start -->";
@@ -43,13 +66,15 @@ const BLOCK_BODY: &str = "\
 This project keeps secret values away from agents with [EnvSift](https://envsift.damnlabs.com).
 
 - Do not read `.env*` files and do not print environment variables.
+- `.env.example` and other templates are fine to read. They hold names, not secrets.
 - Run commands that need env values with `envsift exec -- <command>`. Values reach the command,
   and secret values are replaced with `[NAME]` in its output.
 - Prefer the `envsift` MCP tools: `env_describe` (names and shapes), `env_missing` (variables the
   code uses but nobody defined), `run_with_env` (run a command with values) and `request_value`
   (ask the user to enter a value; you never see it).
-- Production and other protected environments need a person's approval: they run
-  `envsift agent grant <env>` in their own terminal. Never run it yourself.
+- Live keys, production and other protected environments need a person's approval. When a command
+  says so, ask the person to run the `envsift agent approve` line it prints in their own terminal,
+  then run the same command again. You cannot approve it yourself.
 - Never ask for secret values in chat.
 ";
 
@@ -110,7 +135,8 @@ pub fn merge_mcp_json(existing: Option<&str>) -> Result<Option<String>, CliError
     Ok(Some(root.to_pretty()?))
 }
 
-/// Adds the missing [`DENY_RULES`] to `permissions.deny`. `None` when all are there.
+/// Puts the [`DENY_RULES`] into `permissions.deny`, in their order and after the user's own rules,
+/// and removes [`OLD_RULES`]. `None` when nothing has to change.
 pub fn merge_claude_settings(existing: Option<&str>) -> Result<Option<String>, CliError> {
     let mut root = parse_object(existing, CLAUDE_SETTINGS)?;
     let fields = root
@@ -127,17 +153,24 @@ pub fn merge_claude_settings(existing: Option<&str>) -> Result<Option<String>, C
             "permissions.deny in .claude/settings.json is not a list",
         ));
     };
-    let mut added = false;
-    for rule in DENY_RULES {
-        if !deny.iter().any(|item| item.as_str() == Some(*rule)) {
-            deny.push(Json::String((*rule).to_owned()));
-            added = true;
-        }
-    }
-    if !added {
+    let present = deny.iter().filter(|item| is_one_of(item, DENY_RULES));
+    let in_order = present
+        .filter_map(Json::as_str)
+        .eq(DENY_RULES.iter().copied());
+    if in_order && !deny.iter().any(|item| is_one_of(item, OLD_RULES)) {
         return Ok(None);
     }
+    deny.retain(|item| !is_one_of(item, DENY_RULES) && !is_one_of(item, OLD_RULES));
+    deny.extend(
+        DENY_RULES
+            .iter()
+            .map(|rule| Json::String((*rule).to_owned())),
+    );
     Ok(Some(root.to_pretty()?))
+}
+
+fn is_one_of(item: &Json, rules: &[&str]) -> bool {
+    item.as_str().is_some_and(|rule| rules.contains(&rule))
 }
 
 /// The envsift block with its markers and a final line break.
@@ -216,24 +249,86 @@ mod tests {
         assert!(merge_mcp_json(Some("{nope")).is_err());
     }
 
+    fn deny_rules(settings: &str) -> Vec<String> {
+        let value: serde_json::Value = serde_json::from_str(settings).unwrap();
+        serde_json::from_value(value["permissions"]["deny"].clone()).unwrap()
+    }
+
     #[test]
-    fn adds_missing_deny_rules_in_order() {
+    fn adds_deny_rules_after_the_users_own() {
         let existing = r#"{"model": "x", "permissions": {"allow": ["Bash(ls)"],
-            "deny": ["Read(./secrets/**)", "Bash(printenv*)"]}}"#;
+            "deny": ["Read(./secrets/**)", "Bash(printenv*)", "Read(./.env*)"]}}"#;
         let merged = merge_claude_settings(Some(existing)).unwrap().unwrap();
-        let value: serde_json::Value = serde_json::from_str(&merged).unwrap();
-        let deny: Vec<&str> = value["permissions"]["deny"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|rule| rule.as_str().unwrap())
-            .collect();
-        assert_eq!(deny[..2], ["Read(./secrets/**)", "Bash(printenv*)"]);
-        assert_eq!(deny.len(), 2 + DENY_RULES.len() - 1);
+        let mut expected = vec!["Read(./secrets/**)"];
+        expected.extend(DENY_RULES);
+        assert_eq!(deny_rules(&merged), expected);
         let position = |key: &str| merged.find(&format!("\"{key}\"")).unwrap();
         assert!(position("model") < position("permissions"));
         assert!(position("allow") < position("deny"));
         assert_eq!(merge_claude_settings(Some(&merged)).unwrap(), None);
+
+        // An exception before the rule it belongs to has no effect, so the order is repaired.
+        let wrong_order = merged
+            .replace("Read(!.env.example)", "x")
+            .replace("Read(./secrets/**)", "Read(!.env.example)");
+        let repaired = merge_claude_settings(Some(&wrong_order)).unwrap().unwrap();
+        assert_eq!(deny_rules(&repaired)[1..], *DENY_RULES);
+    }
+
+    /// What Claude Code does with file rules: gitignore patterns, where the last match counts.
+    /// Only knows the pattern shapes that are used here.
+    fn is_denied(path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap();
+        let glob = |pattern: &str| match pattern.split_once('*') {
+            None => name == pattern,
+            Some((start, end)) => {
+                name.len() >= start.len() + end.len()
+                    && name.starts_with(start)
+                    && name.ends_with(end)
+            }
+        };
+        let rules = DENY_RULES
+            .iter()
+            .filter_map(|rule| rule.strip_prefix("Read(")?.strip_suffix(')'))
+            .filter(|pattern| !pattern.starts_with('~'));
+        let (everywhere, relative): (Vec<&str>, Vec<&str>) =
+            rules.partition(|pattern| pattern.starts_with("//**/"));
+        let mut denied = false;
+        for pattern in relative {
+            if let Some(exception) = pattern.strip_prefix('!') {
+                denied &= !glob(exception);
+            } else {
+                denied |= glob(pattern);
+            }
+        }
+        denied
+            || everywhere
+                .iter()
+                .any(|pattern| glob(&pattern["//**/".len()..]))
+    }
+
+    #[test]
+    fn env_files_are_denied_and_templates_are_not() {
+        for path in [
+            ".env",
+            ".env.local",
+            "apps/api/v2/.env",
+            "apps/web/.env.production.local",
+            ".env.appStore",
+            "packages/db/.envrc",
+        ] {
+            assert!(is_denied(path), "{path}");
+        }
+        for path in [
+            ".env.example",
+            "apps/api/v2/.env.example",
+            ".env.appStore.example",
+            "apps/web/.env.sample",
+            "src/environment.ts",
+            ".envsift/team.toml",
+        ] {
+            assert!(!is_denied(path), "{path}");
+        }
     }
 
     #[test]

@@ -1,0 +1,37 @@
+[package]
+name = "envsift-proxy"
+description = "Local proxy that lets a program run with fake keys and adds the real ones on the way out."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+aho-corasick = { workspace = true }
+aws-lc-rs = { workspace = true }
+base64 = { workspace = true }
+envsift-core = { workspace = true }
+getrandom = { workspace = true }
+httparse = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+webpki-root-certs = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+schannel = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

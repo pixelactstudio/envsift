@@ -1,8 +1,8 @@
 # GitHub Action
 
 The EnvSift action runs `envsift check` on pull requests. It finds environment variables that
-the changed files start to use and that are not documented in `.env.example`, `.env.schema` or
-the team files in `.envsift/`, and keeps one comment on the pull request up to date.
+the code starts to read and that are not documented in `.env.example`, `.env.schema` or the team
+files in `.envsift/`, and keeps one comment on the pull request up to date.
 
 Only variable names are read and posted. Values never leave the runner.
 
@@ -30,7 +30,8 @@ jobs:
 
 `fetch-depth: 0` lets the check find the merge base with the target branch. With a shallow
 clone the action fetches the base branch and compares with its tip instead, which can list
-variables that the base branch added in the meantime.
+variables that the base branch added in the meantime. A partial clone (`filter: blob:none`)
+works too.
 
 ## Inputs
 
@@ -48,14 +49,31 @@ arm64) and verifies it against the release's `checksums.txt` before running it.
 The comment starts with the hidden marker `<!-- envsift-check -->`. Later runs edit that
 comment instead of adding new ones. It lists:
 
-- each new variable with the file and line of its first use and where it runs (server,
-  client, CI),
-- whether `.env.example` or a team file documents it,
+- each new variable that is not documented, with the example file it belongs in, the file and line
+  of its first use, where it runs (server, client) and whether the app stops without it,
+- new variables that are documented already or that are optional, because a schema says so or the
+  code has a default,
+- names in example files that nothing reads any more, and new variables that `turbo.json` does not
+  list. They do not fail the step,
 - missing and extra variables on deploy platforms, when their tokens are set in the job
   environment (see `envsift drift`).
 
 The step fails (exit code 1) when a new variable is undocumented or a platform drifted. The same
-markdown goes to the job summary.
+markdown goes to the job summary, and the lines with new variables get annotations.
+
+## Several apps
+
+In a repository with several apps, one run covers all of them, and each variable is compared with
+the example file of the app that reads it. To give an app a step and a comment of its own, name it:
+
+```yaml
+      - uses: pixelactstudio/envsift@v1
+        with:
+          args: --app apps/web
+```
+
+The comment of such a run has its own marker, `<!-- envsift-check:apps/web -->`, so the runs do not
+overwrite each other.
 
 ## Platform drift
 
@@ -67,7 +85,11 @@ Set a platform token in the job to include drift in the comment:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
 ```
 
-Tokens are used to list variable names. `envsift check` never reads platform values.
+A checkout has no link to a Vercel or Netlify project, because their files are not in git. Name the
+project with `VERCEL_PROJECT_ID` and `VERCEL_ORG_ID`, or with `NETLIFY_SITE_ID`, in the same place.
+
+Every environment that is deployed is compared, so a variable that is only missing in previews fails
+the step too. Tokens are used to list variable names. Values never appear in the comment.
 
 ## Running it locally
 

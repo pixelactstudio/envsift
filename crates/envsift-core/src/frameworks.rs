@@ -9,10 +9,14 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::envfiles::{EnvFile, EnvFilesError, discover};
+use crate::loader::Loader;
 use crate::parser::Entry;
+use crate::schema::constant_regex;
 
 /// Raw `packages/rules/frameworks.json`.
 pub const FRAMEWORKS_JSON: &str = include_str!("../../../packages/rules/frameworks.json");
@@ -20,8 +24,11 @@ pub const FRAMEWORKS_JSON: &str = include_str!("../../../packages/rules/framewor
 /// Placeholder for the mode in load order entries.
 const MODE_PLACEHOLDER: &str = "{mode}";
 
+/// Default mode of frameworks that run without one until something sets it.
+const NO_MODE: &str = "unset";
+
 /// Dependency sections of `package.json`.
-const NPM_SECTIONS: &[&str] = &[
+pub(crate) const NPM_SECTIONS: &[&str] = &[
     "dependencies",
     "devDependencies",
     "peerDependencies",
@@ -80,7 +87,8 @@ pub struct Framework {
     /// Variable or flag that selects the mode, for example `NODE_ENV`.
     #[serde(default)]
     pub mode_variable: Option<String>,
-    /// Mode used when none is given.
+    /// Mode used when none is given. `unset` when there is none until something sets it; then
+    /// the files with `{mode}` in their name do not count.
     pub default_mode: String,
     /// Env files from highest to lowest precedence; `{mode}` is the mode.
     #[serde(default)]
@@ -91,6 +99,9 @@ pub struct Framework {
     /// Whether only the first existing file is loaded.
     #[serde(default)]
     pub exclusive: bool,
+    /// The library that reads its env files. `None` when an app can choose.
+    #[serde(default)]
+    pub loader: Option<Loader>,
     /// Whether variables already set in the shell win over env files.
     #[serde(default)]
     pub shell_wins: bool,
@@ -114,6 +125,12 @@ impl Framework {
             .iter()
             .map(|file| file.replace(MODE_PLACEHOLDER, mode))
             .collect()
+    }
+
+    /// Whether a file of the load order is loaded alone: once it exists, the files after it do
+    /// not count. Wrangler reads no `.env` next to a `.dev.vars`.
+    pub fn loads_alone(&self, file: &str) -> bool {
+        self.exclusive || file.starts_with(".dev.vars")
     }
 
     /// The public prefix of `name` in this framework, if any.
@@ -208,6 +225,92 @@ impl Manifests {
     }
 }
 
+/// `name==1`, `name[extra]>=1  # why` and `"name",` at the start of a line.
+static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"(?m)^\s*["']?([A-Za-z0-9][\w.-]*)(?:\[[^\]\n]*\])?"#,
+        r#"\s*(?:[=<>!~]=|[<>;#@]|["']|$)"#,
+    ))
+});
+
+/// `gem "name"`.
+static GEM: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r#"(?m)^\s*gem\s*\(?\s*["']([^"'\s]+)"#));
+
+/// The packages that the manifests in `folder` ask for, with the version when it is an npm one.
+pub(crate) fn dependencies(folder: &Path) -> Vec<(String, String)> {
+    let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
+    let json: Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
+    let sections = NPM_SECTIONS
+        .iter()
+        .filter_map(|section| json.get(section)?.as_object());
+    let npm = sections.flatten().map(|(name, version)| {
+        let version = version.as_str().unwrap_or_default();
+        (name.clone(), version.to_owned())
+    });
+    let mut found: Vec<(String, String)> = npm.collect();
+    let mut others = json_keys(&read("composer.json"), &["require", "require-dev"]);
+    let names_in = |regex: &Regex, text: &str| -> Vec<String> {
+        let names = regex.captures_iter(text).filter_map(|it| it.get(1));
+        names.map(|name| name.as_str().to_owned()).collect()
+    };
+    for file in PYTHON_MANIFESTS {
+        let text = read(file);
+        others.extend(match *file {
+            "pyproject.toml" | "Pipfile" => toml_packages(&text),
+            _ => names_in(&REQUIREMENT, &text),
+        });
+    }
+    others.extend(names_in(&GEM, &read("Gemfile")));
+    others.extend(go_modules(&read("go.mod")));
+    found.extend(others.into_iter().map(|name| (name, String::new())));
+    found
+}
+
+/// The packages in those parts of a `pyproject.toml` or `Pipfile` that list them.
+fn toml_packages(text: &str) -> Vec<String> {
+    let file: Value = toml::from_str(text).unwrap_or_default();
+    let tables = |paths: &[&str]| -> Vec<&Value> {
+        let tables = paths.iter().filter_map(|path| file.pointer(path));
+        let tables = tables.filter_map(Value::as_object);
+        tables.flat_map(serde_json::Map::values).collect()
+    };
+    // `["name>=1"]`, by itself or in named groups.
+    let lists = ["/project/dependencies", "/tool/uv/dev-dependencies"];
+    let lists = lists.iter().filter_map(|path| file.pointer(path));
+    let groups = tables(&["/project/optional-dependencies", "/dependency-groups"]);
+    let lines = lists.chain(groups).filter_map(Value::as_array);
+    let lines = lines.flatten().filter_map(Value::as_str);
+    let is_end = |c: char| !is_in_package_name(c);
+    let listed = lines.filter_map(|line| line.trim().split(is_end).next());
+    // `name = "^1"`.
+    let keyed = [
+        "/tool/poetry/dependencies",
+        "/tool/poetry/dev-dependencies",
+        "/packages",
+        "/dev-packages",
+    ];
+    let keyed = keyed.iter().filter_map(|path| file.pointer(path));
+    let groups = tables(&["/tool/poetry/group"]).into_iter();
+    let keyed = keyed.chain(groups.filter_map(|group| group.get("dependencies")));
+    let keyed = keyed.filter_map(Value::as_object);
+    let names = keyed.flat_map(serde_json::Map::keys).map(String::as_str);
+    let names = names.filter(|name| *name != "python").chain(listed);
+    names.map(str::to_owned).collect()
+}
+
+/// The modules that a `go.mod` asks for: `acme/tool` for `github.com/acme/tool`.
+fn go_modules(text: &str) -> Vec<String> {
+    let lines = text.lines().map(str::trim_start);
+    let lines = lines.filter(|line| !line.starts_with("module "));
+    let words = lines.filter_map(|line| line.split("//").next());
+    let words = words.flat_map(str::split_whitespace);
+    let paths = words.filter_map(|word| word.split_once('/'));
+    // `../tool` is a folder.
+    let modules = paths.filter(|(host, _)| host.contains('.') && !host.starts_with('.'));
+    modules.map(|(_, name)| name.to_owned()).collect()
+}
+
 fn any_in(names: &[String], found: &BTreeSet<String>) -> bool {
     names.iter().any(|name| found.contains(name))
 }
@@ -226,12 +329,15 @@ fn json_keys(text: &str, objects: &[&str]) -> BTreeSet<String> {
 
 /// Lower-case package-like words of Python manifests.
 fn python_tokens(text: &str) -> BTreeSet<String> {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
     text.to_ascii_lowercase()
-        .split(|c: char| !is_word(c))
+        .split(|c: char| !is_in_package_name(c))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+fn is_in_package_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
 }
 
 fn has_gem(gemfile: &str, name: &str) -> bool {
@@ -345,18 +451,21 @@ pub fn resolve_with(
     let mode = mode.unwrap_or(&framework.default_mode).to_owned();
     let at_root = |path: &str| files.iter().find(|file| file.path == path);
     let mut candidates = Vec::new();
-    let mut loaded_one = false;
+    let mut alone: Option<String> = None;
     let paths = framework.files_for(&mode);
     for (template, path) in framework.load_order.iter().zip(paths) {
+        if mode == NO_MODE && template.contains(MODE_PLACEHOLDER) {
+            continue;
+        }
         let file = at_root(&path);
         let status = if mode == "test" && framework.skip_in_test.contains(template) {
             CandidateStatus::Skipped(format!("{path} is not loaded in the test mode"))
         } else if file.is_none() {
             CandidateStatus::Missing
-        } else if framework.exclusive && loaded_one {
-            CandidateStatus::NotLoaded(format!("{} loads only one env file", framework.name))
+        } else if let Some(only) = &alone {
+            CandidateStatus::NotLoaded(format!("{} loads only {only}", framework.name))
         } else {
-            loaded_one = true;
+            alone = framework.loads_alone(&path).then(|| path.clone());
             CandidateStatus::Loaded
         };
         let entry = file.and_then(|file| file.document.get(variable)).cloned();
@@ -397,7 +506,9 @@ mod tests {
     use super::*;
 
     fn write(root: &Path, path: &str, text: &str) {
-        fs::write(root.join(path), text).unwrap();
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
     fn ids(root: &Path) -> Vec<&'static str> {
@@ -433,6 +544,65 @@ mod tests {
         let package = r#"{"dependencies":{"next":"15.0.0","@t3-oss/env-nextjs":"0.11"}}"#;
         write(root, "package.json", package);
         assert_eq!(ids(root), ["next", "t3-env"]);
+    }
+
+    #[test]
+    fn lists_what_a_project_depends_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let package = r#"{"devDependencies":{"ai":"^7.0.1"}}"#;
+        write(root, "package.json", package);
+        let python = r#"
+[project]
+name = "shop"
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["logfire[fastapi]>=4", "oci"]
+[project.urls]
+url = "https://acme.dev"
+[project.optional-dependencies]
+pay = ["stripe ; python_version > '3'"]
+[dependency-groups]
+dev = ["pytest", { include-group = "lint" }]
+[tool.poetry]
+version = "1.0.0"
+[tool.poetry.dependencies]
+python = "^3.12"
+httpx = { version = "^1" }
+[tool.poetry.group.docs.dependencies]
+mkdocs = "^1"
+"#;
+        write(root, "pyproject.toml", python);
+        let requirements = "# not this\nboto3==1.0\nredis\ncelery  # queue\n";
+        write(root, "requirements.txt", requirements);
+        let setup = "setup(\n    name=\"shop\",\n    version=\"1\",\n)\n";
+        write(root, "setup.py", setup);
+        let gems = "source \"https://rubygems.org\"\nruby \"3.4\"\ngem \"rails\", \"~> 8\"\n";
+        write(root, "Gemfile", gems);
+        let modules = "module github.com/acme/shop // here\n\ngo 1.25\n\nrequire (\n\t\
+                       github.com/resend/resend-go v2.1.0\n\tgithub.com/aws/smithy-go v1.2.0 \
+                       // indirect\n)\nreplace github.com/x/y => ../local/y\n";
+        write(root, "go.mod", modules);
+        let mut found = dependencies(root);
+        assert_eq!(found.remove(0), ("ai".to_owned(), "^7.0.1".to_owned()));
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        let expected = [
+            "aws/smithy-go",
+            "boto3",
+            "celery",
+            "httpx",
+            "logfire",
+            "mkdocs",
+            "oci",
+            "pytest",
+            "rails",
+            "redis",
+            "resend/resend-go",
+            "stripe",
+            "x/y",
+        ];
+        assert_eq!(names, expected);
     }
 
     #[test]
@@ -526,13 +696,103 @@ mod tests {
         let dir = project(&[(".env", "A=base\n"), (".env.local", "B=local\n")]);
         let files = discover(dir.path()).unwrap();
         let laravel = framework("laravel").unwrap();
-        let resolution = resolve_with(laravel, &files, "A", None);
-        assert_eq!(resolution.mode, "local");
+        let resolution = resolve_with(laravel, &files, "A", Some("local"));
         assert_eq!(winner(&resolution), None);
         assert!(matches!(
             resolution.candidates[1].status,
             CandidateStatus::NotLoaded(_)
         ));
+    }
+
+    #[test]
+    fn files_with_a_mode_need_one() {
+        let dir = project(&[
+            (".env", "A=base\n"),
+            (".env.local", "A=local\n"),
+            (".dev.vars", "A=base\n"),
+            (".dev.vars.development", "A=development\n"),
+        ]);
+        let files = discover(dir.path()).unwrap();
+        for (id, file) in [("laravel", ".env"), ("cloudflare-workers", ".dev.vars")] {
+            let resolution = resolve_with(framework(id).unwrap(), &files, "A", None);
+            assert_eq!(winner(&resolution), Some(file), "{id}");
+            assert_eq!(resolution.candidates[0].file, file, "{id}");
+        }
+    }
+
+    #[test]
+    fn wrangler_merges_env_files_without_dev_vars() {
+        let wrangler = framework("cloudflare-workers").unwrap();
+        let dir = project(&[
+            (".env", "A=base\nB=base\n"),
+            (".env.local", "A=local\n"),
+            (".env.staging", "A=staging\n"),
+        ]);
+        let files = discover(dir.path()).unwrap();
+        let find = |name: &str, mode: Option<&str>| resolve_with(wrangler, &files, name, mode);
+        assert_eq!(winner(&find("A", None)), Some(".env.local"));
+        assert_eq!(winner(&find("B", None)), Some(".env"));
+        assert_eq!(winner(&find("A", Some("staging"))), Some(".env.staging"));
+
+        write(dir.path(), ".dev.vars", "A=vars\n");
+        let files = discover(dir.path()).unwrap();
+        assert_eq!(
+            winner(&resolve_with(wrangler, &files, "A", None)),
+            Some(".dev.vars")
+        );
+        assert_eq!(winner(&resolve_with(wrangler, &files, "B", None)), None);
+    }
+
+    #[test]
+    fn picks_the_framework_that_loads_env_files() {
+        let cases: &[(&[(&str, &str)], &str)] = &[
+            // Plain Vite apps with Svelte have this file too.
+            (
+                &[
+                    ("package.json", r#"{"devDependencies":{"vite":"8"}}"#),
+                    ("svelte.config.js", ""),
+                ],
+                "vite",
+            ),
+            (&[("src/app.html", "")], "sveltekit"),
+            (
+                &[(
+                    "package.json",
+                    r#"{"dependencies":{"expo":"58","vite":"8"}}"#,
+                )],
+                "expo",
+            ),
+            (
+                &[(
+                    "package.json",
+                    r#"{"dependencies":{"@tanstack/react-start":"1","vite":"8"}}"#,
+                )],
+                "tanstack-start",
+            ),
+            (
+                &[(
+                    "composer.json",
+                    r#"{"require":{"symfony/framework-bundle":"8"}}"#,
+                )],
+                "symfony",
+            ),
+            (
+                &[("requirements.txt", "flask==3\npython-dotenv\n")],
+                "flask",
+            ),
+            (
+                &[(
+                    "package.json",
+                    r#"{"dependencies":{"hono":"4"},"devDependencies":{"@types/bun":"1"}}"#,
+                )],
+                "bun",
+            ),
+            (&[("angular.json", "{}")], "generic"),
+        ];
+        for (files, expected) in cases {
+            let dir = project(files);
+            assert_eq!(primary(&detect(dir.path())).unwrap().id, *expected);
+        }
     }
 
     #[test]

@@ -1,0 +1,56 @@
+{
+  "name": "variables below a marker without a key",
+  "input": "HEADER=-----BEGIN PRIVATE KEY-----\nPORT=\nAPI=\nTOKEN=abcd\nFOOTER=\"-----END PRIVATE KEY-----\"\n# Starts with -----BEGIN PRIVATE KEY-----\nNAME=",
+  "expected": {
+    "entries": [
+      {
+        "key": "HEADER",
+        "value": "-----BEGIN PRIVATE KEY-----",
+        "line": 1
+      },
+      {
+        "key": "PORT",
+        "value": "",
+        "line": 2
+      },
+      {
+        "key": "API",
+        "value": "",
+        "line": 3
+      },
+      {
+        "key": "TOKEN",
+        "value": "abcd",
+        "line": 4
+      },
+      {
+        "key": "FOOTER",
+        "value": "-----END PRIVATE KEY-----",
+        "line": 5
+      },
+      {
+        "key": "NAME",
+        "value": "",
+        "line": 7
+      }
+    ],
+    "issues": [
+      {
+        "severity": "warning",
+        "line": 2,
+        "key": "PORT"
+      },
+      {
+        "severity": "warning",
+        "line": 3,
+        "key": "API"
+      },
+      {
+        "severity": "warning",
+        "line": 7,
+        "key": "NAME"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

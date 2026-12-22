@@ -1,4 +1,5 @@
-//! One sticky pull request comment, created on the first run and updated after that.
+//! Sticky pull request comments, created on the first run and updated after that. The repository
+//! has one, and so has each app that is checked by itself.
 //!
 //! Uses `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, the pull request number from the event payload at
 //! `GITHUB_EVENT_PATH`, and `GITHUB_API_URL` (default `https://api.github.com`).
@@ -7,7 +8,6 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use super::markdown::MARKER;
 use crate::commands::drift::http::{Http, Method, expect_ok};
 
 /// Where to post.
@@ -68,8 +68,8 @@ pub fn target_from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<Target, S
     })
 }
 
-/// Creates or updates the comment that contains [`MARKER`].
-pub fn post(http: &Http, target: &Target, body: &str) -> Result<Posted, String> {
+/// Creates the comment, or updates the one that starts with `marker`.
+pub fn post(http: &Http, target: &Target, marker: &str, body: &str) -> Result<Posted, String> {
     let auth = format!("Bearer {}", target.token);
     let headers = [
         ("Authorization", auth.as_str()),
@@ -78,7 +78,7 @@ pub fn post(http: &Http, target: &Target, body: &str) -> Result<Posted, String> 
     ];
     let base = format!("{}/repos/{}/issues", target.api, target.repository);
     let payload = json!({ "body": body }).to_string();
-    if let Some(id) = find_comment(http, &base, target.number, &headers)? {
+    if let Some(id) = find_comment(http, &base, target.number, marker, &headers)? {
         let url = format!("{base}/comments/{id}");
         let reply = http.request(Method::Patch, &url, &headers, Some(&payload))?;
         expect_ok("GitHub", &reply)?;
@@ -94,6 +94,7 @@ fn find_comment(
     http: &Http,
     base: &str,
     number: u64,
+    marker: &str,
     headers: &[(&str, &str)],
 ) -> Result<Option<u64>, String> {
     for page in 1..=20 {
@@ -105,7 +106,7 @@ fn find_comment(
             .find(|comment| {
                 comment["body"]
                     .as_str()
-                    .is_some_and(|text| text.contains(MARKER))
+                    .is_some_and(|text| text.trim_start().starts_with(marker))
             })
             .and_then(|comment| comment["id"].as_u64());
         if found.is_some() {

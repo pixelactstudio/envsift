@@ -64,6 +64,8 @@ jobs:
               - "fixtures/**"
               - "packages/rules/**"
               - "packages/report-ui/**"
+              # Checked against the command tree by the CLI's tests.
+              - "apps/web/src/data/cli-commands.json"
               - "Cargo.toml"
               - "Cargo.lock"
               - "rust-toolchain.toml"
@@ -185,6 +187,14 @@ jobs:
           test -f dist/client/index.html
           test -f dist/client/404.html
           test -f dist/client/sitemap.xml
+          # Cloudflare Pages redirects /page to /page/ when only page/index.html
+          # exists, so every sitemap URL needs its flat page.html.
+          grep -o '<loc>[^<]*' dist/client/sitemap.xml | sed 's|<loc>https://[^/]*||' |
+            while read -r path; do
+              file="dist/client${path%/}.html"
+              if [ -z "${path%/}" ]; then file="dist/client/index.html"; fi
+              test -f "$file" || { echo "::error::no $file for $path"; exit 1; }
+            done
 
   e2e:
     name: Website end-to-end
@@ -207,6 +217,15 @@ jobs:
 
       - name: Build the website and run Playwright
         run: vp exec turbo run test:e2e --filter=@envsift/e2e
+
+      - name: Upload the page screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: apps/e2e/screenshots/
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Upload the Playwright report
         if: failure()
@@ -266,7 +285,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Pull requests into other branches (stacked work) only test Linux; the pull request
+        # into dev or main tests every system.
+        os: >-
+          ${{ fromJSON((github.event_name == 'push' || contains(fromJSON('["dev","main"]'), github.base_ref))
+          && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - name: Check out repository with actions/checkout v6
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -278,7 +301,18 @@ jobs:
           cache-key: test
 
       - name: Unit and integration tests
+        env:
+          # A changed snapshot still fails its test, and the new one is written next to it.
+          INSTA_UPDATE: new
         run: cargo nextest run --workspace --profile ci -E 'not binary(/^system_/)'
+
+      - name: Upload the new snapshots
+        if: ${{ failure() && hashFiles('crates/**/*.snap.new') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshots-rust-${{ matrix.os }}
+          path: crates/**/*.snap.new
+          retention-days: 7
 
   rust-system:
     name: Rust system tests
@@ -295,11 +329,12 @@ jobs:
         with:
           frozen-lockfile: ${{ env.LOCKFILE_STRICT }}
 
-      - name: Install age
+      - name: Install age and bubblewrap
         run: |
           sudo apt-get update
-          sudo apt-get install -y age
+          sudo apt-get install -y age bubblewrap
           age --version
+          bwrap --version
           git --version
           node --version
           python3 --version
@@ -318,6 +353,11 @@ jobs:
           tools: cargo-nextest
           cache-key: system
 
+      - name: Install the env file loaders of other languages
+        run: |
+          fixtures/loaders/install.sh "$RUNNER_TEMP/loaders"
+          echo "ENVSIFT_TEST_LOADERS=$RUNNER_TEMP/loaders" >> "$GITHUB_ENV"
+
       - name: Build the native trace library
         run: |
           cargo build -p envsift-trace-preload
@@ -326,10 +366,53 @@ jobs:
       - name: System tests
         run: cargo nextest run --workspace --profile ci -E 'binary(/^system_/)'
 
+      - name: Show what AppArmor refused
+        if: failure()
+        run: |
+          sudo aa-status | grep -i -A2 -B2 -E 'bwrap|unpriv' || true
+          bwrap --dev-bind / / --dev /dev cat /proc/self/attr/current || true
+          sudo dmesg | grep 'apparmor="DENIED"' | tail -n 30 || true
+
+      # Ubuntu takes every right from what bubblewrap starts. On other systems a program in the
+      # lock can make namespaces of its own, which is more to hold against.
+      - name: Lock tests without Ubuntu's rules
+        if: ${{ !cancelled() }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then
+            sudo apparmor_parser --remove /etc/apparmor.d/bwrap-userns-restrict
+          fi
+          bwrap --dev-bind / / unshare --user --map-root-user --mount true
+          cargo nextest run -p envsift-cli --profile ci --test system_lock
+
+      - name: Strip the binary for hands-on testing
+        if: ${{ !cancelled() && hashFiles('target/debug/envsift') != '' }}
+        run: |
+          mkdir -p hands-on
+          strip --strip-debug -o hands-on/envsift target/debug/envsift
+          cp target/debug/libenvsift_trace_preload.so hands-on/libenvsift_trace.so
+          # Examples run parts that no command uses yet. Copies with a hash in the name are skipped.
+          for example in target/debug/examples/*; do
+            if [[ -x "$example" && ! "$example" =~ -[0-9a-f]{16}$ ]]; then
+              mkdir -p hands-on/examples
+              strip --strip-debug -o "hands-on/examples/${example##*/}" "$example"
+            fi
+          done
+
+      - name: Upload the Linux binary for hands-on testing
+        if: ${{ !cancelled() && hashFiles('hands-on/envsift') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: envsift-linux-x64-debug
+          path: hands-on/
+          retention-days: 7
+
   coverage:
     name: Coverage (report only)
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.js == 'true'
+    if: >-
+      (needs.changes.outputs.rust == 'true' || needs.changes.outputs.js == 'true')
+      && (github.event_name == 'push' || contains(fromJSON('["dev","main"]'), github.base_ref))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -350,10 +433,11 @@ jobs:
           tools: cargo-llvm-cov,cargo-nextest
           cache-key: coverage
 
+      # Some tests kill envsift on purpose, which can leave a broken profile. Skip those files.
       - name: Rust coverage
         run: >-
-          cargo llvm-cov nextest --workspace --lcov --output-path rust-lcov.info
-          -E 'not binary(/^system_/)'
+          cargo llvm-cov nextest --workspace --failure-mode all --lcov
+          --output-path rust-lcov.info -E 'not binary(/^system_/)'
 
       - name: TypeScript coverage
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::line;
+use crate::seen::Seen;
 
 type GetenvFn = unsafe extern "C" fn(*const c_char) -> *mut c_char;
 
@@ -17,6 +18,7 @@ const UNKNOWN_PROGRAM: &[u8] = b"unknown";
 static REAL_GETENV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static REAL_SECURE_GETENV: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SINK: OnceLock<Option<Sink>> = OnceLock::new();
+static SEEN: Seen = Seen::new();
 
 thread_local! {
     /// Set while this thread runs the hook, so lookups made by the hook itself are not traced.
@@ -144,8 +146,12 @@ impl Sink {
     }
 
     fn write_read(&self, name: &[u8]) {
+        let pid = std::process::id();
+        if !SEEN.first(pid, name) {
+            return;
+        }
         let program = &self.program[..self.program_len];
-        let event = line::read_event(name, program, std::process::id(), now_millis());
+        let event = line::read_event(name, program, pid, now_millis());
         if let Some(bytes) = event.as_bytes() {
             // SAFETY: `bytes` is valid for reads of its length and `fd` stays open for the life
             // of the process image (it is closed on exec only).

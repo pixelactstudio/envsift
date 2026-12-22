@@ -78,14 +78,16 @@ Release builds compile in the public project key and host (`ENVSIFT_POSTHOG_KEY`
 The site loads PostHog only when the build has a project key, and runs it with:
 
 - `cookieless_mode: "always"`: no analytics identifier in cookies, `localStorage` or
-  `sessionStorage`. PostHog derives a daily identifier on its servers, so a visitor cannot be
-  recognized across days.
+  `sessionStorage`. PostHog hashes the IP address and user agent with a daily salt on its
+  servers, then drops both, so a visitor cannot be recognized across days. The PostHog project
+  must have cookieless mode turned on, or it discards every event.
 - `person_profiles: "never"`, session recording, surveys, feature flags, exception capture,
   dead-click and rage-click capture all off.
 - `respect_dnt: true`: browsers that send Do Not Track send nothing.
-- GeoIP enrichment disabled and the raw user agent removed.
-- URLs reduced to origin and path: query strings and `#` fragments (where `/o` links keep their
-  encrypted payload) are removed from `$current_url` and `$referrer`.
+- GeoIP enrichment disabled.
+- Addresses reduced to origin and path wherever they appear, including web vital measurements
+  and heatmap data: no query string and no `#` fragment (where `/o` links keep their encrypted
+  payload).
 - Text masking on, copied text never captured.
 
 The only thing EnvSift itself stores in your browser is the selected theme.
@@ -117,19 +119,21 @@ Buckets: counts are `0`, `1`, `2-10`, `11-50`, `51-100`, `101+` for variables an
 `3+` for recipients and keys. Input sizes are `empty`, `small` (up to 1,000 characters),
 `medium` (up to 10,000) and `large`.
 
-`tool` is one of `compare`, `example`, `inspect`, `merge`, `format`, `convert`, `score`, `why`,
-`send`, `open`, `request`, `handover` or `report`. Error codes are `invalid_input`,
+`tool` is one of `compare`, `example`, `merge`, `format`, `convert`, `score`, `why`,
+`send`, `open`, `request` or `report`. Error codes are `invalid_input`,
 `file_read_failed`, `copy_failed`, `lookup_failed`, `encrypt_failed`, `decrypt_failed` and
 `invalid_link`.
 
-PostHog's automatic events are kept: `$pageview`, `$pageleave`, `$web_vitals` and heatmap
-coordinates (`$$heatmap`). Clicks are captured only on links and buttons explicitly marked with
+PostHog's automatic events are kept, each with its own list: `$pageview` and `$pageleave` (the
+previous page's path, time on it and scroll depth), `$web_vitals` (name, value and rating of
+each measurement, not the browser's performance entries) and heatmap coordinates
+(`$$heatmap`). Clicks are captured only on links and buttons explicitly marked with
 `data-ph-capture`, with the properties `action`, `destination`, `location` and `tool`.
 
 Every kept event also carries the route, the kind of page (home, tool, guide, ...) and these
 context properties: session, window and pageview ids, cleaned URL, path, host, browser and
-version, OS and version, device type, viewport and screen size, browser language prefix,
-cleaned referrer and referring domain, and the PostHog library and version.
+version, OS and version, user agent, device type, viewport and screen size, browser language
+prefix, cleaned referrer and referring domain, and the PostHog library and version.
 
 ### Opting out
 

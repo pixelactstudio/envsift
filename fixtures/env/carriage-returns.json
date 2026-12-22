@@ -1,0 +1,18 @@
+{
+  "name": "old Mac line endings",
+  "input": "A=1\rB=\"2\"\r\rC=3",
+  "expected": {
+    "entries": [
+      { "key": "A", "value": "1", "line": 1 },
+      { "key": "B", "value": "2", "line": 2 },
+      { "key": "C", "value": "3", "line": 4 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  },
+  "node": {
+    "A": "1B=\"2\"C=3",
+    "B": null,
+    "C": null
+  }
+}

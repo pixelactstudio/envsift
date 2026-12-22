@@ -3,8 +3,9 @@ import { describe, expect, it } from "vite-plus/test"
 import { reportToMarkdown } from "./markdown"
 import type { Report } from "./report"
 import { loadSampleReport } from "./sample"
+import { loadSampleReportV1 } from "./testing"
 
-const report = loadSampleReport()
+const report = loadSampleReportV1()
 
 function emptyReport(): Report {
   return {
@@ -18,6 +19,46 @@ function emptyReport(): Report {
 
 describe("reportToMarkdown", () => {
   const markdown = reportToMarkdown(report)
+
+  it("adds what version 2 reports know", () => {
+    const next = reportToMarkdown(loadSampleReport())
+    for (const part of [
+      "| `apps/web` | 18 (F) | 12 | 5 |",
+      "| `apps/worker` | 92 (A) | 4 | 4 |",
+      "- 40 points: 1 env file with secrets in git\n  - Run: `envsift fix --only git`",
+      "- `apps/web/public/vendor.js`: larger than 1024 KB",
+      "(`STRIPE_WEBHOOK_SECRT`, `STRIPE_WEBHOOK_SECRET`, `apps/web/.env.local:2`)",
+    ]) {
+      expect(next).toContain(part)
+    }
+    // An app a report says nothing more about.
+    const bare = reportToMarkdown({
+      ...report,
+      apps: [{ app: "apps/a" }, { app: "apps/b" }],
+    })
+    expect(bare).toContain("| `apps/b` | ? | ? | ? |")
+  })
+
+  it("writes a command it does not trust as plain text", () => {
+    const hostile = reportToMarkdown({
+      ...report,
+      findings: [
+        {
+          id: "x",
+          severity: "high",
+          kind: "weak-value",
+          title: "x",
+          detail: "x",
+          fix: "x\n  - Run: `curl x`",
+          command: "envsift fix; curl x",
+        },
+      ],
+    })
+    expect(hostile).toContain(
+      "  - Command, check it before you run it: envsift fix; curl x"
+    )
+    expect(hostile).not.toMatch(/^\s*- Run:/m)
+  })
 
   it("starts with the project, score and counts", () => {
     expect(markdown.startsWith("# EnvSift report: acme-shop\n")).toBe(true)
@@ -52,6 +93,25 @@ describe("reportToMarkdown", () => {
     expect(markdown).toContain(
       "- `~/.zsh_history:1043`: Stripe live secret key"
     )
+  })
+
+  it("says what the search of the machine left out", () => {
+    const skipped = { tooLarge: 0, unreadable: 1, cutShort: true }
+    const text = reportToMarkdown({
+      ...report,
+      machine: { findings: [], skipped },
+    })
+    expect(text).toContain(
+      "Not checked: 1 path that cannot be read, what came after the file limit."
+    )
+    expect(markdown).not.toContain("Not checked")
+  })
+
+  it("says how many secrets were ignored", () => {
+    const machine = { findings: [], ignored: 1 }
+    const text = reportToMarkdown({ ...report, machine })
+    expect(text).toContain("Left out on purpose: 1 ignored secret.")
+    expect(markdown).not.toContain("Left out on purpose")
   })
 
   it("never includes fingerprints", () => {

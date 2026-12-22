@@ -96,7 +96,7 @@ the plan job refuses because `v1` is not the Cargo version. That failed run is e
 publishes nothing. Move the tag after the release is out:
 
 ```sh
-git tag -f v1 v0.3.1
+git tag -f v1 v0.4.0
 git push -f origin v1
 ```
 

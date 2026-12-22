@@ -13,7 +13,10 @@ All numbers come from the `Performance` workflow (`.github/workflows/perf.yml`) 
   the representative run per page; the full reports are in the `lighthouse-reports` artifact.
 - **CLI, end to end.** `scripts/perf/cli-bench.sh` times the release binary with hyperfine:
   `envsift --version` (startup), and `scan`, `report --json-file` and `why` on a generated
-  project of 3,000 source files (`scripts/perf/generate-scan-fixture.sh`). Telemetry is off.
+  project of 3,000 source files (`scripts/perf/generate-scan-fixture.sh`), the pre-commit
+  hook with 5 and with 500 staged files in a repository of 3,000
+  (`scripts/perf/generate-hook-fixture.sh`), and `exec -- true` there without a key to fake and
+  with one. Telemetry is off.
 - **CLI, hot paths.** Criterion benches in `crates/envsift-core/benches/`: `scan` (scanner,
   report builder and parser over 5,000 files) and `scrub` (the `exec`/`mask` output scrubber, in
   MiB/s). They run in the same job; `scripts/perf/criterion-summary.sh` writes the table.
@@ -148,3 +151,14 @@ speed-up from them. The criterion benches below are the baseline for future runs
 | `scrubber/scrub 4 MiB at once`          | 13.71 ms |  292 MiB/s |
 | `scrubber/scrub 4 MiB in 64 KiB chunks` | 11.50 ms |  348 MiB/s |
 | `build a scrubber for 50 variables`     | 617.7 µs |            |
+
+### Pre-commit hook
+
+`guard run pre-commit` in a repository of 3,000 files, 20 runs each. Before is Performance run
+`51129491045`, when the hook started `git` for every staged file. After is run `51129660381`,
+with one `git diff` and one `git cat-file` for the whole commit.
+
+| Staged files |        Before |         After |
+| -----------: | ------------: | ------------: |
+|            5 | 35.2 ms ± 0.8 | 22.5 ms ± 0.5 |
+|          500 |  1278 ms ± 13 |    112 ms ± 2 |

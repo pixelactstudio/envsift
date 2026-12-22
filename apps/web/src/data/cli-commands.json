@@ -1,0 +1,383 @@
+{
+  "globalFlags": [
+    {
+      "flag": "--json",
+      "summary": "Print JSON instead of text, also for errors."
+    },
+    {
+      "flag": "--no-color",
+      "summary": "Disable colors. NO_COLOR is respected too."
+    },
+    {
+      "flag": "--quiet",
+      "summary": "Only print errors. Short: -q."
+    },
+    {
+      "flag": "--verbose",
+      "summary": "Print extra detail to stderr."
+    },
+    {
+      "flag": "-C <dir>",
+      "summary": "Run as if envsift was started in <dir>."
+    }
+  ],
+  "commands": [
+    {
+      "name": "agent status",
+      "usage": "envsift agent status",
+      "summary": "See what is protected from AI agents in this project and what is not, with the command that closes each gap.",
+      "example": "envsift agent status",
+      "group": "agents"
+    },
+    {
+      "name": "agent init",
+      "usage": "envsift agent init [--yes]",
+      "summary": "Set up a project for AI agents: the MCP server, Claude Code deny rules and instructions in AGENTS.md. Shows a diff and asks first.",
+      "example": "envsift agent init",
+      "group": "agents"
+    },
+    {
+      "name": "agent run",
+      "usage": "envsift agent run -- <command>",
+      "summary": "Start an agent, or any command, that cannot open your env files. The operating system makes sure of it, also for everything the command starts. Linux only.",
+      "example": "envsift agent run -- claude",
+      "group": "agents"
+    },
+    {
+      "name": "exec",
+      "usage": "envsift exec [--env <name>] [--identity <file>] [--raw] [--fake-keys] -- <command>",
+      "summary": "Run a command with your env values. Agents get fake keys for the services EnvSift knows, and the real ones only go into requests to the right host. Secrets in the output are replaced with [NAME]. envsift run is another name.",
+      "example": "envsift exec -- npm test",
+      "group": "agents"
+    },
+    {
+      "name": "agent approve",
+      "usage": "envsift agent approve [<id>]",
+      "summary": "Answer commands that wait for your approval, those of this project first. Only works in your own terminal, never for an agent.",
+      "example": "envsift agent approve",
+      "group": "agents"
+    },
+    {
+      "name": "agent grant",
+      "usage": "envsift agent grant <env> [--minutes <minutes>]",
+      "summary": "Let agents use a protected environment and its live keys for a while (15 minutes by default). Only works in your own terminal.",
+      "example": "envsift agent grant production --minutes 15",
+      "group": "agents"
+    },
+    {
+      "name": "agent revoke",
+      "usage": "envsift agent revoke [<env>]",
+      "summary": "End the grant for one environment, or all grants. Without a name it also forgets the hosts you agreed to.",
+      "example": "envsift agent revoke production",
+      "group": "agents"
+    },
+    {
+      "name": "agent log",
+      "usage": "envsift agent log [--limit <n>]",
+      "summary": "Show which commands ran with which environment, and who started them. Names only.",
+      "example": "envsift agent log --limit 20",
+      "group": "agents"
+    },
+    {
+      "name": "agent trust",
+      "usage": "envsift agent trust",
+      "summary": "Review rules in .envsift/agent.toml that give agents more access, and let them count.",
+      "example": "envsift agent trust",
+      "group": "agents"
+    },
+    {
+      "name": "agent pause",
+      "usage": "envsift agent pause",
+      "summary": "Keep every agent on this machine from your values until you turn them on again. Only works in your own terminal.",
+      "example": "envsift agent pause",
+      "group": "agents"
+    },
+    {
+      "name": "agent resume",
+      "usage": "envsift agent resume",
+      "summary": "Let agents work again after envsift agent pause. Only works in your own terminal.",
+      "example": "envsift agent resume",
+      "group": "agents"
+    },
+    {
+      "name": "agent unattended",
+      "usage": "envsift agent unattended <on|off>",
+      "summary": "On a server envsift does not recognize, let jobs that set ENVSIFT_UNATTENDED=1 run without asking.",
+      "example": "envsift agent unattended on",
+      "group": "agents"
+    },
+    {
+      "name": "mcp",
+      "usage": "envsift mcp",
+      "summary": "Serve the MCP tools env_describe, env_missing, run_with_env and request_value. They never return a value.",
+      "example": "envsift mcp",
+      "group": "agents"
+    },
+    {
+      "name": "mask",
+      "usage": "envsift mask [--identity <file>] -- <command>",
+      "summary": "Run a command that already has its environment and hide secrets in its output.",
+      "example": "envsift mask -- docker compose config",
+      "group": "agents"
+    },
+    {
+      "name": "ui",
+      "usage": "envsift ui",
+      "summary": "Open the terminal app: every app and variable, what needs attention, and the commands that agents want to run. envsift alone does the same.",
+      "example": "envsift ui",
+      "group": "understand"
+    },
+    {
+      "name": "scan",
+      "usage": "envsift scan [<name>...] [--missing] [--unused] [--undocumented] [--client] [--all] [--details] [--app <name|dir>]",
+      "summary": "List the variables your code and config read, app by app, with the file that sets each and what is missing, unused or undocumented. With more than 40 it prints a summary, and --all lists every one.",
+      "example": "envsift scan --missing",
+      "group": "understand"
+    },
+    {
+      "name": "why",
+      "usage": "envsift why [<VAR>...] [--mode <mode>] [--details] [--app <name|dir>]",
+      "summary": "Explain where a value comes from or why it is undefined, for every app that reads it. Without a name you pick one.",
+      "example": "envsift why DATABASE_URL --mode production",
+      "group": "understand"
+    },
+    {
+      "name": "report",
+      "usage": "envsift report [--html <file>] [--json-file <file>] [--no-open] [--port <n>] [--machine] [--trace <file>] [--app <name|dir>]",
+      "summary": "Build a report with names, shapes and fingerprints only, with a score, then open it locally or export it.",
+      "example": "envsift report --html envsift-report.html",
+      "group": "understand"
+    },
+    {
+      "name": "fix",
+      "usage": "envsift fix [<name>...] [--only <kind>] [--dry-run] [--yes] [--app <name|dir>]",
+      "summary": "Do what the report asks for: add names to example files, .gitignore and turbo.json, take env files out of git, rename typos and remove stale names. Shows each change and asks first. --yes makes only the safe changes, such as adding a few names, without asking.",
+      "example": "envsift fix --only example --dry-run",
+      "group": "understand"
+    },
+    {
+      "name": "trace",
+      "usage": "envsift trace [--save [<file>] | --check [<file>]] [--live] [--for <time>] [--package <name>] [--var <name>] [--unused] [--summary <file>] [--out <file>] [--raw] -- <command>",
+      "summary": "Run a command and record which env files load and which packages read variables or start programs, with secrets hidden in its output. --save records what you allow, --check fails CI on anything new.",
+      "example": "envsift trace --check -- npm test",
+      "group": "understand"
+    },
+    {
+      "name": "check",
+      "usage": "envsift check [--base <ref>] [--app <name|dir>] [--markdown] [--github-comment]",
+      "summary": "Fail a pull request that reads new variables missing from .env.example. Used by the GitHub Action.",
+      "example": "envsift check --base origin/main",
+      "group": "understand"
+    },
+    {
+      "name": "drift",
+      "usage": "envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <name>] [--app <name|dir>]",
+      "summary": "Show which variables your hosting platforms lack, per app and environment, with the command that adds them: first those the app does not start without. Optional names are only counted. Names only.",
+      "example": "envsift drift --vercel --env production",
+      "group": "understand"
+    },
+    {
+      "name": "send",
+      "usage": "envsift send [FILE|-] --to <user>... [--only <name>...] [--except <name>...] [--expires <time>] [--note <text>] [--sign | --no-sign] [--identity <file>] [--out <file>] [--print-link] [--from <user>] [--yes]",
+      "summary": "Encrypt an env file to GitHub users' SSH keys, signed when that asks you nothing. Prints a link or writes a file.",
+      "example": "envsift send .env --to octocat",
+      "group": "share"
+    },
+    {
+      "name": "open",
+      "usage": "envsift open [LINK|FILE|-] [--identity <file>] [--print | --write <file> | --merge [file] | --app <name>] [--only <name>...] [--except <name>...] [--yes]",
+      "summary": "Decrypt a link or file from envsift send with your SSH key, with a preview before it merges each variable into the env file your app takes it from. Without an argument it asks for the link.",
+      "example": "envsift open envsift.envsift --merge",
+      "group": "share"
+    },
+    {
+      "name": "key",
+      "usage": "envsift key [--force]",
+      "summary": "Create your envsift key, or show it. For when your SSH key cannot decrypt age files or is not on GitHub.",
+      "example": "envsift key",
+      "group": "share"
+    },
+    {
+      "name": "key show",
+      "usage": "envsift key show",
+      "summary": "Print only your public key.",
+      "example": "envsift key show",
+      "group": "share"
+    },
+    {
+      "name": "key publish",
+      "usage": "envsift key publish [--yes]",
+      "summary": "Publish your public key as a public gist, so senders find it by your GitHub username. Asks first.",
+      "example": "envsift key publish",
+      "group": "share"
+    },
+    {
+      "name": "key check",
+      "usage": "envsift key check [user]",
+      "summary": "Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own and which of them are on this machine.",
+      "example": "envsift key check octocat",
+      "group": "share"
+    },
+    {
+      "name": "key backup",
+      "usage": "envsift key backup <file>",
+      "summary": "Write a copy of your private key that only a passphrase opens.",
+      "example": "envsift key backup ~/envsift-key.age",
+      "group": "share"
+    },
+    {
+      "name": "key restore",
+      "usage": "envsift key restore <file>",
+      "summary": "Bring your key back from a backup, also on another machine.",
+      "example": "envsift key restore ~/envsift-key.age",
+      "group": "share"
+    },
+    {
+      "name": "team init",
+      "usage": "envsift team init [--env <name>] [--user <user>]",
+      "summary": "Start team mode and import the existing .env into encrypted files under .envsift/.",
+      "example": "envsift team init --env development",
+      "group": "share"
+    },
+    {
+      "name": "team add",
+      "usage": "envsift team add <user> [--env <name>]... [--age <recipient>] [--no-github] [--yes]",
+      "summary": "Add a teammate by GitHub username. Their keys are pinned after you confirm the fingerprints.",
+      "example": "envsift team add octocat --env development",
+      "group": "share"
+    },
+    {
+      "name": "team remove",
+      "usage": "envsift team remove <user> [--yes]",
+      "summary": "Remove a teammate, rotate the data key and print what they could read.",
+      "example": "envsift team remove octocat",
+      "group": "share"
+    },
+    {
+      "name": "team list",
+      "usage": "envsift team list",
+      "summary": "List members and the environments they can read.",
+      "example": "envsift team list",
+      "group": "share"
+    },
+    {
+      "name": "team status",
+      "usage": "envsift team status",
+      "summary": "Show environments, members and warnings such as changed GitHub keys.",
+      "example": "envsift team status",
+      "group": "share"
+    },
+    {
+      "name": "team pull",
+      "usage": "envsift team pull [--env <name>] [--yes]",
+      "summary": "Decrypt an environment into a gitignored .env file.",
+      "example": "envsift team pull --env development",
+      "group": "share"
+    },
+    {
+      "name": "team set",
+      "usage": "envsift team set <VAR> [--env <name>]",
+      "summary": "Set a value from a hidden prompt or stdin.",
+      "example": "envsift team set STRIPE_SECRET_KEY --env production",
+      "group": "share"
+    },
+    {
+      "name": "team unset",
+      "usage": "envsift team unset <VAR> [--env <name>]",
+      "summary": "Remove a variable from an environment.",
+      "example": "envsift team unset LEGACY_API_KEY",
+      "group": "share"
+    },
+    {
+      "name": "team edit",
+      "usage": "envsift team edit [--env <name>]",
+      "summary": "Edit an environment in $EDITOR through a private temporary file that is wiped afterwards.",
+      "example": "envsift team edit --env production",
+      "group": "share"
+    },
+    {
+      "name": "team rotate-key",
+      "usage": "envsift team rotate-key [--env <name>]",
+      "summary": "Generate a new data key and re-encrypt every value.",
+      "example": "envsift team rotate-key --env production",
+      "group": "share"
+    },
+    {
+      "name": "exposed",
+      "usage": "envsift exposed [--ai] [--roots <dir>...] [--no-history] [--only <kind>...] [--since <day>] [--ignore <id>...] [--no-ignore] [--redact <id>...] [--restore <dir>]",
+      "summary": "Has your AI already seen your secrets? Scan AI chats, shell history, tool configs and stray .env files. Fully offline. Narrow it with --only and --since, and leave a secret out from then on with --ignore. Take a secret out of your AI chats with --redact, which keeps copies that --restore puts back.",
+      "example": "envsift exposed --roots ~/code",
+      "group": "protect"
+    },
+    {
+      "name": "guard install",
+      "usage": "envsift guard install",
+      "summary": "Install git hooks that keep secrets out of commits, commit messages and pushes, and announce new variables after a pull.",
+      "example": "envsift guard install",
+      "group": "protect"
+    },
+    {
+      "name": "guard uninstall",
+      "usage": "envsift guard uninstall",
+      "summary": "Remove the envsift git hooks.",
+      "example": "envsift guard uninstall",
+      "group": "protect"
+    },
+    {
+      "name": "guard scan",
+      "usage": "envsift guard scan [<path>]",
+      "summary": "Check every file git tracks or would add for secrets, with the rules of the commit hook.",
+      "example": "envsift guard scan",
+      "group": "protect"
+    },
+    {
+      "name": "guard allow",
+      "usage": "envsift guard allow <path[:line]>... [--reason <text>]",
+      "summary": "Let a false finding through from now on. It is written to .guard-allow, which you commit.",
+      "example": "envsift guard allow src/app.ts:12",
+      "group": "protect"
+    },
+    {
+      "name": "guard run",
+      "usage": "envsift guard run <pre-commit|commit-msg|pre-push|post-merge|post-checkout>",
+      "summary": "Run one hook by hand. The installed hooks call this.",
+      "example": "envsift guard run pre-commit",
+      "group": "protect"
+    },
+    {
+      "name": "panic",
+      "usage": "envsift panic [--file <path>] [--yes]",
+      "summary": "Committed a .env? Find it in history, print purge commands and walk through rotating each secret.",
+      "example": "envsift panic --file .env.production",
+      "group": "protect"
+    },
+    {
+      "name": "panic done",
+      "usage": "envsift panic done <variable>...",
+      "summary": "Tick secrets off the rotation checklist once they are rotated.",
+      "example": "envsift panic done STRIPE_SECRET_KEY",
+      "group": "protect"
+    },
+    {
+      "name": "setup",
+      "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
+      "summary": "Fill in .env from .env.example, or from the variables the code reads when there is none, for one app of a monorepo or all of them. Asks only for what the app needs, saves each answer and points out example values that are no real keys. A variable you emptied stays empty unless the app needs it. --yes exits with 1 if something is missing.",
+      "example": "envsift setup",
+      "group": "setup"
+    },
+    {
+      "name": "telemetry",
+      "usage": "envsift telemetry <enable|disable|status>",
+      "summary": "Show or change anonymous usage telemetry.",
+      "example": "envsift telemetry disable",
+      "group": "setup"
+    },
+    {
+      "name": "completions",
+      "usage": "envsift completions <shell>",
+      "summary": "Print shell completions for bash, zsh, fish, PowerShell or elvish.",
+      "example": "envsift completions zsh > ~/.zfunc/_envsift",
+      "group": "setup"
+    }
+  ]
+}

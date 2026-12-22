@@ -1,0 +1,25 @@
+{
+  "name": "headings that look like markers",
+  "input": "# -----BEGIN DATABASE-----\nDB_HOST=db\n# -----END DATABASE-----\n# ----- BEGIN CERTIFICATE -----\nCERT=1\n# ----- END CERTIFICATE -----\n#-----BEGIN PRIVATE KEYS-----\nKEYS=2\n#-----END PRIVATE KEYS-----",
+  "expected": {
+    "entries": [
+      {
+        "key": "DB_HOST",
+        "value": "db",
+        "line": 2
+      },
+      {
+        "key": "CERT",
+        "value": "1",
+        "line": 5
+      },
+      {
+        "key": "KEYS",
+        "value": "2",
+        "line": 8
+      }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

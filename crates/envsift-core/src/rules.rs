@@ -1,15 +1,16 @@
 //! Secret detection rules and known variables shared with the website.
 //!
-//! The rules live in `packages/rules/secret-rules.json`. They are compiled once, on first use.
-//! A [`RegexSet`] of each rule's keywords runs first, so only rules whose keywords appear in
-//! the text run their full pattern.
+//! The rules live in `packages/rules/secret-rules.json`. A [`RegexSet`] of each rule's keywords
+//! runs first, so only rules whose keywords appear in the text run their full pattern. Each
+//! pattern is compiled once, on first use: a short command needs only a few of them.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
 
+use crate::schema::constant_regex;
 use crate::shape::{KeyMode, jwt_payload};
 
 /// Raw `packages/rules/secret-rules.json`.
@@ -63,7 +64,19 @@ pub struct PublicPrefix {
     pub framework: String,
 }
 
-/// One compiled secret rule.
+/// Why a proxy cannot put a key into a request on its way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unswappable {
+    /// The program computes signatures with it, so the key itself is never sent.
+    Signing,
+    /// It is used to open a database or queue connection, not a web request.
+    Connection,
+    /// It names a key, and the secret half is another value.
+    Identifier,
+}
+
+/// One secret rule.
 #[derive(Debug, Clone)]
 pub struct SecretRule {
     /// Stable id, for example `stripe-live-secret`.
@@ -90,18 +103,53 @@ pub struct SecretRule {
     pub jwt_claims: BTreeMap<String, String>,
     /// A generic shape (JWT, PEM, database URL) rather than a provider key.
     pub generic: bool,
-    regex: Regex,
+    /// Hosts the provider's documentation tells you to send the key to. `{claim}` stands for a
+    /// claim of the key when it is a JWT; see [`SecretRule::hosts_for`]. Never a wildcard: on a
+    /// domain where every customer has a host, the wrong one would receive the key.
+    pub hosts: Vec<String>,
+    /// Variables that hold the address of the project the key belongs to, for keys that do not
+    /// say it themselves. Whoever can change those variables chooses the host, so a person has
+    /// to confirm it.
+    pub host_vars: Vec<String>,
+    /// Where in a request the key belongs: `header:<name>`, `query:<name>`, `path`, `body`, or
+    /// `message:<field>` for a field of a JSON message on a WebSocket. Empty means the
+    /// `Authorization` header.
+    pub sent_in: Vec<String>,
+    /// Why the key cannot be swapped into a request.
+    pub unswappable: Option<Unswappable>,
+    regex: OnceLock<Regex>,
 }
 
 impl SecretRule {
     /// The compiled pattern.
     pub fn regex(&self) -> &Regex {
-        &self.regex
+        self.regex.get_or_init(|| constant_regex(&self.pattern))
     }
 
     /// Whether a leak of this value matters (everything but `info` rules).
     pub fn is_secret(&self) -> bool {
         self.severity != Severity::Info
+    }
+
+    /// The hosts `value` may be sent to, with JWT claims filled in. A host whose claim is
+    /// missing or is not a plain host label is left out.
+    pub fn hosts_for(&self, value: &str) -> Vec<String> {
+        self.hosts
+            .iter()
+            .filter_map(|host| {
+                let Some((before, rest)) = host.split_once('{') else {
+                    return Some(host.clone());
+                };
+                let (claim, after) = rest.split_once('}')?;
+                let payload = jwt_payload(value)?;
+                let label = payload.get(claim)?.as_str()?;
+                let plain = !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+                plain.then(|| format!("{before}{label}{after}"))
+            })
+            .collect()
     }
 
     fn applies_to(&self, name: &str) -> bool {
@@ -143,15 +191,9 @@ pub enum RulesError {
     /// The file has a version this crate does not understand.
     #[error("unsupported rules version {0}")]
     Version(u64),
-    /// A pattern does not compile.
-    #[error("rule {id} has an invalid pattern: {source}")]
-    Pattern {
-        /// Rule id.
-        id: String,
-        /// Compile error.
-        #[source]
-        source: regex::Error,
-    },
+    /// The keywords of the rules do not compile.
+    #[error("the rules have invalid keywords: {0}")]
+    Keywords(#[from] regex::Error),
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,33 +231,41 @@ struct RuleDefinition {
     jwt_claims: BTreeMap<String, String>,
     #[serde(default)]
     generic: bool,
+    #[serde(default)]
+    hosts: Vec<String>,
+    #[serde(default)]
+    host_vars: Vec<String>,
+    #[serde(default)]
+    sent_in: Vec<String>,
+    #[serde(default)]
+    unswappable: Option<Unswappable>,
 }
 
-impl RuleDefinition {
-    fn compile(self) -> Result<SecretRule, RulesError> {
-        let regex = Regex::new(&self.pattern).map_err(|source| RulesError::Pattern {
-            id: self.id.clone(),
-            source,
-        })?;
-        Ok(SecretRule {
-            id: self.id,
-            provider: self.provider,
-            label: self.label,
-            pattern: self.pattern,
-            mode: self.mode,
-            severity: self.severity,
-            revoke_url: self.revoke_url,
-            docs_url: self.docs_url,
-            keywords: self.keywords,
-            names: self.names,
-            jwt_claims: self.jwt_claims,
-            generic: self.generic,
-            regex,
-        })
+impl From<RuleDefinition> for SecretRule {
+    fn from(rule: RuleDefinition) -> Self {
+        Self {
+            id: rule.id,
+            provider: rule.provider,
+            label: rule.label,
+            pattern: rule.pattern,
+            mode: rule.mode,
+            severity: rule.severity,
+            revoke_url: rule.revoke_url,
+            docs_url: rule.docs_url,
+            keywords: rule.keywords,
+            names: rule.names,
+            jwt_claims: rule.jwt_claims,
+            generic: rule.generic,
+            hosts: rule.hosts,
+            host_vars: rule.host_vars,
+            sent_in: rule.sent_in,
+            unswappable: rule.unswappable,
+            regex: OnceLock::new(),
+        }
     }
 }
 
-/// The compiled secret rules plus the shared name and value lists.
+/// The secret rules plus the shared name and value lists.
 #[derive(Debug, Clone)]
 pub struct Rules {
     /// Format version of the rules file.
@@ -249,17 +299,13 @@ impl Default for Rules {
 }
 
 impl Rules {
-    /// Parses and compiles a rules file.
+    /// Parses a rules file.
     pub fn from_json(json: &str) -> Result<Self, RulesError> {
         let file: RulesFile = serde_json::from_str(json)?;
         if file.version != SECRET_RULES_VERSION {
             return Err(RulesError::Version(file.version));
         }
-        let rules = file
-            .rules
-            .into_iter()
-            .map(RuleDefinition::compile)
-            .collect::<Result<Vec<_>, _>>()?;
+        let rules: Vec<SecretRule> = file.rules.into_iter().map(SecretRule::from).collect();
 
         let mut keyword_patterns = Vec::new();
         let mut prefiltered = Vec::new();
@@ -276,10 +322,7 @@ impl Rules {
                 prefiltered.push(index);
             }
         }
-        let prefilter = RegexSet::new(keyword_patterns).map_err(|source| RulesError::Pattern {
-            id: "keywords".to_owned(),
-            source,
-        })?;
+        let prefilter = RegexSet::new(keyword_patterns)?;
 
         Ok(Self {
             version: file.version,
@@ -316,7 +359,7 @@ impl Rules {
         let mut found: Vec<SecretMatch<'_>> = Vec::new();
         for index in candidates {
             let rule = &self.rules[index];
-            for hit in rule.regex.find_iter(text) {
+            for hit in rule.regex().find_iter(text) {
                 let overlaps = found
                     .iter()
                     .any(|kept| hit.start() < kept.end && kept.start < hit.end());
@@ -339,7 +382,7 @@ impl Rules {
         let mut found: Vec<SecretMatch<'_>> = self
             .rules
             .iter()
-            .filter(|rule| rule.applies_to(name) && rule.regex.is_match(value))
+            .filter(|rule| rule.applies_to(name) && rule.regex().is_match(value))
             .map(|rule| SecretMatch {
                 rule,
                 start: 0,
@@ -392,7 +435,7 @@ impl Rules {
 }
 
 /// Whether `segment` appears in `name` bounded by `_` or the ends of the name.
-fn contains_segment(name: &str, segment: &str) -> bool {
+pub(crate) fn contains_segment(name: &str, segment: &str) -> bool {
     name.match_indices(segment).any(|(start, _)| {
         let end = start + segment.len();
         let before_ok = start == 0 || name.as_bytes()[start - 1] == b'_';
@@ -528,6 +571,10 @@ mod tests {
         assert_eq!(rules.rules.len(), super::rules().rules.len());
         let ids: HashSet<&str> = rules.rules.iter().map(|rule| rule.id.as_str()).collect();
         assert_eq!(ids.len(), rules.rules.len(), "rule ids must be unique");
+        // A bad one would only show when a command needs it.
+        for rule in &rules.rules {
+            assert!(Regex::new(&rule.pattern).is_ok(), "{}", rule.id);
+        }
     }
 
     #[test]
@@ -592,6 +639,59 @@ mod tests {
         assert_eq!(found[0].rule.id, "supabase-service-role-key");
     }
 
+    /// Every secret says where it may go or why it cannot be swapped. Only a JWT of unknown
+    /// origin has neither.
+    #[test]
+    fn every_secret_has_hosts_or_a_reason() {
+        for rule in rules().rules.iter().filter(|rule| rule.is_secret()) {
+            let swappable = !rule.hosts.is_empty() || !rule.host_vars.is_empty();
+            let id = rule.id.as_str();
+            assert!(!(swappable && rule.unswappable.is_some()), "{id}");
+            // Nobody knows where a JWT belongs, and Google has switched off the servers that took
+            // the old messaging keys.
+            let homeless = matches!(id, "jwt" | "firebase-cloud-messaging-key");
+            assert!(swappable || rule.unswappable.is_some() || homeless, "{id}");
+            for host in &rule.hosts {
+                assert!(!host.contains('*'), "{id}: {host}");
+            }
+            for place in &rule.sent_in {
+                let known = matches!(place.as_str(), "path" | "body")
+                    || place.starts_with("header:")
+                    || place.starts_with("query:")
+                    || place.starts_with("message:");
+                assert!(known, "{id}: {place}");
+                assert_eq!(place, &place.to_ascii_lowercase(), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn hosts_can_name_a_jwt_claim() {
+        let rule = rules().rule("supabase-service-role-key").unwrap();
+        let token = expand(r#"<jwt:{"iss":"supabase","ref":"abcdefgh","role":"service_role"}>"#);
+        assert_eq!(rule.hosts_for(&token), vec!["abcdefgh.supabase.co"]);
+        // A claim that would point somewhere else is not a host label.
+        let token = expand(r#"<jwt:{"iss":"supabase","ref":"evil.test/","role":"service_role"}>"#);
+        assert_eq!(rule.hosts_for(&token).len(), 0);
+        let stripe = rules().rule("stripe-live-secret").unwrap();
+        assert!(stripe.hosts_for("x").contains(&"api.stripe.com".to_owned()));
+    }
+
+    #[test]
+    fn provider_rules_win_over_shared_shapes() {
+        // Clerk uses Stripe's prefixes, so the variable name decides.
+        let key = expand("sk_live_<a*40>");
+        let clerk = rules().provider_rule("CLERK_SECRET_KEY", &key).unwrap();
+        assert_eq!(clerk.id, "clerk-live-secret-key");
+        let stripe = rules().provider_rule("STRIPE_SECRET_KEY", &key).unwrap();
+        assert_eq!(stripe.id, "stripe-live-secret");
+
+        let url = expand("postgresql://app:npg_<a*12>@ep-demo.example.test/db");
+        let found = detect_secrets(&url);
+        let ids: Vec<&str> = found.iter().map(|found| found.rule.id.as_str()).collect();
+        assert_eq!(ids, vec!["neon-database-password"]);
+    }
+
     #[test]
     fn named_rules_only_apply_to_their_variable() {
         let value = expand("<A*24>");
@@ -647,9 +747,5 @@ mod tests {
         let wrong_version = r#"{"version": 2, "rules": []}"#;
         let result = Rules::from_json(wrong_version);
         assert!(matches!(result, Err(RulesError::Version(2))));
-        let bad_pattern = r#"{"version": 1, "rules": [{"id": "x", "provider": "p",
-            "label": "l", "pattern": "(", "severity": "low"}]}"#;
-        let result = Rules::from_json(bad_pattern);
-        assert!(matches!(result, Err(RulesError::Pattern { .. })));
     }
 }

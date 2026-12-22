@@ -1,12 +1,14 @@
 //! Command tree (clap derive). Each command's arguments live in its module under `commands/`.
 
+pub mod help;
+
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
 use crate::commands::{
-    agent, chaos, check, completions, drift, exec, exposed, guard, init, mask, mcp, open, panic,
-    report, run, scan, send, setup, team, telemetry, trace, why,
+    agent, check, completions, drift, exec, exposed, fix, guard, key, mask, mcp, open, panic,
+    report, scan, send, setup, team, telemetry, trace, why,
 };
 
 /// Understand, share and protect your env, without trusting a server.
@@ -22,8 +24,9 @@ pub struct Cli {
 
 /// Flags accepted by every command.
 #[derive(Debug, Clone, Default, Args)]
+#[command(next_help_heading = "Options for every command")]
 pub struct GlobalArgs {
-    /// Print JSON instead of text.
+    /// Print JSON instead of text, also for errors.
     #[arg(long, global = true)]
     pub json: bool,
 
@@ -47,25 +50,31 @@ pub struct GlobalArgs {
 /// Every envsift command.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open the terminal app. `envsift` alone does the same.
+    Ui,
     /// List every env var mention in code and config.
     Scan(scan::ScanArgs),
     /// Explain where a variable's value comes from, or why it is undefined.
     Why(why::WhyArgs),
     /// Build a report (names, shapes and fingerprints only) and open it.
     Report(report::ReportArgs),
+    /// Do what the report asks for: names in example files, .gitignore, turbo.json and more.
+    Fix(fix::FixArgs),
     /// Encrypt an env file to GitHub users' SSH keys.
     Send(send::SendArgs),
     /// Decrypt a link or file sent with `envsift send`.
     Open(open::OpenArgs),
-    /// Create an envsift identity for keys that cannot decrypt age files.
-    Init(init::InitArgs),
+    /// Create, show or publish your envsift key, which opens what people send you.
+    Key(key::KeyArgs),
+    /// The old name of `key`.
+    #[command(hide = true)]
+    Init(key::InitArgs),
     /// Share encrypted env files with your team in the repository.
     Team(team::TeamArgs),
-    /// Run a command with decrypted team values in its environment.
-    Run(run::RunArgs),
     /// Let AI agents use secrets without reading them.
     Agent(agent::AgentArgs),
-    /// Run a command with values from the secret broker.
+    /// Run a command with your env values and hide secrets in its output.
+    #[command(visible_alias = "run")]
     Exec(exec::ExecArgs),
     /// Serve the secret broker over MCP (stdio).
     Mcp(mcp::McpArgs),
@@ -75,18 +84,16 @@ pub enum Command {
     Trace(trace::TraceArgs),
     /// Find secrets exposed on this machine.
     Exposed(exposed::ExposedArgs),
-    /// Install git hooks that block committed secrets.
+    /// Install git hooks that block secrets in commits and pushes.
     Guard(guard::GuardArgs),
     /// Recover from a committed `.env` file.
     Panic(panic::PanicArgs),
-    /// Fill in `.env` from `.env.example`, compose services and team values.
+    /// Fill in `.env` from `.env.example`: asks only for what the app needs.
     Setup(setup::SetupArgs),
     /// Compare variable names on hosting platforms with your project.
     Drift(drift::DriftArgs),
     /// Check a pull request for new variables missing from `.env.example`.
     Check(check::CheckArgs),
-    /// Remove one variable at a time to learn which ones your app needs.
-    Chaos(chaos::ChaosArgs),
     /// Show or change anonymous usage telemetry.
     Telemetry(telemetry::TelemetryArgs),
     /// Print shell completions.
@@ -97,14 +104,16 @@ impl Command {
     /// Full command name used in messages and telemetry, for example `team add`.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Ui => "ui",
             Self::Scan(_) => "scan",
             Self::Why(_) => "why",
             Self::Report(_) => "report",
+            Self::Fix(_) => "fix",
             Self::Send(_) => "send",
             Self::Open(_) => "open",
-            Self::Init(_) => "init",
+            Self::Key(args) => args.name(),
+            Self::Init(_) => "key",
             Self::Team(args) => args.command.name(),
-            Self::Run(_) => "run",
             Self::Agent(args) => args.command.name(),
             Self::Exec(_) => "exec",
             Self::Mcp(_) => "mcp",
@@ -112,11 +121,10 @@ impl Command {
             Self::Trace(_) => "trace",
             Self::Exposed(_) => "exposed",
             Self::Guard(args) => args.command.name(),
-            Self::Panic(_) => "panic",
+            Self::Panic(args) => args.name(),
             Self::Setup(_) => "setup",
             Self::Drift(_) => "drift",
             Self::Check(_) => "check",
-            Self::Chaos(_) => "chaos",
             Self::Telemetry(args) => args.command.name(),
             Self::Completions(_) => "completions",
         }
@@ -139,5 +147,15 @@ mod tests {
         let args = ["envsift", "team", "add", "octocat"];
         let cli = Cli::try_parse_from(args).unwrap();
         assert_eq!(cli.command.name(), "team add");
+        let name = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.name();
+        assert_eq!(name(&["envsift", "key", "publish", "--yes"]), "key publish");
+        assert_eq!(name(&["envsift", "init", "--force"]), "key");
+    }
+
+    #[test]
+    fn run_is_another_name_for_exec() {
+        let args = ["envsift", "run", "--env", "staging", "--", "npm", "test"];
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(cli.command.name(), "exec");
     }
 }

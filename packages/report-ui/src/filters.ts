@@ -1,5 +1,6 @@
+import { findingNames, KIND_LABELS, severityRank } from "./derive"
 import type { VariableFlags, VariableSummary } from "./derive"
-import { severityRank } from "./derive"
+import type { Finding, Severity } from "./report"
 
 export const VARIABLE_FILTERS = [
   { id: "missing", label: "Missing" },
@@ -18,6 +19,8 @@ export type VariableQuery = {
   /** All active filters must match. */
   filters: readonly VariableFilter[]
   sort: VariableSort
+  /** Only what this app reads. */
+  app?: string
 }
 
 export const DEFAULT_QUERY: VariableQuery = {
@@ -71,7 +74,12 @@ export function filterVariables(
   summaries: readonly VariableSummary[],
   query: VariableQuery
 ): VariableSummary[] {
+  const { app } = query
   return summaries
+    .filter(
+      ({ variable }) =>
+        app === undefined || variable.apps?.some((reader) => reader.app === app)
+    )
     .filter((summary) => matchesSearch(summary, query.search))
     .filter((summary) => query.filters.every((filter) => summary.flags[filter]))
     .sort(compare(query.sort))
@@ -91,4 +99,41 @@ export function countByFilter(summaries: readonly VariableSummary[]) {
     }
   }
   return counts
+}
+
+export type FindingQuery = {
+  search: string
+  /** Any of these; empty shows every severity. */
+  severities: readonly Severity[]
+  /** Only what is about this app, or about all of them. */
+  app?: string
+  /** Only these, such as the findings behind lost points. */
+  ids?: readonly string[]
+}
+
+export const DEFAULT_FINDING_QUERY: FindingQuery = {
+  search: "",
+  severities: [],
+}
+
+export function filterFindings(
+  findings: readonly Finding[],
+  { search, severities, app, ids }: FindingQuery
+): Finding[] {
+  const needle = search.trim().toLowerCase()
+  return findings.filter((finding) => {
+    if (severities.length > 0 && !severities.includes(finding.severity)) {
+      return false
+    }
+    if (app !== undefined && finding.apps?.includes(app) === false) {
+      return false
+    }
+    if (ids && !ids.includes(finding.id)) return false
+    if (!needle) return true
+    const { title, detail, file, kind } = finding
+    const names = findingNames(finding)
+    return [title, detail, file, KIND_LABELS[kind], ...names].some((text) =>
+      text?.toLowerCase().includes(needle)
+    )
+  })
 }

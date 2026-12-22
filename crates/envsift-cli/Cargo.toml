@@ -19,29 +19,44 @@ name = "envsift"
 path = "src/main.rs"
 
 [dependencies]
+aho-corasick = { workspace = true }
 anstream = { workspace = true }
+anstyle = { workspace = true }
+base64 = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 directories = { workspace = true }
 envsift-core = { workspace = true }
 envsift-crypto = { workspace = true }
+envsift-proxy = { workspace = true }
+hmac = { workspace = true }
 inquire = { workspace = true }
-owo-colors = { workspace = true }
+ratatui-core = { workspace = true }
+ratatui-crossterm = { workspace = true }
+regex = { workspace = true }
+regex-syntax = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
+terminal_size = { workspace = true }
 thiserror = { workspace = true }
 tiny_http = { workspace = true }
 toml = { workspace = true }
+unicode-width = { workspace = true }
 ureq = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
+rustix = { workspace = true }
 signal-hook = { workspace = true }
+
+# The lock (`envsift agent run`).
+[target.'cfg(target_os = "linux")'.dependencies]
+ignore = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 ctrlc = { workspace = true }

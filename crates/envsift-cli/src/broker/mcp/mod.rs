@@ -8,6 +8,7 @@
 //!
 //! Nothing but protocol messages is written to stdout. Tool results never contain values.
 
+mod answers;
 mod tools;
 
 use std::collections::VecDeque;
@@ -31,9 +32,11 @@ const METHOD_NOT_FOUND: i64 = -32_601;
 const INVALID_PARAMS: i64 = -32_602;
 
 const INSTRUCTIONS: &str = "EnvSift keeps this project's secret values away from you. Use \
-    env_describe to see variable names and value shapes, env_missing to find variables the code \
-    uses but nobody defined, run_with_env to run a command with the values (output is scrubbed), \
-    and request_value to ask the user for a value you never see. Do not read .env files.";
+    env_describe to see variable names and what the values look like, env_missing to find \
+    variables the code uses but nobody defined, run_with_env to run a command with the values \
+    (output is scrubbed), and request_value to ask the user for a value you never see. In a \
+    monorepo, name the `app`. Do not read .env files. Live keys and protected environments need a \
+    person's approval; only a person can give it.";
 
 /// A JSON-RPC error answer.
 #[derive(Debug, Clone, PartialEq, Eq)]

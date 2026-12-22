@@ -1,19 +1,23 @@
 # EnvSift
 
-> Private, browser-only tools for comparing, inspecting, formatting, merging, redacting, and converting environment variable files.
+> A command line tool that lets AI agents use .env secrets without reading them, and private, browser-only tools for comparing, validating, formatting, merging, converting and sharing environment variable files.
 
-EnvSift processes all pasted and local file content inside the user's browser. It does not upload, store, or include ENV contents, keys, values, or filenames in analytics.
+The website processes all pasted and local file content inside the user's browser. It does not upload, store, or include ENV contents, keys, values, or filenames in analytics.
+
+## AI agents
+
+- [Use EnvSift with AI agents](https://envsift.damnlabs.com/agents): Let Claude Code, Codex or Cursor run commands with fake keys for known services and hidden secrets, with approvals for live keys and production, and what this cannot stop.
+- Set up in a project with `envsift agent init`; run commands with `envsift exec -- <command>` or the MCP server `envsift mcp` (tools env_describe, env_missing, run_with_env, request_value).
 
 ## Tools
 
 - [ENV Compare](https://envsift.damnlabs.com/compare): Find missing and changed variables across two or more environments.
-- [.env.example Generator](https://envsift.damnlabs.com/example): Remove values and create a safe template.
-- [ENV Validator](https://envsift.damnlabs.com/validator): Detect invalid lines, duplicate keys, empty values, missing references, and risky whitespace.
-- [Merge and Clean](https://envsift.damnlabs.com/merge): Combine ENV files with explicit conflict resolution and stable ordering.
-- [ENV Formatter](https://envsift.damnlabs.com/format): Normalize quotes, ordering, comments, and duplicate assignments.
+- [.env.example Generator](https://envsift.damnlabs.com/example): Remove values, also from comments, and create a safe template.
+- [Merge and Clean](https://envsift.damnlabs.com/merge): Add one file's new variables to another without losing comments, resolve conflicts, or merge into a sorted result.
+- [ENV Formatter](https://envsift.damnlabs.com/format): Normalize quotes, comments and duplicate assignments, and sort if asked.
 - [Format Converter](https://envsift.damnlabs.com/convert): Convert ENV or flat JSON to ENV, JSON, shell exports, or Docker Compose syntax.
 - [Report viewer](https://envsift.damnlabs.com/report): Open a report from envsift report. The file stays in the browser tab.
-- [ENV Hygiene Score](https://envsift.damnlabs.com/score): Score a .env file from 0 to 100 for plain-text secrets, public-prefix exposure, weak values, duplicates, naming, and drift from .env.example, with a fix per finding and a shareable card that contains names and counts only.
+- [ENV Validator](https://envsift.damnlabs.com/score): Find syntax errors, plain-text secrets, public-prefix exposure, weak values, duplicates, naming problems and drift from .env.example, with a fix per finding, a score from 0 to 100 and a shareable card that contains names and counts only.
 - [Why is my env var undefined?](https://envsift.damnlabs.com/why): Interactive troubleshooter for Next.js, Vite, Node.js and dotenv, Docker Compose, and Vercel that returns the likely cause, the load order, and the fix.
 
 ## Share encrypted
@@ -21,9 +25,8 @@ EnvSift processes all pasted and local file content inside the user's browser. I
 - [Send](https://envsift.damnlabs.com/send): Encrypt an .env file or a secret in the browser to a GitHub user's SSH keys (age format) and share a link.
 - [Open](https://envsift.damnlabs.com/o): Decrypt an EnvSift link, .envsift file, or .age file locally with an OpenSSH ed25519/RSA key or an age identity, then merge it into an existing .env.
 - [Request keys](https://envsift.damnlabs.com/request): Turn an .env.example into a form link; answers are encrypted in the filler's browser to the requester's key.
-- [Project handover](https://envsift.damnlabs.com/handover): Encrypt a project .env to a client and generate a markdown handover checklist.
 
-Encrypted payloads travel in the URL fragment (after #), which browsers never send to a server. Links use the format `/o#v1.<base64url header JSON>.<base64url age file>`; the age file also decrypts with `age -d -i ~/.ssh/id_ed25519`.
+Encrypted payloads travel in the URL fragment (after #), which browsers never send to a server. Links use the format `/o#v2.<base64url header JSON>.<base64url age file>`. The age file holds one line of JSON (an optional end date and note) and the text, compressed with raw deflate. Links that start with `v1` hold only the text and still open. A `.age` file is plain text inside and also decrypts with `age -d -i ~/.ssh/id_ed25519`.
 
 ## Project
 

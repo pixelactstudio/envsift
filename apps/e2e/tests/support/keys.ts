@@ -1,4 +1,10 @@
-import { generateKeyPairSync, randomBytes } from "node:crypto"
+import {
+  createHash,
+  createPrivateKey,
+  generateKeyPairSync,
+  randomBytes,
+} from "node:crypto"
+import type { KeyObject } from "node:crypto"
 import type { Page } from "@playwright/test"
 
 export type TestKey = { publicKey: string; privateKey: string }
@@ -26,7 +32,29 @@ function wrap(text: string, width: number): string {
 
 /** Generates an unencrypted OpenSSH ed25519 key pair for a test run. */
 export function generateTestKey(comment = "e2e@envsift"): TestKey {
-  const { privateKey } = generateKeyPairSync("ed25519")
+  return toTestKey(generateKeyPairSync("ed25519").privateKey, comment)
+}
+
+/**
+ * The same key on every run, derived from `text`, so committed ciphertext
+ * can be decrypted without committing a private key.
+ */
+export function testKeyFrom(text: string): TestKey {
+  return testKeyFromSeed(createHash("sha256").update(text).digest())
+}
+
+/** The ed25519 key with these 32 secret bytes. */
+export function testKeyFromSeed(seed: Buffer): TestKey {
+  const prefix = Buffer.from("302e020100300506032b657004220420", "hex")
+  const privateKey = createPrivateKey({
+    key: Buffer.concat([prefix, seed]),
+    format: "der",
+    type: "pkcs8",
+  })
+  return toTestKey(privateKey, "e2e@envsift")
+}
+
+function toTestKey(privateKey: KeyObject, comment: string): TestKey {
   const jwk = privateKey.export({ format: "jwk" })
   const pub = Buffer.from(jwk.x ?? "", "base64url")
   const seed = Buffer.from(jwk.d ?? "", "base64url")

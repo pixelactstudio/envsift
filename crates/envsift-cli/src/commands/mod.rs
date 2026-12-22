@@ -6,22 +6,23 @@ use crate::cli::Command;
 use crate::config::Paths;
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
+use crate::tui;
 
 pub mod agent;
-pub mod chaos;
 pub mod check;
 pub mod completions;
 pub mod drift;
 pub mod exec;
 pub mod exposed;
+pub mod fix;
 pub mod guard;
-pub mod init;
+pub mod key;
 pub mod mask;
 pub mod mcp;
 pub mod open;
 pub mod panic;
+pub mod project;
 pub mod report;
-pub mod run;
 pub mod scan;
 pub mod send;
 pub mod setup;
@@ -47,14 +48,16 @@ pub struct Context {
 /// Runs one command.
 pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
     match command {
+        Command::Ui => tui::run(ctx),
         Command::Scan(args) => scan::run(ctx, args),
         Command::Why(args) => why::run(ctx, args),
         Command::Report(args) => report::run(ctx, args),
+        Command::Fix(args) => fix::run(ctx, args),
         Command::Send(args) => send::run(ctx, args),
         Command::Open(args) => open::run(ctx, args),
-        Command::Init(args) => init::run(ctx, args),
+        Command::Key(args) => key::run(ctx, args),
+        Command::Init(args) => key::run_init(ctx, args),
         Command::Team(args) => team::run(ctx, args),
-        Command::Run(args) => run::run(ctx, args),
         Command::Agent(args) => agent::run(ctx, args),
         Command::Exec(args) => exec::run(ctx, args),
         Command::Mcp(args) => mcp::run(ctx, args),
@@ -66,7 +69,6 @@ pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
         Command::Setup(args) => setup::run(ctx, args),
         Command::Drift(args) => drift::run(ctx, args),
         Command::Check(args) => check::run(ctx, args),
-        Command::Chaos(args) => chaos::run(ctx, args),
         Command::Telemetry(args) => telemetry::run(ctx, args),
         Command::Completions(args) => completions::run(ctx, args),
     }

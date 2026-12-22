@@ -1,1 +1,5 @@
-/inspect /validator 301
+/inspect /score 301
+/validator /score 301
+/validator/ /score 301
+/handover /send 301
+/handover/ /send 301

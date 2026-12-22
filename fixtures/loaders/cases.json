@@ -1,0 +1,1627 @@
+[
+  {
+    "files": {".env": "V=abc#def\n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv", "phpdotenv"],
+        "abc#def": ["python-dotenv", "compose", "godotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=abc #def\n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=abc # note\n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=#abc\n"},
+    "values": {
+      "V": {
+        "": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv", "phpdotenv", "symfony"],
+        "#abc": ["python-dotenv", "compose", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V= # note\n"},
+    "values": {
+      "V": {
+        "": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "ruby-dotenv", "phpdotenv", "symfony"],
+        "# note": ["compose", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V= #note\n"},
+    "values": {
+      "V": {
+        "": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "ruby-dotenv", "phpdotenv", "symfony"],
+        "#note": ["compose", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\n"},
+    "values": {
+      "V": {
+        "": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V= abc \n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='a#b' # note\n"},
+    "values": {
+      "V": {
+        "a#b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"a#b\" # note\n"},
+    "values": {
+      "V": {
+        "a#b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"a\\nb\\tc\"\n"},
+    "values": {
+      "V": {
+        "a\nb\\tc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "symfony"],
+        "a\nb\tc": ["python-dotenv", "compose", "phpdotenv"],
+        "a\\nbtc": ["ruby-dotenv"],
+        "a\nbtc": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"a\\\"b\\\\c\"\n"},
+    "values": {
+      "V": {
+        "a\"b\\c": ["python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "a\\\"b\\\\c": ["dotenv", "dotenv-expand", "next", "bun"],
+        "a\\": ["expo", "vite", "nuxt"]
+      }
+    },
+    "differs": ["expo", "nuxt", "vite"]
+  },
+  {
+    "files": {".env": "V='a\\nb\\'c'\n"},
+    "values": {
+      "V": {
+        "a\\nb\\'c": ["dotenv", "dotenv-expand", "next", "bun", "ruby-dotenv", "godotenv"],
+        "a\\nb\\": ["expo", "vite", "nuxt"],
+        "a\\nb'c": ["python-dotenv", "compose"]
+      }
+    },
+    "differs": ["expo", "nuxt", "vite"]
+  },
+  {
+    "files": {".env": "V='a\\\\b'\n"},
+    "values": {
+      "V": {
+        "a\\\\b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "a\\b": ["python-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"a\\qb\\`c\"\n"},
+    "values": {
+      "V": {
+        "a\\qb\\`c": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "symfony"],
+        "aqb`c": ["ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=a\\nb\n"},
+    "values": {
+      "V": {
+        "a\\nb": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "godotenv", "phpdotenv", "symfony"],
+        "anb": ["ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=a\\\"b\n"},
+    "values": {
+      "V": {
+        "a\\\"b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "godotenv", "phpdotenv"],
+        "a\"b": ["ruby-dotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=a\\b\n"},
+    "values": {
+      "V": {
+        "a\\b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "godotenv", "phpdotenv", "symfony"],
+        "ab": ["ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=`a#b`\n"},
+    "values": {
+      "V": {
+        "a#b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun"],
+        "`a#b`": ["python-dotenv", "compose", "godotenv", "symfony"],
+        "`a": ["ruby-dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"a\nb\"\n"},
+    "values": {
+      "V": {
+        "a\nb": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='a\nb'\n"},
+    "values": {
+      "V": {
+        "a\nb": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"open\n"},
+    "values": {
+      "V": {
+        "\"open": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=a b\n"},
+    "values": {
+      "V": {
+        "a b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=a'b'c\n"},
+    "values": {
+      "V": {
+        "a'b'c": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv"],
+        "abc": ["symfony"]
+      }
+    },
+    "differs": ["symfony"]
+  },
+  {
+    "files": {".env": "V=\"a\"b\n"},
+    "values": {
+      "V": {
+        "a": ["expo", "vite", "nuxt", "bun", "compose"],
+        "\"a\"b": ["dotenv", "dotenv-expand", "next", "ruby-dotenv"],
+        "ab": ["symfony"]
+      }
+    },
+    "differs": ["bun", "compose", "expo", "nuxt", "symfony", "vite"]
+  },
+  {
+    "files": {".env": "V='it\\'s'\n"},
+    "values": {
+      "V": {
+        "it\\'s": ["dotenv", "dotenv-expand", "next", "bun", "ruby-dotenv", "godotenv"],
+        "it\\": ["expo", "vite", "nuxt"],
+        "it's": ["python-dotenv", "compose"]
+      }
+    },
+    "differs": ["expo", "nuxt", "vite"]
+  },
+  {
+    "files": {".env": "export V=abc\n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V: abc\n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "bun", "compose", "ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V = abc\n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=1\nV=2\n"},
+    "values": {
+      "V": {
+        "2": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=ab=cd==\n"},
+    "values": {
+      "V": {
+        "ab=cd==": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V={\"a\":\"b\"}\n"},
+    "values": {
+      "V": {
+        "{\"a\":\"b\"}": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv"],
+        "{a:b}": ["symfony"]
+      }
+    },
+    "differs": ["symfony"]
+  },
+  {
+    "files": {".env": "V='{\"a\":\"b\"}'\n"},
+    "values": {
+      "V": {
+        "{\"a\":\"b\"}": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=C:\\new\\dir\n"},
+    "values": {
+      "V": {
+        "C:\\new\\dir": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "godotenv", "phpdotenv", "symfony"],
+        "C:newdir": ["ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"C:\\\\new\"\n"},
+    "values": {
+      "V": {
+        "C:\\\new": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "symfony"],
+        "C:\\new": ["python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv"],
+        "C:\\\\new": ["bun"]
+      }
+    },
+    "differs": ["bun", "symfony"]
+  },
+  {
+    "files": {".env": "V=p@ss#w0rd!\n"},
+    "values": {
+      "V": {
+        "p@ss": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv", "phpdotenv"],
+        "p@ss#w0rd!": ["python-dotenv", "compose", "godotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"tab\there\"\n"},
+    "values": {
+      "V": {
+        "tab\there": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=pg://${H}/x\n"},
+    "values": {
+      "V": {
+        "pg://db/x": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "pg://${H}/x": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=$H/x\n"},
+    "values": {
+      "V": {
+        "db/x": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "$H/x": ["dotenv", "python-dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=\"${H} $H\"\n"},
+    "values": {
+      "V": {
+        "db db": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "db $H": ["python-dotenv", "phpdotenv"],
+        "${H} $H": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV='${H} $H'\n"},
+    "values": {
+      "V": {
+        "${H} $H": ["dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "db db": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun"],
+        "db $H": ["python-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=`${H}`\n"},
+    "values": {
+      "V": {
+        "db": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun"],
+        "`db`": ["python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=\\$H\n"},
+    "values": {
+      "V": {
+        "$H": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv", "godotenv", "symfony"],
+        "\\$H": ["dotenv", "python-dotenv", "phpdotenv"],
+        "\\db": ["compose"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=\\${H}\n"},
+    "values": {
+      "V": {
+        "${H}": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv", "godotenv", "symfony"],
+        "\\db": ["python-dotenv", "compose", "phpdotenv"],
+        "\\${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=\"\\$H\"\n"},
+    "values": {
+      "V": {
+        "$H": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "\\$H": ["dotenv", "python-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV='\\$H'\n"},
+    "values": {
+      "V": {
+        "\\$H": ["dotenv", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "$H": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=x\\\\$H\n"},
+    "values": {
+      "V": {
+        "x\\$H": ["dotenv-expand", "next", "vite", "nuxt", "bun", "godotenv"],
+        "x\\\\$H": ["dotenv", "python-dotenv", "phpdotenv"],
+        "x$H": ["expo", "ruby-dotenv"],
+        "x\\\\db": ["compose"],
+        "x\\db": ["symfony"]
+      }
+    },
+    "differs": ["expo"]
+  },
+  {
+    "files": {".env": "V=[$NO][${NO}]\n"},
+    "values": {
+      "V": {
+        "[][]": ["dotenv-expand", "next", "expo", "vite", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "[$NO][${NO}]": ["dotenv", "nuxt", "phpdotenv"],
+        "[$NO][]": ["python-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${NO:-d}\n"},
+    "values": {
+      "V": {
+        "d": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "symfony"],
+        "${NO:-d}": ["dotenv", "phpdotenv"],
+        ":-d}": ["ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${NO-d}\n"},
+    "values": {
+      "V": {
+        "d": ["dotenv-expand", "expo", "vite", "nuxt", "compose"],
+        "${NO-d}": ["dotenv", "bun", "phpdotenv"],
+        "-d}": ["next", "ruby-dotenv", "godotenv"],
+        "": ["python-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=\nV=${H:-d}\n"},
+    "values": {
+      "V": {
+        "d": ["dotenv-expand", "next", "expo", "vite", "nuxt", "compose", "symfony"],
+        "${H:-d}": ["dotenv", "phpdotenv"],
+        "": ["bun", "python-dotenv"],
+        ":-d}": ["ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=\nV=${H-d}\n"},
+    "values": {
+      "V": {
+        "${H-d}": ["dotenv", "bun", "phpdotenv"],
+        "d": ["dotenv-expand", "expo", "vite"],
+        "-d}": ["next", "ruby-dotenv", "godotenv"],
+        "": ["nuxt", "python-dotenv", "compose"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${H:-d}\n"},
+    "values": {
+      "V": {
+        "db": ["dotenv-expand", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "symfony"],
+        "${H:-d}": ["dotenv", "phpdotenv"],
+        "db:-d}": ["ruby-dotenv", "godotenv"],
+        "d": ["next"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${H:+y}\n"},
+    "values": {
+      "V": {
+        "${H:+y}": ["dotenv", "nuxt", "bun", "python-dotenv", "phpdotenv"],
+        "db:+y}": ["next", "expo", "ruby-dotenv", "godotenv"],
+        "y": ["dotenv-expand", "vite", "compose"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${NO:+y}\n"},
+    "values": {
+      "V": {
+        "${NO:+y}": ["dotenv", "nuxt", "bun", "python-dotenv", "phpdotenv"],
+        ":+y}": ["next", "expo", "ruby-dotenv", "godotenv"],
+        "": ["dotenv-expand", "vite", "compose"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${NO:-${H}}\n"},
+    "values": {
+      "V": {
+        "db": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose"],
+        ":-db}": ["ruby-dotenv", "godotenv"],
+        "${NO:-${H}}": ["dotenv"],
+        "${H}": ["python-dotenv"],
+        "${NO:-db}": ["phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${NO:-$H}\n"},
+    "values": {
+      "V": {
+        "db": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose"],
+        "${NO:-$H}": ["dotenv", "phpdotenv"],
+        ":-db": ["ruby-dotenv", "godotenv"],
+        "$H": ["python-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${NO:-a b}\n"},
+    "values": {
+      "V": {
+        "a b": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "symfony"],
+        ":-a b}": ["ruby-dotenv", "godotenv"],
+        "${NO:-a b}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=pa$$word\n"},
+    "values": {
+      "V": {
+        "pa$": ["dotenv-expand", "next", "expo", "vite", "bun", "ruby-dotenv", "symfony"],
+        "pa$$word": ["dotenv", "nuxt", "python-dotenv", "godotenv", "phpdotenv"],
+        "pa$word": ["compose"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=cost$5\n"},
+    "values": {
+      "V": {
+        "cost$5": ["dotenv", "dotenv-expand", "vite", "nuxt", "python-dotenv", "compose", "phpdotenv", "symfony"],
+        "cost": ["next", "expo", "bun", "ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='cost: $5'\n"},
+    "values": {
+      "V": {
+        "cost: $5": ["dotenv", "dotenv-expand", "vite", "nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "cost: ": ["next", "expo", "bun"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=abc$\n"},
+    "values": {
+      "V": {
+        "abc$": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"abc$ d\"\n"},
+    "values": {
+      "V": {
+        "abc$ d": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=a$!b\n"},
+    "values": {
+      "V": {
+        "a$!b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=$2b$10$abcdefghij\n"},
+    "values": {
+      "V": {
+        "$2b$10$abcdefghij": ["dotenv", "nuxt", "python-dotenv", "phpdotenv"],
+        "$2b$10": ["dotenv-expand", "vite", "compose", "symfony"],
+        "": ["next", "expo", "bun", "ruby-dotenv"],
+        "b$abcdefghij": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='$2b$10$abcdefghij'\n"},
+    "values": {
+      "V": {
+        "$2b$10$abcdefghij": ["dotenv", "nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "": ["next", "expo", "bun"],
+        "$2b$10": ["dotenv-expand", "vite"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"$2b$10$abcdefghij\"\n"},
+    "values": {
+      "V": {
+        "$2b$10$abcdefghij": ["dotenv", "nuxt", "python-dotenv", "phpdotenv"],
+        "$2b$10": ["dotenv-expand", "vite", "compose", "symfony"],
+        "": ["next", "expo", "bun", "ruby-dotenv"],
+        "b$abcdefghij": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=pa$word\n"},
+    "values": {
+      "V": {
+        "pa": ["dotenv-expand", "next", "expo", "vite", "bun", "compose", "ruby-dotenv", "symfony"],
+        "pa$word": ["dotenv", "nuxt", "python-dotenv", "godotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"pa$word\"\n"},
+    "values": {
+      "V": {
+        "pa": ["dotenv-expand", "next", "expo", "vite", "bun", "compose", "ruby-dotenv", "symfony"],
+        "pa$word": ["dotenv", "nuxt", "python-dotenv", "godotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='pa$word'\n"},
+    "values": {
+      "V": {
+        "pa$word": ["dotenv", "nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "pa": ["dotenv-expand", "next", "expo", "vite", "bun"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=p$Word9\n"},
+    "values": {
+      "V": {
+        "p": ["dotenv-expand", "next", "expo", "vite", "bun", "compose", "ruby-dotenv", "symfony"],
+        "p$Word9": ["dotenv", "nuxt", "python-dotenv", "phpdotenv"],
+        "pord9": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=$L\nL=later\n"},
+    "values": {
+      "V": {
+        "later": ["next", "expo", "vite", "nuxt", "bun", "symfony"],
+        "": ["dotenv-expand", "compose", "ruby-dotenv", "godotenv"],
+        "$L": ["dotenv", "python-dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${L}\nL=later\n"},
+    "values": {
+      "V": {
+        "later": ["next", "expo", "vite", "nuxt", "bun", "symfony"],
+        "": ["dotenv-expand", "python-dotenv", "compose", "ruby-dotenv", "godotenv"],
+        "${L}": ["dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "A=1\nB=${A}2\nV=${B}3\n"},
+    "values": {
+      "B": {
+        "12": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "${A}2": ["dotenv"]
+      },
+      "V": {
+        "123": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "${B}3": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=x${V}\n"},
+    "values": {
+      "V": {
+        "x": ["dotenv-expand", "expo", "vite", "nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "x${V}": ["dotenv", "phpdotenv"],
+        "xx${V}": ["bun"]
+      }
+    },
+    "differs": ["bun"]
+  },
+  {
+    "files": {".env": "V=x${V}\n"},
+    "shell": {"V": "sh"},
+    "values": {
+
+    }
+  },
+  {
+    "files": {".env": "V=${H}\n"},
+    "shell": {"H": "sh"},
+    "values": {
+      "V": {
+        "sh": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "phpdotenv", "symfony"],
+        "${H}": ["dotenv"],
+        "": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${H}\n"},
+    "shell": {"H": "sh"},
+    "values": {
+      "V": {
+        "sh": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "phpdotenv", "symfony"],
+        "${H}": ["dotenv"],
+        "db": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${H}\n"},
+    "shell": {"H": "a$b"},
+    "values": {
+      "V": {
+        "a$b": ["dotenv-expand", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "phpdotenv", "symfony"],
+        "a": ["next", "expo"],
+        "${H}": ["dotenv"],
+        "db": ["godotenv"]
+      }
+    },
+    "differs": ["expo"]
+  },
+  {
+    "files": {".env": "H=db\nV=1\n"},
+    "shell": {"V": "sh"},
+    "values": {
+
+    }
+  },
+  {
+    "files": {".env": "H=\nV=${H}\n"},
+    "shell": {"H": "sh"},
+    "values": {
+      "V": {
+        "sh": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "phpdotenv", "symfony"],
+        "${H}": ["dotenv"],
+        "": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${H}\n"},
+    "shell": {"H": ""},
+    "values": {
+      "V": {
+        "": ["dotenv-expand", "next", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "phpdotenv", "symfony"],
+        "db": ["expo", "godotenv"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H='a$b'\nV=${H}\n"},
+    "values": {
+      "H": {
+        "a$b": ["dotenv", "nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "a": ["dotenv-expand", "next", "expo", "vite", "bun"]
+      },
+      "V": {
+        "a$b": ["nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "a": ["dotenv-expand", "next", "expo", "vite", "bun"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=\\$x\nV=${H}\n"},
+    "values": {
+      "H": {
+        "$x": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv", "godotenv", "symfony"],
+        "\\$x": ["dotenv", "python-dotenv", "phpdotenv"],
+        "\\": ["compose"]
+      },
+      "V": {
+        "$x": ["dotenv-expand", "vite", "nuxt", "bun", "ruby-dotenv", "godotenv", "symfony"],
+        "": ["next", "expo"],
+        "\\$x": ["python-dotenv", "phpdotenv"],
+        "${H}": ["dotenv"],
+        "\\": ["compose"]
+      }
+    },
+    "differs": ["expo"]
+  },
+  {
+    "files": {".env": "B=1\nH='a$B'\nV=${H}\n"},
+    "values": {
+      "H": {
+        "a$B": ["dotenv", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "a1": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun"]
+      },
+      "V": {
+        "a1": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun"],
+        "a$B": ["python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=$(echo hi)\n"},
+    "values": {
+      "V": {
+        "$(echo hi)": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "godotenv"],
+        "hi": ["ruby-dotenv", "symfony"]
+      }
+    },
+    "differs": ["ruby-dotenv", "symfony"]
+  },
+  {
+    "files": {".env": "V=\"a $(echo hi) b\"\n"},
+    "values": {
+      "V": {
+        "a $(echo hi) b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "godotenv", "phpdotenv"],
+        "a hi b": ["ruby-dotenv", "symfony"]
+      }
+    },
+    "differs": ["ruby-dotenv", "symfony"]
+  },
+  {
+    "files": {".env": "V='$(echo hi)'\n"},
+    "values": {
+      "V": {
+        "$(echo hi)": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${open\n"},
+    "values": {
+      "V": {
+        "${open": ["dotenv", "dotenv-expand", "vite", "nuxt", "bun", "python-dotenv", "godotenv", "phpdotenv"],
+        "": ["next", "expo", "ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${}\n"},
+    "values": {
+      "V": {
+        "${}": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "ruby-dotenv", "godotenv", "phpdotenv"],
+        "": ["bun", "python-dotenv", "symfony"]
+      }
+    },
+    "differs": ["bun", "symfony"]
+  },
+  {
+    "files": {".env": "V=$\n"},
+    "values": {
+      "V": {
+        "$": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "h_1=low\nV=${h_1}\n"},
+    "values": {
+      "V": {
+        "low": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "phpdotenv", "symfony"],
+        "${h_1}": ["dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "h_1=low\nV=$h_1\n"},
+    "values": {
+      "V": {
+        "low": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "symfony"],
+        "$h_1": ["dotenv", "python-dotenv", "godotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=$H$H\n"},
+    "values": {
+      "V": {
+        "dbdb": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "$H$H": ["dotenv", "python-dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=$Hx\n"},
+    "values": {
+      "V": {
+        "": ["dotenv-expand", "next", "expo", "vite", "bun", "compose", "ruby-dotenv", "symfony"],
+        "$Hx": ["dotenv", "nuxt", "python-dotenv", "phpdotenv"],
+        "dbx": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${H}x\n"},
+    "values": {
+      "V": {
+        "dbx": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "${H}x": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=a#${H}\n"},
+    "values": {
+      "V": {
+        "a": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "ruby-dotenv", "phpdotenv"],
+        "a#db": ["python-dotenv", "compose", "godotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=a #${H}\n"},
+    "values": {
+      "V": {
+        "a": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${ H }\n"},
+    "values": {
+      "V": {
+        "${ H }": ["dotenv", "next", "expo", "nuxt", "bun", "ruby-dotenv", "godotenv", "symfony"],
+        "": ["dotenv-expand", "vite", "python-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=one\nV=${H}\nH=two\n"},
+    "values": {
+      "V": {
+        "two": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "symfony"],
+        "one": ["python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"${NO:-a}\"\n"},
+    "values": {
+      "V": {
+        "a": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "symfony"],
+        "${NO:-a}": ["dotenv", "phpdotenv"],
+        ":-a}": ["ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='${NO:-a}'\n"},
+    "values": {
+      "V": {
+        "a": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv"],
+        "${NO:-a}": ["dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${NO:-}\n"},
+    "values": {
+      "V": {
+        "": ["dotenv-expand", "next", "vite", "nuxt", "bun", "python-dotenv", "compose", "symfony"],
+        ":-}": ["expo", "ruby-dotenv", "godotenv"],
+        "${NO:-}": ["dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${NO:-a}}\n"},
+    "values": {
+      "V": {
+        "a}": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "symfony"],
+        "${NO:-a}}": ["dotenv", "phpdotenv"],
+        ":-a}}": ["ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=\"a\\nb${H}\"\n"},
+    "values": {
+      "V": {
+        "a\nbdb": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "godotenv", "phpdotenv", "symfony"],
+        "a\nb${H}": ["dotenv"],
+        "a\\nbdb": ["ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=1.5\nV=$H.x\n"},
+    "values": {
+      "V": {
+        "1.5.x": ["dotenv-expand", "next", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "$H.x": ["dotenv", "python-dotenv", "phpdotenv"],
+        "": ["expo"]
+      }
+    }
+  },
+  {
+    "files": {".env": "A.B=1\nV=${A.B}\n"},
+    "values": {
+      "V": {
+        "1": ["dotenv-expand", "expo", "vite", "python-dotenv", "phpdotenv"],
+        "${A.B}": ["dotenv", "nuxt", "bun"],
+        ".B}": ["next", "ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${NO:=d}\n"},
+    "values": {
+      "V": {
+        "${NO:=d}": ["dotenv", "nuxt", "bun", "python-dotenv", "phpdotenv"],
+        ":=d}": ["next", "expo", "ruby-dotenv", "godotenv"],
+        "": ["dotenv-expand", "vite"],
+        "d": ["symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV={$H}\n"},
+    "values": {
+      "V": {
+        "{db}": ["dotenv-expand", "vite", "nuxt", "bun", "compose", "symfony"],
+        "{db": ["next", "expo", "ruby-dotenv", "godotenv"],
+        "{$H}": ["dotenv", "python-dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=%$H%\n"},
+    "values": {
+      "V": {
+        "%db%": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "%$H%": ["dotenv", "python-dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "V=${H}\n", ".env": "H=low\n"},
+    "values": {
+      "V": {
+        "low": ["dotenv-expand", "expo", "vite", "compose", "symfony"],
+        "": ["next", "bun", "python-dotenv", "ruby-dotenv", "godotenv"],
+        "${H}": ["dotenv", "phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=high\n", ".env": "V=${H}\n"},
+    "values": {
+      "V": {
+        "high": ["next", "expo", "vite", "bun", "python-dotenv", "ruby-dotenv", "symfony"],
+        "": ["dotenv-expand", "compose", "godotenv"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=high\nV=${H}1\n", ".env": "H=low\nV=${H}2\n"},
+    "values": {
+      "V": {
+        "high1": ["dotenv-expand", "next", "expo", "vite", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "${H}1": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=high\n", ".env": "H=low\nV=${H}\n"},
+    "values": {
+      "V": {
+        "high": ["dotenv-expand", "next", "expo", "vite", "bun", "python-dotenv", "ruby-dotenv", "symfony"],
+        "low": ["compose", "godotenv"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "V=$H\nH=high\n", ".env": "H=low\n"},
+    "values": {
+      "V": {
+        "high": ["dotenv-expand", "next", "expo", "vite", "bun", "symfony"],
+        "$H": ["dotenv", "python-dotenv", "phpdotenv"],
+        "": ["ruby-dotenv", "godotenv"],
+        "low": ["compose"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=high\n", ".env": "V=${H}\nH=low\n"},
+    "values": {
+      "V": {
+        "high": ["next", "expo", "vite", "bun", "python-dotenv", "ruby-dotenv", "symfony"],
+        "": ["dotenv-expand", "compose", "godotenv"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=${B}\n", ".env": "B=1\nV=${H}\n"},
+    "values": {
+      "H": {
+        "1": ["dotenv-expand", "expo", "vite", "compose", "symfony"],
+        "": ["next", "bun", "python-dotenv", "ruby-dotenv", "godotenv"],
+        "${B}": ["dotenv", "phpdotenv"]
+      },
+      "V": {
+        "": ["dotenv-expand", "next", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv"],
+        "1": ["expo", "symfony"],
+        "${H}": ["dotenv"],
+        "${B}": ["vite"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=high\n", ".env": "H=low\nV=${H}\n"},
+    "shell": {"H": "sh"},
+    "values": {
+      "V": {
+        "sh": ["dotenv-expand", "next", "expo", "vite", "bun", "python-dotenv", "compose", "ruby-dotenv", "symfony"],
+        "${H}": ["dotenv"],
+        "low": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "V=a#b\n", ".env": "W=${V}\n"},
+    "values": {
+      "V": {
+        "a": ["dotenv", "dotenv-expand", "next", "expo", "vite", "bun", "ruby-dotenv", "phpdotenv"],
+        "a#b": ["python-dotenv", "compose", "godotenv", "symfony"]
+      },
+      "W": {
+        "a": ["next", "expo", "vite", "bun", "ruby-dotenv"],
+        "": ["dotenv-expand", "compose", "godotenv"],
+        "a#b": ["python-dotenv", "symfony"],
+        "${V}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H='a$b'\n", ".env": "V=${H}\n"},
+    "values": {
+      "H": {
+        "a$b": ["dotenv", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "a": ["dotenv-expand", "next", "expo", "vite", "bun"]
+      },
+      "V": {
+        "a$b": ["vite", "python-dotenv", "ruby-dotenv", "symfony"],
+        "": ["dotenv-expand", "compose", "godotenv"],
+        "a": ["next", "expo", "bun"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=\n", ".env": "H=low\nV=${H}\n"},
+    "values": {
+      "V": {
+        "": ["dotenv-expand", "next", "expo", "vite", "bun", "python-dotenv", "ruby-dotenv", "symfony"],
+        "low": ["compose", "godotenv"],
+        "${H}": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\"/$L$NO${E:-e}\" # n\n"},
+    "shell": {"NO": "sh"},
+    "values": {
+      "V": {
+        "/she": ["dotenv-expand", "expo", "vite", "compose", "symfony"],
+        "/$L$NO${E:-e}": ["dotenv", "phpdotenv"],
+        "/": ["next"],
+        "/$Lshe": ["nuxt"],
+        "/sh": ["bun"],
+        "/$L$NO": ["python-dotenv"],
+        "/sh:-e}": ["ruby-dotenv"],
+        "/:-e}": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\"${NO}${NO:+p}\" # n\n"},
+    "values": {
+      "V": {
+        "${NO}${NO:+p}": ["dotenv", "nuxt", "phpdotenv"],
+        "": ["dotenv-expand", "vite", "compose"],
+        ":+p}": ["expo", "ruby-dotenv", "godotenv"],
+        "${NO:+p}": ["bun", "python-dotenv"],
+        "}:+p}": ["next"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=${H}\\n${H:+p}\\t$H \n"},
+    "shell": {"H": "sh"},
+    "values": {
+      "V": {
+        "sh\\np\\tsh": ["dotenv-expand", "vite", "compose"],
+        "sh\\n${H:+p}\\tsh": ["nuxt", "bun"],
+        "sh\\n${H:+p}\\t$H": ["python-dotenv", "phpdotenv"],
+        "${H}\\n${H:+p}\\t$H": ["dotenv"],
+        "sh}\\nsh:+p}\\tsh": ["next"],
+        "sh\\nsh:+p}\\tsh": ["expo"],
+        "shnsh:+p}tsh": ["ruby-dotenv"],
+        "db\\ndb:+p}\\tdb": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "V=$$$L $NO\\t\nL=later\n", ".env": "H=low\nV=$$$L $NO\\t\nL=low\n"},
+    "values": {
+      "V": {
+        "$ \\t": ["next", "vite", "symfony"],
+        "$$$L $NO\\t": ["dotenv", "python-dotenv"],
+        "$$ \\t": ["dotenv-expand", "godotenv"],
+        "$$later \\t": ["expo", "bun"],
+        "$low \\t": ["compose"],
+        "$$ ": ["ruby-dotenv"]
+      }
+    },
+    "differs": ["symfony"]
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=$L${H}${NO:-}\nL=later\n"},
+    "values": {
+      "V": {
+        "laterdb": ["vite", "nuxt", "bun", "symfony"],
+        "db": ["dotenv-expand", "compose"],
+        "db:-}": ["ruby-dotenv", "godotenv"],
+        "$L${H}${NO:-}": ["dotenv"],
+        "": ["next"],
+        "laterdb:-}": ["expo"],
+        "$Ldb": ["python-dotenv"],
+        "$Ldb${NO:-}": ["phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\\\\$$${H:+p} \nL=later\n"},
+    "shell": {"L": "sh"},
+    "values": {
+      "V": {
+        "\\\\$$${H:+p}": ["dotenv", "python-dotenv", "phpdotenv"],
+        "\\$": ["dotenv-expand", "vite"],
+        "\\$$db:+p}": ["expo", "godotenv"],
+        "\\$$${H:+p}": ["nuxt", "bun"],
+        "\\$:+p}": ["next"],
+        "\\\\$p": ["compose"],
+        "$$db:+p}": ["ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\"$NO${E:-e}\\$/\" \nL=later\n"},
+    "values": {
+      "V": {
+        "e$/": ["dotenv-expand", "expo", "vite", "compose", "symfony"],
+        "$/": ["next", "bun"],
+        ":-e}$/": ["ruby-dotenv", "godotenv"],
+        "$NO${E:-e}\\$/": ["dotenv"],
+        "$NOe$/": ["nuxt"],
+        "$NO\\$/": ["python-dotenv"],
+        "$NO${E:-e}$/": ["phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=${NO:-${H}}${NO:+p}-${L}${E:-e}\n"},
+    "values": {
+      "V": {
+        "db-e": ["dotenv-expand", "vite", "compose"],
+        ":-db}:+p}-:-e}": ["ruby-dotenv", "godotenv"],
+        "${NO:-${H}}${NO:+p}-${L}${E:-e}": ["dotenv"],
+        ":-db}:+p}-e": ["next"],
+        "db:+p}-e": ["expo"],
+        "db${NO:+p}-${L}e": ["nuxt"],
+        "db${NO:+p}-": ["bun"],
+        "${H}${NO:+p}-": ["python-dotenv"],
+        "${NO:-db}${NO:+p}-${L}${E:-e}": ["phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV='$${H:-d}' # n\nL=later\n"},
+    "shell": {"L": "sh"},
+    "values": {
+      "V": {
+        "$${H:-d}": ["dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "$db": ["expo", "nuxt", "bun", "python-dotenv"],
+        "": ["dotenv-expand", "next", "vite"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "V=/@$$${H}/\nL=later\n", ".env": "H=low\nV=/@$$${H}/\nL=low\n"},
+    "values": {
+      "V": {
+        "/@$$/": ["next", "bun", "python-dotenv", "ruby-dotenv", "godotenv"],
+        "/@$/": ["dotenv-expand", "vite", "symfony"],
+        "/@$$${H}/": ["dotenv", "phpdotenv"],
+        "/@$$low/": ["expo"],
+        "/@$low/": ["compose"]
+      }
+    },
+    "differs": ["symfony"]
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=${NO:+p}\\t$$${E-e}\n"},
+    "values": {
+      "V": {
+        "${NO:+p}\\t$$${E-e}": ["dotenv", "bun", "phpdotenv"],
+        "\\t$": ["dotenv-expand", "vite", "compose"],
+        "${NO:+p}\\t$$": ["nuxt", "python-dotenv"],
+        "${NO:+p}\\t$$-e}": ["next"],
+        ":+p}\\t$$e": ["expo"],
+        ":+p}t$$-e}": ["ruby-dotenv"],
+        ":+p}\\t$$-e}": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\"\\$$H/$H${E:-e}\" # n\nL=later\n"},
+    "shell": {"NO": "sh"},
+    "values": {
+      "V": {
+        "$db/dbe": ["dotenv-expand", "expo", "vite", "nuxt", "compose", "symfony"],
+        "$db/db:-e}": ["ruby-dotenv", "godotenv"],
+        "\\$$H/$H${E:-e}": ["dotenv"],
+        "$db/": ["next"],
+        "$db/db": ["bun"],
+        "\\$$H/$H": ["python-dotenv"],
+        "$$H/$H${E:-e}": ["phpdotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV='${H:-d}${H:+p}=' # n\n"},
+    "values": {
+      "V": {
+        "${H:-d}${H:+p}=": ["dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "db${H:+p}=": ["nuxt", "bun", "python-dotenv"],
+        "dbp=": ["dotenv-expand", "vite"],
+        "db:-d}db:+p}=": ["next"],
+        "dbdb:+p}=": ["expo"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\"a$NO\\\\$NO${NO-x y}\" \nL=later\n"},
+    "values": {
+      "V": {
+        "a\\$NOx y": ["dotenv-expand", "vite"],
+        "a$NO-x y}": ["ruby-dotenv", "godotenv"],
+        "a$NO\\\\$NO${NO-x y}": ["dotenv"],
+        "a\\$NO-x y}": ["next"],
+        "a$NOx y": ["expo"],
+        "a$NO\\$NOx y": ["nuxt"],
+        "a\\$NO${NO-x y}": ["bun"],
+        "a$NO\\$NO": ["python-dotenv"],
+        "a\\x y": ["compose"],
+        "a$NO\\$NO${NO-x y}": ["phpdotenv"]
+      }
+    },
+    "differs": ["expo"]
+  },
+  {
+    "files": {".env.local": "V=\"\\\\${E:-e} \" \nL=later\n", ".env": "H=low\nV=\"\\\\${E:-e} \" \nL=low\n"},
+    "values": {
+      "V": {
+        "\\${E:-e} ": ["dotenv-expand", "next", "vite", "bun", "phpdotenv"],
+        "${E:-e} ": ["expo", "ruby-dotenv", "godotenv"],
+        "\\e ": ["python-dotenv", "compose", "symfony"],
+        "\\\\${E:-e} ": ["dotenv"]
+      }
+    },
+    "differs": ["expo"]
+  },
+  {
+    "files": {".env": "H=db\nE=\nV==$L\\n${E:-e}a\n"},
+    "values": {
+      "V": {
+        "=\\nea": ["dotenv-expand", "next", "expo", "vite", "compose", "symfony"],
+        "=$L\\n${E:-e}a": ["dotenv", "phpdotenv"],
+        "=$L\\nea": ["nuxt"],
+        "=\\na": ["bun"],
+        "=$L\\na": ["python-dotenv"],
+        "=:-e}a": ["ruby-dotenv"],
+        "=\\n:-e}a": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=${NO-x y}$L\\n$L\nL=later\n"},
+    "values": {
+      "V": {
+        "x ylater\\nlater": ["expo", "vite", "nuxt"],
+        "x y\\n": ["dotenv-expand", "compose"],
+        "${NO-x y}$L\\n$L": ["dotenv"],
+        "-x y}later\\nlater": ["next"],
+        "${NO-x y}later\\nlater": ["bun"],
+        "$L\\n$L": ["python-dotenv"],
+        "-x y}": ["ruby-dotenv"],
+        "-x y}\\n": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=$H\\t \nL=later\n"},
+    "values": {
+      "V": {
+        "db\\t": ["dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "compose", "godotenv", "symfony"],
+        "$H\\t": ["dotenv", "python-dotenv", "phpdotenv"],
+        "": ["ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env.local": "H=high\nL=later\n", ".env": "H=db\nE=\nV=# #\\\"${H} # n\n"},
+    "values": {
+      "V": {
+        "": ["dotenv", "dotenv-expand", "next", "expo", "vite", "bun", "ruby-dotenv", "symfony"],
+        "#": ["python-dotenv", "compose"],
+        "# #\\\"db": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=${E:-e}${H:-d} # : # n\nL=later\n"},
+    "values": {
+      "V": {
+        "edb": ["dotenv-expand", "expo", "vite", "nuxt", "compose", "symfony"],
+        "${E:-e}${H:-d}": ["dotenv", "phpdotenv"],
+        "db": ["bun", "python-dotenv"],
+        "ed": ["next"],
+        ":-e}db:-d}": ["ruby-dotenv"],
+        ":-e}db:-d} # :": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\\\\ #${H:+p}${NO:-${H}}${H} # n\n"},
+    "values": {
+      "V": {
+        "\\\\": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "phpdotenv"],
+        "\\": ["ruby-dotenv", "symfony"],
+        "\\\\ #db:+p}:-db}db": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H='x$H'\nE=\nV=\"${H:+p}\"\n"},
+    "shell": {"H": ""},
+    "values": {
+      "V": {
+        "${H:+p}": ["dotenv", "nuxt", "bun", "python-dotenv", "phpdotenv"],
+        "": ["dotenv-expand", "vite", "compose"],
+        ":+p}": ["next", "ruby-dotenv"],
+        "x:+p}": ["expo"],
+        "x$H:+p}": ["godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nE=\nV=\\n${H}$H \n"},
+    "shell": {"H": ""},
+    "values": {
+      "V": {
+        "\\n": ["dotenv-expand", "next", "vite", "nuxt", "bun", "compose", "symfony"],
+        "\\ndbdb": ["expo", "godotenv"],
+        "\\n$H": ["python-dotenv", "phpdotenv"],
+        "\\n${H}$H": ["dotenv"],
+        "n": ["ruby-dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=a$H-b\n"},
+    "values": {
+      "V": {
+        "adb-b": ["dotenv-expand", "next", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "a$H-b": ["dotenv", "python-dotenv", "phpdotenv"],
+        "adb": ["expo"]
+      }
+    },
+    "differs": ["expo"]
+  },
+  {
+    "files": {".env": "PASS='a$$b'\nV=pg://u:${PASS}@h\n"},
+    "values": {
+      "PASS": {
+        "a$$b": ["dotenv", "nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "a$": ["dotenv-expand", "next", "expo", "vite", "bun"]
+      },
+      "V": {
+        "pg://u:a$$b@h": ["nuxt", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"],
+        "pg://u:a$@h": ["dotenv-expand", "next", "expo", "vite", "bun"],
+        "pg://u:${PASS}@h": ["dotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='it\"s'\n"},
+    "values": {
+      "V": {
+        "it\"s": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "A=1\nB=2\nV=$A$B\n"},
+    "values": {
+      "V": {
+        "12": ["dotenv-expand", "expo", "vite", "nuxt", "bun", "compose", "ruby-dotenv", "godotenv", "symfony"],
+        "$A$B": ["dotenv", "python-dotenv", "phpdotenv"],
+        "": ["next"]
+      }
+    }
+  },
+  {
+    "files": {".env": "A=1\nV=$A-$B\nB=2\n"},
+    "values": {
+      "V": {
+        "1-2": ["next", "vite", "nuxt", "bun", "symfony"],
+        "1-": ["dotenv-expand", "compose", "ruby-dotenv", "godotenv"],
+        "$A-$B": ["dotenv", "python-dotenv", "phpdotenv"],
+        "1": ["expo"]
+      }
+    },
+    "differs": ["expo"]
+  },
+  {
+    "files": {".env.local": "V=${H:-d}\n", ".env": "H=low\n"},
+    "values": {
+      "V": {
+        "low": ["dotenv-expand", "expo", "vite", "compose", "symfony"],
+        "d": ["next", "bun", "python-dotenv"],
+        "${H:-d}": ["dotenv", "phpdotenv"],
+        ":-d}": ["ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${H:-d}\nH=db\n"},
+    "values": {
+      "V": {
+        "db": ["expo", "vite", "nuxt", "bun", "symfony"],
+        "d": ["dotenv-expand", "next", "python-dotenv", "compose"],
+        "${H:-d}": ["dotenv", "phpdotenv"],
+        ":-d}": ["ruby-dotenv", "godotenv"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=${H:?no}\n"},
+    "values": {
+      "V": {
+        "${H:?no}": ["dotenv", "nuxt", "bun", "python-dotenv", "phpdotenv"],
+        ":?no}": ["next", "expo", "ruby-dotenv", "godotenv"],
+        "": ["dotenv-expand", "vite"]
+      }
+    }
+  },
+  {
+    "files": {".env": "H=db\nV=${H:?no}\n"},
+    "values": {
+      "V": {
+        "${H:?no}": ["dotenv", "nuxt", "bun", "python-dotenv", "phpdotenv"],
+        "db:?no}": ["next", "expo", "ruby-dotenv", "godotenv"],
+        "": ["dotenv-expand", "vite"],
+        "db": ["compose"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V=\"a # b\" # c\n"},
+    "values": {
+      "V": {
+        "a # b": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "V='a \"b\" c'\n"},
+    "values": {
+      "V": {
+        "a \"b\" c": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  },
+  {
+    "files": {".env": "  V=abc\n\n# note\nW=1 # 'x'\n"},
+    "values": {
+      "V": {
+        "abc": ["dotenv", "dotenv-expand", "next", "expo", "vite", "nuxt", "bun", "python-dotenv", "compose", "ruby-dotenv", "godotenv", "phpdotenv", "symfony"]
+      }
+    }
+  }
+]

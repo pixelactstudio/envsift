@@ -1,8 +1,12 @@
+import { plural } from "./format"
 import { SEVERITIES } from "./report"
 import type {
   EnvFile,
   Finding,
+  FindingKind,
+  Machine,
   Report,
+  SetupState,
   Severity,
   ShapeKind,
   Variable,
@@ -11,7 +15,10 @@ import type {
 const EXAMPLE_FILE = /\.(example|sample|template|dist|defaults)$/i
 
 export function isExampleFile(file: EnvFile) {
-  return file.environment === "example" || EXAMPLE_FILE.test(file.path)
+  return (
+    file.example ??
+    (file.environment === "example" || EXAMPLE_FILE.test(file.path))
+  )
 }
 
 export type VariableFlags = {
@@ -42,7 +49,10 @@ export type VariableSummary = {
   worstSeverity?: Severity
 }
 
-const MISSING_KINDS = new Set<Finding["kind"]>(["missing-in-example"])
+const MISSING_KINDS = new Set<Finding["kind"]>([
+  "missing-in-example",
+  "needed-not-set",
+])
 const UNUSED_KINDS = new Set<Finding["kind"]>(["unused"])
 const EXPOSED_KINDS = new Set<Finding["kind"]>(["public-secret", "exposed"])
 
@@ -60,13 +70,19 @@ export function worstSeverity(findings: readonly Finding[]) {
   return worst
 }
 
+/** The names a finding is about: one, several or none. */
+export function findingNames(finding: Finding): readonly string[] {
+  return finding.variable ? [finding.variable] : (finding.variables ?? [])
+}
+
 export function findingsByVariable(findings: readonly Finding[]) {
   const map = new Map<string, Finding[]>()
   for (const finding of findings) {
-    if (!finding.variable) continue
-    const list = map.get(finding.variable)
-    if (list) list.push(finding)
-    else map.set(finding.variable, [finding])
+    for (const name of findingNames(finding)) {
+      const list = map.get(name)
+      if (list) list.push(finding)
+      else map.set(name, [finding])
+    }
   }
   return map
 }
@@ -89,7 +105,8 @@ function mostCommon<T>(values: readonly T[]) {
 export function summarizeVariable(
   variable: Variable,
   envFiles: readonly EnvFile[],
-  findings: readonly Finding[]
+  findings: readonly Finding[],
+  setup?: SetupState
 ): VariableSummary {
   const exampleFiles = new Set(
     envFiles.filter(isExampleFile).map((file) => file.path)
@@ -126,14 +143,20 @@ export function summarizeVariable(
     variable.public ||
     variable.usages.some((usage) => usage.context === "client")
 
+  // Version 1 has no status, so it is worked out from the files and reads. In a
+  // project that is not set up every name lacks a value, so that is not flagged.
+  // The code can do without an optional name.
+  const { status } = variable
+  const lacksValue = status
+    ? setup !== "not-set-up" &&
+      !variable.optional &&
+      (status === "missing" || status === "partly")
+    : (used && definedIn.length === 0) || (used && !inExample)
+  const neverRead = status ? status === "unused" : !used && definedIn.length > 0
+
   const flags: VariableFlags = {
-    missing:
-      (used && definedIn.length === 0) ||
-      (used && !inExample) ||
-      [...kinds].some((kind) => MISSING_KINDS.has(kind)),
-    unused:
-      (!used && definedIn.length > 0) ||
-      [...kinds].some((kind) => UNUSED_KINDS.has(kind)),
+    missing: lacksValue || [...kinds].some((kind) => MISSING_KINDS.has(kind)),
+    unused: neverRead || [...kinds].some((kind) => UNUSED_KINDS.has(kind)),
     secret: variable.secretLike,
     exposed:
       (variable.secretLike && client) ||
@@ -164,7 +187,8 @@ export function summarizeVariables(report: Report): VariableSummary[] {
     summarizeVariable(
       variable,
       report.envFiles,
-      byVariable.get(variable.name) ?? []
+      byVariable.get(variable.name) ?? [],
+      report.setup
     )
   )
 }
@@ -270,4 +294,123 @@ export function sortFindings(findings: readonly Finding[]) {
   return [...findings].sort(
     (left, right) => severityRank(left.severity) - severityRank(right.severity)
   )
+}
+
+export const KIND_LABELS: Record<FindingKind, string> = {
+  "public-secret": "Secrets with a public prefix",
+  "committed-env-file": "Env files git can commit",
+  "live-key-in-dev": "Live keys in development files",
+  "same-secret-across-envs": "Secrets shared between environments",
+  "weak-value": "Placeholder or weak values",
+  expiring: "Expired or expiring values",
+  "duplicate-key": "Variables set twice in one file",
+  "invalid-line": "Lines that cannot be parsed",
+  "missing-in-example": "Missing from the example file",
+  unused: "Never read",
+  exposed: "Secrets exposed outside the project",
+  "trace-unexpected-read": "Unexpected reads by packages",
+  "needed-not-set": "Needed to start, but not set",
+  misspelled: "Names that look misspelled",
+  "missing-in-turbo": "Not listed in turbo.json",
+}
+
+/** Used when the findings of a group do not share one fix. */
+const KIND_ACTIONS: Record<FindingKind, string> = {
+  "public-secret":
+    "Drop the public prefix, use these on the server only, then rotate them.",
+  "committed-env-file":
+    "Remove them from git, add them to .gitignore and rotate their secrets.",
+  "live-key-in-dev": "Use test keys in development files.",
+  "same-secret-across-envs": "Give each environment its own value.",
+  "weak-value": "Generate a random value for each.",
+  expiring: "Issue new ones and replace them.",
+  "duplicate-key": "Keep one assignment of each name.",
+  "invalid-line": "Fix the lines below so they can be read.",
+  "missing-in-example": "Add these names to the example file.",
+  unused: "Remove what nothing outside this project needs.",
+  exposed: "Rotate these keys and delete the copies.",
+  "trace-unexpected-read": "Check why each package needs these values.",
+  "needed-not-set": "Set them: `envsift setup` asks for each one.",
+  misspelled: "Rename each one to the name the code reads.",
+  "missing-in-turbo": "List them under `env` or `globalEnv` in turbo.json.",
+}
+
+export type FindingGroup = {
+  id: string
+  kind: FindingKind
+  severity: Severity
+  findings: Finding[]
+  /** What to do, once, for the whole group. */
+  action: string
+  /** Shell commands that do it, when the findings carry them. */
+  commands: string[]
+  /** `NAME=` lines to paste into the example file. */
+  lines?: string
+}
+
+/** `git rm` takes every path at once; other commands stay one each. */
+function mergeCommands(commands: string[]) {
+  if (commands.length === 0) return commands
+  // The longer prefix first, or a second `--` would end up in the middle.
+  for (const prefix of ["git rm --cached -- ", "git rm --cached "]) {
+    if (commands.every((command) => command.startsWith(prefix))) {
+      const paths = commands.map((command) => command.slice(prefix.length))
+      return [prefix + paths.join(" ")]
+    }
+  }
+  return commands
+}
+
+/** One group per severity and kind, most severe first. */
+export function groupFindings(findings: readonly Finding[]): FindingGroup[] {
+  const groups = new Map<string, Finding[]>()
+  for (const finding of sortFindings(findings)) {
+    const id = `${finding.severity}-${finding.kind}`
+    const list = groups.get(id)
+    if (list) list.push(finding)
+    else groups.set(id, [finding])
+  }
+  return [...groups].map(([id, list]) => {
+    const { kind, severity } = list[0]!
+    const fixes = [...new Set(list.map((finding) => finding.fix))]
+    const group: FindingGroup = {
+      id,
+      kind,
+      severity,
+      findings: list,
+      action: (fixes.length === 1 && fixes[0]) || KIND_ACTIONS[kind],
+      commands: mergeCommands([
+        ...new Set(list.flatMap((finding) => finding.command ?? [])),
+      ]),
+    }
+    if (kind === "missing-in-example") {
+      // These lines are copied, so only what can be a name goes in.
+      const all = list.flatMap(findingNames)
+      const names = new Set(all.filter((name) => /^[\w.-]+$/.test(name)))
+      if (names.size > 0) {
+        group.lines = [...names].map((name) => `${name}=`).join("\n")
+      }
+    }
+    return group
+  })
+}
+
+/** What the search of the machine left out, in one line. */
+export function notChecked({ skipped }: Machine) {
+  if (!skipped) return undefined
+  const left: string[] = []
+  if (skipped.tooLarge > 0) {
+    left.push(`${plural(skipped.tooLarge, "file")} over the size limit`)
+  }
+  if (skipped.unreadable > 0) {
+    left.push(`${plural(skipped.unreadable, "path")} that cannot be read`)
+  }
+  if (skipped.cutShort) left.push("what came after the file limit")
+  return left.length > 0 ? `Not checked: ${left.join(", ")}.` : undefined
+}
+
+/** What a person chose to leave out of the search, in one line. */
+export function leftOnPurpose({ ignored }: Machine) {
+  if (!ignored) return undefined
+  return `Left out on purpose: ${plural(ignored, "ignored secret")}.`
 }

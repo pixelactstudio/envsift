@@ -47,45 +47,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "compare-env-and-env-example",
-    related: ["inspect", "example", "merge"],
-  },
-  inspect: {
-    heading: "How to validate an .env file",
-    intro:
-      "The ENV validator checks portable dotenv syntax and common configuration mistakes before the file reaches an application or CI pipeline.",
-    steps: [
-      "Paste or load the ENV file you want to validate.",
-      "Fix syntax errors first, because malformed assignments cannot be interpreted safely.",
-      "Review warnings for duplicate keys, empty values, unresolved references, and whitespace that runtimes may handle differently.",
-    ],
-    handles: [
-      "Invalid or non-portable variable names",
-      "Lines without a valid key-value assignment",
-      "Duplicate keys and empty values",
-      "References such as ${HOST} when HOST is not defined in the same file",
-      "Leading or trailing whitespace that can change a value",
-    ],
-    example:
-      "API URL=https://example.com\nPORT=3000\nPORT=4000\nTOKEN=\nAPI_URL=${HOST}/v1\n\nResult: invalid key, duplicate PORT, empty TOKEN, and missing HOST",
-    faqs: [
-      {
-        question: "What does the ENV validator consider an error?",
-        answer:
-          "An error is a line EnvSift cannot safely parse as a portable key-value assignment. Warnings are valid assignments that may still cause unexpected behavior.",
-      },
-      {
-        question: "Does validation prove that credentials work?",
-        answer:
-          "No. EnvSift validates file structure and references. It cannot connect to databases, APIs, or deployment platforms to verify a credential.",
-      },
-      {
-        question: "Can I validate an .env.example file?",
-        answer:
-          "Yes. Empty values are expected in many templates, so review those warnings in context and focus on malformed or duplicate keys.",
-      },
-    ],
-    guide: "validate-env-before-deployment",
-    related: ["format", "compare", "example"],
+    related: ["score", "example", "merge"],
   },
   format: {
     heading: "How to format a dotenv file",
@@ -99,7 +61,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     handles: [
       "Consistent quoting for spaces and special characters",
       "Alphabetical ordering or original assignment order",
-      "Comment preservation or removal",
+      "Comments kept or removed; inline comments and export are kept too",
       "Duplicate keys collapsed to their last valid assignment",
       "Unsafe unquoted values rejected instead of silently changed",
     ],
@@ -119,11 +81,11 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Can comments stay in their original positions?",
         answer:
-          "Yes, when original order is selected. With alphabetical sorting, comments are collected above the sorted assignments so they are not attached to the wrong key.",
+          "Yes, keep the original order. When sorting, a comment block moves with the variable right below it, and other comments stay at the top.",
       },
     ],
     guide: "format-dotenv-node-docker-shell",
-    related: ["inspect", "convert", "merge"],
+    related: ["score", "convert", "merge"],
   },
   example: {
     heading: "How to create a safe .env.example",
@@ -135,7 +97,8 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       "Review comments for manually written secrets before committing the generated template.",
     ],
     handles: [
-      "Removal of every parsed assignment value",
+      "Removal of every value, also from commented-out assignments",
+      "Keys and passwords written inside comments are blanked",
       "Optional comment and blank-line preservation",
       "Sorted, deduplicated output when preferred",
       "Invalid and duplicate lines marked or omitted instead of copied as secrets",
@@ -146,7 +109,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Is the generated .env.example automatically safe to commit?",
         answer:
-          "Assignment values are removed, but comments are human-written and may contain sensitive text. Always review the output before committing it.",
+          "Values are removed, also from commented-out lines, and known key formats and URL passwords in comments are blanked. A secret written as free text stays, so read the output before committing it.",
       },
       {
         question: "Should optional variables be included?",
@@ -160,7 +123,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "compare-env-and-env-example",
-    related: ["inspect", "compare", "format"],
+    related: ["score", "compare", "format"],
   },
   merge: {
     heading: "How to merge and clean .env files",
@@ -169,17 +132,18 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     steps: [
       "Load the lower- and higher-priority ENV files into File A and File B.",
       "Choose a winning file for all conflicts, or select manual resolution.",
-      "Review conflicts and download the alphabetically sorted merged file.",
+      "Keep File A's layout or sort the result, then copy or download it.",
     ],
     handles: [
-      "Keys present in only one source file",
+      "Keys only in File B added at the end, with their comments",
+      "File A's comments, order and export keywords kept",
       "Identical assignments collapsed into one line",
       "Different values resolved by explicit precedence",
       "Duplicates within each file removed before merging",
       "Malformed input rejected with the source file and line number",
     ],
     example:
-      "File A\nPORT=3000\nLOG_LEVEL=debug\n\nFile B\nPORT=8080\nAPI_URL=https://api.example.com\n\nFile B wins\nAPI_URL=https://api.example.com\nLOG_LEVEL=debug\nPORT=8080",
+      "File A\n# Server\nPORT=3000\nLOG_LEVEL=debug\n\nFile B\nPORT=8080\nAPI_URL=https://api.example.com\n\nFile B wins, File A's layout\n# Server\nPORT=8080\nLOG_LEVEL=debug\n\nAPI_URL=https://api.example.com",
     faqs: [
       {
         question: "Which file wins conflicts by default?",
@@ -189,7 +153,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Does merging preserve comments?",
         answer:
-          "No. Merge output is a clean, sorted set of assignments. Use the formatter when preserving comments is important.",
+          "Yes, with File A's layout, which is the default. Sorted output is a clean list of assignments without comments.",
       },
       {
         question: "Can EnvSift merge more than two files at once?",
@@ -236,12 +200,12 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "format-dotenv-node-docker-shell",
-    related: ["format", "merge", "inspect"],
+    related: ["format", "merge", "score"],
   },
   score: {
-    heading: "How the ENV hygiene score works",
+    heading: "How to validate an .env file",
     intro:
-      "The score starts at 100 and loses points per finding, capped per category so one noisy problem cannot hide the rest. Each finding names the variable and the fix, never the value.",
+      "Every finding names the line, the variable and the fix, never the value: syntax errors, leaked and weak secrets, duplicates and names that differ from .env.example. The score starts at 100 and loses points per finding, capped per category.",
     steps: [
       "Paste or load a .env file, and optionally the matching .env.example.",
       "Read the category breakdown and fix the highest-severity findings first.",
@@ -252,7 +216,8 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       "Secrets behind public prefixes such as NEXT_PUBLIC_, VITE_, and EXPO_PUBLIC_",
       "Empty, short, and placeholder secrets like changeme",
       "Names missing from .env or .env.example",
-      "Duplicates, invalid lines, unclosed quotes, unquoted spaces, and naming",
+      "Invalid lines, unclosed quotes, # that cuts a value, and KEY: value",
+      "Duplicates, unquoted spaces, missing ${references} and naming",
     ],
     example:
       "NEXT_PUBLIC_STRIPE_SECRET=...\nJWT_SECRET=changeme\nPORT=3000\nPORT=4000\n\nResult: public secret, weak secret, and a duplicate",
@@ -274,7 +239,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "validate-env-before-deployment",
-    related: ["inspect", "example", "why"],
+    related: ["compare", "example", "why"],
   },
   why: {
     heading: "How to debug an undefined environment variable",
@@ -312,7 +277,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "why-is-my-env-var-undefined",
-    related: ["score", "compare", "inspect"],
+    related: ["score", "compare", "example"],
   },
   send: {
     heading: "How to send an .env file securely",
@@ -327,10 +292,10 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       "ssh-ed25519 and ssh-rsa keys from github.com/<user>.keys",
       "age X25519 identities published as an envsift.pub gist",
       "Several recipients in one encrypted payload",
-      "Files that open with envsift open or the age CLI",
+      "Links and files for envsift open, and raw .age files for the age CLI",
     ],
     example:
-      "envsift.damnlabs.com/o#v1.eyJ2IjoxLCJ0byI6WyJvY3RvY2F0Il0...\n\nOpen it here, or run:\nenvsift open '<link>'",
+      "envsift.damnlabs.com/o#v2.eyJ2IjoxLCJ0byI6WyJvY3RvY2F0Il0...\n\nOpen it here, or run:\nenvsift open '<link>'",
     faqs: [
       {
         question: "Can EnvSift read what I send?",
@@ -345,11 +310,11 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Which file format is used?",
         answer:
-          "The payload is a standard age file. The .envsift file and link wrap it with a small header naming the recipients; the age bytes also decrypt with age -d -i ~/.ssh/id_ed25519.",
+          "The payload is a standard age file. The .envsift file and link add a small header that anyone who has them can read: the recipients, the time, the number of variables and, from the command line, the sender's GitHub name. Links made here compress the text before encrypting, so open them here or with envsift open. age -d -i ~/.ssh/id_ed25519 reads the file from Download .age, which is there when you set no note and no end date.",
       },
     ],
     guide: "prevent-environment-configuration-drift",
-    related: ["open", "request", "handover"],
+    related: ["open", "request", "example"],
   },
   open: {
     heading: "How to open an encrypted .env link",
@@ -362,7 +327,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     ],
     handles: [
       "OpenSSH ed25519 and RSA private keys, including passphrase-protected keys",
-      "age identities created by envsift init",
+      "age identities created by envsift key",
       "Links, .envsift files, binary .age files, and armored age files",
       "Merging the decrypted variables into an existing .env",
     ],
@@ -377,7 +342,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "What does the signature status mean?",
         answer:
-          "Links sent with envsift send --sign carry an SSH signature. EnvSift checks it against the sender's public keys on GitHub. Links made in the browser are unsigned.",
+          "envsift send signs by itself when the sender's SSH key is on their GitHub profile and no passphrase has to be typed for it. With --sign it asks for the passphrase. EnvSift checks the signature against the sender's public keys on GitHub. Links made in the browser are unsigned.",
       },
       {
         question: "Why does my key not work?",
@@ -409,7 +374,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Does the request link contain any secrets?",
         answer:
-          "No. It holds variable names, help text, and your public keys. Values are only ever typed into the form and encrypted before they leave the page.",
+          "It can: the link is not encrypted, and holds the variable names, their comments, example values that do not look secret, your note and your public keys. Keep secrets out of those. The answers are encrypted before they leave the form.",
       },
       {
         question: "Does the other person need an account?",
@@ -424,42 +389,5 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     ],
     guide: "compare-env-and-env-example",
     related: ["open", "send", "example"],
-  },
-  handover: {
-    heading: "How to hand over a project's environment",
-    intro:
-      "When a project changes hands, send its environment encrypted to the new owner and give them a checklist of the accounts and keys that need to move or be rotated.",
-    steps: [
-      "Paste the project's .env and the client's GitHub username.",
-      "Review the detected providers and add notes to the checklist.",
-      "Send the encrypted link and the markdown checklist together.",
-    ],
-    handles: [
-      "Provider detection from variable names and key formats",
-      "A markdown checklist ready for an issue, README, or email",
-      "Encryption to every SSH key on the client's GitHub account",
-      "Rotation reminders for secrets you keep access to",
-    ],
-    example:
-      "## Stripe\n- [ ] Transfer the Stripe account or invite the client\n- [ ] Rotate STRIPE_SECRET_KEY after handover",
-    faqs: [
-      {
-        question: "Does the checklist include secret values?",
-        answer:
-          "No. It lists variable names and providers only. Values travel only inside the encrypted link.",
-      },
-      {
-        question: "Why rotate keys after a handover?",
-        answer:
-          "Anyone who had the old values can still use them. Rotating after the client takes over leaves them as the only holder.",
-      },
-      {
-        question: "Which providers are detected?",
-        answer:
-          "EnvSift recognizes common providers from variable names and key formats, such as Stripe, AWS, GitHub, OpenAI, and database URLs. Anything else is listed under other variables.",
-      },
-    ],
-    guide: "prevent-environment-configuration-drift",
-    related: ["send", "request", "example"],
   },
 }
