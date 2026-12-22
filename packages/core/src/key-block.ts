@@ -59,7 +59,9 @@ function isBase64(text: string) {
 
 /** Whether base64 text reads like `NAME=`. Nobody writes `NAME==`. */
 function isEmptyAssignment(text: string) {
-  return text.endsWith("=") && !text.endsWith("==") && text.length < LONGEST_WORD
+  return (
+    text.endsWith("=") && !text.endsWith("==") && text.length < LONGEST_WORD
+  )
 }
 
 /** Whether this is the END line, also with key text in front. `FOOTER="-----END …"` is not. */

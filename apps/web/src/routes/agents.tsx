@@ -216,8 +216,7 @@ function AgentsPage() {
             <a href="#lock" className="underline underline-offset-3">
               lock
             </a>{" "}
-            below also holds other
-            agents you start from a terminal.
+            below also holds other agents you start from a terminal.
           </p>
         </Section>
 

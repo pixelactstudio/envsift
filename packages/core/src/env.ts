@@ -47,7 +47,8 @@ const NOT_PORTABLE =
 const UNCLOSED_QUOTE = "The quoted value is not closed."
 const TEXT_AFTER_QUOTE = "There is text after the closing quote."
 const HASH_CUTS = "The value stops at #; put it in quotes to keep the rest."
-const UNQUOTED_KEY = "Most tools read only the first line of a key without quotes."
+const UNQUOTED_KEY =
+  "Most tools read only the first line of a key without quotes."
 const DUPLICATE_KEY = "Duplicate key; the last value usually wins."
 const EMPTY_VALUE = "This variable has an empty value."
 

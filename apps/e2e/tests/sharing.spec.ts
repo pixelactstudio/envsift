@@ -90,7 +90,9 @@ test("send passes on the chosen variables with a note and an end date", async ({
   await page.goto("/send")
   await page
     .locator("#send-source")
-    .fill("# staging\nAPI_URL=https://api.example.test\nSESSION_SECRET=e2e-only")
+    .fill(
+      "# staging\nAPI_URL=https://api.example.test\nSESSION_SECRET=e2e-only"
+    )
   await addRecipient(page, "send")
   await page.getByRole("checkbox", { name: "SESSION_SECRET" }).uncheck()
   await page.locator("#send-lifetime").selectOption({ label: "1 day" })
