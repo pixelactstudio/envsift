@@ -1,0 +1,20 @@
+{
+  "name": "a key in a comment, with lines that lost their #",
+  "input": "A=1\n# OLD_KEY=-----BEGIN PRIVATE KEY-----\n# MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n\n# -----END PRIVATE KEY-----\nB=2",
+  "expected": {
+    "entries": [
+      {
+        "key": "A",
+        "value": "1",
+        "line": 1
+      },
+      {
+        "key": "B",
+        "value": "2",
+        "line": 7
+      }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "a certificate chain without quotes",
+  "input": "TLS_CERT=-----BEGIN CERTIFICATE-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbGU=\n-----END CERTIFICATE-----\nB=2",
+  "expected": {
+    "entries": [
+      {
+        "key": "TLS_CERT",
+        "value": "-----BEGIN CERTIFICATE-----",
+        "line": 1
+      },
+      {
+        "key": "B",
+        "value": "2",
+        "line": 9
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 1,
+        "key": "TLS_CERT"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}
