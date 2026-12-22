@@ -327,6 +327,16 @@ fn a_company_proxy_that_says_no_is_named() {
     lab.event(Action::Refused, Some(Reason::CompanyProxy));
     let requests = lab.server.requests();
     assert!(requests.iter().all(|seen| seen.starts_with("CONNECT")));
+
+    // Without encryption too. A 407 would look like an answer of the proxy of this run.
+    let lab = behind_a_company_proxy("ann:wrong", |_| {});
+    let request = format!(
+        "GET http://{OTHER}/echo HTTP/1.1\r\nHost: {OTHER}\r\n{}\r\n",
+        lab.credentials()
+    );
+    let (_, answer) = lab.ask_proxy(&request);
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    lab.event(Action::Refused, Some(Reason::CompanyProxy));
 }
 
 #[test]

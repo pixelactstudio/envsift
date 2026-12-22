@@ -529,7 +529,7 @@ impl Session<'_> {
 
         let asked = Asked::new(shared, host.clone(), &request);
         let route = shared.keys.route(&destination.target, destination.tls);
-        let memo = Memo::new(&request, route.takes_keys());
+        let mut memo = Memo::new(&request, route.takes_keys());
         memo.prepare(&mut request.headers);
         let mut findings = Findings::default();
         for (name, value) in request.headers.iter_mut() {
@@ -542,6 +542,7 @@ impl Session<'_> {
                 let address = format!("http://{}", destination.target.authority());
                 line = [address.as_bytes(), line.as_slice()].concat();
                 proxy.authorize(&mut request.headers);
+                memo.through_company = true;
             }
         }
         let mut wire = request.to_bytes(&line);
@@ -873,6 +874,8 @@ struct Memo {
     expects_continue: bool,
     /// The protocol the program wants to switch to.
     upgrade: Option<String>,
+    /// The company proxy gets the request itself and not only a tunnel.
+    through_company: bool,
 }
 
 impl Memo {
@@ -890,6 +893,7 @@ impl Memo {
             // HTTP/2 would hide the requests that follow.
             upgrade: (has("upgrade") && !upgrade.is_empty() && !upgrade.contains("h2c"))
                 .then_some(upgrade),
+            through_company: false,
         }
     }
 
@@ -922,6 +926,10 @@ fn relay(
     let mut findings = Findings::default();
     let mut response = first;
     loop {
+        if response.status == 407 && memo.through_company {
+            // The program would take it for an answer of this proxy.
+            return Ok(Relayed::Refused(Reason::CompanyProxy));
+        }
         let framing =
             http::response_framing(&memo.method, &mut response).map_err(io::Error::other)?;
         let server_open = response.version == 1

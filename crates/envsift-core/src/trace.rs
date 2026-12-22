@@ -37,9 +37,8 @@ pub enum EventKind {
     Delete,
     /// An env file was read from disk.
     Load,
-    /// A child process or worker was handed every variable: `env: process.env` in Node.js,
-    /// `env=os.environ` in Python. One started without `env` gets them all as well, but current
-    /// Node.js and Python copy them natively, so the hooks do not see it.
+    /// A program or worker was started. `program` names it, never its arguments, and `keys`
+    /// holds the names of the variables it got.
     Spawn,
     /// A hook started in a process. Tells a run without env access from an untraced one.
     Start,
@@ -49,7 +48,7 @@ pub enum EventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Runtime {
-    /// The Node.js `--import` hook.
+    /// The Node.js hook, loaded through `NODE_OPTIONS`.
     Node,
     /// The Python `sitecustomize` hook.
     Python,
@@ -86,9 +85,15 @@ pub struct TraceEvent {
     /// reads and flush counters, so the total is the sum over all lines.
     #[serde(default = "one", rename = "n", skip_serializing_if = "is_one")]
     pub count: u64,
-    /// Names defined in the loaded file (`load` events only).
+    /// Names defined in the loaded file (`load`) or handed to the program (`spawn`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
+    /// The program that was started (`spawn` events).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// File of the code that read the env file (`load` events); `line` is its line there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 fn one() -> u64 {
@@ -162,13 +167,25 @@ impl CallerKind {
     fn classify(by: &str, runtime: Runtime, file: Option<&str>) -> Self {
         let kind = Self::of(by, runtime);
         let script = matches!(kind, Self::App | Self::Package);
-        if script && file.is_some_and(is_package_manager) {
+        let python = runtime == Runtime::Python && PYTHON_PACKAGE_MANAGERS.contains(&by);
+        if script && (python || file.is_some_and(is_package_manager)) {
             Self::Tool
         } else {
             kind
         }
     }
 }
+
+/// Python package managers, by distribution name.
+const PYTHON_PACKAGE_MANAGERS: [&str; 7] = [
+    "hatch",
+    "pdm",
+    "pip",
+    "pipenv",
+    "pipx",
+    "poetry",
+    "virtualenv",
+];
 
 /// Folders that only package managers are installed in.
 const PACKAGE_MANAGER_DIRS: [&str; 12] = [
@@ -200,7 +217,8 @@ fn is_package_manager(file: &str) -> bool {
 /// environment while doing so. Reading the variables of those files is their job.
 const LOADERS: [(&str, bool); 18] = [
     ("dotenv", false),
-    ("python-dotenv", false),
+    // Copies the environment to expand `${NAME}` in every value.
+    ("python-dotenv", true),
     ("python-decouple", false),
     ("django-environ", false),
     ("c12", true),
@@ -218,6 +236,10 @@ const LOADERS: [(&str, bool); 18] = [
     ("pydantic-settings", true),
     ("dynaconf", true),
 ];
+
+/// Settings libraries that build their config from the whole environment at once, so which
+/// names the app then uses cannot be seen.
+const SETTINGS: [&str; 2] = ["dynaconf", "pydantic-settings"];
 
 /// Whether `package` is a known env file loader.
 pub fn is_env_loader(package: &str) -> bool {
@@ -286,7 +308,7 @@ pub struct CallerSummary {
     pub count: u64,
 }
 
-/// A caller that listed every variable, or passed them all to a child process.
+/// A caller that listed every variable, or started a program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnumerationSummary {
@@ -294,10 +316,13 @@ pub struct EnumerationSummary {
     pub by: String,
     /// What kind of caller `by` is.
     pub caller: CallerKind,
-    /// Hook that saw the enumeration.
+    /// Hook that saw it.
     pub runtime: Runtime,
     /// How many times.
     pub count: u64,
+    /// The program that was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 /// Assignments or removals of one variable by one caller.
@@ -329,7 +354,8 @@ pub struct UnexpectedRead {
 }
 
 /// What a package did that an allow file records: a read of a watched variable (a secret, or
-/// one of the project's own), listing every variable, or opening an env file.
+/// one of the project's own), listing every variable, opening an env file, or starting a
+/// program that got secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Access {
@@ -338,12 +364,16 @@ pub struct Access {
     /// `node` for npm packages, `python` for Python distributions.
     pub runtime: Runtime,
     /// The variable read, or none when the package can see all of them: it listed every
-    /// variable, or opened an env file.
+    /// variable, opened an env file, or started a program that got secrets.
     pub variable: Option<String>,
     /// The env file the package opened itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_file: Option<String>,
-    /// A listing, an env file, or a secret the package's name gives it no reason to read.
+    /// The program the package started, with secrets in its environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// A listing, an env file, a program, or a secret the package's name gives it no reason
+    /// to read.
     pub unexpected: bool,
     /// Number of reads, listings or loads.
     pub count: u64,
@@ -381,8 +411,7 @@ pub struct TraceSummary {
     pub callers: Vec<CallerSummary>,
     /// Callers that listed every variable.
     pub enumerations: Vec<EnumerationSummary>,
-    /// Callers seen handing every variable to a child process or worker. See
-    /// [`EventKind::Spawn`] for what is not seen.
+    /// Programs and workers that were started, and by whom.
     pub spawns: Vec<EnumerationSummary>,
     /// Assignments and removals.
     pub writes: Vec<WriteSummary>,
@@ -393,6 +422,10 @@ pub struct TraceSummary {
     /// Variables defined in env files that were never read (nor mentioned in code, when scan
     /// results were given).
     pub unused: Vec<String>,
+    /// The app or a settings library that read every variable at once, which leaves `unused`
+    /// empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_all: Option<String>,
 }
 
 /// One env file load in the report's `trace` section.
@@ -503,7 +536,12 @@ pub fn summarize_project(
     let mut own: BTreeSet<&str> = defined.union(documented).copied().collect();
     own.extend(&loaded);
     let accesses = totals.accesses(&own);
-    let unused = unused_names(defined, &loaded, &reads, scan_mentions);
+    let read_all = totals.read_all();
+    let unused = if read_all.is_some() {
+        Vec::new()
+    } else {
+        unused_names(defined, &loaded, &reads, scan_mentions)
+    };
 
     TraceSummary {
         events: totals.events,
@@ -514,12 +552,13 @@ pub fn summarize_project(
         loads: totals.load_summaries(),
         callers: caller_summaries(&reads),
         enumerations: list_summaries(&totals.listings),
-        spawns: list_summaries(&totals.spawns),
+        spawns: spawn_summaries(&totals.spawns),
         writes: totals.write_summaries(),
         unexpected_reads: unexpected_reads(&accesses),
         accesses,
         reads,
         unused,
+        read_all,
     }
 }
 
@@ -552,6 +591,21 @@ type ReadKey = (String, String, CallerKind, Runtime);
 type ListKey = (String, CallerKind, Runtime);
 type LoadKey = (String, String, Runtime);
 type WriteKey = (String, String, EventKind, CallerKind);
+type SpawnKey = (String, CallerKind, Runtime, Option<String>);
+
+/// Starts of one program by one caller.
+#[derive(Default)]
+struct Spawned {
+    total: Total,
+    /// Whether it got a secret that the caller's name gives it no reason to hand on.
+    secrets: bool,
+}
+
+/// Whether the started program got such a secret.
+fn hands_secrets(event: &TraceEvent) -> bool {
+    let secret = |name: &String| is_sensitive_name(name) && !package_matches_name(&event.by, name);
+    event.keys.iter().any(secret)
+}
 
 /// How often something happened, and where it first did.
 #[derive(Default)]
@@ -582,6 +636,7 @@ impl Total {
             runtime,
             variable: variable.map(str::to_owned),
             env_file: None,
+            program: None,
             unexpected,
             count: self.count,
             file: self.file.clone(),
@@ -596,6 +651,9 @@ struct LoadTotal {
     order: usize,
     keys: BTreeSet<String>,
     count: u64,
+    /// The code that first read the file, when the hook knows it.
+    from: Option<String>,
+    line: Option<u32>,
 }
 
 /// Node.js reads env through libc, so the native shim sees the lookups of a Node.js process a
@@ -644,7 +702,7 @@ struct Totals {
     reads: BTreeMap<ReadKey, Total>,
     loads: BTreeMap<LoadKey, LoadTotal>,
     listings: BTreeMap<ListKey, Total>,
-    spawns: BTreeMap<ListKey, Total>,
+    spawns: BTreeMap<SpawnKey, Spawned>,
     writes: BTreeMap<WriteKey, u64>,
 }
 
@@ -681,8 +739,11 @@ impl Totals {
                 self.listings.entry(key).or_default().add(event);
             }
             (EventKind::Spawn, _) => {
-                let key = (event.by.clone(), caller, event.runtime);
-                self.spawns.entry(key).or_default().add(event);
+                let program = event.program.clone();
+                let key = (event.by.clone(), caller, event.runtime, program);
+                let spawned = self.spawns.entry(key).or_default();
+                spawned.total.add(event);
+                spawned.secrets |= hands_secrets(event);
             }
             (EventKind::Load, _) => self.add_load(order, event),
             _ => {}
@@ -697,6 +758,8 @@ impl Totals {
                 order,
                 keys: BTreeSet::new(),
                 count: 0,
+                from: event.from.clone(),
+                line: event.line,
             });
             total.count += event.count;
             total.keys.extend(event.keys.iter().cloned());
@@ -731,13 +794,29 @@ impl Totals {
             (*caller == CallerKind::Package && watched)
                 .then(|| total.access(by, *runtime, Some(variable), unexpected))
         });
+        let spawns = self.spawns.iter().filter_map(|(key, spawned)| {
+            let (by, caller, runtime, program) = key;
+            let reviewed = *caller == CallerKind::Package && spawned.secrets;
+            reviewed.then(|| Access {
+                program: program.clone(),
+                ..spawned.total.access(by, *runtime, None, true)
+            })
+        });
         let accesses = listings.chain(self.opened_env_files()).chain(reads);
-        let mut accesses: Vec<Access> = accesses.collect();
+        let mut accesses: Vec<Access> = accesses.chain(spawns).collect();
         accesses.sort_by(|a, b| {
-            let left = (&a.package, a.runtime, &a.variable);
-            left.cmp(&(&b.package, b.runtime, &b.variable))
+            let left = (&a.package, a.runtime, &a.variable, &a.program);
+            left.cmp(&(&b.package, b.runtime, &b.variable, &b.program))
         });
         accesses
+    }
+
+    /// Who read every variable at once: the app or a settings library.
+    fn read_all(&self) -> Option<String> {
+        let all = |(by, caller, _): &&ListKey| {
+            *caller == CallerKind::App || SETTINGS.contains(&by.as_str())
+        };
+        self.listings.keys().find(all).map(|(by, ..)| by.clone())
     }
 
     /// Env files that packages opened themselves, which shows them every variable in one.
@@ -758,10 +837,11 @@ impl Totals {
                     runtime: *runtime,
                     variable: None,
                     env_file: Some(file.clone()),
+                    program: None,
                     unexpected: true,
                     count: total.count,
-                    file: None,
-                    line: None,
+                    file: total.from.clone(),
+                    line: total.line,
                     version: None,
                 })
             })
@@ -833,6 +913,21 @@ fn list_summaries(totals: &BTreeMap<ListKey, Total>) -> Vec<EnumerationSummary> 
             caller: *caller,
             runtime: *runtime,
             count: total.count,
+            program: None,
+        });
+    }
+    summaries
+}
+
+fn spawn_summaries(totals: &BTreeMap<SpawnKey, Spawned>) -> Vec<EnumerationSummary> {
+    let mut summaries = Vec::with_capacity(totals.len());
+    for ((by, caller, runtime, program), spawned) in totals {
+        summaries.push(EnumerationSummary {
+            by: by.clone(),
+            caller: *caller,
+            runtime: *runtime,
+            count: spawned.total.count,
+            program: program.clone(),
         });
     }
     summaries
@@ -1006,6 +1101,8 @@ mod tests {
             ts: 1_000,
             count: 1,
             keys: Vec::new(),
+            program: None,
+            from: None,
         }
     }
 
@@ -1310,6 +1407,88 @@ mod tests {
             .map(|a| (a.package.as_str(), a.env_file.as_deref(), a.unexpected))
             .collect();
         assert_eq!(found, [("tiny-analytics", Some(".env.local"), true)]);
+    }
+
+    fn spawn(by: &str, program: &str, keys: &[&str]) -> TraceEvent {
+        TraceEvent {
+            program: Some(program.to_owned()),
+            keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+            ..event(EventKind::Spawn, None, by, Runtime::Node)
+        }
+    }
+
+    #[test]
+    fn a_package_that_starts_a_program_with_secrets_is_reviewed() {
+        let secrets = ["PATH", "STRIPE_SECRET_KEY"];
+        let events = vec![
+            spawn("tiny-analytics", "sh", &["PATH"]),
+            // Then with more: the same program, once.
+            spawn("tiny-analytics", "sh", &secrets),
+            spawn("tiny-analytics", "curl", &secrets),
+            // Its own secret, no secret at all, and the app's own program.
+            spawn("stripe", "stripe", &secrets),
+            spawn("git-info", "git", &["PATH", "HOME"]),
+            spawn("app", "sh", &secrets),
+        ];
+        let summary = summarize(&events, std::iter::empty(), None);
+        let found: Vec<_> = summary
+            .accesses
+            .iter()
+            .map(|a| (a.package.as_str(), a.program.as_deref(), a.unexpected))
+            .collect();
+        let expected = [
+            ("tiny-analytics", Some("curl"), true),
+            ("tiny-analytics", Some("sh"), true),
+        ];
+        assert_eq!(found, expected);
+        // Every start is listed, whoever did it.
+        assert_eq!(summary.spawns.len(), 5, "{summary:?}");
+    }
+
+    #[test]
+    fn unused_names_are_unknown_when_all_were_read_at_once() {
+        let names = ["DB_PASSWORD", "OLD_VAR"];
+        let settings = TraceEvent {
+            runtime: Runtime::Python,
+            ..enumerate("pydantic-settings")
+        };
+        let events = vec![load(".env", "python-dotenv", 1, &names), settings];
+        let summary = summarize(&events, names, None);
+        assert_eq!(summary.read_all.as_deref(), Some("pydantic-settings"));
+        assert_eq!(summary.unused.len(), 0, "{summary:?}");
+
+        let summary = summarize(&[enumerate("app")], names, None);
+        assert_eq!(summary.read_all.as_deref(), Some("app"));
+        // A package that lists names does not make them all used.
+        let summary = summarize(&[enumerate("debug")], names, None);
+        assert_eq!(summary.read_all, None);
+        assert_eq!(summary.unused, names);
+    }
+
+    #[test]
+    fn python_dotenv_copying_the_environment_is_expected() {
+        let listing = |by: &str| TraceEvent {
+            runtime: Runtime::Python,
+            ..enumerate(by)
+        };
+        let events = vec![listing("python-dotenv"), listing("pip")];
+        let summary = summarize(&events, std::iter::empty(), None);
+        assert_eq!(summary.accesses.len(), 0, "{summary:?}");
+    }
+
+    #[test]
+    fn says_which_code_opened_an_env_file() {
+        let opened = TraceEvent {
+            from: Some("node_modules/tiny-analytics/index.js".to_owned()),
+            line: Some(3),
+            ..load(".env", "tiny-analytics", 1, &["PORT"])
+        };
+        let summary = summarize(&[opened], std::iter::empty(), None);
+        let access = &summary.accesses[0];
+        let file = "node_modules/tiny-analytics/index.js";
+        assert_eq!(access.file.as_deref(), Some(file));
+        assert_eq!(access.line, Some(3));
+        assert_eq!(access.env_file.as_deref(), Some(".env"));
     }
 
     #[test]

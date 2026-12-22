@@ -249,6 +249,8 @@ envsift mask -- docker compose config
 
 It does not change the command's environment.
 
+[`envsift trace`](./cli.md#envsift-trace) scrubs the output of the command it runs the same way.
+
 ## The MCP server
 
 `envsift mcp` speaks MCP over stdio (protocol revision 2025-06-18; clients asking for 2025-03-26
@@ -267,7 +269,7 @@ tells the agent to ask you to run `envsift team set <NAME>` or edit `.env` yours
 
 ## The scrubber
 
-`exec`, `mask` and `run_with_env` hide the same secrets, whatever environment they use: those in
+`exec`, `mask`, `run_with_env` and `trace` hide the same secrets, whatever environment they use: those in
 every env file of the repository (templates excluded, commented-out values included), in every team
 environment you can open, and in variables of the current environment that look secret.
 

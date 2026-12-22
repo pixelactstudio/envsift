@@ -85,6 +85,16 @@ impl Launch {
     }
 }
 
+/// A command without a lock.
+impl From<Command> for Launch {
+    fn from(command: Command) -> Self {
+        Self {
+            command,
+            is_locked: false,
+        }
+    }
+}
+
 /// Prepares a command for an agent or a person. When a locked agent asked for it, it gets a lock
 /// of its own.
 pub fn launch(program: &str, arguments: &[String], folder: &Path) -> Result<Launch, CliError> {
@@ -93,10 +103,7 @@ pub fn launch(program: &str, arguments: &[String], folder: &Path) -> Result<Laun
     }
     let mut command = Command::new(program);
     command.args(arguments).current_dir(folder);
-    Ok(Launch {
-        command,
-        is_locked: false,
-    })
+    Ok(command.into())
 }
 
 /// The name of a variable of this process, as the command knows it.

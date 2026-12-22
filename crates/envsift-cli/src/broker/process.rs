@@ -1,8 +1,8 @@
 //! Running a child process with its stdout and stderr piped through a [`Scrubber`].
 //!
-//! [`run_streaming`] (exec, mask) copies scrubbed output to envsift's own stdout and stderr as
-//! it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed
-//! output up to a limit, gives the child no stdin and stops it after a timeout.
+//! [`run_streaming`] (exec, mask, trace) copies scrubbed output to envsift's own stdout and
+//! stderr as it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed output up
+//! to a limit, gives the child no stdin and stops it after a timeout.
 //!
 //! The scrubber holds back bytes that may be the start of a secret. When a command pauses, for
 //! example at a prompt, a few held-back bytes are shown after [`PAUSE`].
@@ -48,13 +48,24 @@ pub fn run_streaming(
     program: &str,
     scrubber: &Scrubber,
 ) -> Result<Finished, CliError> {
+    run_streaming_to(launch, program, scrubber, io::stdout())
+}
+
+/// [`run_streaming`] with the command's standard output going to `sink`, for a caller whose own
+/// standard output holds something else.
+pub fn run_streaming_to<W: Write + Send>(
+    launch: &mut Launch,
+    program: &str,
+    scrubber: &Scrubber,
+    sink: W,
+) -> Result<Finished, CliError> {
     let command = &mut launch.command;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = child::spawn(command, program)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     thread::scope(|scope| {
-        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, io::stdout(), scrubber)));
+        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, sink, scrubber)));
         let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, io::stderr(), scrubber)));
         let code = child::wait_for(&mut child, program, launch.is_locked);
         let pumps = [out, err].into_iter().flatten();

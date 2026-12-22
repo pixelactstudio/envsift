@@ -42,9 +42,8 @@ struct Frame {
 /// The content of a frame, piece by piece.
 #[derive(Clone, Default)]
 struct Content {
+    /// Starts with the part for the next byte.
     mask: [u8; 4],
-    /// Where in the mask the next byte is.
-    phase: usize,
     left: u64,
 }
 
@@ -56,13 +55,15 @@ impl Content {
 
     /// Takes the mask off the next bytes, or puts it on.
     fn mask(&mut self, bytes: &mut [u8]) {
-        for (byte, mask) in bytes
-            .iter_mut()
-            .zip(self.mask.iter().cycle().skip(self.phase))
-        {
-            *byte ^= mask;
+        // Zeros change nothing, and that is what everything from a server has.
+        if self.mask != [0; 4] {
+            for part in bytes.chunks_mut(4) {
+                for (byte, mask) in part.iter_mut().zip(self.mask) {
+                    *byte ^= mask;
+                }
+            }
+            self.mask.rotate_left(bytes.len() % 4);
         }
-        self.phase = (self.phase + bytes.len()) % self.mask.len();
         self.left -= bytes.len() as u64;
     }
 }
@@ -109,7 +110,6 @@ impl Header {
             content: Content {
                 // Servers send without a mask, which is the same as one of zeros.
                 mask: mask.try_into().unwrap_or_default(),
-                phase: 0,
                 left,
             },
         }))
