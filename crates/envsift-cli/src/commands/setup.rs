@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use envsift_core::compose::{self, COMPOSE_FILES, Service};
+use envsift_core::parser::parse;
 use envsift_core::schema::{self, Generate, Schema, SchemaItem};
-use envsift_crypto::dotenv;
 use inquire::validator::Validation;
 use inquire::{CustomUserError, InquireError, Password, PasswordDisplayMode, Text};
 use serde::Serialize;
@@ -86,7 +86,7 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
 
     let target = ctx.root.join(TARGET_FILE);
     let existing_text = Zeroizing::new(read_optional(&target)?.unwrap_or_default());
-    let existing = dotenv::to_pairs(dotenv::parse(&existing_text));
+    let existing = parse(&existing_text).into_pairs();
     let services = load_services(ctx, &existing);
     let team = load_team(ctx, args);
     let sources = Sources {
@@ -126,7 +126,7 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
             .iter()
             .map(|(name, value, _)| (name.clone(), value.clone()))
             .collect();
-        let text = merge::apply(&existing_text, &values);
+        let text = merge::apply(&existing_text, &values)?;
         write_private(&target, text.as_bytes())?;
     }
     let gitignore_updated = gitignore::ensure_ignored(&ctx.root, TARGET_FILE)?;

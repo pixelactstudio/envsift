@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::envfiles::EnvFile;
+use crate::envfiles::{EnvFile, main_example};
 use crate::parser::{self, Entry};
 use crate::report::Score;
 use crate::rules::{Severity, rules};
@@ -177,7 +177,8 @@ pub struct FindingInput<'a> {
 /// Every finding for a project, most severe first.
 pub fn compute(input: &FindingInput<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for file in input.env_files {
+    // A link has the problems of the file behind it; one report is enough.
+    for file in input.env_files.iter().filter(|file| !file.is_link()) {
         file_findings(file, input, &mut findings);
         if !file.is_example() {
             for entry in file.document.unique_entries() {
@@ -373,7 +374,10 @@ fn same_secret_findings(env_files: &[EnvFile], findings: &mut Vec<Finding>) {
     let rules = rules();
     // name -> value -> (environments, files). Values stay in memory only.
     let mut groups: BTreeMap<&str, ValueGroups<'_>> = BTreeMap::new();
-    for file in env_files.iter().filter(|file| !file.is_example()) {
+    let real_files = env_files
+        .iter()
+        .filter(|file| !file.is_example() && !file.is_link());
+    for file in real_files {
         let environment = match file.environment.as_str() {
             "default" | "local" => "development",
             other => other,
@@ -420,8 +424,7 @@ fn example_findings(input: &FindingInput<'_>, findings: &mut Vec<Finding>) {
     if needed.is_empty() {
         return;
     }
-    let examples: Vec<&EnvFile> = input.env_files.iter().filter(|f| f.is_example()).collect();
-    let Some(example) = examples.first() else {
+    let Some(example) = main_example(input.env_files) else {
         let title = "No .env.example".to_owned();
         let detail = format!(
             "The project uses {} variables but does not list them for new contributors.",
@@ -432,8 +435,10 @@ fn example_findings(input: &FindingInput<'_>, findings: &mut Vec<Finding>) {
         findings.push(finding.fix(fix));
         return;
     };
-    let documented: BTreeSet<&str> = examples
+    let documented: BTreeSet<&str> = input
+        .env_files
         .iter()
+        .filter(|file| file.is_example())
         .flat_map(|file| file.document.keys())
         .collect();
     let path = example.path.as_str();
@@ -503,6 +508,7 @@ mod tests {
         EnvFile {
             path: path.to_owned(),
             environment: environment_of(file_name),
+            link_to: None,
             document: parse(text),
             gitignored: true,
             tracked: false,
@@ -553,6 +559,21 @@ mod tests {
         let ids: Vec<&str> = findings.iter().map(|finding| finding.id.as_str()).collect();
         assert!(ids.contains(&"duplicate-key:.env:A:2"));
         assert!(ids.contains(&"invalid-line:.env:3"));
+    }
+
+    #[test]
+    fn a_linked_file_is_reported_once() {
+        let env = env_file(".env", "A=1\nA=2\n");
+        let mut link = env_file("apps/web/.env", "A=1\nA=2\n");
+        link.link_to = Some(".env".to_owned());
+        link.tracked = true;
+        let findings = compute_for(&[env, link], &[usage("A")]);
+        let duplicates = findings
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::DuplicateKey);
+        assert_eq!(duplicates.count(), 1);
+        let committed = FindingKind::CommittedEnvFile;
+        assert!(findings.iter().all(|finding| finding.kind != committed));
     }
 
     #[test]

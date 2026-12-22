@@ -3,10 +3,13 @@
   "input": "MESSAGE=\"first line\\\"\nsecond line\"\nPORT=3000",
   "expected": {
     "entries": [
-      { "key": "MESSAGE", "value": "first line\"\nsecond line", "line": 1 },
+      { "key": "MESSAGE", "value": "first line\\\"\nsecond line", "line": 1 },
       { "key": "PORT", "value": "3000", "line": 3 }
     ],
     "issues": [],
     "duplicateKeys": []
+  },
+  "node": {
+    "MESSAGE": "first line\\"
   }
 }
