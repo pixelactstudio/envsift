@@ -130,6 +130,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     (
         "open",
         &[
+            ("envsift open", "asks for the link"),
             (
                 "envsift open staging.age --merge",
                 "preview, then merge into your env files",

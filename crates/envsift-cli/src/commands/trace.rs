@@ -40,10 +40,11 @@ use super::{CommandResult, Context};
 
 use crate::broker::caller::Person;
 use crate::broker::lock::{self, Launch};
-use crate::broker::{process, values};
+use crate::broker::{process, project_base, values};
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
-use crate::share::child;
+use crate::share::files::check_link;
+use crate::share::{child, prompt};
 
 const DEFAULT_OUT: &str = "envsift-trace.jsonl";
 
@@ -240,7 +241,7 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
     if args.raw {
         Person::at_terminal()?;
     }
-    let run = Run::prepare(ctx, args)?;
+    let run = Run::prepare(ctx, args, prompt::interactive())?;
     let (exit_code, timed_out) = trace_command(ctx, &run)?;
     run.finished(exit_code, timed_out)
 }
@@ -257,11 +258,13 @@ struct Run {
 }
 
 impl Run {
-    /// Reads the allow file and empties the trace file, before the command runs.
-    fn prepare(ctx: &Context, args: &TraceArgs) -> Result<Self, CliError> {
+    /// Reads the allow file and empties the trace file, before the command runs. With `can_ask`
+    /// a person can say that a link out of the project is theirs.
+    fn prepare(ctx: &Context, args: &TraceArgs, can_ask: bool) -> Result<Self, CliError> {
         let allow_path = ctx.root.join(allow_name(args));
-        let allow = read_allow_file(ctx, args, &allow_path)?;
         let trace_file = absolute(&ctx.root.join(&args.out))?;
+        check_links(ctx, args, &allow_path, &trace_file, can_ask)?;
+        let allow = read_allow_file(ctx, args, &allow_path)?;
         if let Err(error) = fs::write(&trace_file, b"") {
             return Err(CliError::io("could not create the trace file", error));
         }
@@ -495,6 +498,35 @@ fn compare(ctx: &Context, files: &[PathBuf]) -> CommandResult {
 fn allow_name(args: &TraceArgs) -> &Path {
     let chosen = args.check.as_deref().or(args.save.as_deref());
     chosen.unwrap_or(Path::new(DEFAULT_ALLOW_FILE))
+}
+
+/// A cloned repository can bring links at the paths that trace writes on its own. A path that a
+/// person typed is theirs.
+fn check_links(
+    ctx: &Context,
+    args: &TraceArgs,
+    allow_path: &Path,
+    trace_file: &Path,
+    can_ask: bool,
+) -> Result<(), CliError> {
+    // This file is emptied before every run, so no link is followed, also not one that stays in
+    // the project: it could lead to an env file.
+    if args.out == Path::new(DEFAULT_OUT) && trace_file.is_symlink() {
+        let message = format!("{DEFAULT_OUT} is a link, and trace empties that file");
+        let error = CliError::failed("trace_link", message);
+        return Err(error.next_step("delete the link, or name the file with `--out`"));
+    }
+    // A link to another file of the project fails when that file is read as an allow file.
+    if args.save.is_some() && allow_name(args) == Path::new(DEFAULT_ALLOW_FILE) {
+        // The folder while there is no file, so that the message shows where the link leads.
+        // What is not there yet is made inside the project.
+        let folder = allow_path.parent().unwrap_or(&ctx.root);
+        let there = |path: &&Path| path.exists() || path.is_symlink();
+        if let Some(path) = [allow_path, folder].into_iter().find(there) {
+            check_link(&project_base(&ctx.root), path, can_ask)?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads the allow file before the command runs, so a missing or broken one fails fast. A

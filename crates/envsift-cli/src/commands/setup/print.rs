@@ -10,6 +10,7 @@ use serde::Serialize;
 use super::plan::{Entry, Plan, Proposal, Source, State, docs_for};
 use super::probe::{Check, Status};
 use super::session::{Session, groups};
+use crate::error::{Advice, CliError};
 use crate::output::Output;
 use crate::ui::{Column, Page, Table, Text, Tone, dim, link, mark, next_step, plural, strong};
 
@@ -26,8 +27,8 @@ pub struct SetupReport {
     /// The app, when `--app` or `--all` picked it.
     #[serde(skip_serializing_if = "Option::is_none")]
     app: Option<String>,
-    /// The example file.
-    example: String,
+    /// The example file. `None` when there is none.
+    example: Option<String>,
     /// The file to write.
     file: String,
     /// Whether this only shows what would happen.
@@ -42,10 +43,25 @@ pub struct SetupReport {
     missing: Vec<Missing>,
     /// Variables left blank that nothing says the app needs.
     skipped: Vec<String>,
+    /// Variables with a value from the example that only stands in for a key of one's own.
+    stand_ins: Vec<String>,
+    /// Variables that the code reads and that no example file has.
+    unlisted: Vec<String>,
     gitignore_updated: bool,
     /// Results of `--check`.
     #[serde(skip_serializing_if = "Option::is_none")]
     checks: Option<Vec<Check>>,
+    /// Why nothing could be written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Refusal>,
+}
+
+#[derive(Serialize)]
+struct Refusal {
+    kind: &'static str,
+    message: String,
+    why: Option<String>,
+    next: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -74,7 +90,7 @@ impl SetupReport {
     ) -> Self {
         let mut report = Self {
             app: plan.app.clone(),
-            example: plan.example.clone(),
+            example: (!plan.is_from_code).then(|| plan.example.clone()),
             file: plan.file.clone(),
             dry_run,
             written: !session.filled.is_empty(),
@@ -82,8 +98,11 @@ impl SetupReport {
             kept: Vec::new(),
             missing: Vec::new(),
             skipped: Vec::new(),
+            stand_ins: Vec::new(),
+            unlisted: plan.unlisted.clone(),
             gitignore_updated: session.gitignore_updated,
             checks,
+            error: None,
         };
         for (at, entry) in plan.entries.iter().enumerate() {
             let name = entry.item.name.clone();
@@ -92,6 +111,9 @@ impl SetupReport {
                 .as_ref()
                 .filter(|_| dry_run && entry.is_ready());
             if let Some(proposal) = session.filled.get(&at).or(would_fill) {
+                if entry.is_stand_in && proposal.source == Source::Default {
+                    report.stand_ins.push(name.clone());
+                }
                 let source = proposal.source.label();
                 report.filled.push(Filled { name, source });
                 continue;
@@ -101,7 +123,12 @@ impl SetupReport {
                 continue;
             }
             match &entry.state {
-                State::Set(_) => report.kept.push(name),
+                State::Set(_) => {
+                    if entry.is_stand_in {
+                        report.stand_ins.push(name.clone());
+                    }
+                    report.kept.push(name);
+                }
                 State::Needed(reason) | State::Ready(reason) => report.missing.push(Missing {
                     name,
                     reason: reason.clone(),
@@ -114,8 +141,25 @@ impl SetupReport {
         report
     }
 
+    /// The report of a run that `error` stopped before it wrote anything.
+    pub fn stopped_by(session: &Session<'_>, plan: &Plan, error: &CliError) -> Self {
+        let Advice { why, next, .. } = error.advice();
+        Self {
+            error: Some(Refusal {
+                kind: error.kind(),
+                message: error.message(),
+                why,
+                next,
+            }),
+            ..Self::new(session, plan, None, false)
+        }
+    }
+
     /// Whether the user still has something to do.
     pub fn has_problems(&self) -> bool {
+        if self.error.is_some() {
+            return true;
+        }
         let silent = |check: &Check| check.status == Status::Silent;
         let unreachable = self.checks.iter().flatten().any(silent);
         !self.dry_run && (!self.missing.is_empty() || unreachable)
@@ -150,6 +194,7 @@ impl SetupReport {
             );
         }
         self.add_missing(&mut page);
+        self.add_stand_ins(&mut page);
         self.add_skipped(&mut page, plan, session);
         self.add_checks(&mut page);
         page
@@ -175,6 +220,18 @@ impl SetupReport {
         page.end_section();
     }
 
+    fn add_stand_ins(&self, page: &mut Page) {
+        let Some(example) = self.example.as_ref().filter(|_| !self.stand_ins.is_empty()) else {
+            return;
+        };
+        page.section("Stand-ins", &plural(self.stand_ins.len(), "value"));
+        page.line(dim(format!(
+            "{example} has no real key for these. Replace them when you use this."
+        )));
+        page.line(self.stand_ins.join(", "));
+        page.end_section();
+    }
+
     fn add_skipped(&self, page: &mut Page, plan: &Plan, session: &Session<'_>) {
         if self.skipped.is_empty() {
             return;
@@ -190,9 +247,11 @@ impl SetupReport {
             Text::join(counts, ", ")
         };
         page.section("Left blank", &plural(self.skipped.len(), "value"));
-        page.line(dim(
-            "Nothing in the code or the example file says that the app needs them.",
-        ));
+        page.line(dim(if plan.is_from_code {
+            "Nothing in the code says that the app needs them."
+        } else {
+            "Nothing in the code or the example file says that the app needs them."
+        }));
         page.line(names);
         page.end_section();
     }
@@ -247,6 +306,8 @@ impl SetupReport {
             out.next_step(command, "writes these and asks for the rest");
         } else if !self.missing.is_empty() {
             out.next_step(command, "asks for what is still needed");
+        } else if !self.stand_ins.is_empty() {
+            out.next_step(command, "asks for your own keys");
         }
         let first = groups(plan)
             .into_iter()

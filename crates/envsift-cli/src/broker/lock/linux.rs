@@ -211,6 +211,10 @@ fn prepare_in(folder: Folder, ctx: &Context, program: &str) -> Result<Prepared, 
     fs::write(folder.spec(), serde_json::to_vec(&spec)?).map_err(making)?;
 
     let here = EnvFiles::of_project(&project);
+    // Every app can have a policy of its own. Once seen, a program inside cannot delete its rules.
+    for folder in &here.folders {
+        policy::folders(&ctx.paths.state, folder)?;
+    }
     let base = BaseDirs::new();
     let home = base.as_ref().map_or(project.as_path(), BaseDirs::home_dir);
     let elsewhere = EnvFiles::of_home(home);

@@ -10,6 +10,7 @@ mod terminal;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 
 use common::{Setup, stderr, stdout};
 
@@ -93,7 +94,12 @@ fn open_asks_where_the_values_go() {
     assert!(setup.read(".gitignore").contains("/.env\n"));
 
     // What is left is one change, and `--merge` goes straight to it.
-    let merge = [("Merge into .env?", "\r")];
+    let sure = "Nobody signed this. Replace your value of DB_URL?";
+    let merge = [("Merge into .env?", "\r"), (sure, "\r")];
+    let (code, screen) = open(&setup, &[link, "--merge"], &merge);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(setup.read(".env").starts_with("DB_URL=old # mine\n"));
+    let merge = [("Merge into .env?", "\r"), (sure, "y\r")];
     let (code, screen) = open(&setup, &[link, "--merge"], &merge);
     assert_eq!(code, Some(0), "{screen}");
     assert!(setup.read(".env").starts_with("DB_URL=new # mine\n"));
@@ -103,6 +109,7 @@ fn open_asks_where_the_values_go() {
         ("Merge into other.env?", "Choose\r"),
         ("space: pick", "DB_URL"),
         ("DB_URL", " \r"),
+        (sure, "y\r"),
     ];
     let (code, screen) = open(&setup, &[link, "--merge", "other.env"], &choose);
     assert_eq!(code, Some(0), "{screen}");
@@ -119,7 +126,7 @@ fn open_asks_before_it_writes_where_others_can_read_or_choose() {
 
     // A file in git.
     setup.write(".env", "TOKEN=old\n");
-    let mut git = std::process::Command::new("git");
+    let mut git = Command::new("git");
     let git = git.args(["add", ".env"]).current_dir(setup.work.path());
     assert!(git.status().unwrap().success());
     let question = "TOKEN would be committed. Write there anyway?";
@@ -127,7 +134,11 @@ fn open_asks_before_it_writes_where_others_can_read_or_choose() {
     assert_eq!(code, Some(0), "{screen}");
     assert!(screen.contains("Nothing written."), "{screen}");
     assert_eq!(setup.read(".env"), "TOKEN=old\n");
-    let yes = [(question, "y\r"), ("Merge into .env?", "\r")];
+    let yes = [
+        (question, "y\r"),
+        ("Merge into .env?", "\r"),
+        ("Replace your value of TOKEN?", "y\r"),
+    ];
     let (code, screen) = open(&setup, &[link, "--merge"], &yes);
     assert_eq!(code, Some(0), "{screen}");
     assert_eq!(setup.read(".env"), "TOKEN=not-a-real-token\n");
@@ -136,7 +147,7 @@ fn open_asks_before_it_writes_where_others_can_read_or_choose() {
     let shared = setup.config.path().join("shared.env");
     fs::write(&shared, "").unwrap();
     fs::remove_file(&env).unwrap();
-    let mut git = std::process::Command::new("git");
+    let mut git = Command::new("git");
     let git = git.args(["rm", "-qf", "--cached", ".env"]);
     assert!(
         git.current_dir(setup.work.path())
@@ -156,6 +167,153 @@ fn open_asks_before_it_writes_where_others_can_read_or_choose() {
     assert!(screen.contains("shared.env"), "{screen}");
     let text = fs::read_to_string(&shared).unwrap();
     assert_eq!(text, "TOKEN=not-a-real-token\n");
+}
+
+/// A command that gets another one as its last arguments, with the same surroundings.
+fn around(inner: &Command, words: &[&str]) -> Command {
+    let mut outer = Command::new(words[0]);
+    outer
+        .args(&words[1..])
+        .arg(inner.get_program())
+        .args(inner.get_args())
+        .current_dir(inner.get_current_dir().unwrap());
+    for (name, value) in inner.get_envs() {
+        match value {
+            Some(value) => outer.env(name, value),
+            None => outer.env_remove(name),
+        };
+    }
+    outer
+}
+
+#[test]
+fn the_terminal_is_normal_after_the_question_for_a_link() {
+    let setup = Setup::new();
+    setup.write(".env", VALUES);
+    let link = setup.send(&[])["link"].as_str().unwrap().to_owned();
+    let key = setup.bob.private.to_str().unwrap();
+    let open = setup.command(&["open", "-i", key, "--write", "written.env"]);
+    let script = "\"$0\" \"$@\" > log; echo \"code $?\"; stty -a";
+    let run = |typed: &str| {
+        let shell = around(&open, &["sh", "-c", script]);
+        let run = terminal::in_terminal(&shell, &[("Paste the link", typed)]);
+        let screen = stdout(&run);
+        assert!(screen.contains(" icanon"), "{screen}");
+        assert!(!screen.contains("-echo "), "{screen}");
+        assert!(screen.contains("\u{1b}[?2004l"), "{screen}");
+        screen
+    };
+    // Ctrl-Z does nothing, as in every other question. Ctrl-C stops.
+    let stopped = run("\u{1a}\u{3}");
+    assert!(stopped.contains("code 3"), "{stopped}");
+    assert!(!setup.work.path().join("written.env").exists());
+    let written = run(&format!("{link}\r"));
+    assert!(written.contains("code 0"), "{written}");
+    assert_eq!(setup.read("written.env"), VALUES);
+    assert!(setup.read("log").contains("written.env"));
+}
+
+/// An env file that makes a link longer than a line that a terminal reads itself.
+fn long_values() -> String {
+    let mut state = 7_u64;
+    let mut word = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        format!("{state:016x}")
+    };
+    let lines = (0..200).map(|at| format!("V{at}={}{}{}\n", word(), word(), word()));
+    lines.collect()
+}
+
+#[test]
+fn a_long_link_becomes_a_file_or_is_pasted() {
+    let setup = Setup::new();
+    setup.write(".env", &long_values());
+    let args = ["send", "--to", "bob"];
+    let all = ("Which variables do you want to send?", "\r");
+    let question = "too many for some chats";
+    let (code, screen) = in_terminal(&setup, &args, &[all, (question, "\r")]);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(!screen.contains("/o#v2."), "{screen}");
+    let opened = setup.open(&["env.envsift"]);
+    assert_eq!(stdout(&opened), long_values());
+
+    let link = setup.send(&[])["link"].as_str().unwrap().to_owned();
+    assert!(link.len() > 5000, "{}", link.len());
+    let place = "What do you want to do with 200 variables?";
+    let paste = format!("\u{1b}[200~{link}\n\u{1b}[201~");
+    let shown = format!("{} characters", link.len() + 1);
+    let steps = [
+        ("Paste the link", paste.as_str()),
+        (shown.as_str(), "\r"),
+        (place, "Show\r"),
+    ];
+    let (code, screen) = open(&setup, &[], &steps);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(screen.contains("V199="), "{screen}");
+    assert!(
+        !screen.contains("/o#v2."),
+        "the link stays hidden: {screen}"
+    );
+
+    // What is typed shows up, also after a correction.
+    let steps = [
+        ("Paste the link", "env.envsifz"),
+        ("env.envsifz", "\u{7f}t"),
+        ("env.envsift", "\r"),
+        (place, "Stop\r"),
+    ];
+    let (code, screen) = open(&setup, &[], &steps);
+    assert_eq!(code, Some(0), "{screen}");
+
+    // A terminal that does not mark a paste, and a chat that broke the link.
+    let (start, end) = link.split_at(3000);
+    let typed = format!("{start}\r{end}\r");
+    let steps = [("Paste the link", typed.as_str()), (place, "Stop\r")];
+    let (code, screen) = open(&setup, &[], &steps);
+    assert_eq!(code, Some(0), "{screen}");
+    let (code, screen) = open(&setup, &[], &[("Paste the link", "\u{3}")]);
+    assert_eq!(code, Some(3), "{screen}");
+}
+
+#[test]
+fn the_ssh_agent_signs() {
+    let mut setup = Setup::new();
+    setup.write(".env", VALUES);
+    let alice = common::ed25519_key(1, setup.config.path(), "alice");
+    fs::set_permissions(&alice.private, fs::Permissions::from_mode(0o600)).unwrap();
+    let _alice = common::mock_user(&mut setup.server, "alice", &[&alice.public]);
+    let command = setup.command(&["send", "--to", "bob", "--json", "--from", "alice"]);
+    // The agent ends with the command that it starts.
+    let script = "ssh-add -q \"$0\" && exec \"$@\"";
+    let key = alice.private.to_str().unwrap();
+    let mut agent = around(&command, &["ssh-agent", "sh", "-c", script, key]);
+    let sent = agent.output().unwrap();
+    assert!(sent.status.success(), "{}", stderr(&sent));
+    let report: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(report["signed"], true, "{}", stderr(&sent));
+    let opened = setup.open(&[report["link"].as_str().unwrap()]);
+    assert!(stderr(&opened).contains("Signed by alice"));
+}
+
+#[test]
+fn a_first_key_is_only_made_for_those_who_need_it() {
+    let setup = Setup::new();
+    let identity = setup.config.path().join("identity.txt");
+    fs::create_dir(setup.config.path().join(".ssh")).unwrap();
+    common::ed25519_key(1, &setup.config.path().join(".ssh"), "id_ed25519");
+    let question = "Make a separate key for secrets anyway?";
+    let (code, screen) = in_terminal(&setup, &["key"], &[(question, "\r")]);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(screen.contains("envsift key check"), "{screen}");
+    assert!(!identity.exists());
+    let (code, screen) = in_terminal(&setup, &["key"], &[(question, "y\r")]);
+    assert_eq!(code, Some(0), "{screen}");
+    assert!(identity.exists());
+    // Now there is nothing left to ask.
+    let (code, screen) = in_terminal(&setup, &["key"], &[]);
+    assert_eq!(code, Some(0), "{screen}");
 }
 
 #[test]
