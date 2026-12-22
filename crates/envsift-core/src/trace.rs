@@ -164,11 +164,13 @@ impl CallerKind {
     }
 
     /// [`CallerKind::of`], also recognising package managers by the caller file.
-    fn classify(by: &str, runtime: Runtime, file: Option<&str>) -> Self {
+    pub fn classify(by: &str, runtime: Runtime, file: Option<&str>) -> Self {
         let kind = Self::of(by, runtime);
         let script = matches!(kind, Self::App | Self::Package);
         let python = runtime == Runtime::Python && PYTHON_PACKAGE_MANAGERS.contains(&by);
-        if script && (python || file.is_some_and(is_package_manager)) {
+        // pnpm 12 is a native program.
+        let native = kind == Self::Program && by == "pnpm";
+        if native || (script && (python || file.is_some_and(is_package_manager))) {
             Self::Tool
         } else {
             kind
@@ -323,6 +325,12 @@ pub struct EnumerationSummary {
     /// The program that was started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// First caller file, when the hook knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// First caller line, when the hook knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 /// Assignments or removals of one variable by one caller.
@@ -398,9 +406,12 @@ pub struct TraceSummary {
     pub skipped_lines: usize,
     /// Distinct process ids.
     pub processes: usize,
-    /// Processes in which the Node.js or Python hook ran, package managers' own aside. Zero
-    /// means nothing was traced.
+    /// Processes in which the Node.js or Python hook ran. A package manager's own counts only
+    /// when it ran a dependency's install script. Zero means nothing was traced.
     pub hooked: usize,
+    /// Package manager processes the hooks ran in.
+    #[serde(skip)]
+    pub managers: usize,
     /// Hooks that wrote at least one event.
     pub runtimes: Vec<Runtime>,
     /// Env files read, in the order they were first read.
@@ -427,6 +438,40 @@ pub struct TraceSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_all: Option<String>,
 }
+
+/// One thing the app or a package did in a run: a read, a listing, a program it started or an
+/// env file it loaded. Reading the variables of the files it loads is a loader's job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deed {
+    /// `app` or a package.
+    pub by: String,
+    /// Hook that saw it.
+    pub runtime: Runtime,
+    /// `read`, `enumerate`, `spawn` or `load`.
+    pub kind: EventKind,
+    /// The variable, program or env file; none for a listing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where it first happened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// 1-based line in `file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// What two runs did differently.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Comparison {
+    /// Done only by the newer run.
+    pub added: Vec<Deed>,
+    /// Done only by the older run.
+    pub removed: Vec<Deed>,
+}
+
+/// What makes two deeds the same, wherever in the code they happened.
+type DeedKey = (String, Runtime, EventKind, Option<String>);
 
 /// One env file load in the report's `trace` section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +507,87 @@ pub struct ReportTrace {
 }
 
 impl TraceSummary {
+    /// Keeps only what `package` did, and who saw `variable`: its reads, and the listings and
+    /// programs that see it with all the others.
+    pub fn narrow(&mut self, package: Option<&str>, variable: Option<&str>) {
+        let by = |who: &str| package.is_none_or(|package| package == who);
+        let named = |name: &str| variable.is_none_or(|variable| variable == name);
+        self.loads.retain(|load| by(&load.loader));
+        self.reads
+            .retain(|read| by(&read.by) && named(&read.variable));
+        self.writes
+            .retain(|write| by(&write.by) && named(&write.variable));
+        self.enumerations.retain(|listing| by(&listing.by));
+        self.spawns.retain(|spawn| by(&spawn.by));
+        self.unexpected_reads
+            .retain(|read| by(&read.by) && named(&read.variable));
+        self.accesses
+            .retain(|access| by(&access.package) && access.variable.as_deref().is_none_or(named));
+        self.callers = caller_summaries(&self.reads);
+        if package.is_some() {
+            self.unused.clear();
+            self.read_all = None;
+        }
+        self.unused.retain(|name| named(name));
+    }
+
+    /// What `newer` does that this run did not, and the other way round.
+    pub fn compare(&self, newer: &Self) -> Comparison {
+        let (old, new) = (self.deeds(), newer.deeds());
+        let only = |one: &BTreeMap<DeedKey, Deed>, other: &BTreeMap<DeedKey, Deed>| -> Vec<_> {
+            let found = one.iter().filter(|(key, _)| !other.contains_key(*key));
+            found.map(|(_, deed)| deed.clone()).collect()
+        };
+        Comparison {
+            added: only(&new, &old),
+            removed: only(&old, &new),
+        }
+    }
+
+    fn deeds(&self) -> BTreeMap<DeedKey, Deed> {
+        let own = |caller| matches!(caller, CallerKind::App | CallerKind::Package);
+        let deed = |by: &str, runtime, kind, name: Option<&str>| Deed {
+            by: by.to_owned(),
+            runtime,
+            kind,
+            name: name.map(str::to_owned),
+            file: None,
+            line: None,
+        };
+        let mut deeds = Vec::new();
+        for read in &self.reads {
+            if own(read.caller) && !is_env_loader(&read.by) {
+                let name = Some(read.variable.as_str());
+                deeds.push(Deed {
+                    file: read.file.clone(),
+                    line: read.line,
+                    ..deed(&read.by, read.runtime, EventKind::Read, name)
+                });
+            }
+        }
+        let listings = self
+            .enumerations
+            .iter()
+            .map(|it| (EventKind::Enumerate, it));
+        let starts = self.spawns.iter().map(|it| (EventKind::Spawn, it));
+        for (kind, it) in listings.chain(starts) {
+            if own(it.caller) {
+                let found = deed(&it.by, it.runtime, kind, it.program.as_deref());
+                deeds.push(Deed {
+                    file: it.file.clone(),
+                    line: it.line,
+                    ..found
+                });
+            }
+        }
+        for load in &self.loads {
+            let name = Some(load.file.as_str());
+            deeds.push(deed(&load.loader, load.runtime, EventKind::Load, name));
+        }
+        let key = |it: &Deed| (it.by.clone(), it.runtime, it.kind, it.name.clone());
+        deeds.into_iter().map(|it| (key(&it), it)).collect()
+    }
+
     /// Converts the summary into the report's `trace` section. Reads of the same variable by
     /// the same caller in different runtimes are added up.
     pub fn to_report(&self) -> ReportTrace {
@@ -547,7 +673,8 @@ pub fn summarize_project(
         events: totals.events,
         skipped_lines: 0,
         processes: totals.pids.len(),
-        hooked: totals.hooked.difference(&totals.managers).count(),
+        hooked: totals.hooked_processes(),
+        managers: totals.managers.len(),
         runtimes: totals.runtimes.iter().copied().collect(),
         loads: totals.load_summaries(),
         callers: caller_summaries(&reads),
@@ -698,6 +825,8 @@ struct Totals {
     hooked: BTreeSet<u32>,
     /// Processes running a package manager.
     managers: BTreeSet<u32>,
+    /// Processes that started a program for a package: a package manager running its script.
+    scripted: BTreeSet<u32>,
     runtimes: BTreeSet<Runtime>,
     reads: BTreeMap<ReadKey, Total>,
     loads: BTreeMap<LoadKey, LoadTotal>,
@@ -739,6 +868,9 @@ impl Totals {
                 self.listings.entry(key).or_default().add(event);
             }
             (EventKind::Spawn, _) => {
+                if caller == CallerKind::Package {
+                    self.scripted.insert(event.pid);
+                }
                 let program = event.program.clone();
                 let key = (event.by.clone(), caller, event.runtime, program);
                 let spawned = self.spawns.entry(key).or_default();
@@ -748,6 +880,11 @@ impl Totals {
             (EventKind::Load, _) => self.add_load(order, event),
             _ => {}
         }
+    }
+
+    fn hooked_processes(&self) -> usize {
+        let checked = |pid: &&u32| !self.managers.contains(pid) || self.scripted.contains(pid);
+        self.hooked.iter().filter(checked).count()
     }
 
     fn add_load(&mut self, order: usize, event: &TraceEvent) {
@@ -914,6 +1051,8 @@ fn list_summaries(totals: &BTreeMap<ListKey, Total>) -> Vec<EnumerationSummary> 
             runtime: *runtime,
             count: total.count,
             program: None,
+            file: total.file.clone(),
+            line: total.line,
         });
     }
     summaries
@@ -928,6 +1067,8 @@ fn spawn_summaries(totals: &BTreeMap<SpawnKey, Spawned>) -> Vec<EnumerationSumma
             runtime: *runtime,
             count: spawned.total.count,
             program: program.clone(),
+            file: spawned.total.file.clone(),
+            line: spawned.total.line,
         });
     }
     summaries
@@ -1570,10 +1711,82 @@ mod tests {
         let npm = start("/usr/lib/node_modules/npm/bin/npm-cli.js", 1);
         let alone = std::slice::from_ref(&npm);
         let summary = summarize(alone, std::iter::empty(), None);
-        assert_eq!(summary.hooked, 0);
-        let events = [npm, start("test.mjs", 2)];
+        assert_eq!((summary.hooked, summary.managers), (0, 1));
+        let events = [npm.clone(), start("test.mjs", 2)];
         let summary = summarize(&events, std::iter::empty(), None);
         assert_eq!(summary.hooked, 1);
+
+        // A dependency's install script, run by the package manager itself, is checked.
+        let script = TraceEvent {
+            pid: 1,
+            ..spawn("sneaky-install", "sh", &["STRIPE_SECRET_KEY"])
+        };
+        let summary = summarize(&[npm, script], std::iter::empty(), None);
+        assert_eq!(summary.hooked, 1);
+        assert_eq!(summary.accesses[0].program.as_deref(), Some("sh"));
+    }
+
+    #[test]
+    fn a_native_package_manager_is_a_tool() {
+        let events = [native("PNPM_CACHE_KEY", "pnpm", 1)];
+        let summary = summarize(&events, std::iter::empty(), None);
+        assert_eq!(summary.reads[0].caller, CallerKind::Tool);
+    }
+
+    #[test]
+    fn narrows_to_a_package_or_a_variable() {
+        let events = [
+            read("API_TOKEN", "app"),
+            read("API_TOKEN", "fake-pkg"),
+            read("PORT", "fake-pkg"),
+            enumerate("debug"),
+        ];
+        let summary = summarize(&events, ["API_TOKEN", "OLD"], None);
+        let pairs = |summary: &TraceSummary| -> Vec<(String, String)> {
+            let reads = summary.reads.iter();
+            reads.map(|r| (r.variable.clone(), r.by.clone())).collect()
+        };
+        let pair = |variable: &str, by: &str| (variable.to_owned(), by.to_owned());
+
+        let mut package = summary.clone();
+        package.narrow(Some("fake-pkg"), None);
+        let expected = [pair("API_TOKEN", "fake-pkg"), pair("PORT", "fake-pkg")];
+        assert_eq!(pairs(&package), expected);
+        assert_eq!(package.enumerations.len(), 0);
+        assert_eq!(package.unused.len(), 0);
+
+        let mut variable = summary;
+        variable.narrow(None, Some("API_TOKEN"));
+        let expected = [pair("API_TOKEN", "app"), pair("API_TOKEN", "fake-pkg")];
+        assert_eq!(pairs(&variable), expected);
+        // A listing sees the variable too.
+        assert_eq!(variable.enumerations.len(), 1);
+        assert_eq!(variable.callers.len(), 2);
+    }
+
+    #[test]
+    fn compares_what_two_runs_did() {
+        let run = |events: &[TraceEvent]| summarize(events, std::iter::empty(), None);
+        let old = run(&[read("PORT", "app"), read("PORT", "fake-pkg")]);
+        let new = run(&[
+            read("PORT", "app"),
+            read("API_TOKEN", "fake-pkg"),
+            enumerate("fake-pkg"),
+        ]);
+        let found = old.compare(&new);
+        let shown = |deeds: &[Deed]| -> Vec<(EventKind, Option<String>)> {
+            deeds.iter().map(|d| (d.kind, d.name.clone())).collect()
+        };
+        let added = [
+            (EventKind::Read, Some("API_TOKEN".to_owned())),
+            (EventKind::Enumerate, None),
+        ];
+        assert_eq!(shown(&found.added), added);
+        assert_eq!(
+            shown(&found.removed),
+            [(EventKind::Read, Some("PORT".to_owned()))]
+        );
+        assert_eq!(new.compare(&new), Comparison::default());
     }
 
     #[test]

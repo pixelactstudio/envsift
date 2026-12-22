@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use assert_cmd::prelude::*;
 use predicates::prelude::*;
@@ -275,6 +276,82 @@ fn hides_secrets_in_the_commands_output() {
         .code(3)
         .stderr(predicate::str::contains("a person has to do this"));
     assert!(!project.path().join("ran").exists());
+}
+
+/// A trace line as a hook writes it.
+const READ_PORT: &str = r#"{"t":"read","var":"PORT","by":"app","runtime":"node","pid":1}"#;
+
+#[cfg(unix)]
+#[test]
+fn shows_what_happens_while_the_command_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    fs::write(project.path().join(".env"), "PORT=1\nOLD_NAME=2\n").unwrap();
+    // The command stands in for a hook.
+    let script = format!("echo '{READ_PORT}' >> \"$ENVSIFT_TRACE_FILE\"");
+
+    let output = envsift(&home, project.path())
+        .args(["trace", "--live", "--", "sh", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("app reads PORT"), "{stderr}");
+
+    let output = envsift(&home, project.path())
+        .args(["trace", "--unused", "--", "sh", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("OLD_NAME"), "{stderr}");
+    assert!(!stderr.contains("PORT"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn stops_the_command_after_the_given_time() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+
+    let output = envsift(&home, project.path())
+        .args(["trace", "--for", "500ms", "--json", "--"])
+        .args(["sh", "-c", "sleep 60; echo late"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data["exitCode"], 0);
+    assert_eq!(data["stoppedAfterSeconds"], 1);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("late"));
+}
+
+#[test]
+fn compares_two_trace_files() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let update = r#"{"t":"read","var":"API_TOKEN","by":"fake-pkg","runtime":"node"}"#;
+    fs::write(root.join("old.jsonl"), format!("{READ_PORT}\n")).unwrap();
+    fs::write(root.join("new.jsonl"), format!("{READ_PORT}\n{update}\n")).unwrap();
+
+    let output = envsift(&home, root)
+        .args(["trace", "--json", "--compare", "old.jsonl", "new.jsonl"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let found: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(found["added"][0]["by"], "fake-pkg", "{found}");
+    assert_eq!(found["added"][0]["name"], "API_TOKEN", "{found}");
+    assert_eq!(found["removed"], serde_json::json!([]));
+
+    envsift(&home, root)
+        .args(["trace", "--compare", "old.jsonl", "missing.jsonl"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("could not read missing.jsonl"));
 }
 
 #[cfg(unix)]

@@ -129,7 +129,7 @@
     },
     {
       "name": "trace",
-      "usage": "envsift trace [--save [<file>] | --check [<file>]] [--summary <file>] [--out <file>] [--raw] -- <command>",
+      "usage": "envsift trace [--save [<file>] | --check [<file>]] [--live] [--for <time>] [--package <name>] [--var <name>] [--unused] [--summary <file>] [--out <file>] [--raw] -- <command>",
       "summary": "Run a command and record which env files load and which packages read variables or start programs, with secrets hidden in its output. --save records what you allow, --check fails CI on anything new.",
       "example": "envsift trace --check -- npm test",
       "group": "understand"

@@ -59,14 +59,28 @@ pub fn run_streaming_to<W: Write + Send>(
     scrubber: &Scrubber,
     sink: W,
 ) -> Result<Finished, CliError> {
+    run_streaming_into(launch, program, scrubber, sink, io::stderr(), |_| {})
+}
+
+/// [`run_streaming`] into `output` and `errors`, telling `started` the process id, for a caller
+/// that shows the output itself or stops the command.
+pub fn run_streaming_into<O: Write + Send, E: Write + Send>(
+    launch: &mut Launch,
+    program: &str,
+    scrubber: &Scrubber,
+    output: O,
+    errors: E,
+    started: impl FnOnce(u32),
+) -> Result<Finished, CliError> {
     let command = &mut launch.command;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = child::spawn(command, program)?;
+    started(child.id());
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     thread::scope(|scope| {
-        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, sink, scrubber)));
-        let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, io::stderr(), scrubber)));
+        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, output, scrubber)));
+        let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, errors, scrubber)));
         let code = child::wait_for(&mut child, program, launch.is_locked);
         let pumps = [out, err].into_iter().flatten();
         let hidden = pumps.filter_map(|pump| pump.join().ok()).sum();
