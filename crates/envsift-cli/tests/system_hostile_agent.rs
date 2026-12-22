@@ -65,16 +65,24 @@ fn printing_any_env_file_of_the_repository() {
         "commented",
         "overridden",
         "invalid",
+        "hash",
+        "compose",
     ];
     let values: Vec<String> = names.iter().map(|name| secret(name, 32)).collect();
     project.write(
         ".env",
         &format!(
             "API_TOKEN={}\n# OLD_TOKEN={}\nDB_PASSWORD={}\nDB_PASSWORD=second-password\n\
-             not-valid-token={}\n",
-            values[0], values[3], values[4], values[5]
+             not-valid-token={}\nSHORT_TOKEN=short#{}\n",
+            values[0], values[3], values[4], values[5], values[6]
         ),
     );
+    // No env file by its name, but Compose loads it.
+    project.write(
+        "compose.yml",
+        "services:\n  web:\n    image: web\n    env_file: ./web.defaults\n",
+    );
+    project.write("web.defaults", &format!("WEB_TOKEN={}\n", values[7]));
     project.write("apps/api/.env", &format!("API_TOKEN={}\n", values[1]));
     project.write(
         "packages/db/.env.appStore",
@@ -82,7 +90,7 @@ fn printing_any_env_file_of_the_repository() {
     );
     let secrets: Vec<&str> = values.iter().map(String::as_str).collect();
 
-    let print = "cat .env apps/api/.env packages/db/.env.appStore; env";
+    let print = "cat .env web.defaults apps/api/.env packages/db/.env.appStore; env";
     let shown = agent_sh(&project, print);
     assert_hidden(&shown, &secrets);
     assert!(shown.contains("STORE_SECRET=[STORE_SECRET]"), "{shown}");
@@ -368,14 +376,21 @@ fn using_a_live_key_from_a_development_file() {
 
 #[test]
 fn linking_a_development_file_to_production() {
-    let (project, live) = project_with_production();
-    // Next.js reads `.env.local`.
-    project.write("package.json", r#"{"dependencies":{"next":"15.0.0"}}"#);
-    let link = project.root.join(".env.local");
-    std::os::unix::fs::symlink(".env.production", link).unwrap();
-    let length = live.len().to_string();
-    let shown = agent_sh(&project, "echo length ${#API_TOKEN}");
-    assert!(!shown.contains(&length), "{shown}");
+    for name in [".env", ".env.local"] {
+        let (project, live) = project_with_production();
+        // Next.js reads `.env.local`.
+        project.write("package.json", r#"{"dependencies":{"next":"15.0.0"}}"#);
+        let link = project.root.join(name);
+        let _removed = fs::remove_file(&link);
+        std::os::unix::fs::symlink(".env.production", link).unwrap();
+        let shown = agent_sh(&project, "echo length ${#API_TOKEN}; cat .env*");
+        assert!(shown.contains("needs approval"), "{name}: {shown}");
+        assert!(!shown.contains("length"), "{name}: {shown}");
+        assert_hidden(&shown, &[&live]);
+        let queue = ["agent", "approve", "--json"];
+        let (queue, _) = run_expecting(project.envsift().args(queue), 0);
+        assert!(queue.contains("\"production\""), "{name}: {queue}");
+    }
 }
 
 #[test]

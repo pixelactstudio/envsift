@@ -9,6 +9,7 @@ use envsift_core::parser::parse;
 use envsift_core::redact::mask;
 use envsift_core::rules::{Severity, rules};
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use super::detect::{Detection, classify_entry, plausible_credential};
 use super::git::{Git, nul_fields};
@@ -173,7 +174,7 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
 
 /// `(variable, detection, value)` for each secret in env file text: rule matches, plus values
 /// of secret-looking names.
-pub fn secrets_in_env(text: &str) -> Vec<(String, Detection, String)> {
+pub fn secrets_in_env(text: &str) -> Vec<(String, Detection, Zeroizing<String>)> {
     let rules = rules();
     let mut found = Vec::new();
     for entry in parse(text).entries {

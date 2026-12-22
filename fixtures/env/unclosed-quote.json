@@ -1,9 +1,23 @@
 {
-  "name": "unclosed quote consumes the rest of the file",
-  "input": "BROKEN=\"never closed\nNEXT=1",
+  "name": "an unclosed quote takes one line",
+  "input": "BROKEN=\"never closed\nNEXT=1\nALSO='open # note\nLAST=\"ok\"",
   "expected": {
-    "entries": [{ "key": "BROKEN", "value": "\"never closed\nNEXT=1", "line": 1 }],
-    "issues": [{ "severity": "error", "line": 1, "key": "BROKEN" }],
+    "entries": [
+      { "key": "BROKEN", "value": "\"never closed", "line": 1 },
+      { "key": "NEXT", "value": "1", "line": 2 },
+      { "key": "ALSO", "value": "'open", "line": 3 },
+      { "key": "LAST", "value": "ok", "line": 4 }
+    ],
+    "issues": [
+      { "severity": "error", "line": 1, "key": "BROKEN" },
+      { "severity": "error", "line": 3, "key": "ALSO" }
+    ],
     "duplicateKeys": []
+  },
+  "node": {
+    "BROKEN": "never closed\nNEXT=1\nALSO='open # note\nLAST=",
+    "NEXT": null,
+    "ALSO": null,
+    "LAST": null
   }
 }

@@ -2,6 +2,7 @@
 
 use std::io;
 
+use envsift_core::writer::Unwritable;
 use serde_json::{Value, json};
 
 /// Exit code for a successful run.
@@ -200,6 +201,12 @@ impl CliError {
             Self::Failed { kind, .. } => kind,
             Self::Explained { error, .. } => error.kind(),
         }
+    }
+}
+
+impl From<Unwritable> for CliError {
+    fn from(error: Unwritable) -> Self {
+        Self::failed("unwritable_value", error.to_string())
     }
 }
 

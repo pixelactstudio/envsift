@@ -487,7 +487,7 @@ fn store_value(
     refuse_strange_link(&path)?;
     let existing = read_optional(&path)?.unwrap_or_default();
     let incoming: team_env::Values = vec![(name.to_owned(), value.clone())];
-    let merged = merge::apply(&existing, &incoming);
+    let merged = merge::apply(&existing, &incoming)?;
     write_private(&path, merged.as_bytes())?;
     Ok(file_name)
 }

@@ -11,6 +11,7 @@ use envsift_core::envfiles::{self, EnvFile, environment_of};
 use envsift_core::frameworks::{self, Framework};
 use envsift_core::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name};
+use envsift_core::workspace::Workspace;
 use envsift_crypto::identity::Identities;
 use envsift_crypto::team::{self, Team};
 use serde::Serialize;
@@ -54,6 +55,8 @@ pub struct Variable {
     pub name: String,
     /// Value. Never print it.
     pub value: Zeroizing<String>,
+    /// The value as other tools read the same line, when they disagree. Hide it too.
+    pub other_reading: Option<Zeroizing<String>>,
     /// Files that define it, the one that wins first.
     pub defined_in: Vec<String>,
 }
@@ -154,6 +157,7 @@ fn from_team(env: &str, values: team_env::Values) -> EnvValues {
         let variable = Variable {
             name: name.clone(),
             value,
+            other_reading: None,
             defined_in: vec![file.clone()],
         };
         by_name.insert(name, variable);
@@ -179,11 +183,13 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
     let framework = frameworks::primary(&detected);
     let order = load_order(framework, env);
     let canonical = canonical_env(env);
-    // `.env.prod` belongs to `production` too, although no framework lists it.
+    // `.env.prod` and `production.env` belong to `production` too, although no framework lists
+    // them. Only Cloudflare's tools read `.dev.vars`.
     let mut loaded: Vec<&EnvFile> = candidates
         .iter()
         .copied()
         .filter(|file| file.environment == canonical && !order.contains(&file.path))
+        .filter(|file| !file.path.starts_with(".dev.vars"))
         .collect();
     loaded.extend(order.iter().filter_map(|path| {
         let mut files = candidates.iter().copied();
@@ -204,7 +210,8 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
                 .and_modify(|variable| variable.defined_in.push(file.path.clone()))
                 .or_insert_with(|| Variable {
                     name: entry.key.clone(),
-                    value: Zeroizing::new(entry.value.clone()),
+                    value: entry.value.clone(),
+                    other_reading: entry.other_reading.clone(),
                     defined_in: vec![file.path.clone()],
                 });
         }
@@ -294,25 +301,35 @@ pub fn scrub_set(
     identities: Option<&Identities>,
     loaded: &[Variable],
 ) -> Result<Scrubber, CliError> {
-    let mut pairs: team_env::Values = loaded
-        .iter()
-        .map(|variable| (variable.name.clone(), variable.value.clone()))
-        .collect();
-    let folders = scrubbed_folders(&ctx.root);
+    let mut pairs: team_env::Values = Vec::new();
+    for variable in loaded {
+        for value in std::iter::once(&variable.value).chain(&variable.other_reading) {
+            pairs.push((variable.name.clone(), value.clone()));
+        }
+    }
+    let mut folders = scrubbed_folders(&ctx.root);
     for folder in &folders {
-        for file in discover(folder)? {
+        let workspace = Workspace::discover(folder)
+            .map_err(|error| failed("env_files", error.to_string()))?;
+        for file in &workspace.env_files {
             if file.is_example() {
                 continue;
             }
             // Values that a later line overrides are in the file too, and `cat` prints them.
             for entry in &file.document.entries {
-                pairs.push((entry.key.clone(), Zeroizing::new(entry.value.clone())));
+                for value in entry.readings() {
+                    pairs.push((entry.key.clone(), Zeroizing::new(value.to_owned())));
+                }
             }
-            let text = std::fs::read(folder.join(&file.path)).map(Zeroizing::new);
+            let text = std::fs::read(workspace.root.join(&file.path)).map(Zeroizing::new);
             if let Ok(text) = text {
                 pairs.extend(written_values(&String::from_utf8_lossy(&text)));
             }
         }
+    }
+    let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
+    if !folders.contains(&root) {
+        folders.push(root);
     }
     for folder in folders.iter().filter(|folder| Team::exists(folder)) {
         pairs.extend(team_pairs(ctx, folder, identity, identities)?);
@@ -352,18 +369,13 @@ fn written_values(text: &str) -> team_env::Values {
     found
 }
 
-/// Folders whose env files must not show up in output: the project, the repository around it, and
-/// the repository envsift was started in (`-C` may point somewhere else).
+/// Repositories whose env files must not show up in output: the one around the project and the one
+/// envsift was started in (`-C` may point somewhere else).
 fn scrubbed_folders(root: &Path) -> Vec<PathBuf> {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let mut folders = vec![project_base(&root)];
-    let started_in = std::env::current_dir().ok().map(|dir| project_base(&dir));
-    for folder in [Some(root), started_in].into_iter().flatten() {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
-    folders
+    let project = project_base(root);
+    let started_in = std::env::current_dir().map(|folder| project_base(&folder));
+    let other = started_in.ok().filter(|folder| *folder != project);
+    std::iter::once(project).chain(other).collect()
 }
 
 /// Values of every team environment the user can decrypt. Environments that fail are skipped:

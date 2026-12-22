@@ -1,0 +1,13 @@
+{
+  "name": "a backslash before the closing quote",
+  "input": "PATH_A='C:\\dir\\'\nPATH_B=\"C:\\dir\\\\\"\nNEXT=1",
+  "expected": {
+    "entries": [
+      { "key": "PATH_A", "value": "C:\\dir\\", "line": 1 },
+      { "key": "PATH_B", "value": "C:\\dir\\\\", "line": 2 },
+      { "key": "NEXT", "value": "1", "line": 3 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

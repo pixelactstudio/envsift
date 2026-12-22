@@ -1047,6 +1047,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "yaml-rust2",
+ "zeroize",
 ]
 
 [[package]]

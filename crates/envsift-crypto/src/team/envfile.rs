@@ -14,10 +14,15 @@ use zeroize::Zeroizing;
 
 use super::config::is_valid_member_name;
 use super::datakey::{DataKey, VALUE_PREFIX};
-use crate::dotenv::is_valid_name;
 use crate::error::{Error, Result};
 use crate::identity::Identities;
 use crate::keys::PublicKey;
+
+/// Whether an env file can have a variable with this name (dotenv allows `-` and `.`).
+fn is_valid_name(name: &str) -> bool {
+    let is_valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    !name.is_empty() && name.chars().all(is_valid)
+}
 
 /// Start of the first line.
 pub const HEADER_PREFIX: &str = "# envsift:v1 env=";

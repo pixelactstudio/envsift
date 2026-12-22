@@ -27,7 +27,7 @@ const MAX_KEY_BYTES: u64 = 64 * 1024;
 const MAX_ENTRIES: usize = 500_000;
 
 /// Folders never searched below a root, on top of the scanner's list.
-const EXTRA_SKIP_DIRS: &[&str] = &[".cache", ".Trash", "Library", ".npm", ".cargo"];
+const EXTRA_SKIP_DIRS: &[&str] = &[".cache", ".Trash", "Library", ".npm", ".cargo", ".envsift"];
 
 /// Tool config files with tokens, relative to the home directory.
 const CONFIG_FILES: &[(&str, Source)] = &[
@@ -188,7 +188,7 @@ impl Collector {
                 continue;
             };
             let value = if hit.rule.id == PRIVATE_KEY_RULE {
-                entry.value.clone()
+                entry.value.as_str().to_owned()
             } else {
                 entry.value[hit.start..hit.end].to_owned()
             };

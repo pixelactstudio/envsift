@@ -388,6 +388,7 @@ mod tests {
                 .map(|(name, value)| Variable {
                     name: (*name).into(),
                     value: Zeroizing::new((*value).into()),
+                    other_reading: None,
                     defined_in: vec![".env".into()],
                 })
                 .collect(),
@@ -432,6 +433,7 @@ mod tests {
             is_live_key(&Variable {
                 name: name.into(),
                 value: Zeroizing::new(value.into()),
+                other_reading: None,
                 defined_in: Vec::new(),
             })
         };
