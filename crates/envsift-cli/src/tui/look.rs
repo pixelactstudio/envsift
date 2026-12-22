@@ -12,25 +12,12 @@ use crate::ui::{self, Text, Theme, Tone};
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     theme: Theme,
-    /// Whether only ASCII characters arrive on the screen.
-    is_ascii: bool,
 }
 
 impl Look {
     /// The look for a theme.
     pub fn new(theme: Theme) -> Self {
-        Self {
-            theme,
-            is_ascii: false,
-        }
-    }
-
-    /// The same without characters that a terminal with the locale in `env` cannot show.
-    pub fn for_locale(self, env: &dyn Fn(&str) -> Option<String>) -> Self {
-        Self {
-            is_ascii: !shows_unicode(env),
-            ..self
-        }
+        Self { theme }
     }
 
     fn style(self, tone: Tone) -> Style {
@@ -54,42 +41,6 @@ impl Look {
         }
         (Style::new().add_modifier(Modifier::REVERSED), line)
     }
-}
-
-/// Whether characters outside of ASCII arrive on the screen. tmux writes `_` for them when the
-/// locale is not a UTF-8 one, so a check mark and a cross would look the same.
-fn shows_unicode(env: &dyn Fn(&str) -> Option<String>) -> bool {
-    let locale = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter();
-    let mut locale = locale.filter_map(env).filter(|locale| !locale.is_empty());
-    match locale.next() {
-        Some(locale) => {
-            let locale = locale.to_ascii_lowercase();
-            locale.contains("utf-8") || locale.contains("utf8")
-        }
-        // Terminals show them without a locale too.
-        None => env("TMUX").is_none(),
-    }
-}
-
-/// The ASCII character for one that envsift draws with. Names and paths stay as they are.
-fn ascii(symbol: &str) -> Option<&'static str> {
-    Some(match symbol {
-        "─" => "-",
-        "│" => "|",
-        "╭" | "╮" | "╰" | "╯" => "+",
-        "┃" | "█" | "■" => "#",
-        "✓" | "↓" => "v",
-        "✗" | "×" => "x",
-        "›" | "→" => ">",
-        "↵" | "⏎" => "<",
-        "↑" => "^",
-        "…" => "~",
-        "░" | "·" => ".",
-        "•" | "●" | "⠋" | "⠙" | "⠹" | "⠸" | "⠼" | "⠴" | "⠦" | "⠧" | "⠇" | "⠏" => {
-            "*"
-        }
-        _ => return None,
-    })
 }
 
 fn spans(theme: Theme, text: &Text) -> Line<'static> {
@@ -294,13 +245,13 @@ impl<'a, 'b> Canvas<'a, 'b> {
         }
     }
 
-    /// Ends the frame: replaces what would not arrive on the screen.
+    /// Ends the frame: replaces the lines and signs that would not arrive on the screen.
     pub fn finish(&mut self) {
-        if !self.look.is_ascii {
+        if !self.look.theme.is_ascii() {
             return;
         }
         for cell in &mut self.frame.buffer_mut().content {
-            if let Some(plain) = ascii(cell.symbol()) {
+            if let Some(plain) = ui::ascii(cell.symbol()) {
                 cell.set_symbol(plain);
             }
         }
@@ -563,26 +514,6 @@ mod tests {
             list.step(step, 0);
             assert_eq!(list.at, 0);
         }
-    }
-
-    #[test]
-    fn the_locale_says_whether_only_ascii_arrives() {
-        let shows = |variables: &[(&str, &str)]| {
-            shows_unicode(&|name| {
-                let found = variables.iter().find(|(known, _)| *known == name);
-                found.map(|(_, value)| (*value).to_owned())
-            })
-        };
-        assert!(shows(&[]));
-        assert!(shows(&[("LANG", "de_DE.UTF-8"), ("TMUX", "/tmp/tmux")]));
-        assert!(shows(&[
-            ("LC_ALL", ""),
-            ("LC_CTYPE", "C.utf8"),
-            ("LANG", "C")
-        ]));
-        assert!(!shows(&[("LANG", "C")]));
-        assert!(!shows(&[("LC_ALL", "POSIX"), ("LANG", "de_DE.UTF-8")]));
-        assert!(!shows(&[("TMUX", "/tmp/tmux")]));
     }
 
     #[test]

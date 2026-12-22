@@ -56,6 +56,8 @@
 //! - The most important thing comes first, and every problem ends with the next step.
 //! - Color repeats what the words say. Without color a badge reads `[live]` and a mark is a
 //!   different sign for each meaning.
+//! - Where only ASCII arrives, [`Theme`] replaces the signs and lines of this module. A new one
+//!   needs a place in its table.
 //! - Piped output is never shortened or wrapped, unless `COLUMNS` is set.
 //! - Text from a repository is safe to pass in: control and invisible characters are shown
 //!   escaped.
@@ -81,6 +83,7 @@ pub use self::text::{
     Text, Tone, accent, bad, badge, dim, good, info, link, location, marked, strong, warn,
 };
 pub use self::theme::Theme;
+pub(crate) use self::theme::ascii;
 use crate::config::process_env;
 
 /// The width of output that is not limited, such as a pipe.

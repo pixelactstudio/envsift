@@ -506,10 +506,9 @@ fn draws_at_every_size_and_with_every_theme() {
 
 #[test]
 fn draws_only_ascii_where_nothing_else_arrives() {
-    let look = Look::new(Theme::plain());
-    let look = look.for_locale(&|name| (name == "LANG").then(|| "C".to_owned()));
-    every_picture(&shop(), Theme::plain(), &mut |name, driver| {
-        driver.app.look = look;
+    let locale = |name: &str| (name == "LANG").then(|| "C".to_owned());
+    let theme = Theme::detect(false, true, &locale);
+    every_picture(&shop(), theme, &mut |name, driver| {
         let screen = driver.screen();
         assert!(screen.is_ascii(), "{name}: {screen}");
     });
