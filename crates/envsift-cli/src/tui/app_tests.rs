@@ -935,7 +935,10 @@ fn looks_for_leaks_only_when_asked() {
     let place = |label: &str| screen.find(label).unwrap();
     assert!(place("Stripe live") < place("GitHub personal"), "{screen}");
     // A secret that is only in an env file did not leak.
-    assert!(screen.contains("✗ 2 secrets outside of your env files"), "{screen}");
+    assert!(
+        screen.contains("✗ 2 secrets outside of your env files"),
+        "{screen}"
+    );
     assert!(place("GitHub personal") < place("• Resend"), "{screen}");
     assert!(screen.contains("rotate first"), "{screen}");
     assert!(screen.contains("seen by Claude Code"), "{screen}");

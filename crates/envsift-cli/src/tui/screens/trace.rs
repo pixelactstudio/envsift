@@ -514,7 +514,9 @@ fn details(row: &Row, width: usize) -> Vec<Text> {
             pairs.row("Expected?", marked(advice));
         }
         Row::Variable(reads) => {
-            let readers = reads.iter().map(|read| Text::from(reader(&read.by)).width());
+            let readers = reads
+                .iter()
+                .map(|read| Text::from(reader(&read.by)).width());
             let room = width.saturating_sub(readers.max().unwrap_or(0) + 2);
             for read in reads {
                 let place = place(read.file.as_ref(), read.line);
