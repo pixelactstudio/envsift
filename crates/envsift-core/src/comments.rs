@@ -56,7 +56,7 @@ fn blank(text: &str, syntax: Syntax, literals: bool) -> Cow<'_, str> {
                     templates.pop();
                     let end = template_end(bytes, start + 1);
                     at = open_template(bytes, end, depth, &mut templates);
-                    (start, end, false)
+                    (start + 1, end, false)
                 }
                 b'/' if is_script => {
                     let end = regex_end(text, at);
@@ -247,8 +247,9 @@ mod tests {
     fn blanks_what_is_inside_literals() {
         let cases = [
             ("f({ '}': /[{]/ }) // )", "f({ ' ':       })     "),
-            ("`a}${b({})}c{` + \"é\"", "`  ${b({})   ` + \"  \""),
+            ("`a}${b({})}c{` + \"é\"", "`  ${b({})}  ` + \"  \""),
             ("'open {\n}", "'      \n}"),
+            ("[`${a}: ${b}`]", "[`${a}  ${b}`]"),
         ];
         for (text, clean) in cases {
             assert_eq!(blank_literals(text, Syntax::Slashes), clean, "{text}");
