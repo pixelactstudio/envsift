@@ -353,6 +353,11 @@ jobs:
           tools: cargo-nextest
           cache-key: system
 
+      - name: Install the env file loaders of other languages
+        run: |
+          fixtures/loaders/install.sh "$RUNNER_TEMP/loaders"
+          echo "ENVSIFT_TEST_LOADERS=$RUNNER_TEMP/loaders" >> "$GITHUB_ENV"
+
       - name: Build the native trace library
         run: |
           cargo build -p envsift-trace-preload

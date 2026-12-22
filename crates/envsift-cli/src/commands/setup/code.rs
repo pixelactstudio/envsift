@@ -19,8 +19,9 @@ pub struct Code {
     base: PathBuf,
     /// Folders with code of other apps.
     skipped: Vec<PathBuf>,
-    /// Every mention of a variable by folder, without those in the code of other apps.
-    folders: Vec<(PathBuf, Vec<Usage>)>,
+    /// By folder: every mention of a variable, without those in the code of other apps, and every
+    /// file.
+    folders: Vec<(PathBuf, Vec<Usage>, Vec<String>)>,
 }
 
 impl Code {
@@ -35,7 +36,7 @@ impl Code {
                 !job.skipped.iter().any(|skipped| path.starts_with(skipped))
             };
             let usages = scanned.usages.into_iter().filter(is_own).collect();
-            folders.push((folder.clone(), usages));
+            folders.push((folder.clone(), usages, scanned.files));
         }
         Ok(Self {
             base: job.base.clone(),
@@ -46,7 +47,7 @@ impl Code {
 
     /// Every name in the code, also in tests and in files for tools.
     pub fn names(&self) -> BTreeSet<&str> {
-        let usages = self.folders.iter().flat_map(|(_, usages)| usages);
+        let usages = self.folders.iter().flat_map(|(_, usages, _)| usages);
         usages.map(|usage| usage.variable.as_str()).collect()
     }
 
@@ -54,7 +55,7 @@ impl Code {
     /// the first place that reads it, such as `src/db.ts:3`.
     pub fn reads(&self) -> BTreeMap<String, String> {
         let mut found = BTreeMap::new();
-        for (folder, usages) in &self.folders {
+        for (folder, usages, _) in &self.folders {
             for usage in usages.iter().filter(|usage| is_for_the_project(usage)) {
                 found.entry(usage.variable.clone()).or_insert_with(|| {
                     let file = relative(&self.base, &folder.join(&usage.file));
@@ -69,8 +70,8 @@ impl Code {
     /// without.
     pub fn needs(&self, names: &BTreeSet<String>) -> BTreeMap<String, Need> {
         let mut found: BTreeMap<String, Need> = BTreeMap::new();
-        for (folder, usages) in &self.folders {
-            for (name, mut need) in needs::find(folder, usages, names, &self.skipped) {
+        for (folder, usages, files) in &self.folders {
+            for (name, mut need) in needs::find(folder, usages, files, names, &self.skipped) {
                 need.file = relative(&self.base, &folder.join(&need.file));
                 let known = found.get(&name);
                 if known.is_none_or(|known| need.required && !known.required) {

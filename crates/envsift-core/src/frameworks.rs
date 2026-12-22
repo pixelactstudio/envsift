@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 use crate::envfiles::{EnvFile, EnvFilesError, discover};
-use crate::expand::Syntax;
+use crate::loader::Loader;
 use crate::parser::Entry;
 
 /// Raw `packages/rules/frameworks.json`.
@@ -96,9 +96,9 @@ pub struct Framework {
     /// Whether only the first existing file is loaded.
     #[serde(default)]
     pub exclusive: bool,
-    /// How it expands `$VAR` in env files, when it does.
+    /// The library that reads its env files. `None` when an app can choose.
     #[serde(default)]
-    pub expand: Option<Syntax>,
+    pub loader: Option<Loader>,
     /// Whether variables already set in the shell win over env files.
     #[serde(default)]
     pub shell_wins: bool,

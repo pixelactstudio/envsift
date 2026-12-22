@@ -408,3 +408,9 @@ export function notChecked({ skipped }: Machine) {
   if (skipped.cutShort) left.push("what came after the file limit")
   return left.length > 0 ? `Not checked: ${left.join(", ")}.` : undefined
 }
+
+/** What a person chose to leave out of the search, in one line. */
+export function leftOnPurpose({ ignored }: Machine) {
+  if (!ignored) return undefined
+  return `Left out on purpose: ${plural(ignored, "ignored secret")}.`
+}

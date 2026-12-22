@@ -10,6 +10,7 @@ use regex::Regex;
 use super::Need;
 use crate::scanner::{Language, Scope, Usage};
 use crate::schema::constant_regex;
+use crate::tree::in_parallel;
 
 /// How many alternatives are followed, as in `A ?? B ?? "x"`.
 const MAX_ALTERNATIVES: usize = 5;
@@ -21,19 +22,19 @@ pub(super) fn find<'a>(root: &Path, usages: impl Iterator<Item = &'a Usage>) -> 
     for usage in usages.filter(|usage| usage.scope() == Scope::App) {
         files.entry(&usage.file).or_default().push(usage);
     }
+    let paths: Vec<String> = files.keys().map(|file| (*file).to_owned()).collect();
+    let found = in_parallel(&paths, 0, |file| {
+        let bytes = fs::read(root.join(file)).unwrap_or_default();
+        Some(reads(&String::from_utf8_lossy(&bytes), files.get(file)?))
+    });
+    let mut found: Vec<(&Usage, bool)> = found.into_iter().flatten().collect();
+    found.sort_by_key(|&(usage, _)| (usage.file.as_str(), usage.line));
     // `None` once a read has no default.
     let mut names: BTreeMap<&str, Option<&Usage>> = BTreeMap::new();
-    for (file, usages) in files {
-        let is_decided = |usage: &&Usage| names.get(usage.variable.as_str()) == Some(&None);
-        if usages.iter().all(is_decided) {
-            continue;
-        }
-        let bytes = fs::read(root.join(file)).unwrap_or_default();
-        for (usage, has_default) in reads(&String::from_utf8_lossy(&bytes), &usages) {
-            let first = names.entry(&usage.variable).or_insert(Some(usage));
-            if !has_default {
-                *first = None;
-            }
+    for (usage, has_default) in found {
+        let first = names.entry(&usage.variable).or_insert(Some(usage));
+        if !has_default {
+            *first = None;
         }
     }
     let optional = names.into_values().flatten();
@@ -48,7 +49,7 @@ pub(super) fn find<'a>(root: &Path, usages: impl Iterator<Item = &'a Usage>) -> 
 }
 
 /// Which of the usages in one file read a variable, and whether there is a default next to it.
-fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, bool)> {
+pub(super) fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, bool)> {
     let Some(language) = usages.first().and_then(|it| Language::detect(&it.file)) else {
         return Vec::new();
     };

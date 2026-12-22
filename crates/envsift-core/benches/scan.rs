@@ -100,6 +100,14 @@ fn benchmarks(c: &mut Criterion) {
     group.bench_function("scan 5k files", |b| {
         b.iter(|| scan(black_box(dir.path()), &options).expect("scan"));
     });
+    // What `envsift scan` and `envsift why` read: one walk for env files and code.
+    group.bench_function("inventory 5k files", |b| {
+        b.iter(|| {
+            let inventory = Inventory::read(black_box(dir.path())).expect("read");
+            let open = inventory.names().map(str::to_owned).collect();
+            (inventory.unread().len(), inventory.needs(&open).len())
+        });
+    });
     group.bench_function("report 5k files", |b| {
         b.iter(|| {
             let inventory = Inventory::read(black_box(dir.path())).expect("read the project");

@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use super::providers::Provider;
 use super::{Drift, Report};
 use crate::ui::{
-    Callout, Column, Page, Table, Tone, bad, dim, mark, marked, more, next_step, plural, strong,
+    Callout, Column, Page, Table, Text, Tone, bad, dim, mark, marked, more, next_step, plural,
+    strong,
 };
 
 /// Commands and names that are listed before the rest is counted.
@@ -69,18 +70,35 @@ fn platform(environments: &[Drift], page: &mut Page) {
         page.line(mark(Tone::Good) + text);
     } else {
         page.add(matrix(environments, &missing));
+        let urgent = names(environments, |it| &it.needed_to_start);
+        if !urgent.is_empty() {
+            let text = mark(Tone::Bad) + " The app does not start without ";
+            page.add(text + listed(&urgent));
+        }
         commands(environments, &missing, page);
     }
-    let extra: BTreeSet<&str> = names(environments, |it| &it.extra);
+    let extra = names(environments, |it| &it.extra);
     if !extra.is_empty() {
-        let listed: Vec<&str> = extra.iter().take(LISTED).copied().collect();
-        let mut line = mark(Tone::Warn) + " Only there: " + listed.join(", ");
-        if extra.len() > LISTED {
-            line += " ";
-            line += more(extra.len() - LISTED, "add --json");
-        }
+        let line = mark(Tone::Warn) + " Only there: " + listed(&extra);
         page.add(line + dim("  nothing in the project mentions these"));
     }
+    let optional = names(environments, |it| &it.optional);
+    if !optional.is_empty() {
+        let count = plural(optional.len(), "optional name");
+        let text = format!(" {count} not there either (add --json)");
+        page.add(mark(Tone::Info) + dim(text));
+    }
+}
+
+/// The first names, and how many there are besides them.
+fn listed(names: &BTreeSet<&str>) -> Text {
+    let first: Vec<&str> = names.iter().take(LISTED).copied().collect();
+    let mut text = Text::from(first.join(", "));
+    if names.len() > LISTED {
+        text += " ";
+        text += more(names.len() - LISTED, "add --json");
+    }
+    text
 }
 
 fn names<'a>(
@@ -165,6 +183,8 @@ mod tests {
             environment: Some(environment.to_owned()),
             names: 12,
             missing: list(missing),
+            needed_to_start: Vec::new(),
+            optional: Vec::new(),
             extra: list(extra),
             commands: missing
                 .iter()
@@ -175,12 +195,13 @@ mod tests {
 
     #[test]
     fn shows_what_is_missing_where() {
+        let mut production = drift("production", &["API_KEY", "STRIPE_KEY"], &["OLD_FLAG"]);
+        production.needed_to_start = vec!["API_KEY".to_owned()];
+        let mut preview = drift("preview", &["STRIPE_KEY"], &[]);
+        preview.optional = vec!["LOG_LEVEL".to_owned(), "SENTRY_DSN".to_owned()];
         let report = Report {
             drift: true,
-            providers: vec![
-                drift("production", &["API_KEY", "STRIPE_KEY"], &["OLD_FLAG"]),
-                drift("preview", &["STRIPE_KEY"], &[]),
-            ],
+            providers: vec![production, preview],
             not_checked: vec![NotChecked {
                 provider: Provider::Fly,
                 app: "apps/api".to_owned(),
@@ -195,11 +216,15 @@ apps/web on Vercel  shop · apps/web/.vercel/project.json
   API_KEY     ✗ missing   ✓
   STRIPE_KEY  ✗ missing   ✗ missing
 
+  ✗ The app does not start without API_KEY
+
   Add them with:
   → vercel env add API_KEY --cwd apps/web  asks for the environments
   → vercel env add STRIPE_KEY --cwd apps/web  asks for the environments
 
   ! Only there: OLD_FLAG  nothing in the project mentions these
+
+  • 2 optional names not there either (add --json)
 
 Not checked
   Fly.io for apps/api (apps/api/fly.toml): set FLY_API_TOKEN

@@ -152,6 +152,16 @@ impl HostPattern {
     }
 }
 
+/// Whether `host`, the way [`Event::host`](crate::Event::host) names it, is one that `pattern`
+/// stands for.
+pub fn is_host_of(pattern: &str, host: &str) -> bool {
+    let target = Target::parse(host, 443);
+    let pattern = HostPattern::parse(pattern);
+    pattern
+        .zip(target)
+        .is_some_and(|(pattern, target)| pattern.takes_key(&target, !pattern.plain))
+}
+
 /// Whether a host is this machine or this link by its name alone, without asking DNS.
 pub fn is_local_name(host: &str) -> bool {
     match host.parse() {

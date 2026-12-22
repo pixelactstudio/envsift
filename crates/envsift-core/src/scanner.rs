@@ -1,7 +1,7 @@
 //! Static scanner: finds every env var mention in code and config.
 //!
-//! [`scan`] walks a project in parallel with the `ignore` crate (respecting `.gitignore` and
-//! skipping dependency and build folders) and runs the extractor for each file's language.
+//! [`scan`] walks a project (respecting `.gitignore` and skipping dependency and build folders)
+//! and runs the extractor for each file's language.
 //! [`scan_source`] does the same for one file already in memory.
 
 mod clues;
@@ -15,16 +15,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::thread;
 
-use ignore::{DirEntry, WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 
 pub use extract::Language;
 
-use self::clues::Clues;
-use crate::envfiles::tracked_but_ignored;
+use self::clues::{Clues, Source};
+use crate::tree::{self, Code, in_parallel};
 
 /// Files larger than this are not read by default.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -204,6 +201,9 @@ pub struct ScanResult {
     pub usages: Vec<Usage>,
     /// Number of files read.
     pub files_scanned: usize,
+    /// Files that can read a variable, sorted: those the scanner reads, and those that start or
+    /// build a project.
+    pub files: Vec<String>,
     /// Files and folders that should have been read but were not, sorted.
     pub unreadable: Vec<Unreadable>,
 }
@@ -242,101 +242,67 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
     if !root.is_dir() {
         return Err(ScanError::NotADirectory(root.to_path_buf()));
     }
-    let respect = options.respect_gitignore;
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .hidden(false)
-        .git_ignore(respect)
-        .git_exclude(respect)
-        .git_global(false)
-        .ignore(respect)
-        .parents(respect)
-        .require_git(false)
-        .threads(options.threads)
-        .filter_entry(|entry| !is_skipped_dir(entry));
+    Ok(read_code(root, tree::code_files(root, options), options))
+}
 
-    let collected: Mutex<(ScanResult, Clues)> = Mutex::default();
-    let add = |path: &str| scan_file(root, path, options, &collected);
-    thread::scope(|scope| {
-        // Git takes about as long as the walk, so it runs at the same time.
-        let tracked = scope.spawn(|| respect.then(|| tracked_but_ignored(root)));
-        builder.build_parallel().run(|| {
-            Box::new(|result| {
-                match result {
-                    Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_file()) => {
-                        if let Some(path) = relative_path(root, entry.path()) {
-                            add(&path);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        let missing = walk_error(root, &error);
-                        lock(&collected).0.unreadable.extend(missing);
-                    }
-                }
-                WalkState::Continue
-            })
-        });
-        for path in tracked.join().ok().flatten().unwrap_or_default() {
-            let is_file = fs::symlink_metadata(root.join(&path)).is_ok_and(|meta| meta.is_file());
-            if is_file && !path.split('/').any(|folder| SKIP_DIRS.contains(&folder)) {
-                add(&path);
-            }
-        }
+/// Finds every env var mention in the files that a walk over `root` found.
+pub(crate) fn read_code(root: &Path, code: Code, options: &ScanOptions) -> ScanResult {
+    let found = in_parallel(&code.files, options.threads, |path| {
+        read_file(root, path, options.max_file_bytes)
     });
-
-    let result = collected.into_inner();
-    let (mut result, clues) = result.unwrap_or_else(PoisonError::into_inner);
+    let mut result = ScanResult {
+        files: code.files,
+        unreadable: code.unreadable,
+        ..ScanResult::default()
+    };
+    let mut clues = Clues::default();
+    for file in found {
+        match file {
+            Found::Source(source) => {
+                result.files_scanned += 1;
+                clues.add(source);
+            }
+            Found::Foreign(language, file) => clues.add_foreign(language, &file),
+            Found::Unreadable(unreadable) => result.unreadable.push(unreadable),
+        }
+    }
     let (usages, foreign) = clues.finish();
     result.usages = usages;
     result.unreadable.extend(foreign);
     sort_usages(&mut result.usages);
     result.unreadable.sort();
-    Ok(result)
+    result
 }
 
-/// Adds what one file holds, if the scanner reads that kind of file.
-fn scan_file(
-    root: &Path,
-    path: &str,
-    options: &ScanOptions,
-    collected: &Mutex<(ScanResult, Clues)>,
-) {
+/// What the scanner makes of one file.
+enum Found {
+    Source(Source),
+    /// It reads the env in this language, which the scanner cannot read.
+    Foreign(&'static str, String),
+    Unreadable(Unreadable),
+}
+
+fn read_file(root: &Path, path: &str, max_bytes: u64) -> Option<Found> {
     let language = Language::detect(path);
     let foreign = clues::foreign_language(path);
     if language.is_none() && foreign.is_none() {
-        return;
+        return None;
     }
-    let bytes = read(&root.join(path), options.max_file_bytes);
-    match (bytes, language, foreign) {
-        (Ok(bytes), Some(language), _) => {
-            let source = extract::extract(language, path, &String::from_utf8_lossy(&bytes));
-            let mut collected = lock(collected);
-            collected.0.files_scanned += 1;
-            collected.1.add(source);
-        }
-        (Ok(bytes), None, Some(foreign)) => {
-            if clues::mentions_env(foreign, &String::from_utf8_lossy(&bytes)) {
-                lock(collected).1.add_foreign(foreign, path);
-            }
-        }
-        (Err(reason), Some(_), _) => {
-            let file = path.to_owned();
-            lock(collected)
-                .0
-                .unreadable
-                .push(Unreadable { file, reason });
-        }
-        _ => {}
+    let file = path.to_owned();
+    let bytes = match read(&root.join(path), max_bytes) {
+        Ok(bytes) => bytes,
+        Err(reason) => return language.map(|_| Found::Unreadable(Unreadable { file, reason })),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if let Some(language) = language {
+        return Some(Found::Source(extract::extract(language, path, &text)));
     }
-}
-
-fn lock(collected: &Mutex<(ScanResult, Clues)>) -> MutexGuard<'_, (ScanResult, Clues)> {
-    collected.lock().unwrap_or_else(PoisonError::into_inner)
+    let foreign = foreign.filter(|language| clues::mentions_env(language, &text))?;
+    Some(Found::Foreign(foreign, file))
 }
 
 /// The bytes of a file, or why there are none.
-fn read(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let size = fs::metadata(path).map_err(|error| reason(&error))?.len();
     if size > max_bytes {
         return Err(format!("larger than {} KB", max_bytes / 1024));
@@ -344,31 +310,10 @@ fn read(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| reason(&error))
 }
 
-fn reason(error: &io::Error) -> String {
+pub(crate) fn reason(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::PermissionDenied => "no permission".to_owned(),
         _ => error.to_string(),
-    }
-}
-
-/// The folder or file that the walk could not open.
-fn walk_error(root: &Path, error: &ignore::Error) -> Option<Unreadable> {
-    let mut error = error;
-    let mut path = root;
-    loop {
-        match error {
-            ignore::Error::WithPath { path: at, err } => {
-                path = at;
-                error = err;
-            }
-            ignore::Error::WithDepth { err, .. } => error = err,
-            ignore::Error::Io(error) => {
-                let file = relative_path(root, path).unwrap_or_else(|| ".".to_owned());
-                let reason = reason(error);
-                return Some(Unreadable { file, reason });
-            }
-            _ => return None,
-        }
     }
 }
 
@@ -407,22 +352,6 @@ fn sort_usages(usages: &mut Vec<Usage>) {
 
 fn sort_key(usage: &Usage) -> (&str, usize, &str) {
     (usage.file.as_str(), usage.line, usage.variable.as_str())
-}
-
-fn is_skipped_dir(entry: &DirEntry) -> bool {
-    let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-    let name = entry.file_name().to_string_lossy();
-    entry.depth() > 0 && is_dir && SKIP_DIRS.contains(&name.as_ref())
-}
-
-/// `path` relative to `root`, with `/` separators.
-pub(crate) fn relative_path(root: &Path, path: &Path) -> Option<String> {
-    let relative = path.strip_prefix(root).ok()?;
-    let parts: Vec<String> = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 #[cfg(test)]

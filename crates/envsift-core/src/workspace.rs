@@ -14,14 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use serde::Serialize;
-use zeroize::Zeroizing;
 
 use self::loads::{Hint, Load, Target};
 use crate::envfiles::{self, EnvFile, EnvFilesError, canonical, is_home_or_top, repository_of};
-use crate::expand::expand;
 use crate::frameworks::{Framework, framework, frameworks};
-use crate::parser::Entry;
-use crate::scanner::{MAX_FILE_BYTES, relative_path};
+use crate::loader::{self, Loaded, Loader, Shell, Values};
+use crate::parser::{Document, Entry};
+use crate::scanner::{MAX_FILE_BYTES, ScanOptions};
+use crate::tree::{self, Code, relative_path};
 
 /// The tool that ties the packages of a repository together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -85,6 +85,39 @@ pub struct App {
     loads: Vec<Load>,
 }
 
+impl App {
+    /// The library that reads the file at `path` for this app. `None` when nothing says which.
+    pub fn loader(&self, path: &str) -> Option<Loader> {
+        if file_name(path).starts_with(".dev.vars") {
+            return Some(Loader::Dotenv);
+        }
+        let mut loads = self
+            .loads
+            .iter()
+            .filter(|load| load.path == path)
+            .peekable();
+        let is_compose = |load: &Load| matches!(load.reason, LoadReason::Compose { .. });
+        if !self.has_in_load_order(path) && loads.peek().is_some() && loads.all(is_compose) {
+            return Some(Loader::Compose);
+        }
+        let own = self.framework.and_then(|framework| framework.loader);
+        // Django has none of its own.
+        let mut others = self.frameworks.iter().filter_map(|it| it.loader);
+        own.or_else(|| others.find(|loader| *loader == Loader::PythonDotenv))
+    }
+
+    /// Whether the framework itself loads `path`, in any mode.
+    fn has_in_load_order(&self, path: &str) -> bool {
+        let name = file_name(path);
+        let is_known = |file: &String| match file.split_once("{mode}") {
+            Some((start, end)) => name.starts_with(start) && name.ends_with(end),
+            None => name == file,
+        };
+        let framework = self.framework.filter(|_| join(&self.dir, name) == path);
+        framework.is_some_and(|framework| framework.load_order.iter().any(is_known))
+    }
+}
+
 /// An env file an app loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +178,29 @@ pub struct AppVariable<'a> {
     pub overridden: Vec<&'a EnvFile>,
 }
 
+/// What `app` gets from env files, highest precedence first, each with its path relative to the
+/// root. Without a known loader the values are read like dotenv does it.
+pub fn load_in(app: Option<&App>, files: &[(&str, &Document)], shell: Shell<'_>) -> Loaded {
+    let mut winners: BTreeMap<&str, Loader> = BTreeMap::new();
+    let mut groups: BTreeMap<Loader, Vec<&Document>> = BTreeMap::new();
+    for (path, document) in files {
+        let loader = app.and_then(|app| app.loader(path));
+        let loader = loader.unwrap_or(Loader::Dotenv);
+        groups.entry(loader).or_default().push(document);
+        for entry in &document.entries {
+            winners.entry(&entry.key).or_insert(loader);
+        }
+    }
+    let mut found = Loaded::default();
+    for (loader, files) in groups {
+        let mut own = loader::load(loader, &files, shell);
+        own.values
+            .retain(|name, _| winners[name.as_str()] == loader);
+        found.add(own);
+    }
+    found
+}
+
 /// File names that say something about a package, besides env files.
 static MARKERS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
     let detected = frameworks()
@@ -173,19 +229,23 @@ struct Found {
     hints: Vec<Hint>,
 }
 
+impl Found {
+    /// What the file at `path` says, or nothing when it does not matter here.
+    fn read(path: &str, full: &Path) -> Option<Self> {
+        let name = file_name(path);
+        let found = Self {
+            is_env: envfiles::is_env_file_name(name),
+            is_marker: MARKERS.contains(name),
+            hints: loads::hints(path, || read_small(full)),
+            path: path.to_owned(),
+        };
+        (found.is_env || found.is_marker || !found.hints.is_empty()).then_some(found)
+    }
+}
+
 impl Files {
-    fn read(root: &Path) -> Self {
+    fn new(found: Vec<Found>) -> Self {
         let mut files = Self::default();
-        let found = envfiles::walk_files(root, |path, full| {
-            let name = file_name(path);
-            let found = Found {
-                is_env: envfiles::is_env_file_name(name),
-                is_marker: MARKERS.contains(name),
-                hints: loads::hints(path, || read_small(full)),
-                path: path.to_owned(),
-            };
-            (found.is_env || found.is_marker || !found.hints.is_empty()).then_some(found)
-        });
         for found in found {
             if !found.hints.is_empty() {
                 files.loaders.insert(found.path.clone(), found.hints);
@@ -204,11 +264,22 @@ impl Files {
 impl Workspace {
     /// Finds the workspace around `start`, which may be any folder inside it.
     pub fn discover(start: &Path) -> Result<Self, EnvFilesError> {
-        if !start.is_dir() {
-            return Err(EnvFilesError::NotADirectory(start.to_path_buf()));
-        }
-        let root = find_root(&canonical(start));
-        let mut files = Files::read(&root);
+        let root = root_of(start)?;
+        let files = tree::walk_files(&root, &Found::read);
+        Ok(Self::new(root, Files::new(files)))
+    }
+
+    /// The same, and the code of the repository, in one walk.
+    pub(crate) fn discover_with_code(
+        start: &Path,
+        options: &ScanOptions,
+    ) -> Result<(Self, Code), EnvFilesError> {
+        let root = root_of(start)?;
+        let (files, code) = tree::walk_all(&root, &Found::read, options);
+        Ok((Self::new(root, Files::new(files)), code))
+    }
+
+    fn new(root: PathBuf, mut files: Files) -> Self {
         let mut env_files = envfiles::read_all(&root, std::mem::take(&mut files.env));
         let apps = packages::read(&root, &files, &env_files);
         let missed = missed_files(&root, &apps, &env_files);
@@ -235,7 +306,7 @@ impl Workspace {
         for (app, env_files) in workspace.apps.iter_mut().zip(app_files) {
             app.env_files = env_files;
         }
-        Ok(workspace)
+        workspace
     }
 
     /// The app with this folder or name. `web` also finds `apps/web` and `@acme/web`; when
@@ -358,24 +429,19 @@ impl Workspace {
         variables.into_values().collect()
     }
 
-    /// Names and values as `app` sees them in `mode`, sorted by name: like
-    /// [`Workspace::variables_of`], with `$VAR` expanded when its framework does that. `shell`
-    /// returns the value of a variable that is set in the shell.
-    pub fn values_of(
-        &self,
-        app: &App,
-        mode: Option<&str>,
-        shell: &dyn Fn(&str) -> Option<String>,
-    ) -> Vec<(String, Zeroizing<String>)> {
-        let variables = self.variables_of(app, mode);
-        let entries: Vec<&Entry> = variables.iter().map(|variable| variable.entry).collect();
-        if let Some(syntax) = app.framework.and_then(|framework| framework.expand) {
-            return expand(&entries, syntax, shell);
-        }
-        entries
-            .into_iter()
-            .map(|entry| (entry.key.clone(), entry.value.clone()))
-            .collect()
+    /// Names and values as `app` gets them from its env files in `mode`: like
+    /// [`Workspace::variables_of`], but read by the loader of the app, with references filled in.
+    /// `shell` returns the value of a variable that is set in the shell.
+    pub fn values_of(&self, app: &App, mode: Option<&str>, shell: Shell<'_>) -> Values {
+        self.load_of(app, mode, shell).values
+    }
+
+    /// [`Workspace::values_of`], and what the values are made of.
+    pub fn load_of(&self, app: &App, mode: Option<&str>, shell: Shell<'_>) -> Loaded {
+        let files = self.env_files_of(app, mode);
+        let files = files.iter().filter_map(|file| self.env_file(&file.path));
+        let files = files.map(|file| (file.path.as_str(), &file.document));
+        load_in(Some(app), &files.collect::<Vec<_>>(), shell)
     }
 
     fn add_load(&self, found: &mut Vec<AppEnvFile>, app: &App, load: &Load, mode: Option<&str>) {
@@ -460,6 +526,14 @@ fn missed_files(root: &Path, apps: &[App], env_files: &[EnvFile]) -> Vec<String>
         .filter(|path| !known.contains(path) && root.join(path).is_file())
         .collect();
     missed.into_iter().map(str::to_owned).collect()
+}
+
+/// The root of the workspace around `start`, which may be any folder inside it.
+fn root_of(start: &Path) -> Result<PathBuf, EnvFilesError> {
+    if !start.is_dir() {
+        return Err(EnvFilesError::NotADirectory(start.to_path_buf()));
+    }
+    Ok(find_root(&canonical(start)))
 }
 
 /// The repository around `start`; without one, the highest workspace folder above it. Never

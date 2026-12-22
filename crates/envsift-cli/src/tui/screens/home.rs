@@ -27,7 +27,7 @@ pub struct Home {
 /// The apps, without the libraries.
 fn apps(project: &Project) -> impl Iterator<Item = usize> {
     let apps = project.apps.iter().enumerate();
-    let apps = apps.filter(|(_, app)| app.is_app || !app.files.is_empty());
+    let apps = apps.filter(|(_, app)| app.is_listed());
     apps.map(|(position, _)| position)
 }
 
@@ -96,9 +96,13 @@ impl Home {
     }
 
     /// The keys for the bottom line.
-    pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
-        let enter = if self.in_apps { "problems" } else { "fix" };
-        vec![("↵", enter), ("tab", "other box"), ("/", "search")]
+    pub fn keys(&self, view: &View<'_>) -> Vec<(&'static str, &'static str)> {
+        let mut keys = vec![("tab", "other box"), ("/", "search")];
+        if !problems(view).is_empty() {
+            let enter = if self.in_apps { "problems" } else { "fix" };
+            keys.insert(0, ("↵", enter));
+        }
+        keys
     }
 
     /// `others` says how the other screens are doing, for the box below the apps.
@@ -182,7 +186,7 @@ impl Home {
         };
         let inner = canvas.panel(area, &title, &note, focus(!self.in_apps));
         if problems.is_empty() {
-            canvas.lines(inner, &nothing(view));
+            canvas.lines(inner, &nothing(view, usize::from(inner.width)));
             return;
         }
         let is_hot = !self.in_apps;
@@ -276,12 +280,15 @@ fn health(view: &View<'_>, others: &[(&str, Text)]) -> Vec<Text> {
         Some(app) => project.is_app_new(app),
         None => project.is_new,
     };
+    // A number before anything was read would be wrong.
+    let is_known = !view.is_reading || project.files_scanned.is_some() || project.env_files > 0;
+    let known = |value: Text| if is_known { value } else { dim("…") };
     let state = if is_new {
         warn("not set up yet")
     } else if missing > 0 {
         bad(format!("{missing} missing"))
-    } else if project.files_scanned.is_none() {
-        dim("checking the code")
+    } else if project.files_scanned.is_none() && view.is_reading {
+        dim("reading the code")
     } else if set > 0 {
         good("nothing missing")
     } else {
@@ -292,10 +299,10 @@ fn health(view: &View<'_>, others: &[(&str, Text)]) -> Vec<Text> {
         Text::new(),
         row(
             "Names",
-            strong(total.to_string()) + dim(format!("  {set} set")),
+            known(strong(total.to_string()) + dim(format!("  {set} set"))),
         ),
         row("State", state),
-        row("Files", Text::from(plural(files, "env file"))),
+        row("Files", known(Text::from(plural(files, "env file")))),
     ];
     lines.extend(
         others
@@ -306,17 +313,20 @@ fn health(view: &View<'_>, others: &[(&str, Text)]) -> Vec<Text> {
 }
 
 /// What stands there when nothing needs attention.
-fn nothing(view: &View<'_>) -> Vec<Text> {
+fn nothing(view: &View<'_>, width: usize) -> Vec<Text> {
     let project = view.project;
     if view.is_reading && project.files_scanned.is_none() {
         return vec![Text::new(), dim("Reading the code…")];
     }
     if project.env_files == 0 && project.variables.is_empty() {
-        return vec![
-            Text::new(),
-            strong("No env variables here"),
-            dim("No code mentions one, and there is no env file."),
-        ];
+        let next = Text::from("Start envsift in the folder of a project, or press ")
+            + strong("5")
+            + " to look for leaked secrets on this machine.";
+        let mut lines = vec![Text::new(), strong("No env variables here")];
+        lines.extend(dim("No code mentions one, and there is no env file.").wrap(width));
+        lines.push(Text::new());
+        lines.extend(next.wrap(width));
+        return lines;
     }
     let scanned = project.files_scanned.unwrap_or(0);
     vec![

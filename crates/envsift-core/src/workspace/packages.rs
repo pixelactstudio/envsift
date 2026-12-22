@@ -229,13 +229,19 @@ impl<'a> Package<'a> {
     }
 
     /// Whether a framework's config file says that this is an app. Vite also builds libraries
-    /// and runs tests, so there the page counts.
+    /// and runs tests, and needs no config, so there the page counts.
     fn has_framework_config(&self, files: &Files) -> bool {
         frameworks()
             .iter()
-            .filter(|framework| framework.id != "docker-compose")
-            .filter(|framework| framework.id != "vite" || self.has(files, "index.html"))
-            .any(|framework| self.has_config_of(framework, files))
+            .any(|framework| match framework.id.as_str() {
+                "docker-compose" => false,
+                "vite" => {
+                    let is_there = self.has_config_of(framework, files)
+                        || self.dependencies().any(|name| name == "vite");
+                    is_there && self.has(files, "index.html")
+                }
+                _ => self.has_config_of(framework, files),
+            })
     }
 
     fn has_config_of(&self, framework: &Framework, files: &Files) -> bool {
@@ -272,8 +278,8 @@ impl<'a> Package<'a> {
         };
         found.retain(|framework| match framework.id.as_str() {
             "generic" => false,
-            // Many projects only have Vite to run tests.
-            "vite" => self.has_config_of(framework, files),
+            // Many projects only have Vite to run tests. An app without a config has a page.
+            "vite" => self.has_config_of(framework, files) || self.has(files, "index.html"),
             // A compose file next to an app does not load the app's env files.
             "docker-compose" => self.has_only_compose(),
             _ => true,

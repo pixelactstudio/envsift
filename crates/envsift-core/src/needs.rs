@@ -5,23 +5,27 @@
 //! `${DB_PASSWORD:?}` in a Compose file. [`find`] collects that evidence. Checks inside
 //! functions do not count, because they only run when a feature is used. The code also says what
 //! it can do without: a schema calls it optional, or every read has a default next to it.
+//! [`answered`] looks further, for names that the code asks about before it uses them.
 
+mod answers;
 mod defaults;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use ignore::WalkBuilder;
 use regex::{Match, Regex};
 use serde::Serialize;
 
-use crate::scanner::{Language, MAX_FILE_BYTES, SKIP_DIRS, Usage, relative_path};
+pub use self::answers::answered;
+use crate::scanner::{Language, MAX_FILE_BYTES, Usage, read};
 use crate::schema::constant_regex;
+use crate::tree::in_parallel;
 
 /// Folders with code that does not run when the app starts.
 const SKIPPED_FOLDERS: &[&str] = &[
+    ".storybook",
+    "__e2e__",
     "__mocks__",
     "__tests__",
     "docs",
@@ -38,7 +42,16 @@ const SKIPPED_FOLDERS: &[&str] = &[
 ];
 
 /// Parts of file names that mark tests, tools and seeds.
-const SKIPPED_NAMES: &[&str] = &[".spec.", ".test.", "playwright", "seed", "vitest", "jest"];
+const SKIPPED_NAMES: &[&str] = &[
+    ".e2e",
+    ".spec.",
+    ".stories.",
+    ".test.",
+    "playwright",
+    "seed",
+    "vitest",
+    "jest",
+];
 
 /// Parts of file names that usually hold the env schema of an app.
 const SETTINGS_NAMES: &[&str] = &["config", "env", "settings"];
@@ -63,43 +76,55 @@ pub struct Need {
     pub line: usize,
 }
 
-/// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` are
-/// those of a scan of `root`. A variable that one file requires and another calls optional is
-/// required, and what a schema says counts more than a default next to a read.
+/// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` and
+/// `files` come from a scan of `root`. A variable that one file requires and another calls
+/// optional is required, and what a schema says counts more than a default next to a read.
 pub fn find(
     root: &Path,
     usages: &[Usage],
+    files: &[String],
     names: &BTreeSet<String>,
     skipped: &[PathBuf],
 ) -> BTreeMap<String, Need> {
-    let mut files: BTreeSet<String> = usages
+    let settings = files.iter().filter(|path| is_settings_file(path));
+    let mut files: BTreeSet<&str> = usages
         .iter()
         .filter(|usage| names.contains(&usage.variable))
-        .map(|usage| usage.file.clone())
+        .map(|usage| usage.file.as_str())
         .collect();
-    files.extend(settings_files(root));
+    files.extend(settings.map(String::as_str));
+
+    let is_skipped = |file: &str| {
+        let path = root.join(file);
+        skipped.iter().any(|folder| path.starts_with(folder))
+    };
+    let files = files
+        .into_iter()
+        .filter(|file| runs_at_start(file) && !is_skipped(file));
+    let files: Vec<String> = files.map(str::to_owned).collect();
+    let found = in_parallel(&files, 0, |file| {
+        let bytes = read(&root.join(file), MAX_FILE_BYTES).ok()?;
+        Some(find_in_source(
+            file,
+            &String::from_utf8_lossy(&bytes),
+            names,
+        ))
+    });
+    let mut found: Vec<Need> = found.into_iter().flatten().collect();
+    // The first file that says something about a variable counts.
+    found.sort_by(|left, right| left.file.cmp(&right.file));
 
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
-    for file in files.iter().filter(|file| runs_at_start(file)) {
-        let path = root.join(file);
-        if skipped.iter().any(|folder| path.starts_with(folder)) {
-            continue;
-        }
-        let Ok(bytes) = fs::read(path) else {
-            continue;
-        };
-        for need in find_in_source(file, &String::from_utf8_lossy(&bytes), names) {
-            let known = needs.get(&need.variable);
-            if known.is_none_or(|known| need.required && !known.required) {
-                needs.insert(need.variable.clone(), need);
-            }
+    for need in found {
+        let known = needs.get(&need.variable);
+        if known.is_none_or(|known| need.required && !known.required) {
+            needs.insert(need.variable.clone(), need);
         }
     }
     let is_open = |usage: &&Usage| {
-        let path = root.join(&usage.file);
         names.contains(&usage.variable)
             && !needs.contains_key(&usage.variable)
-            && !skipped.iter().any(|folder| path.starts_with(folder))
+            && !is_skipped(&usage.file)
     };
     let optional = defaults::find(root, usages.iter().filter(is_open));
     needs.extend(optional.into_iter().map(|it| (it.variable.clone(), it)));
@@ -124,6 +149,7 @@ pub fn find_in_source(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<N
         Some(Language::Rust) => matches(&RUST_EXPECT, text, &mut found),
         Some(Language::Go) => matches(&GO_REQUIRED, text, &mut found),
         Some(Language::Compose) => matches(&COMPOSE_REQUIRED, text, &mut found),
+        Some(Language::Prisma) => matches(&PRISMA_URL, text, &mut found),
         _ => {}
     }
     found
@@ -138,36 +164,15 @@ pub fn find_in_source(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<N
         .collect()
 }
 
-/// Files that may hold a schema without a direct mention of a variable, such as
+/// Whether a file may hold a schema without a direct mention of a variable, such as
 /// `z.object({...}).parse(process.env)`.
-fn settings_files(root: &Path) -> Vec<String> {
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .hidden(false)
-        .require_git(false)
-        .git_global(false)
-        .max_filesize(Some(MAX_FILE_BYTES))
-        .filter_entry(|entry| {
-            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            let name = entry.file_name().to_string_lossy();
-            entry.depth() == 0 || !is_dir || !SKIP_DIRS.contains(&name.as_ref())
-        });
-    builder
-        .build()
-        .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            SETTINGS_NAMES.iter().any(|part| name.contains(part))
-        })
-        .filter_map(|entry| relative_path(root, entry.path()))
-        .filter(|path| {
-            matches!(
-                Language::detect(path),
-                Some(Language::JavaScript | Language::TypeScript | Language::Python)
-            )
-        })
-        .collect()
+fn is_settings_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    SETTINGS_NAMES.iter().any(|part| name.contains(part))
+        && matches!(
+            Language::detect(path),
+            Some(Language::JavaScript | Language::TypeScript | Language::Python)
+        )
 }
 
 /// Whether the code in a file runs when the app starts. Tests, scripts and examples do not.
@@ -222,6 +227,10 @@ static GO_REQUIRED: LazyLock<Regex> = LazyLock::new(|| {
 /// `${NAME:?message}` and `${NAME?message}`.
 static COMPOSE_REQUIRED: LazyLock<Regex> =
     LazyLock::new(|| constant_regex(r"\$\{([A-Za-z_]\w*):?\?"));
+
+/// `url = env("DATABASE_URL")`. Only the tools of Prisma use `directUrl` and `shadowDatabaseUrl`.
+static PRISMA_URL: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r#"(?m)^\s*url\s*=\s*env\(\s*"([A-Za-z_]\w*)"\s*\)"#));
 
 /// Every match of a pattern whose first group is a required variable.
 fn matches(pattern: &Regex, text: &str, found: &mut Vec<(String, bool, usize)>) {
@@ -516,6 +525,8 @@ fn settings_class(text: &str, at: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::scanner::{ScanOptions, scan};
 
@@ -748,6 +759,12 @@ export const env = createEnv({
             found("compose.yaml", compose, &["DB_PASSWORD", "DB_NAME"]),
             ["DB_PASSWORD!4"]
         );
+        let prisma = "datasource db {\n  url       = env(\"DB_URL\")\n  \
+                      directUrl = env(\"DIRECT_URL\")\n}\n";
+        assert_eq!(
+            found("schema.prisma", prisma, &["DB_URL", "DIRECT_URL"]),
+            ["DB_URL!2"]
+        );
     }
 
     #[test]
@@ -788,8 +805,8 @@ export const env = createEnv({
             "PORT",
             "HOST",
         ]);
-        let usages = scan(root, &ScanOptions::default()).unwrap().usages;
-        let needs = find(root, &usages, &wanted, &[]);
+        let scanned = scan(root, &ScanOptions::default()).unwrap();
+        let needs = find(root, &scanned.usages, &scanned.files, &wanted, &[]);
         let found: Vec<(&str, &str, bool)> = needs
             .values()
             .map(|need| (need.variable.as_str(), need.file.as_str(), need.required))

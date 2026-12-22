@@ -276,9 +276,19 @@ fn the_policy_beside_a_shared_file_counts() {
 
     project.write(policy, "[environments.development]\nallow = \"deny\"\n");
     let refused = "does not allow the use of development values";
+    let status = |app: &str| -> serde_json::Value {
+        let mut status = project.envsift();
+        status.current_dir(project.root.join(app));
+        let (stdout, _) = run_expecting(status.args(["agent", "status", "--json"]), 0);
+        serde_json::from_str(&stdout).unwrap()
+    };
     for app in ["jobs", "web"] {
         let (_, stderr) = run(app, 3);
         assert!(stderr.contains(refused), "{app}: {stderr}");
+        let status = status(app);
+        assert_eq!(status["environments"][0]["name"], "development");
+        assert_eq!(status["environments"][0]["allow"], "deny", "{app}");
+        assert_eq!(status["real"], serde_json::json!([]), "{app}");
         let describe = ("env_describe", serde_json::json!({ "app": app }));
         let (results, _) = project.mcp(&[describe]);
         let text = results[0]["content"][0]["text"].as_str().unwrap();
@@ -389,6 +399,29 @@ fn a_variable_can_be_for_some_commands_only() {
             last_audit_entry(&project)["variables"],
             serde_json::json!(["PORT"])
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_secret_of_the_shell_keeps_its_name_in_the_log() {
+    let project = Project::empty();
+    project.write("package.json", r#"{"dependencies": {"next": "16"}}"#);
+    let token = secret("shell", 40);
+    for value in [
+        "${SHELL_TOKEN}",
+        "see <${SHELL_TOKEN}>",
+        "${ENVSIFT_NOT_SET:-$SHELL_TOKEN}",
+    ] {
+        project.write(".env", &format!("NOTE={value}\n"));
+        let mut agent = project.agent();
+        agent.env("SHELL_TOKEN", &token);
+        let line = ["exec", "--", "sh", "-c", "echo \"$NOTE\""];
+        let (stdout, _) = run_expecting(agent.args(line), 0);
+        assert_hidden(&stdout, &[&token]);
+        let logged = &last_audit_entry(&project)["variables"];
+        let label = "NOTE (from SHELL_TOKEN)";
+        assert_eq!(*logged, serde_json::json!([label]), "{value}");
     }
 }
 

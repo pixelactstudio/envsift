@@ -206,6 +206,8 @@ export type Machine = {
   findings: MachineFinding[]
   /** Older reports do not say it. */
   skipped?: MachineSkipped
+  /** Secrets left out on purpose, from the ignore list. */
+  ignored?: number
 }
 
 export const GRADES = ["A", "B", "C", "D", "F"] as const
