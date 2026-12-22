@@ -249,7 +249,10 @@ impl Searcher {
     /// Whether `bytes` can hold a secret. Cheap, to skip most of a large file.
     pub fn might_hold(&self, bytes: &[u8]) -> bool {
         let words = [&self.rule_words, &self.name_words];
-        let worded = words.into_iter().flatten().any(|words| words.is_match(bytes));
+        let worded = words
+            .into_iter()
+            .flatten()
+            .any(|words| words.is_match(bytes));
         worded || self.known.is_match(bytes)
     }
 

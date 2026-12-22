@@ -155,7 +155,10 @@ fn says_what_ai_tools_have_seen() {
 
     let (text, _) = exposed(&sandbox, &["--ai"], 1);
     assert!(text.contains("Your AI tools have seen 1 secret"), "{text}");
-    assert!(text.contains("Claude Code in shop: you typed or pasted it"), "{text}");
+    assert!(
+        text.contains("Claude Code in shop: you typed or pasted it"),
+        "{text}"
+    );
     assert!(!text.contains(&password));
 }
 

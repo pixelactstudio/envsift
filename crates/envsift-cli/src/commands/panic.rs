@@ -143,7 +143,9 @@ fn file_page(files: &[CommittedFile]) -> Page {
         }
         if file.commits.len() > LISTED_COMMITS {
             let hidden = file.commits.len() - LISTED_COMMITS;
-            page.line(dim(format!("and {hidden} more (--json lists every commit)")));
+            page.line(dim(format!(
+                "and {hidden} more (--json lists every commit)"
+            )));
         }
         if file.leaks.is_empty() {
             page.line("No known secret formats in it, but treat every value as leaked.");
