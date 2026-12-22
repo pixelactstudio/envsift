@@ -97,7 +97,10 @@ fn pre_commit_blocks_a_staged_env_file() {
 fn pre_commit_lets_env_files_without_secrets_through() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("app");
-    write(&repo.join(".env"), "PORT=3000\nDATABASE_URL=postgres://db/app\n");
+    write(
+        &repo.join(".env"),
+        "PORT=3000\nDATABASE_URL=postgres://db/app\n",
+    );
     let locked = "DOTENV_PUBLIC_KEY_PRODUCTION=03a1\nAPI_SECRET=encrypted:BDqDBJiC4iuf\n";
     write(&repo.join(".env.production"), locked);
     sandbox.git(&repo, &["add", "-A"]);
@@ -224,7 +227,10 @@ fn pre_commit_blocks_secrets_without_a_provider_format() {
     // A generated value behind a secret-looking name is only a warning.
     let (stdout, _) = guard(&sandbox, &repo, &["scan", "--json"], 1);
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(paths(&report["blocked"]), ["src/auth.ts", "src/db.ts", "src/maps.ts"]);
+    assert_eq!(
+        paths(&report["blocked"]),
+        ["src/auth.ts", "src/db.ts", "src/maps.ts"]
+    );
     assert_eq!(paths(&report["warnings"]), ["deploy/prod.yaml"]);
 }
 
@@ -258,7 +264,10 @@ fn pre_commit_blocks_a_local_key_copied_into_a_test() {
     sandbox.git(&repo, &["add", "-A"]);
     let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
     assert!(stderr.contains("test/pay.ts:1:"), "{stderr}");
-    assert!(stderr.contains("copy of STRIPE_SECRET_KEY in .env"), "{stderr}");
+    assert!(
+        stderr.contains("copy of STRIPE_SECRET_KEY in .env"),
+        "{stderr}"
+    );
     assert!(!stderr.contains(&key), "{stderr}");
 }
 

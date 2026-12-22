@@ -216,7 +216,10 @@ pub struct Exposure {
 impl Exposure {
     /// The AI tools whose chats hold it, so their model providers have received it.
     pub fn seen_by(&self) -> BTreeSet<Tool> {
-        let chats = self.locations.iter().filter(|at| at.source == Source::AiChat);
+        let chats = self
+            .locations
+            .iter()
+            .filter(|at| at.source == Source::AiChat);
         let seen = chats.filter_map(|at| at.seen.as_ref());
         seen.map(|seen| seen.tool).collect()
     }

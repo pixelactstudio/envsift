@@ -333,7 +333,9 @@ fn allow_findings(ctx: &Context, places: &[String], reason: &str) -> CommandResu
         ctx.output.json(&added)?;
     } else {
         for issue in &added {
-            let line = issue.line.map_or_else(String::new, |line| format!(":{line}"));
+            let line = issue
+                .line
+                .map_or_else(String::new, |line| format!(":{line}"));
             let message = format!("Allowed {}{line}: {}", issue.path, issue.label);
             ctx.output.success(&message);
         }

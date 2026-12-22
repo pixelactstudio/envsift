@@ -1039,7 +1039,10 @@ mod tests {
         ] {
             assert!(!is_sample(&key), "{key}");
         }
-        assert!(is_sample(&format!("xoxb-{}-bot-{}-12345", "secret", "token")));
+        assert!(is_sample(&format!(
+            "xoxb-{}-bot-{}-12345",
+            "secret", "token"
+        )));
     }
 
     #[test]

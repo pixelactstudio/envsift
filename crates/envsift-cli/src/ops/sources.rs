@@ -375,9 +375,7 @@ impl Collector {
                 let hit = rules
                     .find_named(&entry.key, value)
                     .into_iter()
-                    .find(|found| {
-                        detect::is_real(found.rule, &value[found.start..found.end])
-                    })?;
+                    .find(|found| detect::is_real(found.rule, &value[found.start..found.end]))?;
                 let secret = if hit.rule.id == PRIVATE_KEY_RULE {
                     value
                 } else {

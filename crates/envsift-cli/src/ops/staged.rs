@@ -583,9 +583,9 @@ pub fn check_staged(git: &Git) -> Result<Checked, CliError> {
         };
         let found = searcher.find(&text, names_for(&file.path));
         if env {
-            let blocks = found.iter().any(|item| {
-                judge(item, &file.path, line_of(item), &text) == Some(Level::Block)
-            });
+            let blocks = found
+                .iter()
+                .any(|item| judge(item, &file.path, line_of(item), &text) == Some(Level::Block));
             if let Some((level, issue)) = env_file(&file.path, &text, blocks) {
                 checked.record(&allowed, level, issue);
             }

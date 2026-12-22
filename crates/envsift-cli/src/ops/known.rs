@@ -240,7 +240,10 @@ fn is_secret_key(upper: &str) -> bool {
 
 /// Whether a variable of an env file holds a secret that should not be committed.
 pub fn is_secret_entry(name: &str, value: &str) -> bool {
-    if secrets(name, value, false).iter().any(|(_, secret)| *secret) {
+    if secrets(name, value, false)
+        .iter()
+        .any(|(_, secret)| *secret)
+    {
         return true;
     }
     // A short or plain password is one too, when the name says so.

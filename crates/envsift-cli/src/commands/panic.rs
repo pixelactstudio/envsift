@@ -171,7 +171,9 @@ fn print_purge(output: Output, commands: &[String], bfg: &str) {
     }
     output.line("Or with BFG (matches file names anywhere):");
     // The files that were found: a pattern like `.env*` would delete templates too.
-    output.line(&format!("    {bfg} && git reflog expire --expire=now --all"));
+    output.line(&format!(
+        "    {bfg} && git reflog expire --expire=now --all"
+    ));
     output.line("    git gc --prune=now --aggressive");
     output.warn(
         "History rewrites change commit IDs: collaborators must re-clone or reset to it. \

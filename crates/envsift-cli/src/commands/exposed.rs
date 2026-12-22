@@ -433,7 +433,10 @@ mod tests {
     #[test]
     fn shortens_files_of_the_project() {
         assert_eq!(inside("/w/shop/.env", Some("/w/shop")), ".env");
-        assert_eq!(inside("/w/shopping/.env", Some("/w/shop")), "/w/shopping/.env");
+        assert_eq!(
+            inside("/w/shopping/.env", Some("/w/shop")),
+            "/w/shopping/.env"
+        );
         assert_eq!(inside("/etc/x", None), "/etc/x");
     }
 
