@@ -211,7 +211,7 @@ impl Blobs {
     /// The content of the blob `id`, or `None` when it is larger than `limit` bytes.
     pub fn read(&mut self, id: &str, limit: u64) -> Result<Option<Vec<u8>>, CliError> {
         self.request(id, limit)
-            .map_err(|error| CliError::io("could not read a staged file", error))
+            .map_err(|error| CliError::io("could not read a file from git", error))
     }
 
     fn request(&mut self, id: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {

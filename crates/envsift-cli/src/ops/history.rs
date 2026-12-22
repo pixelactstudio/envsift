@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use super::detect::{Detection, classify_entry, plausible_credential};
 use super::exposed::masked;
-use super::git::Git;
+use super::git::{Blobs, Git};
 use super::staged::{is_blocked_env_path, is_team_path, worktrees};
 use crate::error::CliError;
 
@@ -178,10 +178,11 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
         }
     }
     let current = current_values(git);
+    let mut blobs = git.blobs()?;
     for (path, committed) in &mut files {
         let versions = versions.get(path.as_str()).map_or(&[][..], Vec::as_slice);
         let ids: BTreeSet<&str> = versions.iter().map(|(_, blob)| blob.as_str()).collect();
-        let (leaks, secret) = leaks_in(git, &ids, &current)?;
+        let (leaks, secret) = leaks_in(&mut blobs, &ids, &current)?;
         committed.leaks = leaks;
         // Without a known secret, any version may be the one that matters.
         let wanted = if secret.is_empty() { ids } else { secret };
@@ -223,14 +224,15 @@ fn current_values(git: &Git) -> Vec<(Zeroizing<String>, String)> {
 
 /// Secrets in a set of blobs, merged by variable name, and the blobs that hold one.
 fn leaks_in<'a>(
-    git: &Git,
+    blobs: &mut Blobs,
     blob_ids: &BTreeSet<&'a str>,
     current: &[(Zeroizing<String>, String)],
 ) -> Result<(Vec<Leak>, BTreeSet<&'a str>), CliError> {
     let mut leaks: BTreeMap<String, Leak> = BTreeMap::new();
     let mut secret = BTreeSet::new();
     for &id in blob_ids {
-        let bytes = git.bytes(&["cat-file", "blob", id])?;
+        // Env files are read whole, whatever their size.
+        let bytes = blobs.read(id, u64::MAX)?.unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
         for (variable, detection, value) in secrets_in_env(&text) {
             secret.insert(id);
