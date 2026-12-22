@@ -34,9 +34,19 @@ const KEYS: &[&str] = &[
     "CLIENT_SECRET",
 ];
 
+/// The Compose files without the values that are in use, which prove nothing: `${API_KEY}` hands on
+/// whatever is there.
+#[derive(Default)]
+pub struct Local {
+    /// With only the values that the files have themselves.
+    pub fixed: Vec<ComposeFile>,
+    /// With the values from the example for `${NAME}`.
+    pub filled: Vec<ComposeFile>,
+}
+
 /// Whether `value` is the example's and only stands in for one that everybody has to get for
 /// themselves. What a service on this machine takes is real, also when it looks like `minioadmin`.
-pub fn is_stand_in(item: &SchemaItem, value: &str, composes: &[ComposeFile]) -> bool {
+pub fn is_stand_in(item: &SchemaItem, value: &str, local: &Local) -> bool {
     if item.default_value() != Some(value) {
         return false;
     }
@@ -51,7 +61,7 @@ pub fn is_stand_in(item: &SchemaItem, value: &str, composes: &[ComposeFile]) -> 
         }
         None => ends_with(KEYS) && is_words(value),
     };
-    looks_wrong && !is_local(value, composes)
+    looks_wrong && !is_local(&item.name, value, local)
 }
 
 /// Letters only, which no random key has. `ENABLE_ACCESS_TOKEN=false` is a switch.
@@ -62,14 +72,16 @@ fn is_words(value: &str) -> bool {
 }
 
 /// Whether a service on this machine takes the value: it is the address of one, or a Compose file
-/// has it too.
-fn is_local(value: &str, composes: &[ComposeFile]) -> bool {
-    let mut services = composes.iter().flat_map(|file| &file.services);
+/// has it too, or gives it to a service under another name.
+fn is_local(name: &str, value: &str, local: &Local) -> bool {
+    let takes = |files: &[ComposeFile], is_taken: &dyn Fn(&str) -> bool| {
+        let services = files.iter().flat_map(|file| &file.services);
+        let mut values = services.flat_map(|service| &service.environment);
+        values.any(|(key, known)| known.as_deref() == Some(value) && is_taken(key))
+    };
     split_url(value).is_some_and(|url| is_private_host(url.host))
-        || services.any(|service| {
-            let mut values = service.environment.values().flatten();
-            values.any(|known| known == value)
-        })
+        || takes(&local.fixed, &|_| true)
+        || takes(&local.filled, &|key| key != name)
 }
 
 #[cfg(test)]
@@ -80,14 +92,21 @@ mod tests {
 
     #[test]
     fn knows_values_that_only_stand_in_for_a_key() {
-        let text = "services:\n  storage:\n    environment:\n      MINIO_ROOT_USER: minio\n";
-        let composes = [ComposeFile {
-            name: "compose.yaml".to_owned(),
-            services: compose::parse(text, &|_: &str| None).unwrap(),
-        }];
+        let text = "services:\n  storage:\n    environment:\n      MINIO_ROOT_USER: minio\n      \
+                    MINIO_ROOT_PASSWORD: ${S3_ACCESS_KEY}\n  app:\n    environment:\n      \
+                    RESEND_API_KEY: ${RESEND_API_KEY}\n      QUEUE_ACCESS_KEY: worker\n";
         let is_stand_in = |line: &str| {
             let item = schema::parse(line).items.remove(0);
-            is_stand_in(&item, &item.example, &composes)
+            let example = |name: &str| (name == item.name).then(|| item.example.clone());
+            let read = |lookup: &dyn Fn(&str) -> Option<String>| ComposeFile {
+                name: "compose.yaml".to_owned(),
+                services: compose::parse(text, &lookup).unwrap(),
+            };
+            let local = Local {
+                fixed: vec![read(&|_| None)],
+                filled: vec![read(&example)],
+            };
+            is_stand_in(&item, &item.example, &local)
         };
         for line in [
             "RESEND_API_KEY=resend-api-key",
@@ -99,6 +118,8 @@ mod tests {
         }
         for line in [
             "AWS_ACCESS_KEY_ID=minio",
+            "S3_ACCESS_KEY=storage",
+            "QUEUE_ACCESS_KEY=worker",
             "SUPABASE_URL=http://localhost:54321",
             "AWS_REGION=auto",
             "LOG_LEVEL=DEBUG",

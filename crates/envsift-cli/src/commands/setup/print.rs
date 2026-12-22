@@ -186,6 +186,8 @@ impl SetupReport {
                     + format!(" Wrote {written} to {}", self.file)
                     + dim(format!("  {sources}")),
             );
+        } else if self.missing.is_empty() && self.kept.is_empty() {
+            page.line(format!("Nothing to write to {}.", self.file));
         } else if self.missing.is_empty() {
             page.line(
                 mark(Tone::Good)

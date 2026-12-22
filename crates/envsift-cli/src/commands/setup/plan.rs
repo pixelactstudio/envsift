@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 use super::SetupArgs;
 use super::apps::Job;
 use super::code::Code;
-use super::stand_in::is_stand_in;
+use super::stand_in::{Local, is_stand_in};
 use crate::commands::Context;
 use crate::config::process_env;
 use crate::error::CliError;
@@ -229,6 +229,7 @@ struct Sources<'a> {
     private: &'a [(String, Values)],
     team: Option<&'a Values>,
     composes: &'a [ComposeFile],
+    local: &'a Local,
     /// Variables the compose files read, such as `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}`.
     compose_reads: &'a BTreeSet<String>,
 }
@@ -262,7 +263,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let current = read_files(&job.base, std::iter::once(target).chain(beside))?;
     let public = read_files(&job.base, &job.public)?;
     let blank = undecided(&items);
-    let shows_all = items.is_empty() || !args.only.is_empty();
+    let is_start = items.is_empty();
     let unlisted = unlisted(job, code, &items, &current, &public);
     let names: Vec<String> = unlisted.keys().map(|name| format!("{name}=")).collect();
     items.extend(schema::parse(&names.join("\n")).items);
@@ -285,9 +286,12 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let others = read_files(&job.base, &job.others)?;
     let private = without_public(&others, &public);
     let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
+    let local = read_local(job);
     let team = read_team(ctx, args, &mut warnings);
     let is_open =
         |name: &&String| !evidence.contains_key(*name) && find_value(&current, name).is_none();
+    // With `--yes` nobody can say whether the app needs a name that its example does not have.
+    let asks_unlisted = is_from_code || !args.yes;
     let file = relative(&job.base, target);
     let known = Known {
         example: &example,
@@ -296,26 +300,29 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         evidence: &evidence,
         unlisted: &unlisted,
         ask_listed: blank <= ASK_ALL_LIMIT,
-        ask_unlisted: blank + unlisted.keys().filter(is_open).count() <= ASK_ALL_LIMIT,
+        ask_unlisted: asks_unlisted
+            && blank + unlisted.keys().filter(is_open).count() <= ASK_ALL_LIMIT,
         sources: Sources {
             files: &from,
             others: &others,
             private: &private,
             team: team.as_ref(),
             composes: &composes,
+            local: &local,
             compose_reads: &compose_reads,
         },
     };
+    let is_wanted = |name: &String| evidence.get(name).is_none_or(|need| need.required);
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
         let entry = known.entry(item)?;
         // Large repositories read hundreds of names that no example has and that nobody misses.
         let is_unlisted = unlisted.contains_key(&entry.item.name);
-        if shows_all || !is_unlisted || entry.state != State::Optional {
+        let is_shown = !args.only.is_empty() || (is_start && is_wanted(&entry.item.name));
+        if is_shown || !is_unlisted || entry.state != State::Optional {
             entries.push(entry);
         }
     }
-    let is_wanted = |name: &String| evidence.get(name).is_none_or(|need| need.required);
     let unlisted = unlisted.keys().filter(|name| is_wanted(name));
     Ok(Plan {
         command: job.command(ctx, args),
@@ -351,7 +358,7 @@ struct Known<'a> {
 
 impl Known<'_> {
     fn entry(&self, item: SchemaItem) -> Result<Entry, CliError> {
-        let composes = self.sources.composes;
+        let local = self.sources.local;
         if let Some((holder, value)) = find_value(self.current, &item.name) {
             let proposal = (holder == self.file).then(|| Proposal {
                 value: value.clone(),
@@ -360,7 +367,7 @@ impl Known<'_> {
             });
             return Ok(Entry {
                 state: State::Set(holder.to_owned()),
-                is_stand_in: proposal.is_some() && is_stand_in(&item, value, composes),
+                is_stand_in: proposal.is_some() && is_stand_in(&item, value, local),
                 proposal,
                 item,
             });
@@ -386,7 +393,7 @@ impl Known<'_> {
         };
         let default = ready.filter(|proposal| proposal.source == Source::Default);
         Ok(Entry {
-            is_stand_in: default.is_some_and(|it| is_stand_in(&item, &it.value, composes)),
+            is_stand_in: default.is_some_and(|it| is_stand_in(&item, &it.value, local)),
             item,
             state,
             proposal,
@@ -527,6 +534,32 @@ fn read_composes(
             Some(value.as_str().to_owned())
         })
     };
+    parse_composes(job, &lookup, warnings)
+}
+
+/// The same files without the values that are there, to tell what a service takes by itself.
+fn read_local(job: &Job) -> Local {
+    let items = &job.template.schema.items;
+    let example = |name: &str| {
+        let item = items.iter().find(|item| item.name == name)?;
+        item.default_value().map(str::to_owned)
+    };
+    // Whoever reads the files first tells what is wrong with them.
+    let read = |lookup: &dyn Fn(&str) -> Option<String>| {
+        let (composes, _) = parse_composes(job, lookup, &mut Vec::new());
+        composes
+    };
+    Local {
+        fixed: read(&|_| None),
+        filled: read(&example),
+    }
+}
+
+fn parse_composes(
+    job: &Job,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    warnings: &mut Vec<String>,
+) -> (Vec<ComposeFile>, BTreeSet<String>) {
     let mut composes = Vec::new();
     let mut reads = BTreeSet::new();
     let paths = job
@@ -859,6 +892,7 @@ mod tests {
             files,
             team: Some(team),
             composes: &composes,
+            local: &Local::default(),
             compose_reads: &compose_reads,
         };
         schema::parse(example)
