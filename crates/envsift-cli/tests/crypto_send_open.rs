@@ -515,11 +515,130 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Runs git in the repository.
+fn git(setup: &Setup, args: &[&str]) {
+    let mut git = std::process::Command::new("git");
+    let git = git.args(args).current_dir(setup.work.path());
+    assert!(git.status().unwrap().success(), "{args:?}");
+}
+
 /// Puts a file under version control.
 fn track(setup: &Setup, file: &str) {
-    let mut git = std::process::Command::new("git");
-    let git = git.args(["add", "-f", file]).current_dir(setup.work.path());
-    assert!(git.status().unwrap().success());
+    git(setup, &["add", "-f", file]);
+}
+
+/// Every setting of a repository that names a program for git to run.
+#[cfg(unix)]
+const PROGRAMS: [&str; 27] = [
+    "core.alternateRefsCommand",
+    "core.askPass",
+    "core.editor",
+    "core.fsmonitor",
+    "core.gitProxy",
+    "core.pager",
+    "core.sshCommand",
+    "credential.helper",
+    "diff.external",
+    "diff.trap.command",
+    "diff.trap.textconv",
+    "filter.trap.clean",
+    "filter.trap.process",
+    "filter.trap.smudge",
+    "gpg.program",
+    "gpg.ssh.defaultKeyCommand",
+    "gpg.ssh.program",
+    "gpg.x509.program",
+    "interactive.diffFilter",
+    "merge.trap.driver",
+    "pager.check-ignore",
+    "pager.config",
+    "pager.ls-files",
+    "remote.origin.receivepack",
+    "remote.origin.uploadpack",
+    "sequence.editor",
+    "uploadpack.packObjectsHook",
+];
+
+/// Lets every setting and hook of the repository start a program that leaves a file behind.
+/// Returns that file.
+#[cfg(unix)]
+fn set_traps(setup: &Setup) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let started = setup.config.path().join("started");
+    let program = setup.config.path().join("program");
+    let script = format!("#!/bin/sh\ntouch '{}'\n", started.display());
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    for name in PROGRAMS {
+        git(setup, &["config", name, program.to_str().unwrap()]);
+    }
+    let url = format!("ext::{}", program.display());
+    git(setup, &["config", "remote.origin.url", &url]);
+    git(setup, &["config", "protocol.ext.allow", "always"]);
+    git(setup, &["config", "commit.gpgSign", "true"]);
+    let hooks = setup.work.path().join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["post-checkout", "post-index-change", "pre-commit"] {
+        fs::copy(&program, hooks.join(hook)).unwrap();
+    }
+    setup.write(".gitattributes", "* filter=trap diff=trap merge=trap\n");
+    started
+}
+
+/// A repository can come from anybody, for example in an archive with its `.git` folder.
+#[cfg(unix)]
+#[test]
+fn starts_no_program_that_the_repository_names() {
+    let setup = next_app();
+    track(&setup, ".env");
+    setup.write(".env.example", "PORT=3000\nSESSION_SECRET=\n");
+    setup.write("incoming.env", "PORT=4000\nTOKEN=t\n");
+    let started = set_traps(&setup);
+    // The traps work, whatever git says about such programs.
+    let mut status = std::process::Command::new("git");
+    status.arg("status").current_dir(setup.work.path());
+    status.output().unwrap();
+    assert!(started.exists());
+    fs::remove_file(&started).unwrap();
+
+    let link = setup.send(&["incoming.env"])["link"].clone();
+    let link = link.as_str().unwrap();
+    assert!(!started.exists(), "send");
+    let key = setup.bob.private.to_str().unwrap();
+    let commands: [&[&str]; 14] = [
+        &["setup", "--dry-run"],
+        &["setup", "--yes"],
+        &["setup", "--yes", "--out", ".env"],
+        &["setup", "--yes", "--out", "new.env"],
+        &["send", "--to", "bob", "--yes"],
+        &["send", "--to", "bob", "--from", "bob", "--sign", "-i", key],
+        &["send", "--to", "bob", "--out", "sent.envsift"],
+        &["open", "-i", key, link],
+        &["open", "-i", key, link, "--write", "part.env"],
+        &["open", "-i", key, link, "--merge", "--yes"],
+        &["open", "-i", key, link, "--merge", ".env", "--yes"],
+        &["key"],
+        &["key", "--json"],
+        &["key", "check", "bob"],
+    ];
+    for args in commands {
+        let run = setup.run(args);
+        assert_eq!(run.status.code(), Some(0), "{args:?}: {}", stderr(&run));
+        assert!(!started.exists(), "{args:?}");
+    }
+
+    let passphrase = setup.config.path().join("passphrase");
+    fs::write(&passphrase, "correct horse battery staple\n").unwrap();
+    for args in [["backup", "key.age"], ["restore", "key.age"]] {
+        let mut command = setup.command(&["key"]);
+        command
+            .args(args)
+            .stdin(fs::File::open(&passphrase).unwrap());
+        let run = command.output().unwrap();
+        assert_eq!(run.status.code(), Some(0), "{args:?}: {}", stderr(&run));
+        assert!(!started.exists(), "{args:?}");
+    }
 }
 
 #[test]
