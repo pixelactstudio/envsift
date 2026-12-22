@@ -13,7 +13,7 @@ use std::path::Path;
 
 use clap::{Args, ValueEnum};
 use envsift_core::envfiles::EnvFile;
-use envsift_core::findings::{Facts, Finding};
+use envsift_core::findings::{Facts, Finding, is_shared_by_design, place_for_secrets};
 use envsift_core::inventory::Reader;
 use envsift_core::quote::quote_name;
 use envsift_core::rules::known_var;
@@ -169,6 +169,11 @@ impl Fix {
         }
     }
 
+    /// Whether the change keeps `file` out of git.
+    pub fn ignores(&self, file: &str) -> bool {
+        matches!(&self.edit, Some(Edit::Ignore(paths)) if paths.iter().any(|it| it == file))
+    }
+
     /// Adds the change to the file. `None` when the file has nothing to change, or when the
     /// change does not fit it. A file outside of the repository is not read.
     fn with(mut self, root: &Path, edit: Edit) -> Result<Option<Self>, CliError> {
@@ -301,6 +306,7 @@ pub fn plan(project: &Project, filter: &Filter) -> Result<Vec<Fix>, CliError> {
     planner.templates(wanted(FixKind::Example), &mut fixes)?;
     planner.ignored(wanted(FixKind::Gitignore), &mut fixes)?;
     planner.turbo(wanted(FixKind::Turbo), &mut fixes)?;
+    planner.shared(wanted(FixKind::Gitignore), &mut fixes)?;
     planner.untracked(wanted(FixKind::Git), &mut fixes)?;
     if filter.has_kind(FixKind::Rename) {
         planner.renamed(&mut fixes)?;
@@ -315,6 +321,7 @@ pub fn apply(root: &Path, fix: &Fix) -> Result<(), CliError> {
     if !fix.is_safe {
         refuse_agents(match fix.kind {
             FixKind::Git => "take files out of git",
+            FixKind::Gitignore => "ignore files that a team can share",
             FixKind::Rename => "rename variables",
             _ => "remove names",
         })?;
@@ -440,7 +447,8 @@ impl Planner<'_> {
         fixes: &mut Vec<Fix>,
     ) -> Result<(), CliError> {
         let findings = findings.filter(|finding| self.is_about_names(finding));
-        let paths: Vec<String> = findings.filter_map(|it| it.file.clone()).collect();
+        let files = findings.filter_map(|it| it.file.clone());
+        let paths: Vec<String> = files.filter(|it| self.shared_file(it).is_none()).collect();
         let title = match paths.as_slice() {
             [] => return Ok(()),
             [file] => format!("Keep {file} out of git"),
@@ -449,6 +457,42 @@ impl Planner<'_> {
         let fix = Fix::new(FixKind::Gitignore, title, GITIGNORE);
         fixes.extend(fix.with(self.root(), Edit::Ignore(paths))?);
         Ok(())
+    }
+
+    /// Files such as `.env.development` with a key in them. A team can want them in git, so a
+    /// person decides about each of them.
+    fn shared<'f>(
+        &self,
+        findings: impl Iterator<Item = &'f Finding>,
+        fixes: &mut Vec<Fix>,
+    ) -> Result<(), CliError> {
+        for finding in findings.filter(|finding| self.is_about_names(finding)) {
+            let path = finding.file.as_deref().unwrap_or_default();
+            let Some(file) = self.shared_file(path) else {
+                continue;
+            };
+            let title = format!("Keep {path} out of git");
+            let fix = Fix::new(FixKind::Gitignore, title, GITIGNORE);
+            let edit = Edit::Ignore(vec![path.to_owned()]);
+            let Some(mut fix) = fix.with(self.root(), edit)? else {
+                continue;
+            };
+            fix.is_safe = false;
+            fix.names.clone_from(&finding.variables);
+            fix.warning.get_or_insert(format!(
+                "Does your team share this file? Then say no and move {} to {}.",
+                finding.variables.join(", "),
+                place_for_secrets(file)
+            ));
+            fixes.push(fix);
+        }
+        Ok(())
+    }
+
+    /// The env file at `path`, when it is one that projects share.
+    fn shared_file(&self, path: &str) -> Option<&EnvFile> {
+        let file = self.project.inventory.workspace.env_file(path);
+        file.filter(|file| is_shared_by_design(file))
     }
 
     /// Whether a finding about a file has one of the names that were asked for.

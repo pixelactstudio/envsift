@@ -58,11 +58,23 @@ pub fn is_builtin(name: &str) -> bool {
 
 /// Whether projects keep a file like this in git on purpose, for values that everybody shares: a
 /// template, `.env.development`, `.env.test` or `urls.defaults`. Passwords of a local database
-/// are normal in it.
-pub(super) fn is_shared_by_design(file: &EnvFile) -> bool {
-    file.is_example()
-        || matches!(file.environment.as_str(), "development" | "test" | "ci")
-        || file.file_name().contains("default")
+/// are normal in it. `.env.development.local` and `.dev.vars` are for one machine.
+pub fn is_shared_by_design(file: &EnvFile) -> bool {
+    let name = file.file_name();
+    let is_private = name.ends_with(".local") || name.starts_with(".dev.vars");
+    let is_shared = matches!(file.environment.as_str(), "development" | "test" | "ci")
+        || name.contains("default");
+    file.is_example() || (is_shared && !is_private)
+}
+
+/// Where the secrets of a shared file belong, for a sentence: next to `.env.development` that is
+/// `.env.development.local`.
+pub fn place_for_secrets(file: &EnvFile) -> String {
+    let place = "a file that git ignores";
+    if file.is_example() || !file.file_name().starts_with(".env.") {
+        return place.to_owned();
+    }
+    format!("{place}, such as {}.local", file.path)
 }
 
 /// What somebody could do with a value from git.
@@ -70,7 +82,9 @@ pub(super) fn is_shared_by_design(file: &EnvFile) -> bool {
 pub(super) enum Leak {
     /// Use a service or a server: a provider's key, a private key, a database address.
     Key,
-    /// Nothing without knowing where it is used: a password, a signing secret, a test key.
+    /// Use the test mode of a provider.
+    TestKey,
+    /// Nothing without knowing where it is used: a password, a signing secret.
     Password,
 }
 
@@ -94,6 +108,7 @@ impl<'a> Secrets<'a> {
             let leak = leak(&entry.key, &entry.value).filter(|leak| match leak {
                 // The address of a database is an example in a template, whatever it looks like.
                 Leak::Key => !is_template || !entry.value.contains("://"),
+                Leak::TestKey => !is_template,
                 Leak::Password => !is_shared,
             });
             if let Some(leak) = leak {
@@ -117,7 +132,7 @@ fn leak(name: &str, value: &str) -> Option<Leak> {
     if let Some(rule) = rules.provider_rule(name, value) {
         return match rule.mode {
             _ if !rule.is_secret() => None,
-            Some(KeyMode::Test) => Some(Leak::Password),
+            Some(KeyMode::Test) => Some(Leak::TestKey),
             _ => Some(Leak::Key),
         };
     }
@@ -323,7 +338,7 @@ mod tests {
         for (name, value, expected) in [
             ("STRIPE_SECRET_KEY", live_key(), Some(Leak::Key)),
             ("DATABASE_URL", url("db.acme.dev"), Some(Leak::Key)),
-            ("STRIPE_SECRET_KEY", test_key, Some(Leak::Password)),
+            ("STRIPE_SECRET_KEY", test_key, Some(Leak::TestKey)),
             ("SESSION_SECRET", password.clone(), Some(Leak::Password)),
             ("DATABASE_URL", url("localhost"), None),
             ("DATABASE_URL", url("127.0.0.1"), None),
@@ -345,8 +360,18 @@ mod tests {
             let file = env_file(path, &text);
             assert_eq!(Secrets::of(&file).names.len(), 0, "{path}");
         }
-        let text = format!("STRIPE_SECRET_KEY={}\n", live_key());
-        let file = env_file(".env.development", &text);
-        assert!(Secrets::of(&file).has_key);
+        // These are for one machine.
+        for path in [".env.development.local", ".env.test.local", ".dev.vars"] {
+            let file = env_file(path, &text);
+            assert_eq!(Secrets::of(&file).names, ["DB_PASSWORD"], "{path}");
+        }
+        for mode in ["live", "test"] {
+            let key = format!("sk_{mode}_{}", "ab12".repeat(6));
+            let text = format!("STRIPE_SECRET_KEY={key}\n");
+            let file = env_file(".env.development", &text);
+            let secrets = Secrets::of(&file);
+            assert_eq!(secrets.names, ["STRIPE_SECRET_KEY"], "{mode}");
+            assert_eq!(secrets.has_key, mode == "live");
+        }
     }
 }
