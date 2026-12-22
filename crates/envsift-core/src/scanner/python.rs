@@ -59,7 +59,9 @@ fn settings(text: &str, hits: &mut Vec<Hit>) {
         let Some((class, bases)) = parts else {
             continue;
         };
-        let mut bases = bases.split(',').filter_map(|base| base.trim().rsplit('.').next());
+        let mut bases = bases
+            .split(',')
+            .filter_map(|base| base.trim().rsplit('.').next());
         let Some(inherited) = bases.find_map(|base| classes.get(base).copied()) else {
             continue;
         };
@@ -193,6 +195,9 @@ class Child(Base):
 class Other(BaseModel):
     nothing: str
 "#;
-        assert_eq!(names(text), ["APP_HOST", "OLD_KEY", "NEW_KEY", "TOKEN", "APP_PORT"]);
+        assert_eq!(
+            names(text),
+            ["APP_HOST", "OLD_KEY", "NEW_KEY", "TOKEN", "APP_PORT"]
+        );
     }
 }

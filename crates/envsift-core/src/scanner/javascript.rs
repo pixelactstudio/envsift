@@ -353,11 +353,7 @@ fn top_level_keys<'a>(
 }
 
 /// The object key at `start`: `(name, name offset, end of the key)`.
-fn object_key<'a>(
-    text: &'a str,
-    skeleton: &str,
-    start: usize,
-) -> Option<(&'a str, usize, usize)> {
+fn object_key<'a>(text: &'a str, skeleton: &str, start: usize) -> Option<(&'a str, usize, usize)> {
     let (name_start, name_end, end) = if let quote @ (b'"' | b'\'') = skeleton.as_bytes()[start] {
         let close = start + 1 + skeleton[start + 1..].find(char::from(quote))?;
         (start + 1, close, close + 1)
@@ -487,7 +483,10 @@ export const env = Schema.parse(source);
         assert_eq!(names("cleanEnv(process.env, { A: str() })"), ["A"]);
         let nest = "ConfigModule.forRoot({ validationSchema: Joi.object({ A: Joi.string() }) })";
         assert_eq!(names(nest), ["A"]);
-        assert_eq!(names("z.object({ A: z.string() }).parse(body)"), [] as [&str; 0]);
+        assert_eq!(
+            names("z.object({ A: z.string() }).parse(body)"),
+            [] as [&str; 0]
+        );
     }
 
     #[test]

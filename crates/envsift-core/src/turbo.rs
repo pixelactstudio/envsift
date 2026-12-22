@@ -455,9 +455,15 @@ mod tests {
             assert_eq!(turbo.lists(dir, "AUTH_DEBUG"), None);
             assert_eq!(turbo.lists(dir, "VERCEL_URL"), Some(Listed::BuiltIn));
         }
-        assert_eq!(turbo.lists("packages/db", "API_KEY"), env(file, Some("build")));
+        assert_eq!(
+            turbo.lists("packages/db", "API_KEY"),
+            env(file, Some("build"))
+        );
         assert_eq!(turbo.lists("packages/db", "ONLY_WEB"), None);
-        assert_eq!(turbo.lists("apps/web", "ONLY_WEB"), env(file, Some("build")));
+        assert_eq!(
+            turbo.lists("apps/web", "ONLY_WEB"),
+            env(file, Some("build"))
+        );
         assert_eq!(turbo.lists("apps/web", "API_KEY"), None);
         let pass = |task: Option<&str>| {
             let file = file.to_owned();
@@ -491,11 +497,17 @@ mod tests {
         let files = [("turbo.json", root), ("apps/web/turbo.jsonc", web)];
         let turbo = turbo(&files).unwrap();
         let own = "apps/web/turbo.jsonc";
-        assert_eq!(turbo.lists("apps/web", "A"), env("turbo.json", Some("build")));
+        assert_eq!(
+            turbo.lists("apps/web", "A"),
+            env("turbo.json", Some("build"))
+        );
         assert_eq!(turbo.lists("apps/web", "C"), env(own, Some("build")));
         assert_eq!(turbo.lists("apps/web", "D"), env(own, Some("dev")));
         assert_eq!(turbo.lists("apps/web", "B"), None);
-        assert_eq!(turbo.lists("packages/db", "B"), env("turbo.json", Some("dev")));
+        assert_eq!(
+            turbo.lists("packages/db", "B"),
+            env("turbo.json", Some("dev"))
+        );
         assert!(turbo.is_loose("apps/web"));
     }
 
