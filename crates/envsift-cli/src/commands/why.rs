@@ -974,7 +974,7 @@ impl Subject<'_> {
         self.inventory.mentions(self.name).any(|mention| {
             mention.usage.context == UsageContext::Server
                 && mention.scope == Scope::App
-                && self.inventory.runs_mention(self.app, mention)
+                && self.inventory.runs_mention(self.app, &mention)
         })
     }
 }
