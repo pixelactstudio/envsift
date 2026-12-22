@@ -13,6 +13,7 @@ use clap::{Args, Subcommand};
 use envsift_crypto::github::{GIST_FILE, GitHub, KeySource, lookup_user};
 use envsift_crypto::identity::{generate, identity_file_text, public_key_of_file_text};
 use serde::Serialize;
+use zeroize::Zeroizing;
 
 use super::setup::EXAMPLE_FILES;
 use super::{CommandResult, Context};
@@ -22,6 +23,9 @@ use crate::share::files::{read_optional, write_private};
 use crate::share::identities::identity_path;
 use crate::share::prompt::confirm;
 use crate::share::{failed, hint, note};
+
+/// Most old keys kept next to the current one.
+const MAX_OLD_KEYS: u32 = 1000;
 
 /// Arguments for `envsift key`.
 #[derive(Debug, Clone, Args)]
@@ -338,7 +342,7 @@ fn check(ctx: &Context, user: &str) -> CommandResult {
 }
 
 /// The key on this machine, created when there is none or when `force` asks for a new one. An old
-/// key moves to another file: whatever was sent to it can only be opened with it.
+/// key goes to another file first: whatever was sent to it can only be opened with it.
 fn ensure_key(ctx: &Context, force: bool) -> Result<KeyReport, CliError> {
     let path = identity_path(&ctx.paths.config);
     let shown = path.display().to_string();
@@ -352,9 +356,12 @@ fn ensure_key(ctx: &Context, force: bool) -> Result<KeyReport, CliError> {
         });
     }
     let previous = if path.exists() {
-        let backup = free_backup_path(&path);
-        std::fs::rename(&path, &backup)
-            .map_err(|error| CliError::io(format!("moving {shown}"), error))?;
+        // A copy, so that the old key stays in use when the new one can not be written.
+        let old = std::fs::read(&path)
+            .map(Zeroizing::new)
+            .map_err(|error| CliError::io(format!("reading {shown}"), error))?;
+        let backup = free_backup_path(&path)?;
+        write_private(&backup, &old)?;
         Some(backup.display().to_string())
     } else {
         None
@@ -371,7 +378,7 @@ fn ensure_key(ctx: &Context, force: bool) -> Result<KeyReport, CliError> {
 
 /// The public key of the key file, or `None` when there is no file.
 fn existing_key(path: &Path) -> Result<Option<String>, CliError> {
-    let Some(text) = read_optional(path)?.map(zeroize::Zeroizing::new) else {
+    let Some(text) = read_optional(path)?.map(Zeroizing::new) else {
         return Ok(None);
     };
     let public_key = public_key_of_file_text(&text).ok_or_else(|| {
@@ -386,12 +393,20 @@ fn existing_key(path: &Path) -> Result<Option<String>, CliError> {
     Ok(Some(public_key))
 }
 
-/// `identity.old-1.txt`, or the first number that is free.
-fn free_backup_path(path: &Path) -> PathBuf {
-    (1_u32..)
+/// `identity.old-1.txt`, or the first number that is free. An old key is never overwritten.
+fn free_backup_path(path: &Path) -> Result<PathBuf, CliError> {
+    (1..=MAX_OLD_KEYS)
         .map(|number| path.with_extension(format!("old-{number}.txt")))
         .find(|backup| !backup.exists())
-        .unwrap_or_else(|| path.with_extension("old.txt"))
+        .ok_or_else(|| {
+            failed(
+                "identity",
+                format!(
+                    "there are {MAX_OLD_KEYS} old keys next to {}; move some of them away first",
+                    path.display()
+                ),
+            )
+        })
 }
 
 /// Runs the GitHub CLI and returns its trimmed output.

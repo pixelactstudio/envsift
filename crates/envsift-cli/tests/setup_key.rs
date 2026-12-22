@@ -40,6 +40,9 @@ fn creates_shows_and_replaces_the_key() {
     assert_ne!(second["publicKey"], first["publicKey"]);
     let previous = second["previous"].as_str().unwrap();
     assert_eq!(fs::read_to_string(previous).unwrap(), old_file);
+    let third = key(config.path(), &["key", "--force"]);
+    assert_ne!(third["previous"], second["previous"]);
+    assert_eq!(fs::read_to_string(previous).unwrap(), old_file);
 }
 
 #[test]
@@ -57,6 +60,19 @@ fn init_still_works_and_points_at_setup() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("`envsift setup`"), "{stderr}");
     assert!(!project.path().join(".env").exists());
+
+    // Scripts still get one JSON document, and the hints stay out of it.
+    let json = envsift(config.path(), "http://127.0.0.1:1")
+        .args(["init", "--json"])
+        .current_dir(project.path())
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["created"], false);
+    let stderr = String::from_utf8_lossy(&json.stderr);
+    for hint in ["`envsift key`", "`envsift setup`"] {
+        assert_eq!(stderr.matches(hint).count(), 1, "{stderr}");
+    }
 }
 
 #[test]
