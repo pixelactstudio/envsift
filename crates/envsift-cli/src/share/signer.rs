@@ -46,14 +46,12 @@ impl Signer {
 
     /// Signs `message` and returns the armored signature.
     pub fn sign(&self, output: Output, message: &[u8]) -> Result<String, CliError> {
-        match &self.private {
-            Some(private) => Ok(private.sign(message)?),
-            None => {
-                let on_wait = || output.note("Waiting for your ssh agent to sign.");
-                agent_signature(&self.public, message, on_wait)
-                    .ok_or_else(|| CliError::failed("sign", "the ssh agent did not sign"))
-            }
+        if let Some(private) = &self.private {
+            return Ok(private.sign(message)?);
         }
+        let on_wait = || output.note("Waiting for your ssh agent to sign.");
+        agent_signature(&self.public, message, on_wait)
+            .ok_or_else(|| CliError::failed("sign", "the ssh agent did not sign"))
     }
 }
 
