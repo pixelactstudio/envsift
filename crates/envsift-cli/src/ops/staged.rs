@@ -68,6 +68,9 @@ const NOISE_FOLDERS: &[&str] = &[
 /// Lines longer than this are minified or generated.
 const MAX_WRITTEN_LINE: usize = 1000;
 
+/// Lines searched on both sides of the added ones: more than a private key takes.
+const CONTEXT: usize = 60;
+
 /// The rule of a finding by name, and of a whole env file, in `.guard-allow`.
 const NAMED_RULE: &str = "credential";
 const ENV_FILE_RULE: &str = "env-file";
@@ -800,7 +803,13 @@ impl<'a> Versions<'a> {
             };
             checked.files_checked += 1;
             let lines: Vec<&str> = text.lines().collect();
-            let found = self.searcher.find(&text, names_for(&file.path));
+            let names = names_for(&file.path);
+            // An env file is judged whole.
+            let found = if env {
+                self.searcher.find(&text, names)
+            } else {
+                find_added(&self.searcher, &lines, &file.added, names)
+            };
             if env {
                 let blocks = found.iter().any(|item| {
                     let level = judge(item, &file.path, written(&lines, item), &text);
@@ -824,6 +833,41 @@ impl<'a> Versions<'a> {
         }
         Ok(())
     }
+}
+
+/// Searches the lines around what a version adds. The rest of the file can hold no new
+/// finding, and it is most of what a commit would have searched.
+fn find_added(
+    searcher: &Searcher,
+    lines: &[&str],
+    added: &[Range<usize>],
+    names: Names,
+) -> Vec<Found> {
+    let mut found = Vec::new();
+    for window in windows(added, lines.len()) {
+        let start = window.start;
+        let mut here = searcher.find(&lines[window].join("\n"), names);
+        for item in &mut here {
+            item.line += start;
+        }
+        found.append(&mut here);
+    }
+    found
+}
+
+/// The added lines with [`CONTEXT`] lines on both sides, as ranges of indices that do not
+/// overlap. `added` counts lines from 1, in order.
+fn windows(added: &[Range<usize>], lines: usize) -> Vec<Range<usize>> {
+    let mut windows: Vec<Range<usize>> = Vec::new();
+    for range in added {
+        let start = range.start.saturating_sub(1 + CONTEXT).min(lines);
+        let end = (range.end + CONTEXT).saturating_sub(1).min(lines);
+        match windows.last_mut() {
+            Some(last) if start <= last.end => last.end = last.end.max(end),
+            _ => windows.push(start..end),
+        }
+    }
+    windows
 }
 
 /// Checks the message of a commit that is being made, in the file git hands the hook.
@@ -1195,6 +1239,23 @@ mod tests {
         // A patch that is missing is an error, not a file that adds nothing.
         let cut = entry("M") + "x\0\0";
         assert!(read_diff(&mut cut.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn searches_around_the_added_lines() {
+        let close = [10..11, 100..101, 500..501];
+        assert_eq!(windows(&close, 520), [0..160, 439..520]);
+        let key = format!("sk_{}_{}", "live", "4eC39HqLyjWDarjtT1zdp7dc");
+        let secret = format!("const key = \"{key}\";");
+        let mut lines = vec!["const a = 1;"; 1000];
+        lines[9] = &secret;
+        lines[699] = &secret;
+        let searcher = Searcher::new(KnownValues::default());
+        let added = 700..701;
+        let added = std::slice::from_ref(&added);
+        let found = find_added(&searcher, &lines, added, Names::Source);
+        let at: Vec<usize> = found.iter().map(|item| item.line).collect();
+        assert_eq!(at, [700]);
     }
 
     #[test]
