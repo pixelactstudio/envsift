@@ -13,6 +13,7 @@ pub mod history;
 pub mod hooks;
 pub mod ignored;
 pub mod known;
+pub mod redact;
 pub mod sources;
 pub mod sshkey;
 pub mod staged;

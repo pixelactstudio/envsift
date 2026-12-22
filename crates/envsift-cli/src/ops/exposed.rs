@@ -19,8 +19,9 @@ use envsift_core::report::{Machine, MachineFinding, Score};
 use envsift_core::rules::Severity;
 use envsift_core::time::iso_from_unix;
 use serde::Serialize;
+use zeroize::Zeroizing;
 
-use super::ai::{self, AiHit, Discovery, How, Overrides, Seen, Tool};
+use super::ai::{self, AiFile, AiHit, Discovery, How, Overrides, Seen, Tool};
 use super::detect::{self, Detection, EnvUse};
 use super::ignored;
 use super::known::{KnownValues, Searcher};
@@ -465,6 +466,33 @@ pub fn scan_with(
     fingerprinter: &Fingerprinter,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Exposed {
+    search(options, fingerprinter, progress).0
+}
+
+/// A secret that AI files hold.
+pub struct Held {
+    /// The value. Only for taking it out of files: never printed.
+    pub value: Zeroizing<String>,
+    /// The files it was found in.
+    pub files: HashSet<PathBuf>,
+}
+
+/// What a search read of the AI tools.
+pub struct AiSecrets {
+    /// The secrets their files hold, by id. None without ids.
+    pub held: HashMap<String, Held>,
+    /// Every file of theirs.
+    pub files: Vec<AiFile>,
+    /// What found them, to check a file again.
+    pub searcher: Searcher,
+}
+
+/// Like [`scan_with`], with what taking a secret out of the AI files needs.
+pub fn search(
+    options: &ScanOptions,
+    fingerprinter: &Fingerprinter,
+    progress: &mut dyn FnMut(u64, u64),
+) -> (Exposed, AiSecrets) {
     let home = options.home.as_path();
     let everything = !options.ai_only;
     let wanted = |source: &Source| options.only.is_empty() || options.only.contains(source);
@@ -501,6 +529,7 @@ pub fn scan_with(
     left_out.add(&beyond);
     left_out.add(&discovery.left_out);
     let (ai_hits, ai_fakes) = ai::scan(&discovery.files, &searcher, progress);
+    let held = held(&ai_hits, options.ids.as_ref());
     hits.extend(ai_hits.into_iter().map(|hit| ai_hit(hit, home)));
     hits.retain(|hit| wanted(&hit.location.source));
     if let Some(day) = &options.since {
@@ -530,7 +559,7 @@ pub fn scan_with(
     let hidden = found - exposures.len();
     let roots = options.roots.iter().map(|root| display_path(root, home));
     let ai = ai_summary(&discovery, home);
-    Exposed {
+    let exposed = Exposed {
         score: score(&exposures),
         exposures,
         files: files + ai.files,
@@ -540,7 +569,30 @@ pub fn scan_with(
         ignored: hidden,
         skipped: left_out.counts(),
         skipped_paths: left_out.listed(home),
+    };
+    let secrets = AiSecrets {
+        held,
+        files: discovery.files,
+        searcher,
+    };
+    (exposed, secrets)
+}
+
+/// The values the AI files hold, by id, and in which files.
+fn held(hits: &[AiHit], ids: Option<&Fingerprinter>) -> HashMap<String, Held> {
+    let mut held = HashMap::new();
+    let Some(ids) = ids else {
+        return held;
+    };
+    for hit in hits {
+        let id = ignored::id(ids, &hit.found.value);
+        let secret = held.entry(id).or_insert_with(|| Held {
+            value: Zeroizing::new(hit.found.value.clone()),
+            files: HashSet::new(),
+        });
+        secret.files.insert(hit.path.clone());
     }
+    held
 }
 
 /// Drops what was not seen or changed since `day`. A chat says when; other places go by the

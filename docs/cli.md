@@ -846,11 +846,13 @@ not for one package.
 ```text
 envsift exposed [--ai] [--roots <DIR>...] [--no-history] [--only <KIND>...] [--since <DAY>]
                 [--ignore <ID>...] [--no-ignore]
+envsift exposed --redact <ID>...
+envsift exposed --restore <DIR>
 ```
 
 Has your AI already seen your secrets? An offline scan of this machine that answers that and
 finds the other places secrets lie around. It changes nothing but its own list of ignored
-secrets. Values are only ever shown masked: of a key in a provider's format, at most its first
+secrets, unless you ask it to take a secret out of your AI chats. Values are only ever shown masked: of a key in a provider's format, at most its first
 four and last three characters; of a password or a private key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
@@ -889,12 +891,30 @@ sees everything in their own terminal.
 | `--since <DAY>`    | Only report what was seen or changed since a day: `2026-11-03`, or `7d`. Chats say when; other places go by the file's date.                               |
 | `--ignore <ID>...` | Leave secrets out from now on, by the id each has in the result. Refused to AI agents.                                                                     |
 | `--no-ignore`      | Report the ignored secrets too.                                                                                                                            |
+| `--redact <ID>...` | Take secrets out of the chats and file copies of your AI tools. Asks first. Refused to AI agents.                                                          |
+| `--restore <DIR>`  | Put back what `--redact` took out, from the folder of its copies. Asks first. Refused to AI agents.                                                        |
 
 **Ignoring.** An id is made from the value with a salt of your machine, so the list in envsift's
 config folder (`ignored-secrets`) does not say what the values are. Delete a line there to see
 that secret again. An ignored secret is listed again when an env file still holds it and an AI
 tool's chat of a later day has it (a chat without dates goes by its file). `report --machine` and
 the app leave ignored secrets out too, and say how many.
+
+**Taking a secret out of AI chats.** Rotate it first: the provider of the model already has it,
+and only a new key makes the old one useless. Then `--redact <id>` shows which files hold it and
+how often, and asks before it writes `*` over each copy. It keeps a private copy of every file it
+changes, in envsift's state folder, and prints the command that puts them back. Those copies still
+hold the secret: delete them when you are sure.
+
+- Do it before the new value goes into your env files. A password that no env file holds any more
+  is often not recognised.
+- Chats, logs and file copies are changed. A file keeps its length, so a tool goes on adding to it,
+  and rewinding to an earlier copy of a file writes the `*` back.
+- Configs, saved approvals and databases (such as the chat stores of Cursor and VS Code) are left
+  alone and named: change them in the tool.
+- A file that changed since it was read, or that a running program has open, is left alone and
+  named. Close your AI tools first.
+- It works only in a terminal: there is no flag that says yes.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
