@@ -11,12 +11,15 @@
 //! - [`expand::expand`] expands `$VAR` for the tools that do.
 //! - [`workspace::Workspace::discover`] finds the apps of a repository and the env files each one
 //!   loads.
+//! - [`inventory::Inventory::read`] joins that with the code: who reads, sets and documents each
+//!   variable, app by app.
 //! - [`rules::rules`] returns the compiled secret rules; [`rules::detect_secrets`] finds secrets in
 //!   free text and [`rules::detect_named`] classifies the value of a named variable.
 //! - [`shape::shape`] describes a value (kind, provider, length, host, expiry) without the value.
 //! - [`fingerprint::Fingerprinter`] makes salted fingerprints that only compare within one report.
 //! - [`scanner::scan`] finds every env var mention in a project; [`scanner::scan_source`] does the
 //!   same for one file.
+//! - [`turbo::Turbo::read`] tells which variables `turbo.json` lists for each package.
 //! - [`envfiles::discover`] finds and parses the project's env files.
 //! - [`frameworks::detect`] and [`frameworks::resolve`] explain which env file wins for a variable.
 //! - [`report::ReportBuilder`] builds the report (names, shapes and fingerprints only).
@@ -31,6 +34,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod automatic;
 mod comments;
 pub mod compose;
 pub mod envfiles;
@@ -38,6 +42,7 @@ pub mod expand;
 pub mod findings;
 pub mod fingerprint;
 pub mod frameworks;
+pub mod inventory;
 pub mod needs;
 pub mod parser;
 pub mod project;
@@ -52,5 +57,6 @@ pub mod suggest;
 mod text;
 pub mod time;
 pub mod trace;
+pub mod turbo;
 pub mod workspace;
 pub mod writer;

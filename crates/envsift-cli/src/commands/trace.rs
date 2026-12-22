@@ -3,11 +3,11 @@
 //!
 //! Writes the Node.js and Python hooks to a cache directory, runs the command with
 //! `NODE_OPTIONS`, `PYTHONPATH`, `LD_PRELOAD` (Linux, when the native shim is found) and
-//! `ENVSIFT_TRACE_FILE` set, passes its exit code on and summarizes the trace. The trace holds
-//! names, callers and file paths, never values.
+//! `ENVSIFT_TRACE_FILE` set, passes its exit code on and summarizes the trace. The command's
+//! output is scrubbed like `envsift exec`'s. The trace holds names, callers and file paths,
+//! never values.
 
 mod allow;
-mod child;
 mod hooks;
 mod print;
 mod versions;
@@ -15,7 +15,9 @@ mod versions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use clap::Args;
 use envsift_core::envfiles;
@@ -27,8 +29,11 @@ use self::hooks::Native;
 
 use super::{CommandResult, Context};
 
+use crate::broker::caller::Person;
+use crate::broker::{process, values};
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
+use crate::share::child;
 
 const NATIVE_DISABLED: &str = "Native tracing is off (ENVSIFT_TRACE_LIB is empty).";
 const NATIVE_UNSUPPORTED: &str = "Native tracing needs Linux; tracing Node.js and Python only.";
@@ -68,6 +73,11 @@ pub struct TraceArgs {
         default_missing_value = DEFAULT_ALLOW_FILE
     )]
     pub check: Option<PathBuf>,
+
+    /// Do not hide secrets in the output, and connect the command to your terminal. Only for
+    /// people: agents cannot use it.
+    #[arg(long)]
+    pub raw: bool,
 
     /// Command to run, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
@@ -126,8 +136,12 @@ pub fn run(ctx: &Context, args: &TraceArgs) -> CommandResult {
 }
 
 /// Runs the command under the hooks and sums up what it did, applying the allow file. The
-/// command's output passes through; with `--json` its standard output goes to standard error.
+/// command's output passes through, scrubbed unless `--raw`; with `--json` its standard output
+/// goes to standard error.
 pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
+    if args.raw {
+        Person::at_terminal()?;
+    }
     let allow_path = ctx.root.join(allow_name(args));
     let mut allow = read_allow_file(ctx, args, &allow_path)?;
 
@@ -196,7 +210,8 @@ fn trace_command(ctx: &Context, args: &TraceArgs, trace_file: &Path) -> Result<u
     let output = ctx.output;
     let lookup = process_env;
     let cache = hooks::cache_dir(&ctx.paths.state, &lookup);
-    let installed = match hooks::install(&cache) {
+    let root = absolute(&ctx.root)?;
+    let installed = match hooks::install(&cache, trace_file, &root) {
         Ok(installed) => installed,
         Err(error) => return Err(CliError::io("could not write the trace hooks", error)),
     };
@@ -205,14 +220,27 @@ fn trace_command(ctx: &Context, args: &TraceArgs, trace_file: &Path) -> Result<u
     let exe = std::env::current_exe().ok();
     let native = hooks::find_native(&lookup, exe.as_deref());
     note_native(output, &native);
-    let root = absolute(&ctx.root)?;
     let vars = hooks::child_env(&installed, trace_file, &root, &native, &lookup);
 
-    let program = args.command.first().map_or("", String::as_str);
-    match child::run(&args.command, &ctx.root, &vars, output.is_json()) {
-        Ok(status) => Ok(child::exit_code(status)),
-        Err(error) => Err(CliError::io(format!("could not run `{program}`"), error)),
+    let Some((program, rest)) = args.command.split_first() else {
+        return Err(CliError::Usage("give a command after --".into()));
+    };
+    let mut command = Command::new(program);
+    command.args(rest).current_dir(&ctx.root).envs(vars);
+    if args.raw {
+        if output.is_json() {
+            command.stdout(io::stderr());
+        }
+        return child::run(&mut command, program);
     }
+    // The command reads the project's secrets itself, so they are hidden like `exec` does.
+    let scrubber = values::scrub_set(ctx, None, None, &[])?;
+    let finished = if output.is_json() {
+        process::run_streaming_to(&mut command, program, &scrubber, io::stderr())?
+    } else {
+        process::run_streaming(&mut command, program, &scrubber)?
+    };
+    Ok(finished.exit_code)
 }
 
 /// The allow file as named by `--check` or `--save`, or the default one.
@@ -273,6 +301,10 @@ fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliErro
     if output.is_json() {
         return output.json(data);
     }
+    // The error that follows says it all.
+    if nothing_to_check(args, data) {
+        return Ok(());
+    }
     let view = print::View {
         root: ctx.root.clone(),
         trace_file: args.out.display().to_string(),
@@ -296,13 +328,18 @@ fn suggest(ctx: &Context, args: &TraceArgs, flag: &str) -> String {
     print::command_line(flag, &ctx.root, file, &args.command)
 }
 
+/// Whether the run was to be checked or saved, and nothing in it was traced.
+fn nothing_to_check(args: &TraceArgs, data: &TraceData) -> bool {
+    let must_trace = args.check.is_some() || args.save.is_some();
+    data.exit_code == 0 && must_trace && data.summary.hooked == 0
+}
+
 /// The command's exit code wins; then a run that could not be checked, then violations.
 fn status(args: &TraceArgs, data: &TraceData) -> CommandResult {
     if data.exit_code != 0 {
         return Ok(ExitStatus::Code(data.exit_code));
     }
-    let must_trace = args.check.is_some() || args.save.is_some();
-    if must_trace && data.summary.hooked == 0 {
+    if nothing_to_check(args, data) {
         let error = CliError::failed("trace_empty", NOTHING_TRACED);
         let error = error.why(NOTHING_TRACED_WHY);
         return Err(error.next_step(NOTHING_TRACED_NEXT));

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::automatic;
 use crate::envfiles::{EnvFile, main_example};
 use crate::parser::{self, Entry};
 use crate::report::Score;
@@ -16,15 +17,6 @@ use crate::time::iso_from_unix;
 
 /// Days before an expiry that a JWT or certificate gets a finding.
 pub const EXPIRY_WARNING_DAYS: i64 = 30;
-
-/// Variables the OS, the shell or the platform sets; they do not belong in `.env.example`.
-pub const BUILTIN_VARIABLES: &[&str] = &[
-    "CI", "HOME", "HOSTNAME", "LANG", "NODE_ENV", "PATH", "PWD", "SHELL", "TERM", "TMPDIR", "TZ",
-    "USER",
-];
-
-/// Prefixes of variables that CI systems and package managers set.
-const BUILTIN_PREFIXES: &[&str] = &["GITHUB_", "RUNNER_", "npm_"];
 
 /// Environments where a live key should not appear.
 const DEVELOPMENT_ENVIRONMENTS: &[&str] = &["development", "local", "test"];
@@ -223,7 +215,7 @@ pub fn is_secret_like(name: &str, value: &str) -> bool {
 
 /// Whether a value must not reach the browser. Keys meant for browsers (publishable keys,
 /// Firebase web keys) are fine.
-fn is_public_secret(name: &str, value: &str) -> bool {
+pub fn is_public_secret(name: &str, value: &str) -> bool {
     let rules = rules();
     match rules.provider_rule(name, value) {
         Some(rule) => rule.severity <= Severity::High,
@@ -231,9 +223,10 @@ fn is_public_secret(name: &str, value: &str) -> bool {
     }
 }
 
-/// Whether a variable is set by the OS, the shell or CI.
+/// Whether the system, a platform or a tool sets the variable, so that it does not belong in
+/// `.env.example`. See [`automatic::set_by`].
 pub fn is_builtin(name: &str) -> bool {
-    BUILTIN_VARIABLES.contains(&name) || BUILTIN_PREFIXES.iter().any(|p| name.starts_with(p))
+    automatic::set_by(name).is_some()
 }
 
 fn file_findings(file: &EnvFile, input: &FindingInput<'_>, findings: &mut Vec<Finding>) {

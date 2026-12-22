@@ -12,26 +12,88 @@ use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
 
+use crate::company::CompanyProxy;
 use crate::event::Reason;
-use crate::hosts::{Target, is_local};
-use crate::stream::Stream;
+use crate::hosts::{Target, is_local, is_local_name};
+use crate::stream::{Stream, is_timeout};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the first exchange on a new connection may take.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Where systems keep their trusted certificates, for the ones a company added.
 ///
 /// Fixed paths on purpose. `SSL_CERT_FILE` would let whoever starts the command choose who may
-/// receive the real keys.
-const SYSTEM_BUNDLES: [&str; 5] = [
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-    "/etc/ssl/ca-bundle.pem",
-    "/etc/ssl/cert.pem",
-];
+/// receive the real keys. On Windows these paths are folders that every user can create.
+const SYSTEM_BUNDLES: &[&str] = if cfg!(unix) {
+    &[
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ]
+} else {
+    &[]
+};
 
-/// The certificates servers are checked against: Mozilla's list and the system's own.
+/// Certificates that an administrator of this Mac trusts for TLS, also through a device
+/// management profile. The user's own trust settings do not count, because they can be changed
+/// without administrator rights.
+#[cfg(target_os = "macos")]
+fn administrator_roots() -> Vec<CertificateDer<'static>> {
+    use security_framework::trust_settings::{
+        Domain, TrustSettings, TrustSettingsForCertificate as Trust,
+    };
+
+    let settings = TrustSettings::new(Domain::Admin);
+    let Ok(certificates) = settings.iter() else {
+        return Vec::new();
+    };
+    certificates
+        .filter(|certificate| {
+            // No particular setting means that the certificate is trusted.
+            let trust = settings.tls_trust_settings_for_certificate(certificate);
+            matches!(
+                trust,
+                Ok(None | Some(Trust::TrustRoot | Trust::TrustAsRoot))
+            )
+        })
+        .map(|certificate| CertificateDer::from(certificate.to_der()))
+        .collect()
+}
+
+/// Certificates that this Windows machine trusts for TLS, also through a group policy. The
+/// user's own list does not count, because it can be changed without administrator rights.
+#[cfg(windows)]
+fn administrator_roots() -> Vec<CertificateDer<'static>> {
+    use schannel::cert_context::ValidUses;
+    use schannel::cert_store::CertStore;
+
+    const SERVER_AUTHENTICATION: &str = "1.3.6.1.5.5.7.3.1";
+    let Ok(store) = CertStore::open_local_machine("ROOT") else {
+        return Vec::new();
+    };
+    store
+        .certs()
+        .filter(|certificate| match certificate.valid_uses() {
+            Ok(ValidUses::All) => true,
+            Ok(ValidUses::Oids(uses)) => uses.iter().any(|usage| usage == SERVER_AUTHENTICATION),
+            Err(_) => false,
+        })
+        .filter(|certificate| certificate.is_time_valid().unwrap_or(false))
+        .map(|certificate| CertificateDer::from(certificate.to_der().to_vec()))
+        .collect()
+}
+
+/// Everywhere else the list is a file.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn administrator_roots() -> Vec<CertificateDer<'static>> {
+    Vec::new()
+}
+
+/// The certificates servers are checked against: Mozilla's list and the system's own. Changing
+/// the latter takes administrator rights.
 pub fn trusted_roots() -> Vec<CertificateDer<'static>> {
     let system = SYSTEM_BUNDLES
         .iter()
@@ -43,6 +105,7 @@ pub fn trusted_roots() -> Vec<CertificateDer<'static>> {
         .iter()
         .cloned()
         .chain(system.into_iter().flatten().flatten())
+        .chain(administrator_roots())
         .filter(|certificate| seen.insert(certificate.clone()))
         .collect()
 }
@@ -50,6 +113,7 @@ pub fn trusted_roots() -> Vec<CertificateDer<'static>> {
 /// Opens connections to servers.
 pub struct Upstream {
     config: Arc<ClientConfig>,
+    company: Option<CompanyProxy>,
     /// Fixed addresses for some hosts, for tests.
     resolve: Vec<(String, SocketAddr)>,
 }
@@ -65,6 +129,7 @@ impl Upstream {
     /// Trusts `roots` and nothing else.
     pub fn new(
         roots: &[CertificateDer<'static>],
+        company: Option<CompanyProxy>,
         resolve: Vec<(String, SocketAddr)>,
     ) -> Result<Self, rustls::Error> {
         let mut store = RootCertStore::empty();
@@ -76,19 +141,37 @@ impl Upstream {
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Self {
             config: Arc::new(config),
+            company,
             resolve,
         })
     }
 
-    /// Opens a TCP connection. Addresses of this machine only count when `allow_local`.
+    /// The company proxy, when connections to `target` go through it. This machine is not
+    /// outside: the proxy would connect to its own.
+    pub fn company(&self, target: &Target) -> Option<&CompanyProxy> {
+        let host = target.host.as_str();
+        let company = self.company.as_ref();
+        company.filter(|proxy| !is_local_name(host) && proxy.serves(host))
+    }
+
+    /// Opens a TCP connection, through the company proxy when there is one.
     pub fn connect(&self, target: &Target, allow_local: bool) -> Result<TcpStream, Refusal> {
+        match self.company(target) {
+            Some(proxy) => proxy.tunnel(target),
+            None => self.connect_directly(target, allow_local),
+        }
+    }
+
+    /// Opens a TCP connection. Addresses of this machine only count when `allow_local`.
+    pub fn connect_directly(
+        &self,
+        target: &Target,
+        allow_local: bool,
+    ) -> Result<TcpStream, Refusal> {
         let fixed = self.resolve.iter().find(|(host, _)| *host == target.host);
-        let addresses: Vec<SocketAddr> = match fixed {
+        let mut addresses = match fixed {
             Some((_, address)) => vec![*address],
-            None => (target.host.as_str(), target.port)
-                .to_socket_addrs()
-                .map_err(|error| unreachable(target, &error))?
-                .collect(),
+            None => look_up(target).map_err(|error| unreachable(target, &error))?,
         };
         let allowed =
             |address: &SocketAddr| fixed.is_some() || allow_local || !is_local(address.ip());
@@ -101,17 +184,8 @@ impl Upstream {
                 ),
             });
         }
-        let mut last = io::Error::from(io::ErrorKind::NotFound);
-        for address in addresses.iter().filter(|address| allowed(address)) {
-            match TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
-                Ok(socket) => {
-                    let _set = socket.set_nodelay(true);
-                    return Ok(socket);
-                }
-                Err(error) => last = error,
-            }
-        }
-        Err(unreachable(target, &last))
+        addresses.retain(allowed);
+        dial(&addresses).map_err(|error| unreachable(target, &error))
     }
 
     /// Starts TLS on a connection and checks that the server is `target`.
@@ -140,10 +214,41 @@ impl Upstream {
     }
 }
 
+/// The addresses of a host.
+pub fn look_up(target: &Target) -> io::Result<Vec<SocketAddr>> {
+    let addresses = (target.host.as_str(), target.port).to_socket_addrs()?;
+    Ok(addresses.collect())
+}
+
+/// Connects to the first address that answers.
+pub fn dial(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
+    let mut last = io::Error::from(io::ErrorKind::NotFound);
+    for address in addresses {
+        match TcpStream::connect_timeout(address, CONNECT_TIMEOUT) {
+            Ok(socket) => {
+                let _set = socket.set_nodelay(true);
+                return Ok(socket);
+            }
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
 fn unreachable(target: &Target, error: &io::Error) -> Refusal {
+    let error = in_words(error);
     Refusal {
         reason: Reason::Unreachable,
         detail: format!("Could not connect to {target}: {error}."),
+    }
+}
+
+/// What went wrong with a connection. Systems call a timeout "resource temporarily unavailable".
+pub fn in_words(error: &io::Error) -> String {
+    if is_timeout(error) {
+        "it took too long".to_owned()
+    } else {
+        error.to_string()
     }
 }
 
@@ -157,12 +262,40 @@ mod tests {
         assert!(roots.len() >= 100, "{}", roots.len());
         let distinct: HashSet<_> = roots.iter().collect();
         assert_eq!(distinct.len(), roots.len());
-        Upstream::new(&roots, Vec::new()).unwrap();
+        Upstream::new(&roots, None, Vec::new()).unwrap();
+    }
+
+    /// Every Windows machine comes with a few.
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_list_of_the_machine() {
+        assert_ne!(administrator_roots().len(), 0);
+    }
+
+    /// There may be none, but asking has to work.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_the_settings_of_the_administrator() {
+        for certificate in administrator_roots() {
+            assert_ne!(certificate.len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_timeout_is_called_one() {
+        let target = Target::parse("api.example.test", 443).unwrap();
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
+            let refusal = unreachable(&target, &kind.into());
+            let expected = "Could not connect to api.example.test: it took too long.";
+            assert_eq!(refusal.detail, expected);
+        }
     }
 
     #[test]
     fn does_not_connect_to_this_machine() {
-        let upstream = Upstream::new(&trusted_roots(), Vec::new()).unwrap();
+        // A company proxy does not change that.
+        let company = CompanyProxy::parse("http://127.0.0.1:9");
+        let upstream = Upstream::new(&trusted_roots(), company, Vec::new()).unwrap();
         for host in ["127.0.0.1", "[::1]", "0.0.0.0"] {
             let target = Target::parse(host, 9).unwrap();
             let error = upstream.connect(&target, false).unwrap_err();

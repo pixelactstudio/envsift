@@ -10,13 +10,15 @@ use rustls::server::{Accepted, Acceptor};
 
 use crate::EventSink;
 use crate::ca::Authority;
+use crate::company::CompanyProxy;
 use crate::event::{Action, Event, Reason};
 use crate::hosts::{HostPattern, Target};
 use crate::http::{self, Body, Framing, HeadError, Headers, Request, Response};
-use crate::keys::{Findings, Keyring, Rewriter, Route, always};
+use crate::keys::{Findings, Keyring, Pair, Rewriter, Route, always};
 use crate::live::{Live, Tracked};
 use crate::stream::{Reader, Stream, is_timeout};
 use crate::upstream::{Refusal, Upstream};
+use crate::websocket::{Messages, Unreadable};
 
 /// How long the first request may take. Later ones come when the program needs them.
 const FIRST_REQUEST: Duration = Duration::from_secs(30);
@@ -75,6 +77,13 @@ impl Shared {
         let host = target.host.as_str();
         let allowed = self.allow.iter().flatten().any(|known| known.names(host));
         allowed || self.keys.names(host)
+    }
+
+    /// The company proxy, when unencrypted requests to `target` go through it. Never for one that
+    /// may carry a real key, because the proxy could read it.
+    fn plain_proxy(&self, target: &Target) -> Option<&CompanyProxy> {
+        let company = self.upstream.company(target);
+        company.filter(|_| !self.keys.route(target, false).takes_keys())
     }
 
     /// Whether the request comes from the started program.
@@ -267,66 +276,122 @@ fn pass_through(shared: &Shared, mut client: Reader, target: &Target) -> Result<
     // Once both sides are connected, errors are theirs to deal with.
     if let Ok(_tracked) = shared.live.track(&socket) {
         let mut server = Reader::new(Stream::plain(socket));
-        let _ended = both_ways(shared, &mut client, &mut server, false);
+        let _ended = both_ways(
+            &mut client,
+            &mut server,
+            |client, to_server| copy_all(client, shared.keys.untouched(), to_server),
+            |server, to_client| copy_all(server, shared.keys.untouched(), to_client),
+        );
     }
     Ok(())
 }
 
-/// Copies bytes in both directions until both have ended.
+/// Runs `up` and `down` at the same time until both have ended. Each reads from one side and
+/// writes to the other.
 fn both_ways(
-    shared: &Shared,
     client: &mut Reader,
     server: &mut Reader,
-    hide: bool,
+    up: impl FnOnce(&mut Reader, &Stream) -> Result<(), CopyError> + Send,
+    down: impl FnOnce(&mut Reader, &Stream) -> Result<(), CopyError>,
 ) -> io::Result<()> {
     let to_client = Arc::clone(client.stream());
     let to_server = Arc::clone(server.stream());
-    let mut findings = Findings::default();
+    let abort = || {
+        to_client.abort();
+        to_server.abort();
+    };
     thread::scope(|scope| {
-        thread::Builder::new().spawn_scoped(scope, || {
-            let _ended = copy(
-                client,
-                &mut Body::new(Framing::Close),
-                shared.keys.untouched(),
-                &mut |_| false,
-                &to_server,
-                Framing::Close,
-            );
-            to_server.close();
+        thread::Builder::new().spawn_scoped(scope, || match up(client, &to_server) {
+            Err(CopyError::Unreadable) => abort(),
+            _ => to_server.close(),
         })?;
-        let rewriter = if hide {
-            shared.keys.hiding()
-        } else {
-            shared.keys.untouched()
-        };
-        let copied = copy(
-            server,
-            &mut Body::new(Framing::Close),
-            rewriter,
-            &mut always(&mut findings),
-            &to_client,
-            Framing::Close,
-        );
-        if copied.is_ok() {
-            to_client.close();
-        } else {
-            to_client.abort();
-            to_server.abort();
+        match down(server, &to_client) {
+            Ok(()) => to_client.close(),
+            Err(_) => abort(),
         }
         Ok(())
     })
 }
 
-/// Which side of a copy failed.
+/// Why a copy ended early.
 enum CopyError {
     Read(io::Error),
     Write(io::Error),
+    /// A WebSocket message cannot be checked for keys.
+    Unreadable,
 }
 
 impl From<CopyError> for io::Error {
     fn from(error: CopyError) -> Self {
         match error {
             CopyError::Read(error) | CopyError::Write(error) => error,
+            CopyError::Unreadable => Self::other(Reason::UnreadableMessage.explain()),
+        }
+    }
+}
+
+/// Reads the next piece of a body and tells whether there is more. With `hurry` it only waits for
+/// a moment: `None` means that nothing came.
+fn next_piece(
+    from: &mut Reader,
+    body: &mut Body,
+    out: &mut Vec<u8>,
+    hurry: bool,
+) -> Result<Option<bool>, CopyError> {
+    if hurry {
+        from.set_timeout(Some(PAUSE)).map_err(CopyError::Read)?;
+    }
+    let result = body.next(from, out);
+    if hurry {
+        from.set_timeout(None).map_err(CopyError::Read)?;
+    }
+    match result {
+        Err(error) if hurry && is_timeout(&error) => Ok(None),
+        result => result.map(Some).map_err(CopyError::Read),
+    }
+}
+
+/// Copies everything until the end of the connection. Every key that `rewriter` finds is
+/// replaced.
+fn copy_all(from: &mut Reader, rewriter: Rewriter<'_>, to: &Stream) -> Result<(), CopyError> {
+    let mut body = Body::new(Framing::Close);
+    copy(from, &mut body, rewriter, &mut |_| true, to, Framing::Close)
+}
+
+/// Copies WebSocket messages and reports the keys in them. With a `route` they go to a server and
+/// get the real keys, without one they come back and lose them.
+fn copy_messages(
+    shared: &Shared,
+    asked: &Asked,
+    route: Option<&Route<'_>>,
+    from: &mut Reader,
+    to: &Stream,
+) -> Result<(), CopyError> {
+    let rewriter = route.map_or_else(|| shared.keys.hiding(), Route::body);
+    let mut messages = Messages::new(rewriter);
+    let mut body = Body::new(Framing::Close);
+    let mut read = Vec::new();
+    let mut wire = Vec::new();
+    loop {
+        read.clear();
+        wire.clear();
+        match next_piece(from, &mut body, &mut read, messages.holds_back())? {
+            Some(true) => {}
+            Some(false) => return Ok(()),
+            None => messages.flush_idle(&mut wire),
+        }
+        let mut findings = Findings::default();
+        let pushed = match route {
+            Some(route) => messages.push(&read, &mut wire, &mut route.in_message(&mut findings)),
+            None => messages.push(&read, &mut wire, &mut always(&mut findings)),
+        };
+        shared.report_keys(asked, &findings, route.is_none());
+        if pushed == Err(Unreadable) {
+            shared.report(asked.event(Action::Refused, Some(Reason::UnreadableMessage)));
+            return Err(CopyError::Unreadable);
+        }
+        if !wire.is_empty() {
+            to.write_all(&wire).map_err(CopyError::Write)?;
         }
     }
 }
@@ -336,7 +401,7 @@ fn copy(
     from: &mut Reader,
     body: &mut Body,
     mut rewriter: Rewriter<'_>,
-    decide: &mut dyn FnMut(usize) -> bool,
+    decide: &mut dyn FnMut(&Pair) -> bool,
     to: &Stream,
     out: Framing,
 ) -> Result<(), CopyError> {
@@ -347,22 +412,10 @@ fn copy(
         read.clear();
         piece.clear();
         wire.clear();
-        let waiting = rewriter.holds_back();
-        if waiting {
-            from.set_timeout(Some(PAUSE)).map_err(CopyError::Read)?;
-        }
-        let result = body.next(from, &mut read);
-        if waiting {
-            from.set_timeout(None).map_err(CopyError::Read)?;
-        }
-        let more = match result {
-            Ok(more) => more,
-            Err(error) if waiting && is_timeout(&error) => {
-                rewriter.flush_idle(&mut piece);
-                true
-            }
-            Err(error) => return Err(CopyError::Read(error)),
-        };
+        let more = next_piece(from, body, &mut read, rewriter.holds_back())?.unwrap_or_else(|| {
+            rewriter.flush_idle(&mut piece);
+            true
+        });
         if more {
             if !read.is_empty() {
                 rewriter.push(&read, &mut piece, decide);
@@ -476,13 +529,23 @@ impl Session<'_> {
 
         let asked = Asked::new(shared, host.clone(), &request);
         let route = shared.keys.route(&destination.target, destination.tls);
-        let memo = Memo::new(&request, route.takes_keys());
+        let mut memo = Memo::new(&request, route.takes_keys());
         memo.prepare(&mut request.headers);
         let mut findings = Findings::default();
         for (name, value) in request.headers.iter_mut() {
             route.header(name, value, &mut findings);
         }
-        let mut wire = request.to_bytes(&route.target(&request.target, &mut findings));
+        let mut line = route.target(&request.target, &mut findings);
+        if !destination.tls {
+            if let Some(proxy) = shared.plain_proxy(&destination.target) {
+                // A proxy needs the whole address, as this one does.
+                let address = format!("http://{}", destination.target.authority());
+                line = [address.as_bytes(), line.as_slice()].concat();
+                proxy.authorize(&mut request.headers);
+                memo.through_company = true;
+            }
+        }
+        let mut wire = request.to_bytes(&line);
 
         let small = match framing {
             Framing::None => true,
@@ -515,11 +578,44 @@ impl Session<'_> {
         } else {
             self.send_large(&wire, framing, &route, &memo, &asked, findings)?
         };
-        self.finish(&request, host, relayed)
+        self.finish(&request, &route, &memo, &asked, relayed)
+    }
+
+    /// Passes everything on after both sides have agreed on another protocol.
+    fn switch(&mut self, route: &Route<'_>, memo: &Memo, asked: &Asked) -> io::Result<Next> {
+        let shared = self.shared;
+        let client = &mut self.client;
+        let Some(server) = &mut self.server else {
+            return Ok(Next::Close);
+        };
+        let server = &mut server.reader;
+        if memo.takes_keys && memo.upgrade.as_deref() == Some("websocket") {
+            both_ways(
+                client,
+                server,
+                |client, to_server| copy_messages(shared, asked, Some(route), client, to_server),
+                |server, to_client| copy_messages(shared, asked, None, server, to_client),
+            )?;
+        } else {
+            both_ways(
+                client,
+                server,
+                |client, to_server| copy_all(client, shared.keys.untouched(), to_server),
+                |server, to_client| copy_all(server, shared.keys.hiding(), to_client),
+            )?;
+        }
+        Ok(Next::Close)
     }
 
     /// Decides what happens to the connection after an answer.
-    fn finish(&mut self, request: &Request, host: String, relayed: Relayed) -> io::Result<Next> {
+    fn finish(
+        &mut self,
+        request: &Request,
+        route: &Route<'_>,
+        memo: &Memo,
+        asked: &Asked,
+        relayed: Relayed,
+    ) -> io::Result<Next> {
         match relayed {
             Relayed::Done {
                 client_open,
@@ -534,18 +630,13 @@ impl Session<'_> {
                     Next::Close
                 })
             }
-            Relayed::Upgraded => {
-                if let Some(server) = &mut self.server {
-                    both_ways(self.shared, &mut self.client, &mut server.reader, true)?;
-                }
-                Ok(Next::Close)
-            }
+            Relayed::Upgraded => self.switch(route, memo, asked),
             Relayed::Refused(reason) => {
                 let refusal = Refusal {
                     reason,
                     detail: sentence(reason.explain()),
                 };
-                self.refuse(request, host, &refusal)
+                self.refuse(request, asked.host.clone(), &refusal)
             }
         }
     }
@@ -612,9 +703,14 @@ impl Session<'_> {
         self.server = None;
         let shared = self.shared;
         let target = &destination.target;
-        let socket = shared
-            .upstream
-            .connect(target, shared.may_be_local(target))?;
+        let local = shared.may_be_local(target);
+        let socket = if destination.tls {
+            shared.upstream.connect(target, local)?
+        } else if let Some(proxy) = shared.plain_proxy(target) {
+            proxy.open()?
+        } else {
+            shared.upstream.connect_directly(target, local)?
+        };
         let tracked = shared.live.track(&socket).map_err(|error| Refusal {
             reason: Reason::Unreachable,
             detail: format!("The run has ended: {error}."),
@@ -707,7 +803,7 @@ impl Session<'_> {
                 shared.report_keys(asked, &findings, false);
                 match sent {
                     Ok(()) => {}
-                    Err(CopyError::Read(_)) => upload_to.abort(),
+                    Err(CopyError::Read(_) | CopyError::Unreadable) => upload_to.abort(),
                     // The server has read enough. The program may only look at the answer once
                     // it has sent everything.
                     Err(CopyError::Write(_)) => {
@@ -778,6 +874,8 @@ struct Memo {
     expects_continue: bool,
     /// The protocol the program wants to switch to.
     upgrade: Option<String>,
+    /// The company proxy gets the request itself and not only a tunnel.
+    through_company: bool,
 }
 
 impl Memo {
@@ -795,6 +893,7 @@ impl Memo {
             // HTTP/2 would hide the requests that follow.
             upgrade: (has("upgrade") && !upgrade.is_empty() && !upgrade.contains("h2c"))
                 .then_some(upgrade),
+            through_company: false,
         }
     }
 
@@ -827,6 +926,10 @@ fn relay(
     let mut findings = Findings::default();
     let mut response = first;
     loop {
+        if response.status == 407 && memo.through_company {
+            // The program would take it for an answer of this proxy.
+            return Ok(Relayed::Refused(Reason::CompanyProxy));
+        }
         let framing =
             http::response_framing(&memo.method, &mut response).map_err(io::Error::other)?;
         let server_open = response.version == 1

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use envsift_proxy::testing::Authority;
@@ -19,6 +20,7 @@ use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::server::Acceptor;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use tempfile::TempDir;
 
 /// The host the key belongs to.
 pub const HOST: &str = "api.provider.test";
@@ -27,12 +29,17 @@ pub const OTHER: &str = "other.test";
 /// How long the server pauses in `/events`.
 pub const PAUSE: Duration = Duration::from_secs(3);
 
+/// What the server wants to hear before it acts as a company proxy.
+pub const COMPANY_USER: &str = "ann:secret";
+const COMPANY_REFUSAL: &[u8] = b"HTTP/1.1 407 Who are you\r\nContent-Length: 4\r\n\r\nstop";
+
 const WAIT: Duration = Duration::from_secs(20);
 
 trait Duplex: Read + Write + Send {}
 impl<T: Read + Write + Send> Duplex for T {}
 
-/// Answers over TLS and in plain text on the same port.
+/// Answers over TLS and in plain text on the same port. It is also a company proxy that takes
+/// every tunnel to itself.
 pub struct Server {
     pub address: SocketAddr,
     pub authority: Arc<Authority>,
@@ -53,7 +60,7 @@ impl Server {
             for socket in listener.incoming().flatten() {
                 let (authority, requests) = (Arc::clone(&authority), Arc::clone(&requests));
                 thread::spawn(move || {
-                    if let Some(stream) = accept(socket, &authority) {
+                    if let Some(stream) = accept(socket, &authority, &requests) {
                         // A client that leaves early ends the conversation.
                         let _ended = converse(stream, &requests);
                     }
@@ -76,16 +83,36 @@ impl Server {
     }
 }
 
-fn accept(socket: TcpStream, authority: &Authority) -> Option<Box<dyn Duplex>> {
+fn is_company_user(head: &str) -> bool {
+    let user = format!("Basic {}", STANDARD.encode(COMPANY_USER));
+    header(head, "proxy-authorization") == Some(user)
+}
+
+fn accept(
+    mut socket: TcpStream,
+    authority: &Authority,
+    requests: &Mutex<Vec<String>>,
+) -> Option<Box<dyn Duplex>> {
     socket.set_nodelay(true).ok()?;
-    let mut first = [0u8; 1];
-    if socket.peek(&mut first).ok()? == 0 {
+    let mut first = [0u8; 7];
+    let mut read = socket.peek(&mut first).ok()?;
+    if &first == b"CONNECT" {
+        let head = read_bytes(&mut socket);
+        let known = is_company_user(&head);
+        requests.lock().unwrap().push(head);
+        if !known {
+            socket.write_all(COMPANY_REFUSAL).ok()?;
+            return None;
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").ok()?;
+        read = socket.peek(&mut first).ok()?;
+    }
+    if read == 0 {
         return None;
     }
     if first[0] != 0x16 {
         return Some(Box::new(socket));
     }
-    let mut socket = socket;
     let mut acceptor = Acceptor::default();
     let accepted = loop {
         acceptor.read_tls(&mut socket).ok()?;
@@ -130,6 +157,10 @@ fn converse(stream: Box<dyn Duplex>, requests: &Mutex<Vec<String>>) -> std::io::
         let request = format!("{head}{}", String::from_utf8_lossy(&body));
         requests.lock().unwrap().push(request.clone());
         let out = stream.get_mut();
+        if path.starts_with("http://") && !is_company_user(&head) {
+            out.write_all(COMPANY_REFUSAL)?;
+            return out.flush();
+        }
         let length = request.len();
         match path {
             "/chunked" => {
@@ -162,10 +193,30 @@ fn converse(stream: Box<dyn Duplex>, requests: &Mutex<Vec<String>>) -> std::io::
                      {request}"
                 )?;
             }
-            "/upgrade" => {
+            "/socket" => {
+                let mut key = header(&head, "sec-websocket-key").unwrap_or_default();
+                key.push_str("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                let key = digest(&SHA1_FOR_LEGACY_USE_ONLY, key.as_bytes());
+                let accept = STANDARD.encode(key);
+                write!(
+                    out,
+                    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
+                     Upgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                )?;
+                out.flush()?;
+                while let Some(message) = read_message(&mut stream)? {
+                    requests.lock().unwrap().push(message.clone());
+                    stream
+                        .get_mut()
+                        .write_all(&message_frame(&message, false))?;
+                    stream.get_mut().flush()?;
+                }
+                return Ok(());
+            }
+            "/raw" => {
                 out.write_all(
                     b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
-                      Upgrade: websocket\r\n\r\n",
+                      Upgrade: raw\r\n\r\n",
                 )?;
                 out.flush()?;
                 let mut buffer = [0u8; 1024];
@@ -203,6 +254,52 @@ fn read_head(stream: &mut impl BufRead) -> std::io::Result<String> {
         }
     }
     Ok(head)
+}
+
+/// Reads a head byte by byte, so that nothing of what follows is lost.
+fn read_bytes(stream: &mut impl Read) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or_default() == 1 {
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).unwrap()
+}
+
+/// A WebSocket text message in one frame. Clients have to use a mask.
+pub fn message_frame(text: &str, mask: bool) -> Vec<u8> {
+    let length = u8::try_from(text.len()).unwrap();
+    assert!(length < 126);
+    let mut frame = vec![0x81, length];
+    let mut content = text.as_bytes().to_vec();
+    if mask {
+        frame[1] |= 0x80;
+        frame.extend([1, 2, 3, 4]);
+        for (index, byte) in content.iter_mut().enumerate() {
+            *byte ^= frame[2 + index % 4];
+        }
+    }
+    frame.append(&mut content);
+    frame
+}
+
+/// Reads a short WebSocket text message. `None` when the other side is done.
+fn read_message(stream: &mut impl Read) -> std::io::Result<Option<String>> {
+    let mut start = [0u8; 2];
+    stream.read_exact(&mut start)?;
+    if start[0] != 0x81 {
+        return Ok(None);
+    }
+    let mut mask = [0u8; 4];
+    if start[1] & 0x80 != 0 {
+        stream.read_exact(&mut mask)?;
+    }
+    let mut content = vec![0u8; usize::from(start[1] & 0x7f)];
+    stream.read_exact(&mut content)?;
+    for (byte, mask) in content.iter_mut().zip(mask.iter().cycle()) {
+        *byte ^= mask;
+    }
+    Ok(Some(String::from_utf8(content).unwrap()))
 }
 
 /// The value of a header, by lowercase name.
@@ -245,6 +342,7 @@ pub struct Lab {
     pub real: String,
     pub fake: String,
     events: Arc<Mutex<Vec<Event>>>,
+    _cache: TempDir,
 }
 
 impl Lab {
@@ -259,20 +357,18 @@ impl Lab {
     }
 
     pub fn with(places: Places, allow_hosts: Option<Vec<String>>, trusted: bool) -> Self {
-        let change = |secret: &mut FakeSecret, _| secret.places = places;
-        Self::changed(change, allow_hosts, trusted)
+        Self::changed(trusted, |config, _| {
+            config.secrets[0].places = places;
+            config.allow_hosts = allow_hosts;
+        })
     }
 
-    /// With a key for [`HOST`] that `change` can adjust. It also gets the server's address.
-    pub fn changed(
-        change: impl FnOnce(&mut FakeSecret, SocketAddr),
-        allow_hosts: Option<Vec<String>>,
-        trusted: bool,
-    ) -> Self {
+    /// With a key for [`HOST`] and settings that `change` can adjust. It also gets the server's
+    /// address.
+    pub fn changed(trusted: bool, change: impl FnOnce(&mut ProxyConfig, SocketAddr)) -> Self {
         let server = Server::start();
         let real = format!("sk_live_{}/{}+==", "aB3dE6gH9jK2mN5p", "Q8sT1vW4yZ7bC0eF");
-        let mut secret = FakeSecret::new("PROVIDER_KEY", &real, vec![HOST.to_owned()]).unwrap();
-        change(&mut secret, server.address);
+        let secret = FakeSecret::new("PROVIDER_KEY", &real, vec![HOST.to_owned()]).unwrap();
         let fake = secret.fake.clone();
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
@@ -281,9 +377,10 @@ impl Lab {
         } else {
             Vec::new()
         };
-        let proxy = start(ProxyConfig {
+        let cache = tempfile::tempdir().unwrap();
+        let mut config = ProxyConfig {
             secrets: vec![secret],
-            allow_hosts,
+            cache_dir: Some(cache.path().to_owned()),
             on_event: Some(Box::new(move |event| sink.lock().unwrap().push(event))),
             testing: Testing {
                 roots,
@@ -292,14 +389,16 @@ impl Lab {
                     (OTHER.to_owned(), server.address),
                 ],
             },
-        })
-        .unwrap();
+            ..ProxyConfig::default()
+        };
+        change(&mut config, server.address);
         Self {
             server,
-            proxy,
+            proxy: start(config).unwrap(),
             real,
             fake,
             events,
+            _cache: cache,
         }
     }
 
@@ -328,7 +427,7 @@ impl Lab {
 
     /// The value of a setting for the program.
     pub fn setting(&self, name: &str) -> String {
-        let env = self.proxy.child_env();
+        let env = self.proxy.child_env(&|_| None);
         let found = env.into_iter().find(|(known, _)| known == name);
         found.unwrap().1
     }
@@ -346,13 +445,8 @@ impl Lab {
         let mut socket = TcpStream::connect(self.proxy.addr()).unwrap();
         socket.set_read_timeout(Some(WAIT)).unwrap();
         socket.write_all(request.as_bytes()).unwrap();
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        // Byte by byte, so that nothing of what follows is lost.
-        while !head.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or_default() == 1 {
-            head.push(byte[0]);
-        }
-        (socket, String::from_utf8(head).unwrap())
+        let head = read_bytes(&mut socket);
+        (socket, head)
     }
 
     /// Asks the proxy for a tunnel to `target`.
@@ -446,6 +540,11 @@ impl Client {
             head,
             body: String::from_utf8(body).unwrap(),
         }
+    }
+
+    /// Reads the next WebSocket message.
+    pub fn message(&mut self) -> String {
+        read_message(&mut self.0).unwrap().unwrap()
     }
 
     /// Reads exactly `count` bytes.

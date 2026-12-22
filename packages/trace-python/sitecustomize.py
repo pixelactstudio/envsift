@@ -5,13 +5,14 @@ Python imports it at startup as ``sitecustomize``. When ENVSIFT_TRACE_FILE is
 set, it wraps ``os.environ`` and ``os.getenv`` to record which variables are
 read, listed, set or deleted, and by whom (the app or an installed
 distribution, with file and line), and it records ``.env*`` files opened for
-reading (python-dotenv, django-environ, ``Path.read_text``). Events are JSON
-lines appended to ENVSIFT_TRACE_FILE, with paths relative to
-ENVSIFT_TRACE_ROOT. Values are never recorded.
+reading (python-dotenv, django-environ, ``Path.read_text``). An audit hook
+records every program that is started (``subprocess``, ``os.system``,
+``os.exec*``), by name and never with its arguments. Events are JSON lines
+appended to ENVSIFT_TRACE_FILE, with paths relative to ENVSIFT_TRACE_ROOT.
+Values are never recorded.
 
-What the standard library reads for its own needs (proxy settings, temp
-folders) belongs to ``python``, and a subprocess started with ``os.environ`` is
-a ``spawn``, not a listing by the code that started it.
+What the standard library reads or starts for its own needs (proxy settings,
+temp folders, finding a shared library) belongs to ``python``.
 
 A ``sitecustomize`` module that would have loaded without this one still runs.
 Nothing here raises into the host program.
@@ -41,6 +42,64 @@ _OWN_FUNCTIONS = frozenset(
         ("os", "get_exec_path"),
     )
 )
+# Modules that run fixed programs of their own, such as ``ldconfig`` or ``uname``.
+_OWN_STARTS = frozenset(("ctypes", "platform", "sysconfig", "uuid"))
+_STARTS = frozenset(("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn"))
+_SHELLS = frozenset(("ash", "bash", "cmd", "dash", "fish", "powershell", "pwsh", "sh", "zsh"))
+# Reading it shows every variable.
+_ENVIRON = ("/proc/self/environ", "/proc/%d/environ" % os.getpid())
+
+
+def _base_name(path):
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def _is_program(name):
+    """What a program name may look like; anything else could be an argument."""
+    return 0 < len(name) <= 64 and all(c.isalnum() or c in "_.+@-" for c in name)
+
+
+def _command_program(command):
+    """The program a shell command runs, or None when it may run several."""
+    text = command.strip()
+    if len(text) > 1 and text[0] == text[-1] == '"':
+        text = text[1:-1]
+    if any(c in text for c in ";&|<>()`$\n"):
+        return None
+    word = next((w for w in text.split() if "=" not in w), "")
+    name = _base_name(word.strip("\"'"))
+    return name if _is_program(name) else None
+
+
+def _program_name(file, args):
+    """The name of the program ``file`` runs, or what its shell runs."""
+    name = _base_name(file)
+    if name.lower() in _SHELLS:
+        for index, arg in enumerate(args[:-1]):
+            if arg.lower() in ("-c", "/c"):
+                return _command_program(args[index + 1]) or name
+    return name if _is_program(name) else "a program"
+
+
+def _started(event, args):
+    """The program an audit event starts, and the environment it gets (None: all of it)."""
+    if event == "os.system":
+        shell = "cmd" if os.name == "nt" else "sh"
+        return _command_program(os.fsdecode(args[0])) or shell, None
+    if event == "os.spawn":
+        args = args[1:]
+    file, argv, env = args[0], args[1], args[-1]
+    if isinstance(argv, (str, bytes)):
+        # Windows passes one command line, `cmd.exe /c "..."` with `shell=True`.
+        line = os.fsdecode(argv)
+        _, shell, command = line.partition(" /c ")
+        if shell:
+            return _command_program(command) or "cmd", env
+        first = line[1:].partition('"')[0] if line.startswith('"') else line.split(" ")[0]
+        return _program_name(os.fsdecode(file or first), []), env
+    argv = [os.fsdecode(arg) for arg in argv]
+    return _program_name(os.fsdecode(file or argv[0]), argv), env
 
 
 def _install(trace_file):
@@ -60,6 +119,7 @@ def _install(trace_file):
     assignment = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=(.*)$", re.ASCII)
     local = threading.local()
     seen = {}
+    starts = {}
     owners = {}
     state = {"fd": None, "packages": None, "listing": None}
 
@@ -113,10 +173,9 @@ def _install(trace_file):
         return names[0]
 
     def compute_owner(filename):
-        if not filename or filename.startswith("<frozen"):
+        # `<string>` and friends come from `exec`: they belong to the caller.
+        if not filename or filename.startswith("<"):
             return None
-        if filename.startswith("<"):
-            return "app"
         path = os.path.normcase(os.path.abspath(filename))
         if path == _HOOK_FILE:
             return None
@@ -161,11 +220,15 @@ def _install(trace_file):
         """The code that touched the environment, as (by, file, line).
 
         Also the standard library frame that did the access itself, as
-        (module, function, line), and whether ``subprocess`` was on the way.
+        (module, function, line), the module the caller entered the library
+        by, and whether ``subprocess`` was on the way.
         """
         frame = sys._getframe(1)
         direct = None
-        spawn = False
+        entry = None
+        through_subprocess = False
+        # Code from `python -c` or `exec` with no other caller is the app.
+        fallback = "python"
         for _ in range(_MAX_DEPTH):
             if frame is None:
                 break
@@ -173,13 +236,16 @@ def _install(trace_file):
             by = owner(code.co_filename)
             if by is not None:
                 caller = (by, relative(code.co_filename), frame.f_lineno)
-                return caller, direct, spawn
+                return caller, direct, entry, through_subprocess
             module = stdlib_module(code.co_filename)
             if module is not None:
                 direct = direct or (module, code.co_name, frame.f_lineno)
-                spawn = spawn or module == "subprocess"
+                entry = module
+                through_subprocess = through_subprocess or module == "subprocess"
+            elif code.co_filename.startswith("<"):
+                fallback = "app"
             frame = frame.f_back
-        return ("python", None, None), direct, spawn
+        return (fallback, None, None), direct, entry, through_subprocess
 
     def reads_for_itself(direct):
         if direct is None:
@@ -202,25 +268,58 @@ def _install(trace_file):
             return
 
         def action():
-            caller, direct, spawn = find_caller()
-            what = kind
-            if kind == "enumerate" and spawn:
-                what = "spawn"
-            elif reads_for_itself(direct):
+            caller, direct, _, through_subprocess = find_caller()
+            # What `subprocess` lists to start a child is in its `spawn` event.
+            if kind == "enumerate" and through_subprocess:
+                return
+            if reads_for_itself(direct):
                 caller = ("python", None, None)
             # `dict(os.environ)` reads every name right after listing them, on the same line.
             site = (caller, direct)
-            if what == "read" and site == state["listing"]:
+            if kind == "read" and site == state["listing"]:
                 return
-            if what in ("enumerate", "spawn"):
+            if kind == "enumerate":
                 state["listing"] = site
-            key = (what, name, caller[0])
-            entry = seen.get(key)
-            if entry is not None:
-                entry[0] += 1
+            count(kind, name, caller)
+
+        guarded(action)
+
+    def count(kind, name, caller):
+        key = (kind, name, caller[0])
+        entry = seen.get(key)
+        if entry is not None:
+            entry[0] += 1
+            return
+        seen[key] = [0, caller]
+        write([event(kind, name, caller, 1)])
+
+    def audit(name, args):
+        """Records started programs: once per caller, and again when one gets more."""
+        if name not in _STARTS:
+            return
+
+        def action():
+            caller, _, entry, through_subprocess = find_caller()
+            # `subprocess` raises its own event; the calls it makes are not new programs.
+            if through_subprocess and name in ("os.exec", "os.posix_spawn"):
                 return
-            seen[key] = [0, caller]
-            write([event(what, name, caller, 1)])
+            if entry in _OWN_STARTS:
+                caller = ("python", None, None)
+            program, env = _started(name, args)
+            names = [os.fsdecode(key) for key in (original_environ if env is None else env)]
+            key = (program, caller[0])
+            known = starts.get(key)
+            fresh = names if known is None else [n for n in names if n not in known[1]]
+            if known is not None and not fresh:
+                known[0] += 1
+                return
+            if known is None:
+                known = starts[key] = [0, set(), caller]
+            known[1].update(fresh)
+            item = event("spawn", None, caller, 1)
+            item["program"] = program
+            item["keys"] = fresh
+            write([item])
 
         guarded(action)
 
@@ -231,12 +330,18 @@ def _install(trace_file):
                 if entry[0] > 0:
                     events.append(event(kind, name, entry[1], entry[0]))
                     entry[0] = 0
+            for (program, _), known in starts.items():
+                if known[0] > 0:
+                    item = event("spawn", None, known[2], known[0])
+                    item["program"] = program
+                    events.append(item)
+                    known[0] = 0
             write(events)
 
         guarded(action)
 
     def reset_after_fork():
-        for entry in seen.values():
+        for entry in list(seen.values()) + list(starts.values()):
             entry[0] = 0
 
     def env_file_keys(text):
@@ -263,6 +368,9 @@ def _install(trace_file):
         if any(flag in mode for flag in "wax+"):
             return
         path = os.fsdecode(os.fspath(file))
+        if path in _ENVIRON:
+            record("enumerate")
+            return
         if not os.path.basename(path).startswith(".env"):
             return
 
@@ -270,8 +378,11 @@ def _install(trace_file):
             caller = find_caller()[0]
             with original_open(path, "rb") as handle:
                 text = handle.read().decode("utf-8", "replace")
-            item = event("load", None, (caller[0], None, None), 1)
+            item = event("load", None, (caller[0], None, caller[2]), 1)
+            # `file` is the env file, so the code that read it goes into `from`.
             item["file"] = relative(path) or path
+            if caller[1] is not None:
+                item["from"] = caller[1]
             item["keys"] = env_file_keys(text)
             write([item])
 
@@ -365,6 +476,8 @@ def _install(trace_file):
     os.getenv = traced_getenv
     builtins.open = traced_open
     io.open = traced_open
+    if hasattr(sys, "addaudithook"):
+        sys.addaudithook(audit)
     atexit.register(flush)
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=reset_after_fork)

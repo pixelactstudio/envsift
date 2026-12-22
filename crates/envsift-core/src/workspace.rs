@@ -67,7 +67,8 @@ pub struct App {
     pub name: String,
     /// Folder relative to the root, `""` for the root itself.
     pub dir: String,
-    /// The framework that decides which env files are loaded.
+    /// The framework that decides which env files are loaded, else one that loads none itself,
+    /// such as Angular. Then the app counts as one that reads `.env`.
     pub framework: Option<&'static Framework>,
     /// Whether this runs by itself. False for libraries, and for the root of a repository that
     /// only holds other packages.
@@ -282,6 +283,23 @@ impl Workspace {
         index.ok().map(|index| &self.env_files[index])
     }
 
+    /// Whether the file at `path` only reaches containers, through `env_file` of a compose service.
+    /// Their images can read names that no code in the repository has. The file does not have to
+    /// exist.
+    pub fn is_only_for_containers(&self, path: &str) -> bool {
+        let loads = self.apps.iter().flat_map(|app| &app.loads);
+        let (compose, others): (Vec<&Load>, Vec<&Load>) = loads
+            .filter(|load| load.path == path)
+            .partition(|load| matches!(load.reason, LoadReason::Compose { .. }));
+        let is_in_load_order = |app: &App| {
+            let framework = app.framework.or_else(|| framework("generic"));
+            let files = framework.map(|it| it.files_for(&it.default_mode));
+            let mut files = files.into_iter().flatten();
+            files.any(|file| join(&app.dir, &file) == path)
+        };
+        !compose.is_empty() && others.is_empty() && !self.apps.iter().any(is_in_load_order)
+    }
+
     /// Every env file `app` loads in `mode` (the framework's default when `None`), highest
     /// precedence first. Files that do not exist are left out.
     pub fn env_files_of(&self, app: &App, mode: Option<&str>) -> Vec<AppEnvFile> {
@@ -380,9 +398,10 @@ impl Workspace {
         mode: Option<&str>,
         reason: &LoadReason,
     ) {
-        let generic = framework("generic");
+        let loads_none = app.framework.is_none_or(|it| it.load_order.is_empty());
+        let generic = framework("generic").filter(|_| loads_none);
         let detected = app.frameworks.iter().copied();
-        for framework in detected.chain(generic.filter(|_| app.framework.is_none())) {
+        for framework in detected.chain(generic) {
             let mode = mode.unwrap_or(&framework.default_mode);
             let paths = framework.files_for(mode);
             for (template, path) in framework.load_order.iter().zip(paths) {
@@ -392,7 +411,7 @@ impl Workspace {
                     continue;
                 }
                 self.add_file(found, &path, reason);
-                if framework.exclusive {
+                if framework.loads_alone(template) {
                     break;
                 }
             }
@@ -491,7 +510,7 @@ fn workspace_kind(folder: &Path) -> Option<WorkspaceKind> {
 }
 
 /// Text of a file that is not unreasonably large.
-fn read_small(path: &Path) -> Option<String> {
+pub(crate) fn read_small(path: &Path) -> Option<String> {
     let is_small = fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_FILE_BYTES);
     let bytes = is_small.then(|| fs::read(path).ok()).flatten()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -514,7 +533,7 @@ fn ancestors(folder: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Whether `path` is `folder` or below it. Both are relative to the root.
-fn contains(folder: &str, path: &str) -> bool {
+pub(crate) fn contains(folder: &str, path: &str) -> bool {
     folder.is_empty()
         || path
             .strip_prefix(folder)
@@ -522,7 +541,7 @@ fn contains(folder: &str, path: &str) -> bool {
 }
 
 /// `path` as seen from `folder`, relative to the root. `path` stays inside the root.
-fn join(folder: &str, path: &str) -> String {
+pub(crate) fn join(folder: &str, path: &str) -> String {
     resolve(folder, path).unwrap_or_default()
 }
 

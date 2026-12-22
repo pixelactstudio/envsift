@@ -31,8 +31,12 @@ pub fn write_public(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 }
 
 fn writing(path: &Path, error: io::Error) -> CliError {
-    // `./.env` is `.env` to everybody.
-    let path = path.strip_prefix(".").unwrap_or(path);
+    // `./.env` is `.env` to everybody, and so is the full path in this folder.
+    let here = std::env::current_dir().unwrap_or_default();
+    let path = path
+        .strip_prefix(".")
+        .or_else(|_| path.strip_prefix(&here))
+        .unwrap_or(path);
     CliError::io(format!("writing {}", path.display()), error)
 }
 
@@ -222,6 +226,8 @@ mod tests {
         assert!(write_private(dir.path(), b"A=1\n").is_err());
     }
 
+    /// Windows does not move a file over one that is open, so there it is written in place.
+    #[cfg(unix)]
     #[test]
     fn never_empties_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
