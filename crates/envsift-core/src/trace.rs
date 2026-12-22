@@ -37,8 +37,9 @@ pub enum EventKind {
     Delete,
     /// An env file was read from disk.
     Load,
-    /// A process was started with every variable (`child_process` without `env`,
-    /// `subprocess` with `os.environ`).
+    /// A child process or worker was handed every variable: `env: process.env` in Node.js,
+    /// `env=os.environ` in Python. One started without `env` gets them all as well, but current
+    /// Node.js and Python copy them natively, so the hooks do not see it.
     Spawn,
     /// A hook started in a process. Tells a run without env access from an untraced one.
     Start,
@@ -380,7 +381,8 @@ pub struct TraceSummary {
     pub callers: Vec<CallerSummary>,
     /// Callers that listed every variable.
     pub enumerations: Vec<EnumerationSummary>,
-    /// Callers that started a child process with every variable.
+    /// Callers seen handing every variable to a child process or worker. See
+    /// [`EventKind::Spawn`] for what is not seen.
     pub spawns: Vec<EnumerationSummary>,
     /// Assignments and removals.
     pub writes: Vec<WriteSummary>,
@@ -742,25 +744,27 @@ impl Totals {
     /// Loading them is what a known loader is for, and a file in a package's own folder is
     /// not the project's.
     fn opened_env_files(&self) -> impl Iterator<Item = Access> {
-        self.loads.iter().filter_map(|((file, by, runtime), total)| {
-            let name = file.rsplit('/').next().unwrap_or(file);
-            let reviewed = CallerKind::of(by, *runtime) == CallerKind::Package
-                && loader(by).is_none()
-                && environment_of(name) != "example"
-                && !file.contains("node_modules/")
-                && !file.contains("site-packages/");
-            reviewed.then(|| Access {
-                package: by.clone(),
-                runtime: *runtime,
-                variable: None,
-                env_file: Some(file.clone()),
-                unexpected: true,
-                count: total.count,
-                file: None,
-                line: None,
-                version: None,
+        self.loads
+            .iter()
+            .filter_map(|((file, by, runtime), total)| {
+                let name = file.rsplit('/').next().unwrap_or(file);
+                let reviewed = CallerKind::of(by, *runtime) == CallerKind::Package
+                    && loader(by).is_none()
+                    && environment_of(name) != "example"
+                    && !file.contains("node_modules/")
+                    && !file.contains("site-packages/");
+                reviewed.then(|| Access {
+                    package: by.clone(),
+                    runtime: *runtime,
+                    variable: None,
+                    env_file: Some(file.clone()),
+                    unexpected: true,
+                    count: total.count,
+                    file: None,
+                    line: None,
+                    version: None,
+                })
             })
-        })
     }
 
     fn read_summaries(&self) -> Vec<ReadSummary> {

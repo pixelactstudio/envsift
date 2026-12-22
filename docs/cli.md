@@ -490,11 +490,15 @@ opening an env file. Public variables and plain settings such as `NODE_ENV` and 
 out. `--save` adds and never removes, so delete the entries you no longer want. A failed check
 names the package, version, file and line, and the command that accepts it.
 
-Not checked yet: code a bundler copies into your app's own output counts as your app; what a
-package passes to a program it starts is not looked at; printing `process.env` with
-`console.log` or `util.inspect` is not seen; native programs and package managers are not
-packages; Bun and Deno are not traced; and Turborepo's strict mode drops `PYTHONPATH`, so
-Python tasks under it are not traced. `structuredClone(process.env)` fails under the trace.
+Not checked yet: a program that a package starts, such as `sh -c env`, gets every variable,
+and `--check` does not fail on it. Without an `env` option the trace does not even see the
+start, because Node.js and Python then copy the environment natively.
+
+Also not checked: code a bundler copies into your app's own output counts as your app;
+printing `process.env` with `console.log` or `util.inspect` is not seen; native programs and
+package managers are not packages; Bun and Deno are not traced; and Turborepo's strict mode
+drops `PYTHONPATH`, so Python tasks under it are not traced. `structuredClone(process.env)`
+fails under the trace.
 
 ## Protect this machine and repository
 

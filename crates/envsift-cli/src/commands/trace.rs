@@ -37,8 +37,7 @@ const NATIVE_UNSUPPORTED: &str = "Native tracing needs Linux; tracing Node.js an
 const NOTHING_TRACED: &str = "nothing was traced, so no package could be checked";
 const NOTHING_TRACED_WHY: &str = "The hooks need a Node.js or Python process besides the package \
                                   manager, and some task runners drop PYTHONPATH.";
-const NOTHING_TRACED_NEXT: &str =
-    "trace the command that starts your app, such as `node app.js`";
+const NOTHING_TRACED_NEXT: &str = "trace the command that starts your app, such as `node app.js`";
 
 /// Arguments for `envsift trace`.
 #[derive(Debug, Clone, Args)]
@@ -231,15 +230,13 @@ fn read_allow_file(
 ) -> Result<Option<AllowFile>, CliError> {
     let found = AllowFile::read(path);
     if args.check.is_some() {
-        return match found? {
-            Some(file) => Ok(Some(file)),
-            None => {
-                let file = allow_name(args).display();
-                let message = format!("there is no {file} to check against");
-                let create = format!("create it with `{}`", suggest(ctx, args, "--save"));
-                Err(CliError::Usage(message).next_step(create))
-            }
-        };
+        if let Some(file) = found? {
+            return Ok(Some(file));
+        }
+        let file = allow_name(args).display();
+        let message = format!("there is no {file} to check against");
+        let create = format!("create it with `{}`", suggest(ctx, args, "--save"));
+        return Err(CliError::Usage(message).next_step(create));
     }
     if args.save.is_some() {
         return Ok(Some(found?.unwrap_or_default()));
@@ -270,6 +267,7 @@ fn save(allow: &mut AllowFile, path: &Path, accesses: &[Access]) -> Result<Saved
 }
 
 /// Prints the result: JSON on stdout, or a page on stderr, which leaves stdout to the command.
+/// `--quiet` still says what failed a check.
 fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliError> {
     let output = ctx.output;
     if output.is_json() {
@@ -283,12 +281,11 @@ fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliErro
         check: suggest(ctx, args, "--check"),
         verbose: output.is_verbose(),
     };
-    let page = if output.is_quiet() {
-        print::failures(data, &view)
+    if output.is_quiet() {
+        Output::plain().aside(&print::failures(data, &view));
     } else {
-        print::page(data, &view)
-    };
-    output.stderr_page(&page);
+        output.aside(&print::page(data, &view));
+    }
     Ok(())
 }
 

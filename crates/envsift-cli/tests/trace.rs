@@ -201,7 +201,11 @@ fn summarizes_the_trace() {
     let start = "┃ ! 1 package can see secrets\n┃ Check that this is expected:\n\
                  ┃ fake-pkg reads STRIPE_SECRET_KEY\n";
     // Elsewhere a warning that there is no native tracing comes first.
-    let leads = text.starts_with(start) || !cfg!(target_os = "linux") && text.contains(start);
+    let leads = if cfg!(target_os = "linux") {
+        text.starts_with(start)
+    } else {
+        text.contains(start)
+    };
     assert!(leads, "{text}");
     assert!(text.contains("Env files loaded"), "{text}");
     assert!(text.contains("  .env  by dotenv (2 variables)"), "{text}");

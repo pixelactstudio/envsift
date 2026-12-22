@@ -329,8 +329,9 @@ export function createRecorder(traceFile, options = {}) {
  * `Object.keys`, spreading, JSON) stay the same.
  *
  * A listing reads every variable by itself; those reads are part of it, told
- * apart by their call site. A child process started with the whole environment
- * is a `spawn`, not a listing. What Node.js reads on its own account while
+ * apart by their call site. A child process handed `process.env` is a `spawn`,
+ * not a listing; current Node.js copies the environment natively for one started
+ * without `env`, which is not seen. What Node.js reads on its own account while
  * some code runs (module loading, colors, TLS) belongs to `node`.
  */
 export function createEnvProxy(target, recorder, findCaller = captureCaller) {

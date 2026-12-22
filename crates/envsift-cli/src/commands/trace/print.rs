@@ -173,7 +173,9 @@ fn entries(accesses: &[Access], root: &Path) -> Vec<Text> {
             None => strong(&first.package),
         };
         entry += format!(" {}", deeds(group));
-        let found = group.iter().find_map(|a| Some((a.file.as_deref()?, a.line)));
+        let found = group
+            .iter()
+            .find_map(|a| Some((a.file.as_deref()?, a.line)));
         if let Some((file, line)) = found {
             entry += "\n  ";
             entry += match line {

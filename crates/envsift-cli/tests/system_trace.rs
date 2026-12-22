@@ -327,9 +327,14 @@ fn a_check_fails_when_an_update_reads_more() {
     let updated = run("--check");
     assert_eq!(updated.status.code(), Some(1), "{updated:?}");
     let text = String::from_utf8_lossy(&updated.stderr);
-    let found = "tiny-analytics@2.2.0 reads DATABASE_URL\n    \
-                 node_modules/tiny-analytics/index.js:2\n";
-    assert!(text.contains(found), "{text}");
+    // Each part on its own: the look may change around them.
+    for part in [
+        "tiny-analytics@2.2.0",
+        "reads DATABASE_URL",
+        "node_modules/tiny-analytics/index.js:2",
+    ] {
+        assert!(text.contains(part), "no {part} in {text}");
+    }
 }
 
 const PYTHON_LOADER: &str = "import os
