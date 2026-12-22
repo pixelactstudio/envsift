@@ -1,8 +1,7 @@
-import { useState } from "react"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { CheckIcon, ClipboardIcon, TerminalIcon } from "lucide-react"
+import { TerminalIcon } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
+import { InstallRow } from "@/components/install-row"
 import {
   CLI_GROUPS,
   commandAnchor,
@@ -11,59 +10,19 @@ import {
   GLOBAL_FLAGS,
   INSTALL_METHODS,
 } from "@/data/cli-commands"
-import type { CliCommand, InstallMethod } from "@/data/cli-commands"
-import { useAnalytics } from "@/lib/analytics"
-import { copyText } from "@/lib/clipboard"
+import type { CliCommand } from "@/data/cli-commands"
 import { seoHead } from "@/lib/seo"
 
 export const Route = createFileRoute("/cli")({
   head: () =>
     seoHead(
       "EnvSift CLI: Install and Command Reference",
-      "Install the envsift CLI with curl, PowerShell, npm or Cargo. Scan env usage, explain variables, share encrypted env files and block leaked secrets.",
+      "Install the envsift CLI with curl, PowerShell, npm or Cargo. Let AI agents use secrets without reading them, explain variables and share env files encrypted.",
       "/cli",
       { kind: "page" }
     ),
   component: CliPage,
 })
-
-function InstallRow({ method }: { method: InstallMethod }) {
-  const track = useAnalytics()
-  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle")
-
-  async function copy() {
-    try {
-      await copyText(method.command)
-      setStatus("copied")
-      track("install command copied", { method: method.id })
-    } catch {
-      setStatus("failed")
-    }
-  }
-
-  return (
-    <li className="mb-4 flex flex-wrap items-center gap-3 border bg-muted/30 p-3">
-      <span className="text-xs font-medium">{method.label}</span>
-      <code className="min-w-0 flex-1 basis-full font-mono text-xs [overflow-wrap:anywhere] sm:basis-0">
-        {method.command}
-      </code>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={copy}
-        aria-label={`Copy the ${method.label} install command`}
-      >
-        {status === "copied" ? (
-          <CheckIcon data-icon="inline-start" />
-        ) : (
-          <ClipboardIcon data-icon="inline-start" />
-        )}
-        {{ idle: "Copy", copied: "Copied", failed: "Copy failed" }[status]}
-      </Button>
-    </li>
-  )
-}
 
 function CommandCard({ command }: { command: CliCommand }) {
   return (
@@ -97,8 +56,9 @@ function CliPage() {
         The envsift CLI
       </h1>
       <p className="mt-4 max-w-3xl text-base/relaxed text-muted-foreground">
-        One binary to scan, explain, report, share and protect your env files.
-        It runs on your machine and never uploads values.
+        One binary that lets AI agents use your secrets without reading them,
+        and that scans, explains, reports on and shares your env files. It runs
+        on your machine and never uploads values.
       </p>
 
       <nav
@@ -156,6 +116,9 @@ function CliPage() {
             ))}
           </ul>
           <h3 className="mt-6 font-semibold">Exit codes</h3>
+          <p className="mt-2 text-sm/relaxed text-muted-foreground">
+            exec, mask and trace pass on the exit code of the command they run.
+          </p>
           <ul className="mt-3 grid gap-2 text-sm/relaxed text-muted-foreground">
             {EXIT_CODES.map((item) => (
               <li key={item.code}>
@@ -175,6 +138,22 @@ function CliPage() {
             <h2 className="text-xl font-semibold">{group.title}</h2>
             <p className="mt-2 text-sm/relaxed text-muted-foreground">
               {group.description}
+              {group.id === "agents" && (
+                <>
+                  {" "}
+                  <Link
+                    to="/agents"
+                    className="underline underline-offset-3 hover:text-foreground"
+                    data-ph-capture
+                    data-ph-capture-attribute-action="navigate"
+                    data-ph-capture-attribute-destination="agents"
+                    data-ph-capture-attribute-location="cli_page"
+                  >
+                    How it works with AI agents
+                  </Link>
+                  .
+                </>
+              )}
             </p>
             <div className="mt-4 grid gap-3 lg:grid-cols-2">
               {commandsInGroup(group.id).map((command) => (
