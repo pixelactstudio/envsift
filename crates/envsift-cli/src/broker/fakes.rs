@@ -287,7 +287,9 @@ fn report(seen: &[Seen], mut open: Vec<Destination>, is_refused: bool) -> Report
     let is_needed = |destination: &Destination| {
         seen.iter().any(|seen| match &destination.key {
             Some(key) => {
-                let is_here = seen.host == destination.host && seen.keys.contains(key);
+                let host = destination.host.as_str();
+                let host = host.strip_prefix("http://").unwrap_or(host);
+                let is_here = seen.host == host && seen.keys.contains(key);
                 is_here && seen.reason == Some(Reason::NotApproved)
             }
             None => seen.reason == Some(Reason::Unreachable),
@@ -555,6 +557,12 @@ mod tests {
         assert_eq!(result.notes, Vec::<String>::new());
         assert_eq!(result.uses[0].action, "kept-fake");
         assert_eq!(result.uses[0].reason.as_deref(), Some("not-approved"));
+
+        // The proxy names a local service without `http://`.
+        let local = open(Some("A_KEY"), "http://[::1]:54321");
+        let stayed = seen("[::1]:54321", Action::KeptFake, Some(Reason::NotApproved));
+        let result = report(&[stayed], vec![local.clone()], false);
+        assert_eq!(result.open, [local]);
 
         let failed = seen("c.example", Action::Refused, Some(Reason::Unreachable));
         let result = report(&[failed], all, true);

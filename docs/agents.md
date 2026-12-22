@@ -302,8 +302,10 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
 - **Hosts that nobody has confirmed.** Some keys do not say where they belong, and the only hint is
   another variable: a Supabase key goes to the host in `SUPABASE_URL`. An agent could change that
   variable, so you confirm such a host once with `envsift agent approve`. Until then the key stays
-  fake there. When the variable names another host later, you are asked again. The same goes for the
-  proxy of a company network in `HTTPS_PROXY`.
+  fake there. When the variable names another host later, you are asked again. That also goes for a
+  service on your computer, such as a local Supabase at `http://127.0.0.1:54321`, and for the proxy
+  of a company network in `HTTPS_PROXY`. When no variable names the host, the key stays fake until
+  you name one in the policy.
 - **Only the usual place.** A key is only put where its service expects it, for example in the
   `Authorization` header. In the text of an issue or a chat message it stays fake.
 - **Programs that ignore proxy settings** send the fake key, and the service refuses it. Nothing

@@ -38,6 +38,9 @@ impl Destination {
     pub fn text(&self) -> String {
         let Self { key, host, from } = self;
         match key {
+            Some(key) if host.starts_with("http://") => {
+                format!("send the real {key} to a program on this computer, {host} (from {from})")
+            }
             Some(key) => format!("send the real {key} to {host} (from {from})"),
             None => format!("use the proxy {host} (from {from})"),
         }
@@ -156,6 +159,8 @@ mod tests {
         ] {
             assert!(!contains(&hosts, &other));
         }
+        let local = destination("A_KEY", "http://127.0.0.1:54321").text();
+        assert!(local.contains("a program on this computer"), "{local}");
         let elsewhere = Agreed::for_base(state.path(), "/work/other");
         assert_eq!(elsewhere.list(), Vec::<Destination>::new());
         // A copy for another project does not count there.
