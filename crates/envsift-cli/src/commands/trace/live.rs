@@ -32,6 +32,8 @@ const GRACE: Duration = Duration::from_secs(5);
 const HURRY: Duration = Duration::from_millis(500);
 /// How long dropping a [`Live`] waits for its command.
 const LEAVE: Duration = Duration::from_secs(2);
+/// How long `--live` waits for a line of the command to end before it writes its own.
+const LINE_END: Duration = Duration::from_millis(200);
 
 /// What a trace file got since the last look.
 struct Tail {
@@ -58,6 +60,34 @@ impl Tail {
         let end = newline.map_or(0, |at| at + 1);
         self.offset += end as u64;
         trace::parse_jsonl(&String::from_utf8_lossy(&bytes[..end])).events
+    }
+}
+
+/// The command's output on its way out, noting whether it stands in the middle of a line.
+pub(super) struct Lines<W> {
+    pub(super) to: W,
+    pub(super) open: Arc<AtomicBool>,
+}
+
+impl<W: Write> Write for Lines<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.to.write(bytes)?;
+        if let Some(&last) = bytes[..written].last() {
+            self.open.store(last != b'\n', Ordering::SeqCst);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
+}
+
+/// Waits a moment for an open line to end: the scrubber holds back what may start a secret.
+pub(super) fn line_end(open: &AtomicBool) {
+    let until = Instant::now() + LINE_END;
+    while open.load(Ordering::SeqCst) && Instant::now() < until {
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -369,6 +399,19 @@ mod tests {
         assert_eq!(tail.read().len(), 0);
         std::fs::write(&file, format!("{line}\n{line}\n")).unwrap();
         assert_eq!(tail.read().len(), 1);
+    }
+
+    #[test]
+    fn knows_when_a_line_is_open() {
+        let open = Arc::new(AtomicBool::new(false));
+        let mut lines = Lines {
+            to: Vec::new(),
+            open: Arc::clone(&open),
+        };
+        lines.write_all(b"Read").unwrap();
+        assert!(open.load(Ordering::SeqCst));
+        lines.write_all(b"y\n").unwrap();
+        assert!(!open.load(Ordering::SeqCst));
     }
 
     #[test]

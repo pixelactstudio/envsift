@@ -19,6 +19,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use clap::Args;
@@ -373,7 +375,7 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
         if output.is_json() {
             command.stdout(io::stderr());
         }
-        let exit_code = follow_live(run, output, || child::run(&mut command, program))?;
+        let exit_code = follow_live(run, output, |_| child::run(&mut command, program))?;
         return Ok((exit_code, false));
     }
     // The command reads the project's secrets itself, so they are hidden like `exec` does.
@@ -388,26 +390,40 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
     if let Some(stop) = &stop {
         stop.on_signals()?;
     }
-    follow_live(run, output, || -> Result<(u8, bool), CliError> {
+    follow_live(run, output, |open| -> Result<(u8, bool), CliError> {
+        let out = live::Lines {
+            to: stdout,
+            open: Arc::clone(&open),
+        };
+        let errors = live::Lines {
+            to: io::stderr(),
+            open,
+        };
         let Some(stop) = &stop else {
-            let finished = process::run_streaming_to(&mut launch, program, &scrubber, stdout)?;
+            let finished =
+                process::run_streaming_into(&mut launch, program, &scrubber, out, errors, |_| {})?;
             return Ok((finished.exit_code, false));
         };
-        let errors = io::stderr();
         let (finished, timed_out) =
-            live::run_stoppable(&mut launch, program, &scrubber, stdout, errors, stop)?;
+            live::run_stoppable(&mut launch, program, &scrubber, out, errors, stop)?;
         Ok((finished.exit_code, timed_out))
     })
 }
 
-/// Runs the command, printing with `--live` what it does while it does it.
-fn follow_live<T>(run: &Run, output: Output, command: impl FnOnce() -> T) -> T {
+/// Runs the command, printing with `--live` what it does while it does it. The command gets the
+/// flag that says whether its output stands in the middle of a line.
+fn follow_live<T>(run: &Run, output: Output, command: impl FnOnce(Arc<AtomicBool>) -> T) -> T {
+    let open = Arc::new(AtomicBool::new(false));
     if !run.args.live || output.is_quiet() {
-        return command();
+        return command(open);
     }
     let mut feed = print::Feed::new(&run.root, &run.args, run.names.defined.clone());
-    let each = move |events: Vec<TraceEvent>| feed.tell(output, &events);
-    live::follow(run.trace_file.clone(), each, command)
+    let watched = Arc::clone(&open);
+    let each = move |events: Vec<TraceEvent>| {
+        live::line_end(&watched);
+        feed.tell(output, &events, &watched);
+    };
+    live::follow(run.trace_file.clone(), each, || command(open))
 }
 
 /// Shows what the second trace file does that the first did not, and the other way round.

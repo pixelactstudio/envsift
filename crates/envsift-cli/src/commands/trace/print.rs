@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use envsift_core::trace::{
     Access, CallerKind, CallerSummary, Comparison, Deed, EventKind, TraceEvent, TraceSummary,
@@ -235,10 +236,14 @@ impl Feed {
         }
     }
 
-    /// Prints what is new in `events`, to standard error.
-    pub fn tell(&mut self, output: Output, events: &[TraceEvent]) {
+    /// Prints what is new in `events`, to standard error. A line that the command left `open`
+    /// gets its end first.
+    pub fn tell(&mut self, output: Output, events: &[TraceEvent], open: &AtomicBool) {
         let page = self.news(events);
         if !page.is_empty() {
+            if open.swap(false, Ordering::SeqCst) {
+                output.note("");
+            }
             output.aside(&page);
         }
     }
