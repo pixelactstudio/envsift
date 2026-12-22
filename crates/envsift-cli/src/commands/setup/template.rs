@@ -1,6 +1,6 @@
 //! Finding the example file that `envsift setup` fills in, and the file to write.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{self, EnvFile, environment_of, main_example};
 use envsift_core::parser::Document;
@@ -8,7 +8,7 @@ use envsift_core::schema::{self, Schema};
 
 use crate::commands::Context;
 use crate::error::CliError;
-use crate::share::files::read_optional;
+use crate::share::files::{read_optional, relative};
 
 /// What people call the example file. [`example_file`] finds the other spellings too.
 pub const EXAMPLE_FILE: &str = ".env.example";
@@ -150,37 +150,6 @@ pub fn without_ending(path: &Path) -> Option<PathBuf> {
     (!base.is_empty()).then(|| path.with_file_name(base))
 }
 
-/// `path` as seen from the folder `root`, with `/` separators. A path that has nothing in common
-/// with it stays as it is.
-pub fn relative(root: &Path, path: &Path) -> String {
-    let shared = root
-        .ancestors()
-        .enumerate()
-        // The top of a disk is not worth a row of `../`.
-        .filter(|(ups, folder)| *ups == 0 || folder.parent().is_some())
-        .find_map(|(ups, folder)| Some((ups, path.strip_prefix(folder).ok()?)));
-    let Some((ups, inside)) = shared else {
-        return path.display().to_string();
-    };
-    let parts: Vec<String> = std::iter::repeat_n("..".to_owned(), ups)
-        .chain(
-            inside
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy().into_owned()),
-        )
-        .collect();
-    parts.join("/")
-}
-
-/// Whether `path` is in the folder `root` or below it.
-pub fn is_inside(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root).is_ok_and(|inside| {
-        inside
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-    })
-}
-
 /// Says that there is no example file, with the command for every other one in the project.
 pub fn no_example(ctx: &Context) -> CliError {
     let place = if ctx.root == Path::new(".") {
@@ -256,19 +225,5 @@ mod tests {
         assert_eq!(example_file(dir.path()).as_deref(), Some("env.template"));
         add(".env.example");
         assert_eq!(example_file(dir.path()).as_deref(), Some(".env.example"));
-    }
-
-    #[test]
-    fn names_files_relative_to_the_project() {
-        let root = Path::new("project");
-        assert_eq!(relative(root, &root.join("apps").join(".env")), "apps/.env");
-        assert_eq!(relative(Path::new("."), Path::new("./.env")), ".env");
-        assert_eq!(relative(root, Path::new("other/.env")), "other/.env");
-        let app = Path::new("/work/shop/apps/web");
-        assert_eq!(relative(app, Path::new("/work/shop/.env")), "../../.env");
-        assert_eq!(relative(app, app), "");
-        assert_eq!(relative(app, Path::new("/tmp/.env")), "/tmp/.env");
-        assert!(is_inside(Path::new("."), Path::new("./.env")));
-        assert!(!is_inside(Path::new("."), Path::new("./../other/.env")));
     }
 }

@@ -7,6 +7,7 @@ export type CryptoErrorCode =
   | "no_recipients"
   | "no_matching_key"
   | "decrypt_failed"
+  | "expired"
   | "invalid_username"
   | "github_not_found"
   | "github_rate_limited"

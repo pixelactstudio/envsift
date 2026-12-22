@@ -1,0 +1,36 @@
+{
+  "about": "Links to the ssh-ed25519 key whose 32 seed bytes are all `seed`. Rust and TypeScript must open every one.",
+  "seed": 7,
+  "signer": 1,
+  "text": "# shop\nAPI_URL=https://api.example.test\nPORT=3000\nGREETING=\"Grüße, #1\"\n",
+  "links": [
+    {
+      "made": "envsift 0.3.1",
+      "link": "https://envsift.damnlabs.com/o#v1.eyJ2IjoxLCJ0byI6WyJib2IiXSwia2luZCI6ImVudiIsInZhcnMiOjMsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjJUMTY6MzU6NDFaIn0.YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0-IHNzaC1lZDI1NTE5IHovZlN2dyAxV1l4OXhKZkM1MkovMHNlSmxDSEw0R2kzV1Z6Q3ZSVlpHazlLditmVVQwCkhReWVVczIrbmhlOWdvSWUybURDS2dzSmVwdVZ2TG00V3RYL1NTYnpXTWsKLT4gRi1ncmVhc2UgQSg9IFN7Q2MgZVcyVmNPCks3ZmZtSUR3dDZkQTNnU3o2SzVGbVNBUGFWcFR4U0VzM25zb0N0VDFNSUE3UFNiRkh1bXkKLS0tIFFqa0I3MjM1VE1CTjFJMCtkMEhsWUI1STNSbkQ4cjJSR3JJWCsxSk5IeE0KTM6qtWKDOA4A7CfaYpvnm3CtkHoMLxA6RT9Lc8MFqucEYHuwhHkJllHwAmWKObRgGvytv-YF2mYqF3LP7pywOdbzgFddL2zJs-Wr4gQipHofm_o-ecGsfU_v3F2A3RlVWue2h7oL-L-2",
+      "signed": false
+    },
+    {
+      "made": "envsift 0.3.1",
+      "link": "https://envsift.damnlabs.com/o#v1.eyJ2IjoxLCJ0byI6WyJib2IiXSwiZnJvbSI6ImFsaWNlIiwia2luZCI6ImVudiIsInZhcnMiOjMsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjJUMTY6MzU6NDFaIiwic2lnIjoiTFMwdExTMUNSVWRKVGlCVFUwZ2dVMGxIVGtGVVZWSkZMUzB0TFMwS1ZURk9TVlV3YkVoQlFVRkJRVkZCUVVGRVRVRkJRVUZNWXpOT2IweFhWbXROYWxVeFRWUnJRVUZCUVdkcGIycHFNMWhSU2poYVdEbFZkSE4wVUV4d1pHTnpjRzVEWWdvNFpHeENTV0k0TTFOSlFXSlJVR0l4ZDBGQlFVRklXbGMxTW1NeWJHMWtRVUZCUVVGQlFVRkJRVWRqTW1ob1RsUkZlVUZCUVVGVmQwRkJRVUYwZW1NeVozUmFWMUY1Q2s1VVZYaFBVVUZCUVVWQ1RUZG5PVmt3VkVaeVpEQkRjbWh4ZG5CVGMxVktiRVpXWkVsNFdubGtVSFZSY21waksweG5hRm8zUjNnclFtaFRla2hYZWpReE0zcFNOMEVLUlc5eVVWaFRNa3BzUVVWNVFqTjNZM2syYUhSc1lUWXdRVkFLTFMwdExTMUZUa1FnVTFOSUlGTkpSMDVCVkZWU1JTMHRMUzB0Q2cifQ.YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0-IHNzaC1lZDI1NTE5IHovZlN2dyBCNW5PTFQrLzk3TWtlbTh0dVV3aWZpZmEzTm8raDlUdEx1UFU4T2k5ckJjCmVGNks5eHpMaEQ1YTFBTFEyanRZOVVIZEVlVUNnQnlSTEVjUytCeUFzMlEKLT4geHN4LWdyZWFzZQpPT2tOak8vVjRLSkhnR0txV0hCeFZ0Skd2bVZ5bE4wbnlJSGphNTEvbHlnUWQ4U052RCtELzZwQXlDdnQ2ZnRpCnZEQzIrUXE3N3NYdEZVYwotLS0gY1NGbjVIM09POExib1FrUlFmdnF5b0dnZC9JY0ZFZ0oxRU1WTTFaZlM2TQp1U8sF9f-XGSsgnXbTTbbEnjaq5mP-YXx_eScfSL0zyJRgxw1lPHtW3c9m0RfRF4FznddswQd1HvG9aLiLiN85TyqPAnajRW9_H6Q7B506Hs9PQDs8xbE32FIjmFEA4KwSbWt2AuM5TXU",
+      "signed": true
+    },
+    {
+      "made": "a script that shares no code with envsift",
+      "link": "https://envsift.damnlabs.com/o#v2.eyJ2IjoxLCJ0byI6WyJib2IiXSwia2luZCI6ImVudiIsInZhcnMiOjMsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjJUMTA6MDA6MDBaIn0.YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0-IHNzaC1lZDI1NTE5IHovZlN2dyBwVFl1NVlVNEtONnBsZmV0NEMzclVhSmlkS3ZCWmhKUzZCQ3dSYzhGUTNrClBMRnB3WG56RUNUSnVDRE1ZTUgwOWRlUUlUMFk4NmFXbVJFWGFoNklmS1EKLS0tIENJRGZka1FrdHdXWVRRdU5vbVhaMHcxL0xSc0ZlQkFobC9NVm5IVXlQVEEKMRJOeQ38pJ5c1LXGcQkqJBzFbLLZ8Y0ApEtv5kHbM6s5_iv8k-6WJMZwD0jX6zwPDiUIc9iW_VNZ140F2W117kqAhR9P2Fyqev8GlPC0Dfz6ZWLnI-18_VI1XwbJ2AlpIO3jm_BmuHUYrTVRuGE",
+      "signed": false
+    },
+    {
+      "made": "a script that shares no code with envsift",
+      "link": "https://envsift.damnlabs.com/o#v2.eyJ2IjoxLCJ0byI6WyJib2IiXSwia2luZCI6ImVudiIsInZhcnMiOjMsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjJUMTA6MDA6MDBaIn0.YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0-IHNzaC1lZDI1NTE5IHovZlN2dyBXRHlEdzBkd08wQm1OdlhraS9CS2JNK0RmRFg4ejNNejlyQTJSbEFQZ1NzCjhHNGI0NGduUjdXVnc5aVNyeVd2MjcvSUJBZEhnNGtkaXZzMXNFRGhJbjgKLS0tIHc5VkVITnhoY01DcmEwb3RaUGh3MXJpbjN1bTlBMkNZZkFESWRGSlREQlkKezBzFAdRwMZCjgfPvxDJkQsRQ5l5zkTEr3Zy6e9kNFdgGPlUUsHJI79ulrs-VXjPyGdb8NWhFvj1frePbEYTS3vxg7TlryXe5baAByu3gwIPwJsL3DUGu4ZFwjKZSMPmF53S-lVT49H6XLSCp1dCq3ujlZ7JggV9S4241x7cj-dEACHe3mCgiD9WQ3ZCXXQshimprFe622LCIwlE0SvUHveOoKfQXHESNEQoEA",
+      "signed": false,
+      "expires": 4102444800,
+      "note": "Staging only, ask before you use it."
+    },
+    {
+      "made": "a script that shares no code with envsift",
+      "link": "https://envsift.damnlabs.com/o#v2.eyJ2IjoxLCJ0byI6WyJib2IiXSwia2luZCI6ImVudiIsInZhcnMiOjMsImNyZWF0ZWRBdCI6IjIwMjYtMTItMjJUMTA6MDA6MDBaIn0.YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0-IHNzaC1lZDI1NTE5IHovZlN2dyA2ZWJtL3h4dVkyUWFjSE1tY2JwTGlTbG4xZW1FaXZuWWdMOXliakZyWG1VCnUxYm1YbXlIdjNyaGxzZzhocEQ2MElHSlY0OUhrQXNVVHZtbER2ZjgvajQKLS0tIEk4cmp0SkRIQWF0UFZRbDQvOStoZm1qRkdlaVQ5bG13Wks4dUxmbjNkamsK2RV6wEOaABrEMViMyolrsHCX-2bUX7cxGeiAgevxIdxZyNLlYR0Rm-5As4oPpbK8-ptPBx1qjoEP2kKcZ1IngYLDc3UDJ_R8lg4zaX01KSSrV8GBAHMnyOt4xjpkxzt0iZ7tX_5daMI6NO1fMElhOEYDHIQv-Yd5nMBW_0xcATEDrV6qCU8bqYE",
+      "signed": false,
+      "expires": 1000000000
+    }
+  ]
+}

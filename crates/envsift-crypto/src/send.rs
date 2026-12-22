@@ -1,21 +1,40 @@
 //! Send/open payloads: an age file plus a small JSON header, packed into a link or file.
 //!
-//! - Link: `https://envsift.damnlabs.com/o#v1.<base64url(header JSON)>.<base64url(age bytes)>`.
+//! - Link: `https://envsift.damnlabs.com/o#v2.<base64url(header JSON)>.<base64url(age bytes)>`.
 //!   The payload lives in the fragment, which browsers never send to a server.
-//! - `.envsift` file: the same `v1.<header>.<age>` text on one line.
+//! - `.envsift` file: the same `v2.<header>.<age>` text on one line.
 //! - `.age` file: the raw age bytes (no header), readable by `age -d`.
+//!
+//! In a `v2` payload the encrypted content is compressed (raw deflate) and starts with one line of
+//! JSON, the [`Terms`], before the text. In `v1`, which envsift 0.3 and older make, it is only the
+//! text. `packages/crypto` in this repository has the same format for the website, and
+//! `fixtures/crypto/links.json` has links that both must open.
 
+use miniz_oxide::deflate::compress_to_vec;
+use miniz_oxide::inflate::decompress_to_vec_with_limit;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::encoding::{b64url_decode, b64url_encode};
 use crate::error::{Error, Result};
-use crate::seal::is_age;
+use crate::identity::Identities;
+use crate::keys::PublicKey;
+use crate::seal::{decrypt, encrypt, is_age};
 
 /// Prefix of a payload link. The payload lives in the fragment, which never reaches a server.
 pub const LINK_PREFIX: &str = "https://envsift.damnlabs.com/o#";
 
-/// Version tag at the start of every encoded payload.
-pub const PAYLOAD_VERSION: &str = "v1";
+/// Version tag of payloads with plain text inside.
+const PLAIN_VERSION: &str = "v1";
+
+/// Version tag of payloads with [`Terms`] and compressed text inside.
+const PACKED_VERSION: &str = "v2";
+
+/// Compression level: small matters more than fast for a few kilobytes.
+const LEVEL: u8 = 9;
+
+/// Largest text, in bytes. Without a limit, a small payload could unpack to any size.
+const MAX_TEXT: usize = 4 * 1024 * 1024;
 
 /// Header format version.
 pub const HEADER_VERSION: u32 = 1;
@@ -98,9 +117,24 @@ impl Header {
     }
 }
 
+/// What the sender says about the text. It is encrypted together with it, so a signature covers it
+/// and nobody else can read or change it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Terms {
+    /// When envsift stops showing the text, in seconds since 1970. Whoever has the key can still
+    /// decrypt the payload with other tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+    /// A message for the recipients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// A decoded payload. Raw `.age` files have no header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payload {
+    /// Whether [`Terms`] and compressed text are inside (`v2`).
+    pub packed: bool,
     /// Envelope header, when the input had one.
     pub header: Option<Header>,
     /// The age file.
@@ -108,7 +142,34 @@ pub struct Payload {
 }
 
 impl Payload {
-    /// `v1.<header>.<age>`. Fails without a header.
+    /// Encrypts `text` with its terms. The header is added by the caller.
+    pub fn seal(recipients: &[PublicKey], text: &[u8], terms: &Terms) -> Result<Self> {
+        Ok(Self {
+            packed: true,
+            header: None,
+            age: encrypt(recipients, &pack(text, terms)?)?,
+        })
+    }
+
+    /// Decrypts the text and its terms, which are empty for old and raw payloads. The caller
+    /// decides what to do about [`Terms::expires`].
+    pub fn open(&self, identities: &Identities) -> Result<(Terms, Zeroizing<Vec<u8>>)> {
+        let content = decrypt(identities, &self.age)?;
+        if self.packed {
+            unpack(&content)
+        } else {
+            Ok((Terms::default(), content))
+        }
+    }
+
+    /// Whether `text` is a link or an encoded payload, and not the name of a file.
+    pub fn is_encoded(text: &str) -> bool {
+        ["https://", "http://", "v1.", "v2."]
+            .iter()
+            .any(|start| text.starts_with(start))
+    }
+
+    /// `v2.<header>.<age>`. Fails without a header.
     pub fn encode(&self) -> Result<String> {
         let header = self
             .header
@@ -116,8 +177,13 @@ impl Payload {
             .ok_or_else(|| Error::InvalidPayload("a link needs a header".into()))?;
         let json =
             serde_json::to_vec(header).map_err(|error| Error::InvalidPayload(error.to_string()))?;
+        let version = if self.packed {
+            PACKED_VERSION
+        } else {
+            PLAIN_VERSION
+        };
         Ok(format!(
-            "{PAYLOAD_VERSION}.{}.{}",
+            "{version}.{}.{}",
             b64url_encode(&json),
             b64url_encode(&self.age)
         ))
@@ -128,10 +194,11 @@ impl Payload {
         Ok(format!("{LINK_PREFIX}{}", self.encode()?))
     }
 
-    /// Decodes a link, `v1.` text, `.envsift` file content or raw age bytes.
+    /// Decodes a link, encoded text, `.envsift` file content or raw age bytes.
     pub fn decode(input: &[u8]) -> Result<Self> {
         if is_age(input) {
             return Ok(Self {
+                packed: false,
                 header: None,
                 age: input.to_vec(),
             });
@@ -141,7 +208,7 @@ impl Payload {
         Self::decode_text(text)
     }
 
-    /// Decodes a link or `v1.` text.
+    /// Decodes a link or encoded text.
     pub fn decode_text(text: &str) -> Result<Self> {
         let text = text.trim();
         let encoded = text.rsplit_once('#').map_or(text, |(_, fragment)| fragment);
@@ -150,14 +217,18 @@ impl Payload {
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(Error::InvalidPayload(
-                "expected `v1.<header>.<payload>`".into(),
+                "it is cut off or not an envsift link".into(),
             ));
         };
-        if version != PAYLOAD_VERSION {
-            return Err(Error::InvalidPayload(format!(
-                "unsupported version `{version}` (this envsift reads {PAYLOAD_VERSION})"
-            )));
-        }
+        let packed = match version {
+            PLAIN_VERSION => false,
+            PACKED_VERSION => true,
+            _ => {
+                return Err(Error::InvalidPayload(format!(
+                    "unsupported version `{version}`; a newer envsift may open it"
+                )));
+            }
+        };
         let header_bytes = b64url_decode(header)
             .map_err(|_| Error::InvalidPayload("the header is not base64url".into()))?;
         let header: Header = serde_json::from_slice(&header_bytes)
@@ -176,10 +247,38 @@ impl Payload {
             ));
         }
         Ok(Self {
+            packed,
             header: Some(header),
             age,
         })
     }
+}
+
+/// One line with the terms, then the text, compressed.
+fn pack(text: &[u8], terms: &Terms) -> Result<Zeroizing<Vec<u8>>> {
+    let mut content = serde_json::to_vec(terms)
+        .map(Zeroizing::new)
+        .map_err(|error| Error::Encrypt(error.to_string()))?;
+    content.push(b'\n');
+    content.extend_from_slice(text);
+    if content.len() > MAX_TEXT {
+        return Err(Error::Encrypt("the text is larger than 4 MB".into()));
+    }
+    Ok(Zeroizing::new(compress_to_vec(&content, LEVEL)))
+}
+
+fn unpack(packed: &[u8]) -> Result<(Terms, Zeroizing<Vec<u8>>)> {
+    let damaged = || Error::InvalidPayload("the decrypted content is damaged or too large".into());
+    let mut content = decompress_to_vec_with_limit(packed, MAX_TEXT)
+        .map(Zeroizing::new)
+        .map_err(|_| damaged())?;
+    let end = content
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .ok_or_else(damaged)?;
+    let terms = serde_json::from_slice(&content[..end]).map_err(|_| damaged())?;
+    content.drain(..=end);
+    Ok((terms, content))
 }
 
 #[cfg(test)]
@@ -187,6 +286,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::identity::no_passphrase;
 
     fn sample() -> Payload {
         let mut header = Header::new(
@@ -197,9 +297,93 @@ mod tests {
         header.from = Some("devtalan".into());
         header.vars = Some(2);
         Payload {
+            packed: true,
             header: Some(header),
             age: b"age-encryption.org/v1\n-> X25519 abc\n".to_vec(),
         }
+    }
+
+    /// The key whose seed is `byte` 32 times, as in the fixture.
+    fn test_key(byte: u8) -> ssh_key::PrivateKey {
+        ssh_key::PrivateKey::from(ssh_key::private::Ed25519Keypair::from_seed(&[byte; 32]))
+    }
+
+    fn public(key: &ssh_key::PrivateKey) -> PublicKey {
+        PublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap()
+    }
+
+    fn identities(key: &ssh_key::PrivateKey) -> Identities {
+        let pem = key.to_openssh(ssh_key::LineEnding::LF).unwrap();
+        let mut identities = Identities::new();
+        identities.add_text(&pem, "test", &no_passphrase()).unwrap();
+        identities
+    }
+
+    #[derive(Deserialize)]
+    struct Vectors {
+        seed: u8,
+        signer: u8,
+        text: String,
+        links: Vec<Vector>,
+    }
+
+    #[derive(Deserialize)]
+    struct Vector {
+        made: String,
+        link: String,
+        signed: bool,
+        #[serde(flatten)]
+        terms: Terms,
+    }
+
+    #[test]
+    fn opens_every_shared_link() {
+        let vectors = include_str!("../../../fixtures/crypto/links.json");
+        let vectors: Vectors = serde_json::from_str(vectors).unwrap();
+        let identities = identities(&test_key(vectors.seed));
+        for vector in vectors.links {
+            let made = &vector.made;
+            let payload = Payload::decode_text(&vector.link).unwrap();
+            let (terms, text) = payload.open(&identities).unwrap();
+            assert_eq!(text.as_slice(), vectors.text.as_bytes(), "{made}");
+            assert_eq!(terms, vector.terms, "{made}");
+            let signature = payload.header.as_ref().unwrap().signature().unwrap();
+            assert_eq!(signature.is_some(), vector.signed, "{made}");
+            if let Some(signature) = signature {
+                let keys = [public(&test_key(vectors.signer))];
+                let signer = crate::sign::verify(&signature, &payload.age, &keys).unwrap();
+                assert!(signer.is_some(), "{made}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_text_is_shorter_and_keeps_its_terms() {
+        let key = test_key(3);
+        let text = "# A comment that comes back again and again\nSOME_VALUE=1\n".repeat(50);
+        let terms = Terms {
+            expires: Some(4_102_444_800),
+            note: Some("Only for\nstaging".into()),
+        };
+        let sealed = Payload::seal(&[public(&key)], text.as_bytes(), &terms).unwrap();
+        assert!(sealed.age.len() < text.len() / 4, "{}", sealed.age.len());
+        let (found, opened) = sealed.open(&identities(&key)).unwrap();
+        assert_eq!(found, terms);
+        assert_eq!(opened.as_slice(), text.as_bytes());
+    }
+
+    #[test]
+    fn unpacks_only_what_it_understands() {
+        let content = |bytes: &[u8]| unpack(&compress_to_vec(bytes, LEVEL));
+        let (terms, text) = content(b"{\"later\":true}\n\nA=1").unwrap();
+        assert_eq!((terms, text.as_slice()), (Terms::default(), &b"\nA=1"[..]));
+        for bad in [&b"{}"[..], b"{\"expires\":-1}\nA=1", b"A=1\n"] {
+            assert!(content(bad).is_err());
+        }
+        let large = vec![b'a'; MAX_TEXT + 1];
+        assert!(content(&large).is_err());
+        assert!(pack(&large, &Terms::default()).is_err());
+        assert!(unpack(b"A=1\n").is_err());
     }
 
     #[test]
@@ -230,7 +414,7 @@ mod tests {
     fn links_and_text_round_trip() {
         let payload = sample();
         let link = payload.to_link().unwrap();
-        assert!(link.starts_with("https://envsift.damnlabs.com/o#v1."));
+        assert!(link.starts_with("https://envsift.damnlabs.com/o#v2."));
         assert_eq!(Payload::decode_text(&link).unwrap(), payload);
         let text = payload.encode().unwrap();
         assert_eq!(
@@ -263,6 +447,7 @@ mod tests {
             "v1",
             "v1.a",
             "v2.e30.YWdl",
+            "v3.e30.YWdl",
             "v1.!!.YWdl",
             "v1.e30.YWdl",
             "v1.a.b.c",
@@ -278,13 +463,14 @@ mod tests {
         fn any_payload_round_trips(
             to in proptest::collection::vec("[a-z][a-z0-9-]{0,10}", 1..4),
             vars in proptest::option::of(0usize..500),
+            packed in any::<bool>(),
             body in proptest::collection::vec(any::<u8>(), 0..256),
         ) {
             let mut header = Header::new(to, PayloadKind::Value, "2026-01-01T00:00:00Z".into());
             header.vars = vars;
             let mut age = b"age-encryption.org/v1\n".to_vec();
             age.extend(body);
-            let payload = Payload { header: Some(header), age };
+            let payload = Payload { packed, header: Some(header), age };
             let link = payload.to_link().unwrap();
             prop_assert_eq!(Payload::decode_text(&link).unwrap(), payload);
         }

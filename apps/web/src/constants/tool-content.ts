@@ -327,10 +327,10 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       "ssh-ed25519 and ssh-rsa keys from github.com/<user>.keys",
       "age X25519 identities published as an envsift.pub gist",
       "Several recipients in one encrypted payload",
-      "Files that open with envsift open or the age CLI",
+      "Links and files for envsift open, and raw .age files for the age CLI",
     ],
     example:
-      "envsift.damnlabs.com/o#v1.eyJ2IjoxLCJ0byI6WyJvY3RvY2F0Il0...\n\nOpen it here, or run:\nenvsift open '<link>'",
+      "envsift.damnlabs.com/o#v2.eyJ2IjoxLCJ0byI6WyJvY3RvY2F0Il0...\n\nOpen it here, or run:\nenvsift open '<link>'",
     faqs: [
       {
         question: "Can EnvSift read what I send?",

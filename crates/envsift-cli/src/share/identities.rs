@@ -61,19 +61,26 @@ pub fn load(ctx: &Context, flag: Option<&Path>) -> Result<Identities, CliError> 
     }
     let mut candidates = vec![identity_path(&ctx.paths.config)];
     candidates.extend(default_ssh_keys());
+    let mut skipped = Vec::new();
     for path in candidates.iter().filter(|path| path.is_file()) {
         if let Err(error) = identities.add_file(path, &prompt) {
+            skipped.push(error.to_string());
             ctx.output
                 .detail(&format!("skipped {}: {error}", path.display()));
         }
     }
     if identities.is_empty() {
-        return Err(super::failed(
-            "no_identity",
-            "no key to decrypt with. Pass the key it was sent to with -i <private key>, or set \
-             ENVSIFT_IDENTITY. If you have none, run `envsift key publish` and ask for it to be \
-             sent again",
-        ));
+        let why = if skipped.is_empty() {
+            "there is no envsift key and no SSH key in ~/.ssh on this machine".to_owned()
+        } else {
+            skipped.join("; ")
+        };
+        return Err(CliError::failed("no_identity", "no key to decrypt with")
+            .why(why)
+            .next_step(
+                "pass the private key with `-i`, or run `envsift key publish` and ask for it to be \
+                 sent again",
+            ));
     }
     Ok(identities)
 }
