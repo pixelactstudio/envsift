@@ -248,15 +248,15 @@
     },
     {
       "name": "exposed",
-      "usage": "envsift exposed [--roots <dir>...] [--no-history]",
-      "summary": "Scan this machine for exposed secrets in shell history, tool configs and stray .env files. Fully offline.",
+      "usage": "envsift exposed [--ai] [--roots <dir>...] [--no-history]",
+      "summary": "Has your AI already seen your secrets? Scan AI chats, shell history, tool configs and stray .env files. Fully offline.",
       "example": "envsift exposed --roots ~/code",
       "group": "protect"
     },
     {
       "name": "guard install",
       "usage": "envsift guard install",
-      "summary": "Install git hooks that block committing .env files and live secrets, and announce new variables after a pull.",
+      "summary": "Install git hooks that block committing secrets, and announce new variables after a pull.",
       "example": "envsift guard install",
       "group": "protect"
     },
@@ -265,6 +265,20 @@
       "usage": "envsift guard uninstall",
       "summary": "Remove the envsift git hooks.",
       "example": "envsift guard uninstall",
+      "group": "protect"
+    },
+    {
+      "name": "guard scan",
+      "usage": "envsift guard scan [<path>]",
+      "summary": "Check every file git tracks or would add for secrets, with the rules of the commit hook.",
+      "example": "envsift guard scan",
+      "group": "protect"
+    },
+    {
+      "name": "guard allow",
+      "usage": "envsift guard allow <path[:line]>... [--reason <text>]",
+      "summary": "Let a false finding through from now on. It is written to .guard-allow, which you commit.",
+      "example": "envsift guard allow src/app.ts:12",
       "group": "protect"
     },
     {
