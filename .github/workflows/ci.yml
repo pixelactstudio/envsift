@@ -378,10 +378,11 @@ jobs:
           tools: cargo-llvm-cov,cargo-nextest
           cache-key: coverage
 
+      # Some tests kill envsift on purpose, which can leave a broken profile. Skip those files.
       - name: Rust coverage
         run: >-
-          cargo llvm-cov nextest --workspace --lcov --output-path rust-lcov.info
-          -E 'not binary(/^system_/)'
+          cargo llvm-cov nextest --workspace --failure-mode all --lcov
+          --output-path rust-lcov.info -E 'not binary(/^system_/)'
 
       - name: TypeScript coverage
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
