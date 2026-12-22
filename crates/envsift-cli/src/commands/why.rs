@@ -1147,7 +1147,14 @@ impl View<'_> {
             .partition(|file| file.status == FileStatus::Unset);
         if app.files.is_empty() {
             page.section("Env files", "");
-            page.line(dim("This app loads no env file."));
+            let inventory = &self.project.inventory;
+            let owner = inventory.workspace.app(&app.app);
+            let could_load = owner.is_some_and(|it| file_to_edit(inventory, it).is_some());
+            page.line(dim(if could_load {
+                "None of the env files that this app loads exists yet."
+            } else {
+                "This app loads no env file."
+            }));
         } else {
             page.section("Env files", "the first one with the variable wins");
         }
@@ -1302,7 +1309,7 @@ impl View<'_> {
         for (hint, affected) in hints {
             let mut text = marked(&hint.text);
             if affected.len() < apps.len() {
-                text = text + dim(format!(" ({})", affected.join(", ")));
+                text += dim(format!(" ({})", affected.join(", ")));
             }
             list.entry(mark(tone), text);
         }

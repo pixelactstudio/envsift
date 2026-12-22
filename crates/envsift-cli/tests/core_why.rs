@@ -224,6 +224,7 @@ fn does_not_send_people_to_env_files_that_nothing_reads() {
             "package.json",
             r#"{ "name": "app", "dependencies": { "@angular/core": "21" } }"#,
         ),
+        ("angular.json", "{}"),
         ("src/main.ts", "const url = process.env.API_ORIGIN;\n"),
     ]);
     let mut command = envsift(&project);
@@ -231,6 +232,26 @@ fn does_not_send_people_to_env_files_that_nothing_reads() {
     let text = stdout(&mut command, 1);
     assert!(text.contains("Angular reads no env files"), "{text}");
     assert!(!text.contains("Add `API_ORIGIN="), "{text}");
+    assert!(text.contains("This app loads no env file."), "{text}");
+}
+
+#[test]
+fn names_the_file_to_make_when_there_is_none() {
+    let project = project(&[
+        (
+            "package.json",
+            r#"{ "scripts": { "start": "next start" } }"#,
+        ),
+        ("next.config.js", ""),
+        ("lib/api.ts", "const url = process.env.API_ORIGIN;\n"),
+    ]);
+    let mut command = envsift(&project);
+    command.env_remove("API_ORIGIN").args(["why", "API_ORIGIN"]);
+    let text = stdout(&mut command, 1);
+    let step = "Add `API_ORIGIN=` to `.env.local`";
+    assert!(text.contains(step), "{text}");
+    let line = "None of the env files that this app loads exists yet.";
+    assert!(text.contains(line), "{text}");
 }
 
 #[test]
