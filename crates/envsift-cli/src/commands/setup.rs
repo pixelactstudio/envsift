@@ -39,7 +39,7 @@ use super::fix::{self, Filter, FixKind};
 use super::project::{AppArg, Project};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
-use crate::share::files::{check_link, is_inside, relative};
+use crate::share::files::{check_link, name_in, relative};
 use crate::share::gitignore;
 use crate::ui::{Page, Spinner, dim, prompt, strong};
 
@@ -218,8 +218,7 @@ fn refusal(
     let file = &plan.file;
     if args.out.is_some() {
         // Whoever names the file means it.
-        let name = relative(&plan.repository, &plan.target);
-        if gitignore::is_tracked(&plan.repository, &name) {
+        if gitignore::is_in_git(&plan.target) {
             ctx.output.warn(&format!(
                 "{file} is tracked by git, so the new values will be committed"
             ));
@@ -242,7 +241,7 @@ fn refusal(
     }
     // Whoever names an example file also picked the folder that it is in.
     let folder = plan.target.parent().unwrap_or(&plan.repository);
-    let is_inside = is_inside(&plan.repository, &plan.target);
+    let is_inside = name_in(&plan.repository, &plan.target).is_some();
     let root: &Path = if is_inside { &plan.repository } else { folder };
     check_link(root, &plan.target, interactive)?;
     if job.place.allows("new values", interactive)? {

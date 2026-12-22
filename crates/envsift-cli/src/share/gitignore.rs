@@ -4,17 +4,13 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::files::{is_inside, read_optional, relative, write_public};
+use super::files::{folder_of, name_in, read_optional, write_public};
 use crate::error::CliError;
 
 /// Makes sure that git ignores a file with secrets, when it is in the project. Returns whether
 /// `.gitignore` changed.
 pub fn keep_out(root: &Path, file: &Path) -> Result<bool, CliError> {
-    if is_inside(root, file) {
-        ensure_ignored(root, &relative(root, file))
-    } else {
-        Ok(false)
-    }
+    name_in(root, file).map_or(Ok(false), |name| ensure_ignored(root, &name))
 }
 
 /// Makes sure `name` (a file in `root`) is ignored by git. Returns whether `.gitignore` changed.
@@ -79,13 +75,16 @@ pub fn is_tracked(root: &Path, name: &str) -> bool {
     git(root, &["ls-files", "--error-unmatch", "--", name]) == Some(0)
 }
 
+/// Whether `file` is under version control, wherever its repository is.
+pub fn is_in_git(file: &Path) -> bool {
+    let name = file.file_name().and_then(OsStr::to_str);
+    name.is_some_and(|name| is_tracked(folder_of(file), name))
+}
+
 /// Whether `git add .` would take `file`: it is in a repository, and nothing ignores it.
 pub fn is_exposed(file: &Path) -> bool {
-    let folder = file
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty());
     let name = file.file_name().and_then(OsStr::to_str);
-    name.is_some_and(|name| git_ignores(folder.unwrap_or(Path::new(".")), name) == Some(false))
+    name.is_some_and(|name| git_ignores(folder_of(file), name) == Some(false))
 }
 
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or

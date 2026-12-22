@@ -607,6 +607,36 @@ fn does_not_write_through_a_link_that_came_with_the_repository() {
     assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "A=1\nB=2\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_project_behind_a_link_is_the_same_project() {
+    let setup = next_app();
+    let linked = setup.config.path().join("linked");
+    std::os::unix::fs::symlink(setup.work.path(), &linked).unwrap();
+    let linked = linked.to_str().unwrap();
+    setup.write("incoming.env", "DB_URL=new\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let merged = setup.open(&[link, "--merge", "--yes", "-C", linked]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    let shown = stdout(&merged);
+    assert!(shown.contains("Merged into .env.local ("), "{shown}");
+    assert!(setup.read(".gitignore").contains("/.env.local\n"));
+
+    let file = format!("{linked}/part.env");
+    let named = setup.open(&[link, "--merge", &file, "--yes"]);
+    assert!(named.status.success(), "{}", stderr(&named));
+    let shown = stdout(&named);
+    assert!(shown.contains("Merged into part.env ("), "{shown}");
+    assert!(setup.read(".gitignore").contains("/part.env\n"));
+
+    let file = format!("{linked}/incoming.env");
+    let same = setup.run(&["send", "incoming.env", "--to", "bob", "--out", &file]);
+    assert_eq!(same.status.code(), Some(2), "{}", stdout(&same));
+    assert!(words(&stderr(&same)).contains("the file to send"));
+    assert_eq!(setup.read("incoming.env"), "DB_URL=new\n");
+}
+
 #[test]
 fn send_then_open_round_trip() {
     let config = tempfile::tempdir().unwrap();

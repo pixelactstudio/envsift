@@ -328,7 +328,7 @@ pub(crate) fn is_home_or_top(folder: &Path) -> bool {
 }
 
 /// The absolute path with links resolved, or `path` as it is when it does not exist.
-pub(crate) fn canonical(path: &Path) -> PathBuf {
+pub fn canonical(path: &Path) -> PathBuf {
     let full = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     // Windows returns `\\?\C:\...`, which git and most other tools do not take.
     let plain = full.to_str().and_then(|text| text.strip_prefix(r"\\?\"));

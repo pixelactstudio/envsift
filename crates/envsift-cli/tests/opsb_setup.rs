@@ -329,6 +329,24 @@ fn does_not_write_through_a_link_that_came_with_the_repository() {
     assert_eq!(text, "A=1\nPORT=3000\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_project_behind_a_link_is_the_same_project() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\n");
+    let linked = project.outside("linked");
+    std::os::unix::fs::symlink(&project.root, &linked).unwrap();
+    let out = linked.join(".env.new");
+    let written = report(&project, &["--yes", "--out", out.to_str().unwrap()], 0);
+    assert_eq!(written["file"], json!(".env.new"));
+    assert_eq!(project.read(".env.new"), "PORT=3000\n");
+    assert!(project.read(".gitignore").contains("/.env.new\n"));
+
+    let there = report(&project, &["--yes", "-C", linked.to_str().unwrap()], 0);
+    assert_eq!(there["file"], json!(".env"));
+    assert!(project.read(".gitignore").contains("/.env\n"));
+}
+
 #[test]
 fn never_prints_a_password() {
     let project = Project::empty();

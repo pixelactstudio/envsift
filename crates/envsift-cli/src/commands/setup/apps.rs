@@ -26,8 +26,8 @@ use super::template::{
 };
 use crate::commands::Context;
 use crate::error::CliError;
-use crate::share::files::{read_optional, relative, resolve};
-use crate::share::gitignore::is_tracked;
+use crate::share::files::{read_optional, real, relative, resolve};
+use crate::share::gitignore::is_in_git;
 use crate::share::prompt::choose;
 use crate::share::select::matches;
 use crate::ui::{self, plural, prompt};
@@ -232,9 +232,8 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         CliError::Usage(format!("{name} does not end in .example"))
             .next_step("say which file to write with `--out`")
     })?;
-    let name_there = relative(&ctx.root, &target);
     let place = Place {
-        is_public: args.out.is_none() && is_tracked(&ctx.root, &name_there),
+        is_public: args.out.is_none() && is_in_git(&target),
         ..Place::private(target.clone())
     };
     Ok(Job {
@@ -518,7 +517,7 @@ impl<'a> Repository<'a> {
     /// The file that `--out` names. It is the one to write, whatever there is to say about it.
     fn named_place(&self) -> Option<Place> {
         let out = self.args.out.as_ref()?;
-        Some(Place::private(self.path(&self.here).join(out)))
+        Some(Place::private(real(&self.path(&self.here).join(out))))
     }
 
     /// The folder `--app` means: one of an app, or one with an example file.

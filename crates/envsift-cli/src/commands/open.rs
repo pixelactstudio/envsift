@@ -25,7 +25,7 @@ use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
-use crate::share::files::{is_inside, relative, resolve, shown, write_private};
+use crate::share::files::{resolve, shown, write_private};
 use crate::share::merge::MergePlan;
 use crate::share::prompt::{confirm, interactive, pasted};
 use crate::share::select::{Selection, assignments};
@@ -447,15 +447,12 @@ fn write_file(ctx: &Context, path: &Path, plaintext: &[u8], yes: bool) -> Result
 
 /// Tells git to ignore a file in the project before values go in, or says that it is too late.
 fn keep_out_of_git(ctx: &Context, root: &Path, file: &Path) -> Result<(), CliError> {
-    if !in_git_repo(root) || !is_inside(root, file) {
-        return Ok(());
-    }
     let name = shown(file);
-    if gitignore::is_tracked(root, &relative(root, file)) {
+    if gitignore::is_in_git(file) {
         ctx.output.warn(&format!(
             "{name} is tracked by git, so these values would be committed"
         ));
-    } else if gitignore::keep_out(root, file)? {
+    } else if in_git_repo(root) && gitignore::keep_out(root, file)? {
         note(ctx.output, &format!("Added {name} to .gitignore"));
     }
     Ok(())

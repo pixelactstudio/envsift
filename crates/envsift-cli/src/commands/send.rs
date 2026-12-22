@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Args;
-use envsift_core::envfiles::{environment_of, is_env_file_name};
+use envsift_core::envfiles::{canonical, environment_of, is_env_file_name};
 use envsift_core::parser::parse;
 use envsift_core::rules::rules;
 use envsift_crypto::github::{GitHub, KeySource, lookup_user};
@@ -397,7 +397,7 @@ fn check_out(ctx: &Context, args: &SendArgs, out: &Path) -> Result<(), CliError>
         )
         .next_step("use `--out <name>.envsift`"));
     }
-    if out == input_path(ctx, args.input.as_deref()) {
+    if canonical(out) == canonical(&input_path(ctx, args.input.as_deref())) {
         return Err(CliError::Usage(format!(
             "`--out` would overwrite {}, the file to send",
             shown(out)
