@@ -3,11 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 
+use directories::BaseDirs;
+use envsift_core::envfiles::is_env_file_name;
 use envsift_core::scrub::is_sensitive;
 use envsift_core::time::{iso_from_unix, now_unix};
-use envsift_core::workspace::Workspace;
+use envsift_core::workspace::{Workspace, has_project};
 use envsift_crypto::team::{self, Team};
 use serde::Serialize;
 
@@ -48,6 +51,8 @@ pub struct Status {
     pub paused: Option<String>,
     /// Whether this was asked inside a lock. Then the rest is empty: the lock hides it.
     pub inside_lock: bool,
+    /// Whether this folder belongs to no project. Then nobody looked for env files.
+    pub outside_project: bool,
     pub lock: Lock,
     /// Env files with secrets in them, relative to the root of the repository.
     pub secret_files: Vec<String>,
@@ -142,6 +147,18 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
             ..Status::default()
         });
     }
+    if !is_project(&ctx.root) {
+        let mut status = Status {
+            project,
+            outside_project: true,
+            paused: pause::since(state),
+            lock: look_at_lock(),
+            waiting: Approvals::new(state).list_pending(),
+            ..Status::default()
+        };
+        status.gaps = gaps(&status, 0, unattended::is_on(state));
+        return Ok(status);
+    }
     let workspace =
         Workspace::discover(&base).map_err(|error| failed("env_files", error.to_string()))?;
     let folders = policy::folders(state, &ctx.root)?;
@@ -170,6 +187,18 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
     status.hosts = hosts;
     status.gaps = gaps(&status, loose_rules, unattended::is_on(state));
     Ok(status)
+}
+
+/// Whether there is something to look at. That reads all that is below the folder, so the home
+/// folder does not count.
+fn is_project(folder: &Path) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    let is_home = || BaseDirs::new().is_some_and(|base| real(base.home_dir()) == real(folder));
+    let has_env_file = || {
+        let mut files = fs::read_dir(folder).into_iter().flatten().flatten();
+        files.any(|file| file.file_name().to_str().is_some_and(is_env_file_name))
+    };
+    has_project(folder) || (has_env_file() && !is_home())
 }
 
 fn look_at_lock() -> Lock {
