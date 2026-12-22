@@ -522,25 +522,45 @@ fails under the trace.
 ### `envsift exposed`
 
 ```text
-envsift exposed [--roots <DIR>...] [--no-history]
+envsift exposed [--ai] [--roots <DIR>...] [--no-history]
 ```
 
-Read-only, offline scan of this machine for exposed secrets: cloud and package manager
-credentials (`~/.aws/credentials`, `~/.npmrc`, `~/.docker/config.json`, `~/.netrc`,
-`~/.git-credentials`, `gh` and kube config and more), unencrypted SSH private keys, shell
-histories, `.env*` files under your code folders, service account JSON in Downloads and git
-remotes with embedded tokens. Findings are masked, de-duplicated by fingerprint, scored, and
-come with fix hints.
+Has your AI already seen your secrets? A read-only, offline scan of this machine that answers
+that and finds the other places secrets lie around. Values are only ever shown masked.
+
+**AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
+Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
+Aider, Continue, Zed, Cline and Roo Code, in your home folder and your projects. For each secret
+it says which tool holds it, the project, the date, how it got there (you typed it, the agent
+read a file, a command printed it) and whether an env file of yours still holds the same value.
+Tools change their formats, so finding nothing is not proof. Compressed stores are named as not
+read.
+
+**The rest.** Shell profiles, shell and database client histories, cloud and package manager
+configs (`~/.aws/credentials`, `~/.npmrc`, `gh`, Terraform, gcloud, Azure, Stripe, Vercel,
+Wrangler and more), `~/.docker/config.json`, `~/.netrc`, `~/.pgpass`, `~/.my.cnf`, kubeconfig,
+unencrypted SSH keys, git remotes and credentials with tokens, `.env*`, `.envrc` and Terraform
+files under your code folders and linked git worktrees, downloads, and clipboard histories.
+
+Keys are recognised by their provider format, by the name they are assigned to and by being a
+copy of a value in one of your env files, also when encoded. Fake keys made by envsift are not
+reported.
 
 | Flag               | Effect                                                                                                                                                     |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--ai`             | Only check what AI coding tools hold.                                                                                                                      |
 | `--roots <DIR>...` | Folders to search for `.env` files. Default: the project folder plus `~/code`, `~/projects`, `~/dev`, `~/src`, `~/Developer` and `~/work` when they exist. |
 | `--no-history`     | Skip shell history files.                                                                                                                                  |
 
-Exit codes: 0 when nothing is found, 1 when something is.
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured. Exit codes: 0 when nothing is found, 1 when
+something is.
+
+`--json`: `{ score, exposures, files, roots, ai, fakes }`. Each exposure has `locations`
+(`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`, `file`), `inUse`
+and `action`.
 
 ```sh
-envsift exposed --no-history
+envsift exposed --ai
 ```
 
 ### `envsift guard`
@@ -548,6 +568,7 @@ envsift exposed --no-history
 ```text
 envsift guard install
 envsift guard uninstall
+envsift guard scan [PATH]
 envsift guard run <pre-commit|post-merge|post-checkout>
 ```
 
@@ -556,16 +577,25 @@ Git hooks that keep secrets out of commits. `install` writes `pre-commit`, `post
 `.husky/` or `core.hooksPath` when you use them, and prints config to paste when Lefthook manages
 your hooks. `uninstall` removes only what envsift installed.
 
-- `pre-commit` blocks staged `.env*` files (except `.example`, `.sample`, `.template` and
-  `.envsift/*`) and staged lines that match a live secret rule. Add `envsift:allow` to a line
-  for a false positive, or skip the check once with `git commit --no-verify`.
+- `pre-commit` checks the lines the commit adds. It **blocks** staged `.env*` files (except
+  `.example`, `.sample`, `.template` and `.envsift/*`), live provider keys, private keys,
+  database URLs with a password for a remote host, Google API keys, JSON web tokens, generated
+  values assigned to secret names, and **any value copied from a local env file**, also encoded.
+  It **warns**, and lets the commit through, about what it is not sure of: ordinary-looking
+  passwords, test folders, public browser keys. Add `envsift:allow` to a line for a false
+  positive, or skip the check once with `git commit --no-verify`.
 - `post-merge` and `post-checkout` print variables that `.env.example` or the team files gained
   and your local `.env` lacks.
 
-Exit codes: 0; `guard run pre-commit` exits 1 when it blocks the commit.
+`guard scan` runs the same checks on every file git tracks or would add, in the repository or
+below `PATH`.
+
+Exit codes: 0; `guard run pre-commit` and `guard scan` exit 1 when something is blocked.
+`--json`: `{ blocked, warnings, filesChecked }`.
 
 ```sh
 envsift guard install
+envsift guard scan
 ```
 
 ### `envsift panic`
@@ -574,14 +604,14 @@ envsift guard install
 envsift panic [--file <PATH>] [-y]
 ```
 
-For when an `.env` file was committed. Finds every `.env*` file ever committed on any ref, lists
-the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
-(`git filter-repo`, force-push, what collaborators must do), then walks you through a rotation
-checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored).
+For when an `.env` file was committed. Finds every env file (`.env*`, `*.env`, `.dev.vars*`) ever
+committed on any ref, lists the commits, authors and dates and the secrets in those blobs, prints
+the commands to purge them (`git filter-repo`, force-push, what collaborators must do), then walks
+you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored).
 
 | Flag            | Effect                                                         |
 | --------------- | -------------------------------------------------------------- |
-| `--file <PATH>` | Look for one committed file. Default: every `.env*` file.      |
+| `--file <PATH>` | Look for one committed file. Default: every env file.          |
 | `-y`, `--yes`   | Do not ask about each secret; print the checklist and save it. |
 
 Exit codes: 0 when no env file with real values is in history, 1 when one is.

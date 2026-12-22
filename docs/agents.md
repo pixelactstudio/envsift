@@ -261,7 +261,7 @@ time-limited human decision.
   files by other means, such as a script. Deny rules are only written for Claude Code.
 - **Your own approvals.** An approval is only as good as the look you take at the command.
 - **Values already exposed.** If a secret was pasted into a chat, committed or printed before
-  the broker was set up, rotate it (`envsift exposed` and `envsift panic` help find them).
+  the broker was set up, rotate it (`envsift exposed --ai` and `envsift panic` help find them).
 - **The agent provider.** Names, shapes, file paths and scrubbed output still go to the model
   provider. They are not secret, but they describe your setup.
 
