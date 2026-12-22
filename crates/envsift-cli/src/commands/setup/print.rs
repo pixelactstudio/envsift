@@ -22,6 +22,9 @@ const MAX_NAMES: usize = 3;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupReport {
+    /// The app, when `--app` or `--all` picked it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app: Option<String>,
     /// The example file.
     example: String,
     /// The file to write.
@@ -69,6 +72,7 @@ impl SetupReport {
         dry_run: bool,
     ) -> Self {
         let mut report = Self {
+            app: plan.app.clone(),
             example: plan.example.clone(),
             file: plan.file.clone(),
             dry_run,
@@ -351,7 +355,7 @@ mod tests {
 
     use super::*;
     use crate::commands::Context;
-    use crate::commands::setup::{SetupArgs, plan};
+    use crate::commands::setup::{SetupArgs, apps, plan};
     use crate::config::Paths;
 
     #[test]
@@ -373,7 +377,9 @@ mod tests {
             },
             root: dir.path().to_path_buf(),
         };
-        let plan = plan::collect(&ctx, &SetupArgs::default()).unwrap();
+        let args = SetupArgs::default();
+        let picked = apps::pick(&ctx, &args).unwrap();
+        let plan = plan::collect(&ctx, &args, &picked.jobs[0]).unwrap();
         let session = Session::new(&ctx, &plan);
         let report = SetupReport::new(&session, &plan, None, true);
         let expected = "\

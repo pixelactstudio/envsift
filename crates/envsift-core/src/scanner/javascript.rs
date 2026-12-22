@@ -490,6 +490,16 @@ export const env = Schema.parse(source);
     }
 
     #[test]
+    fn template_strings_do_not_hide_later_sections() {
+        let text = "createEnv({ onError: () => `${a}: ${b.join('\\n')}`,\n\
+                    runtimeEnv: { A: process.env.A }, server: { A: z.string() } })";
+        let mut hits = Vec::new();
+        javascript(text, &mut hits);
+        let offsets: Vec<usize> = hits.iter().map(|hit| hit.offset).collect();
+        assert_eq!(offsets, [text.rfind("A:").unwrap()]);
+    }
+
+    #[test]
     fn keeps_fallbacks_in_runtime_env() {
         let text = "createEnv({ server: { A: z.string() }, runtimeEnv: {\n\
                     A: process.env.A ?? process.env.OLD_A,\n} })";

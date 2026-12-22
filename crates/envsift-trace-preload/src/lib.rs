@@ -1,8 +1,8 @@
 //! `LD_PRELOAD` shim for `envsift trace`: records which environment variables native code reads.
 //!
 //! Shipped as `libenvsift_trace.so`. When it is preloaded, it interposes `getenv` and
-//! `secure_getenv`, forwards every call to libc unchanged and appends one JSON line per call to
-//! the file named by `ENVSIFT_TRACE_FILE`:
+//! `secure_getenv`, forwards every call to libc unchanged and appends one JSON line for the
+//! first time a process asks for each name to the file named by `ENVSIFT_TRACE_FILE`:
 //!
 //! ```text
 //! {"t":"read","var":"HOME","by":"<program>","runtime":"native","pid":1234,"ts":1700000000000}
@@ -16,5 +16,7 @@
 
 #[cfg(any(target_os = "linux", test))]
 mod line;
+#[cfg(any(target_os = "linux", test))]
+mod seen;
 #[cfg(all(target_os = "linux", not(test)))]
 mod shim;

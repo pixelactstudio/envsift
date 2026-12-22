@@ -35,6 +35,13 @@ impl Project {
     pub fn outside(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
+
+    /// Writes `text` to `path` in the project, with the folders it needs.
+    pub fn write(&self, path: &str, text: &str) {
+        let path = self.root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
 }
 
 /// Copies `fixtures/projects/<name>` into a new temporary directory.
@@ -46,6 +53,18 @@ pub fn fixture(name: &str) -> Project {
     let root = dir.path().join(name);
     copy_dir(&source, &root);
     Project { dir, root }
+}
+
+/// A new project with these files, as (path, text).
+pub fn project(files: &[(&str, &str)]) -> Project {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir_all(&root).unwrap();
+    let project = Project { dir, root };
+    for (path, text) in files {
+        project.write(path, text);
+    }
+    project
 }
 
 fn copy_dir(source: &Path, target: &Path) {
