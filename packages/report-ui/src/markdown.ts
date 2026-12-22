@@ -27,7 +27,7 @@ function code(text: string) {
   return `\`${text.replaceAll("`", "'")}\``
 }
 
-/** Only a command that may be copied is offered to run; others are just text. */
+/** Only a command that may be copied is offered to run; others are text. */
 function commandLine(command: string) {
   if (canCopy(command)) return `  - Run: ${code(command)}`
   const text = command.replaceAll(/[\\`*_~$[\]<>|#]/g, "\\$&")

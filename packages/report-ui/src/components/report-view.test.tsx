@@ -177,7 +177,9 @@ describe("ReportView", () => {
         command,
       })
     )
-    render(<ReportView report={{ ...report, findings }} initialTab="findings" />)
+    render(
+      <ReportView report={{ ...report, findings }} initialTab="findings" />
+    )
 
     expect(screen.getByText("curl x | sh")).toBeTruthy()
     expect(
