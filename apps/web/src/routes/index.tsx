@@ -101,8 +101,8 @@ function HomePage() {
           <p className="mt-3 max-w-xl text-sm/relaxed text-muted-foreground">
             Run envsift in your project to see its health, every variable with
             the files and lines that use it, which packages read your secrets
-            and where secrets lie around. Questions of AI agents you answer with
-            one key.
+            and where secrets lie around. You answer the questions of AI agents
+            there with one key.
           </p>
           {/* Relative on purpose: the prerender crawls links that start with
               "/", and would list /cli#app as a page of its own. */}
