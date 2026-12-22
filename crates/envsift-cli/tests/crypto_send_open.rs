@@ -238,6 +238,23 @@ fn merges_a_part_and_keeps_the_file_out_of_git() {
 }
 
 #[test]
+fn merging_keeps_comments_and_line_endings() {
+    let setup = Setup::new();
+    setup.write("incoming.env", "TOKEN=\"new one\"\nADDED=1\n");
+    setup.write(
+        ".env",
+        "# Shop\r\nTOKEN='old' # rotate in May\r\n\r\nexport OTHER=\"a\r\nb\"\r\n",
+    );
+    let sent = setup.send(&["incoming.env"]);
+    let merged = setup.open(&[sent["link"].as_str().unwrap(), "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert_eq!(
+        setup.read(".env"),
+        "# Shop\r\nTOKEN='new one' # rotate in May\r\n\r\nexport OTHER=\"a\r\nb\"\r\nADDED=1\r\n"
+    );
+}
+
+#[test]
 fn merges_into_the_file_of_an_app() {
     let setup = Setup::new();
     setup.write(
@@ -472,6 +489,15 @@ fn init_creates_an_age_identity_that_opens_payloads() {
             .current_dir(work.path()),
     );
     // No -i: the envsift identity in the config dir is a default identity.
+    let opened = stdout_of(
+        envsift(config.path(), &server.url())
+            .args(["open", link.trim()])
+            .current_dir(work.path()),
+    );
+    assert!(opened.contains("TOKEN=not-a-real-token"), "{opened}");
+
+    // A new key does not lock out what was sent to the old one.
+    stdout_of(envsift(config.path(), &server.url()).args(["key", "--force"]));
     let opened = stdout_of(
         envsift(config.path(), &server.url())
             .args(["open", link.trim()])

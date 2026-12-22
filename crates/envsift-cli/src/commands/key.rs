@@ -2,29 +2,37 @@
 //!
 //! For people whose SSH key cannot decrypt age files (hardware keys, ECDSA keys), who have no SSH
 //! key on GitHub, or who want a separate key for secrets. The public key is published as a public
-//! gist file named `envsift.pub`, where `envsift send --to <user>` finds it. `envsift init` is
-//! the old name of this command.
+//! gist file named `envsift.pub`, where `envsift send --to <user>` finds it. A backup is an age
+//! file with a passphrase, so that it also opens without envsift. `envsift init` is the old name
+//! of this command.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use clap::{Args, Subcommand};
+use envsift_core::schema::Generate;
 use envsift_crypto::github::{GIST_FILE, GitHub, KeySource, lookup_user};
 use envsift_crypto::identity::{generate, identity_file_text, public_key_of_file_text};
+use envsift_crypto::seal;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{CommandResult, Context, setup};
+use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
-use crate::share::files::{read_optional, write_private};
-use crate::share::identities::identity_path;
-use crate::share::prompt::confirm;
-use crate::ui::{Column, Page, Pairs, Table, Text, Tone, dim, link, mark, strong};
+use crate::share::files::{read_optional, resolve, shown, write_private};
+use crate::share::github_user;
+use crate::share::identities::{self, identity_path};
+use crate::share::prompt::{confirm, secret_value};
+use crate::ui::{Column, Page, Pairs, Table, Text, Tone, dim, good, link, mark, prompt, strong};
 
 /// Most old keys kept next to the current one.
 const MAX_OLD_KEYS: u32 = 1000;
+
+/// Shortest passphrase for a backup, in characters. Whoever finds the file can guess at leisure.
+const MIN_PASSPHRASE: usize = 12;
 
 /// Arguments for `envsift key`.
 #[derive(Debug, Clone, Args)]
@@ -59,9 +67,21 @@ pub enum KeyCommand {
     },
     /// Show the keys that a file sent to a GitHub user is encrypted to.
     Check {
-        /// GitHub username.
+        /// GitHub username (default: yours, and which of the keys are on this machine).
         #[arg(value_name = "USER")]
-        user: String,
+        user: Option<String>,
+    },
+    /// Write a copy of your private key that only a passphrase opens.
+    Backup {
+        /// File to write, such as `envsift-key.age`.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
+    /// Bring your key back from a backup, or from the key file of another machine.
+    Restore {
+        /// The backup, or a copy of `identity.txt`.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
     },
 }
 
@@ -73,6 +93,8 @@ impl KeyArgs {
             Some(KeyCommand::Show) => "key show",
             Some(KeyCommand::Publish { .. }) => "key publish",
             Some(KeyCommand::Check { .. }) => "key check",
+            Some(KeyCommand::Backup { .. }) => "key backup",
+            Some(KeyCommand::Restore { .. }) => "key restore",
         }
     }
 }
@@ -86,6 +108,24 @@ struct KeyReport {
     created: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous: Option<String>,
+    /// Other keys on this machine that open what people send.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    others: Vec<OtherKey>,
+}
+
+#[derive(Serialize)]
+struct OtherKey {
+    path: String,
+    #[serde(rename = "type")]
+    key_type: &'static str,
+    fingerprint: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupReport {
+    file: String,
+    public_key: String,
 }
 
 #[derive(Serialize)]
@@ -109,11 +149,13 @@ struct CheckReport {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CheckedKey {
     #[serde(rename = "type")]
     key_type: &'static str,
     fingerprint: String,
     source: &'static str,
+    on_this_machine: bool,
 }
 
 /// Runs `envsift key`.
@@ -126,7 +168,9 @@ pub fn run(ctx: &Context, args: &KeyArgs) -> CommandResult {
         None => create(ctx, args.force),
         Some(KeyCommand::Show) => show(ctx),
         Some(KeyCommand::Publish { yes }) => publish(ctx, *yes),
-        Some(KeyCommand::Check { user }) => check(ctx, user),
+        Some(KeyCommand::Check { user }) => check(ctx, user.as_deref()),
+        Some(KeyCommand::Backup { file }) => backup(ctx, file),
+        Some(KeyCommand::Restore { file }) => restore(ctx, file),
     }
 }
 
@@ -143,17 +187,34 @@ pub fn run_init(ctx: &Context, args: &InitArgs) -> CommandResult {
 
 /// Creates the key, or shows the one that exists.
 fn create(ctx: &Context, force: bool) -> CommandResult {
-    let report = ensure_key(ctx, force)?;
+    let mut report = ensure_key(ctx, force)?;
+    report.others = other_keys(ctx, &report.path);
     if ctx.output.is_json() {
         ctx.output.json(&report)?;
         return Ok(ExitStatus::Success);
     }
-    let mut page = Page::new();
-    page.line(if report.created {
+    let title = if report.created {
         mark(Tone::Good) + " Created your envsift key"
     } else {
         Text::from("You already have an envsift key")
-    });
+    };
+    let out = ctx.output;
+    out.page(&key_page(title, &report));
+    out.hint("Keep the private key to yourself. Anyone with it can open what is sent to you.");
+    out.next_step(
+        "envsift key publish",
+        "puts the public key on GitHub, so that people can send to you",
+    );
+    out.next_step(
+        "envsift key backup envsift-key.age",
+        "makes a copy with a passphrase; without the key nobody can open what was sent to it",
+    );
+    Ok(ExitStatus::Success)
+}
+
+fn key_page(title: Text, report: &KeyReport) -> Page {
+    let mut page = Page::new();
+    page.line(title);
     let mut rows = Pairs::new();
     rows.row("Public key", strong(&report.public_key));
     rows.row("Private key", &report.path);
@@ -161,29 +222,49 @@ fn create(ctx: &Context, force: bool) -> CommandResult {
         rows.row("Old key", previous);
     }
     page.add(rows);
-    let out = ctx.output;
-    out.page(&page);
-    out.hint("Keep the private key to yourself. Anyone with it can open what is sent to you.");
-    if let Some(previous) = &report.previous {
-        let open = format!("envsift open -i {previous} <link>");
-        out.next_step(&open, "opens what was sent to the old key");
+    if !report.others.is_empty() {
+        page.section("Also opens what people send you", "");
+        let mut table = Table::new([Column::new("").path(), Column::new(""), Column::new("")]);
+        for key in &report.others {
+            table.row([
+                Text::from(&key.path),
+                Text::from(key.key_type),
+                dim(&key.fingerprint),
+            ]);
+        }
+        page.add(table);
     }
-    out.next_step(
-        "envsift key publish",
-        "puts the public key on GitHub, so that people can send to you",
-    );
-    Ok(ExitStatus::Success)
+    page
+}
+
+/// The keys on this machine besides the envsift key in `own`: SSH keys and replaced envsift keys.
+fn other_keys(ctx: &Context, own: &str) -> Vec<OtherKey> {
+    let Ok(identities) = identities::load_all(ctx, None) else {
+        return Vec::new();
+    };
+    identities
+        .labeled_keys()
+        .filter(|(label, _)| *label != own)
+        .filter_map(|(label, key)| {
+            let key = key?;
+            Some(OtherKey {
+                path: label.to_owned(),
+                key_type: key.key_type().as_str(),
+                fingerprint: key.fingerprint().to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn no_key() -> CliError {
+    CliError::failed("no_identity", "you have no envsift key yet")
+        .next_step("run `envsift key` to create one")
 }
 
 /// Prints the public key alone on stdout, so it can be piped.
 fn show(ctx: &Context) -> CommandResult {
     let path = identity_path(&ctx.paths.config);
-    let Some(public_key) = existing_key(&path)? else {
-        return Err(
-            CliError::failed("no_identity", "you have no envsift key yet")
-                .next_step("run `envsift key` to create one"),
-        );
-    };
+    let public_key = existing_key(&path)?.ok_or_else(no_key)?;
     let path = path.display().to_string();
     if ctx.output.is_json() {
         ctx.output.json(&KeyReport {
@@ -191,6 +272,7 @@ fn show(ctx: &Context) -> CommandResult {
             public_key,
             created: false,
             previous: None,
+            others: Vec::new(),
         })?;
     } else {
         ctx.output.line(&public_key);
@@ -284,11 +366,22 @@ fn publish(ctx: &Context, yes: bool) -> CommandResult {
     Ok(ExitStatus::Success)
 }
 
-/// Shows which keys `envsift send --to <user>` would use.
-fn check(ctx: &Context, user: &str) -> CommandResult {
-    let user = user.trim().trim_start_matches('@');
+/// Shows which keys `envsift send --to <user>` would use, and which of them are on this machine.
+fn check(ctx: &Context, user: Option<&str>) -> CommandResult {
+    let me = github_user();
+    let user = user.map(|user| user.trim().trim_start_matches('@').to_owned());
+    let is_me = |user: &String| me.as_ref().is_some_and(|me| me.eq_ignore_ascii_case(user));
+    let is_me = user.as_ref().is_none_or(is_me);
+    let Some(user) = user.or(me) else {
+        return Err(CliError::Usage("say whose keys to check".into()).next_step(
+            "run `envsift key check <user>`, or `git config --global github.user <you>` once",
+        ));
+    };
     let github = GitHub::from_env(&process_env);
-    let found = lookup_user(&github, user)?;
+    let found = lookup_user(&github, &user)?;
+    let here = identities::load_all(ctx, None)
+        .map(|identities| identities.public_keys())
+        .unwrap_or_default();
     let report = CheckReport {
         user: found.user,
         keys: found
@@ -298,6 +391,7 @@ fn check(ctx: &Context, user: &str) -> CommandResult {
                 key_type: key.key_type().as_str(),
                 fingerprint: key.fingerprint().to_owned(),
                 source: origin.as_str(),
+                on_this_machine: here.contains(key),
             })
             .collect(),
         warnings: found.warnings,
@@ -310,22 +404,165 @@ fn check(ctx: &Context, user: &str) -> CommandResult {
         ctx.output.warn(warning);
     }
     let mut page = Page::new();
-    page.line(mark(Tone::Good) + format!(" {} can open what you send", report.user));
+    page.line(if is_me {
+        Text::from(format!("People who send to {} encrypt to:", report.user))
+    } else {
+        mark(Tone::Good) + format!(" {} can open what you send", report.user)
+    });
+    let last = if is_me { "On this machine" } else { "" };
     let mut table = Table::new([
         Column::new("Key"),
         Column::new("Fingerprint"),
         Column::new("Found in").shorten().optional(),
+        Column::new(last),
     ]);
     for key in &report.keys {
         let source = if key.source == "gist" {
-            "their public gist"
+            "public gist"
         } else {
-            "their GitHub profile"
+            "GitHub profile"
         };
-        table.row([strong(key.key_type), (&key.fingerprint).into(), dim(source)]);
+        let here = match (is_me, key.on_this_machine) {
+            (false, _) => Text::new(),
+            (true, true) => good("yes"),
+            (true, false) => dim("no"),
+        };
+        table.row([
+            strong(key.key_type),
+            (&key.fingerprint).into(),
+            dim(source),
+            here,
+        ]);
     }
     page.add(table);
     ctx.output.page(&page);
+    if is_me && !report.keys.iter().any(|key| key.on_this_machine) {
+        ctx.output
+            .warn("Nothing on this machine opens what people send you.");
+        ctx.output
+            .next_step("envsift key restore <file>", "brings your key from a backup");
+        ctx.output
+            .next_step("envsift key publish", "publishes the key of this machine");
+    }
+    Ok(ExitStatus::Success)
+}
+
+/// Writes a copy of the key that only a passphrase opens.
+fn backup(ctx: &Context, file: &Path) -> CommandResult {
+    refuse_agents("copy your private key")?;
+    let path = identity_path(&ctx.paths.config);
+    let public_key = existing_key(&path)?.ok_or_else(no_key)?;
+    let text = Zeroizing::new(read_optional(&path)?.unwrap_or_default());
+    let target = resolve(ctx, file);
+    let name = shown(&target);
+    if target.exists() {
+        return Err(CliError::Usage(format!("{name} exists already"))
+            .next_step("choose another name, so that no backup is lost"));
+    }
+    let passphrase = new_passphrase(ctx)?;
+    let sealed = seal::encrypt_with_passphrase(&passphrase, text.as_bytes())?;
+    write_private(&target, &sealed)?;
+    if ctx.output.is_json() {
+        ctx.output.json(&BackupReport {
+            file: target.display().to_string(),
+            public_key,
+        })?;
+        return Ok(ExitStatus::Success);
+    }
+    let out = ctx.output;
+    out.success(&format!("Wrote a backup of your key to {name}"));
+    out.hint("Keep the passphrase somewhere else. Without it nobody can open the backup.");
+    out.next_step(
+        &format!("envsift key restore {name}"),
+        "brings the key back, also on another machine",
+    );
+    Ok(ExitStatus::Success)
+}
+
+/// Asks for a passphrase twice, or makes one. Without a terminal it comes from stdin.
+fn new_passphrase(ctx: &Context) -> Result<Zeroizing<String>, CliError> {
+    let passphrase = if prompt::interactive() {
+        let typed = prompt::hidden("Passphrase for the backup (Enter: make one)")?;
+        if typed.is_empty() {
+            let made = random_passphrase()?;
+            let mut rows = Pairs::new();
+            rows.row("Passphrase", strong(made.as_str()));
+            let mut page = Page::new();
+            page.add(rows);
+            ctx.output.aside(&page);
+            return Ok(made);
+        }
+        if *prompt::hidden("The same passphrase again")? != *typed {
+            return Err(CliError::Usage("the passphrases are not the same".into()));
+        }
+        typed
+    } else {
+        secret_value("Passphrase for the backup: ")?
+    };
+    if passphrase.chars().count() < MIN_PASSPHRASE {
+        let message = format!("the passphrase needs at least {MIN_PASSPHRASE} characters");
+        return Err(CliError::Usage(message)
+            .why("whoever finds the file can try as many as they like"));
+    }
+    Ok(passphrase)
+}
+
+/// 128 random bits in groups that people can copy by hand: `3f0a-91bc-…`.
+fn random_passphrase() -> Result<Zeroizing<String>, CliError> {
+    let digits = Generate::Hex(16)
+        .generate()
+        .map(Zeroizing::new)
+        .map_err(|error| CliError::failed("generate", error.to_string()))?;
+    let groups: Vec<&str> = (0..digits.len())
+        .step_by(4)
+        .map(|at| &digits[at..at + 4])
+        .collect();
+    Ok(Zeroizing::new(groups.join("-")))
+}
+
+/// Puts the key of a backup in its place. A different key that is there already is kept.
+fn restore(ctx: &Context, file: &Path) -> CommandResult {
+    refuse_agents("replace your private key")?;
+    let source = resolve(ctx, file);
+    let name = shown(&source);
+    let mut bytes = std::fs::read(&source)
+        .map(Zeroizing::new)
+        .map_err(|error| CliError::io(format!("reading {name}"), error))?;
+    if seal::needs_passphrase(&bytes) {
+        let passphrase = secret_value("Passphrase of the backup: ")?;
+        bytes = seal::decrypt_with_passphrase(&passphrase, &bytes)?;
+    }
+    let text = std::str::from_utf8(&bytes).unwrap_or_default();
+    let public_key = public_key_of_file_text(text).ok_or_else(|| {
+        CliError::failed("identity", format!("{name} holds no envsift key"))
+            .next_step("name a file from `envsift key backup`, or a copy of identity.txt")
+    })?;
+    let path = identity_path(&ctx.paths.config);
+    let is_here = existing_key(&path).is_ok_and(|known| known.as_ref() == Some(&public_key));
+    let mut previous = None;
+    if !is_here {
+        previous = keep_old(&path)?;
+        write_private(&path, &bytes)?;
+    }
+    let report = KeyReport {
+        path: path.display().to_string(),
+        public_key,
+        created: !is_here,
+        previous,
+        others: Vec::new(),
+    };
+    if ctx.output.is_json() {
+        ctx.output.json(&report)?;
+        return Ok(ExitStatus::Success);
+    }
+    let title = if is_here {
+        Text::from("This key is on this machine already")
+    } else {
+        mark(Tone::Good) + " Your key is back"
+    };
+    ctx.output.page(&key_page(title, &report));
+    ctx.output
+        .next_step("envsift key check", "shows whether people encrypt to it");
     Ok(ExitStatus::Success)
 }
 
@@ -341,19 +578,10 @@ fn ensure_key(ctx: &Context, force: bool) -> Result<KeyReport, CliError> {
             public_key,
             created: false,
             previous: None,
+            others: Vec::new(),
         });
     }
-    let previous = if path.exists() {
-        // A copy, so that the old key stays in use when the new one can not be written.
-        let old = std::fs::read(&path)
-            .map(Zeroizing::new)
-            .map_err(|error| CliError::io(format!("reading {shown}"), error))?;
-        let backup = free_backup_path(&path)?;
-        write_private(&backup, &old)?;
-        Some(backup.display().to_string())
-    } else {
-        None
-    };
+    let previous = keep_old(&path)?;
     let identity = generate();
     write_private(&path, identity_file_text(&identity).as_bytes())?;
     Ok(KeyReport {
@@ -361,7 +589,22 @@ fn ensure_key(ctx: &Context, force: bool) -> Result<KeyReport, CliError> {
         public_key: identity.public.clone(),
         created: true,
         previous,
+        others: Vec::new(),
     })
+}
+
+/// Copies the key file to another name, so that the old key stays in use when the new one can not
+/// be written. Returns the copy, or `None` when there is no key file.
+fn keep_old(path: &Path) -> Result<Option<String>, CliError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let old = std::fs::read(path)
+        .map(Zeroizing::new)
+        .map_err(|error| CliError::io(format!("reading {}", path.display()), error))?;
+    let copy = free_backup_path(path)?;
+    write_private(&copy, &old)?;
+    Ok(Some(copy.display().to_string()))
 }
 
 /// The public key of the key file, or `None` when there is no file.
