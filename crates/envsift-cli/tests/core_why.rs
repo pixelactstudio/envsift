@@ -183,7 +183,7 @@ fn says_where_the_code_has_a_default() {
     let project = fixture("vite-app");
     let mut command = envsift(&project);
     let text = stdout(command.env_remove("PORT").args(["why", "PORT"]), 1);
-    assert!(text.contains("PORT is not set"), "{text}");
+    assert!(text.contains("PORT is not set, but optional"), "{text}");
     assert!(text.contains("The code can do without it"), "{text}");
     assert!(text.contains("vite.config.ts:4"), "{text}");
     let explanation = why_json("vite-app", &["API_TOKEN"], 0);

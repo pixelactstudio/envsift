@@ -155,7 +155,7 @@ anything: `envsift scan 'STRIPE_*'`.
 
 | Flag                | Effect                                                                      |
 | ------------------- | --------------------------------------------------------------------------- |
-| `--missing`         | Only what code reads and needs, but nothing sets.                           |
+| `--missing`         | Only what code reads and needs, but nothing sets. Counts the optional ones. |
 | `--unused`          | Only what env files and example files list but nothing reads.               |
 | `--undocumented`    | Only what no example file or team file lists for the apps that read it.     |
 | `--client`          | Only what code in the browser reads.                                        |
@@ -180,12 +180,12 @@ Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
 `--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
 status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, optional,
-neededBy, scope, contexts, usages }], hidden: { tests, ci }, unreadable: [{ file, reason }] }`.
-`status` is `set`, `partly` (not every app that reads it gets a value), `missing`, `automatic`,
-`unset` (only config, scripts, tests or CI mention it) or `unused`. It is about the value only, so
-an `optional` name can be `missing`. `documented` is false when an example file should list the name
-and none does. `app` is a folder, `.` for the root.
-`source`, `setIn`, `documentedIn` and `neededBy` hold `{ file, line }`.
+neededBy, scope, contexts, usages }], hidden: { tests, ci, optional }, unreadable: [{ file, reason
+}] }`. `status` is `set`, `partly` (not every app that reads it gets a value), `missing`,
+`automatic`, `unset` (only config, scripts, tests or CI mention it) or `unused`. It is about the
+value only, so an `optional` name can be `missing`. `documented` is false when an example file
+should list the name and none does. `app` is a folder, `.` for the root. `source`, `setIn`,
+`documentedIn` and `neededBy` hold `{ file, line }`.
 
 ```sh
 envsift scan --missing

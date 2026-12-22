@@ -1064,11 +1064,14 @@ impl View<'_> {
     fn not_set(&self) -> Callout {
         let it = self.it;
         let name = &it.variable;
+        let is_optional = it.optional_by.is_some();
         let title = match it.verdict {
             Verdict::Unknown => format!("There is no {name} in this project"),
+            _ if is_optional => format!("{name} is not set, but optional"),
             _ => format!("{name} is not set"),
         };
-        let mut callout = Callout::new(Tone::Bad, &title);
+        let tone = if is_optional { Tone::Warn } else { Tone::Bad };
+        let mut callout = Callout::new(tone, &title);
         if let [first, others @ ..] = it.suggestions.as_slice() {
             let is_read = it.used_in.iter().any(|package| package.scope == Scope::App);
             if is_read {
@@ -1112,7 +1115,8 @@ impl View<'_> {
             }
             callout = callout.detail(marked(&text));
         } else if let Some(file) = app.and_then(|it| file_to_edit(&self.project.inventory, it)) {
-            let text = format!("Add `{name}=` to `{file}`, then restart the app.");
+            let add = if is_optional { "If you need it, add" } else { "Add" };
+            let text = format!("{add} `{name}=` to `{file}`, then restart the app.");
             callout = callout.detail(marked(&text));
         }
         if let Some(place) = &it.optional_by {

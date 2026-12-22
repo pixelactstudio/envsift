@@ -319,6 +319,15 @@ describe("version 2 reports", () => {
     expect(flags("STRIPE_WEBHOOK_SECRT").unused).toBe(true)
   })
 
+  it("does not flag an optional name as missing", () => {
+    const optional = {
+      ...next,
+      findings: [],
+      variables: next.variables.map((entry) => ({ ...entry, optional: true })),
+    }
+    expect(reportStats(optional).missing).toBe(0)
+  })
+
   it("flags no name as missing before the project is set up", () => {
     const fresh = { ...next, setup: "not-set-up" as const, findings: [] }
     expect(reportStats(fresh).missing).toBe(0)

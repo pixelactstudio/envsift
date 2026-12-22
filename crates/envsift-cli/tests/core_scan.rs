@@ -203,6 +203,10 @@ fn a_default_in_the_code_is_enough() {
     command.env_remove("PORT").args(["scan", "--undocumented"]);
     let text = stdout(command.arg("--missing"), 0);
     assert!(!text.contains("PORT"), "{text}");
+    let mut command = envsift(&project);
+    let text = stdout(command.env_remove("PORT").args(["scan", "--missing"]), 0);
+    let rest = "Not shown: 1 variable, not set but optional";
+    assert!(text.contains(rest), "{text}");
 }
 
 #[test]

@@ -76,7 +76,7 @@ impl ScanArgs {
     }
 
     fn keeps(&self, variable: &ScannedVariable) -> bool {
-        (!self.missing || variable.is_missing())
+        (!self.missing || variable.status.lacks_a_value())
             && (!self.undocumented || !variable.documented)
             && (!self.client || variable.contexts.contains(&UsageContext::Client))
     }
@@ -107,6 +107,8 @@ pub struct Hidden {
     pub tests: usize,
     /// Only used by CI workflows.
     pub ci: usize,
+    /// Without a value, but optional. Only `--missing` leaves these out.
+    pub optional: usize,
 }
 
 /// An app or package with code that reads variables.
@@ -176,7 +178,7 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
     }
     let is_empty = scan.variables.is_empty() && args.is_filtered();
     let mut page = if is_empty {
-        nothing_left(&project, args)
+        nothing_left(&project, args, scan.hidden)
     } else {
         page(&scan, args)
     };
@@ -224,6 +226,7 @@ pub fn collect(project: &Project, args: &ScanArgs, in_shell: &dyn Fn(&str) -> bo
             match variable.scope {
                 Some(Scope::Test) if !args.all => hidden.tests += 1,
                 Some(Scope::Ci) if !args.all => hidden.ci += 1,
+                _ if args.missing && variable.optional => hidden.optional += 1,
                 _ => variables.push(variable),
             }
         }
@@ -386,7 +389,7 @@ pub(super) fn matches(pattern: &str, name: &str) -> bool {
 }
 
 /// What to say when the filters leave nothing.
-fn nothing_left(project: &Project, args: &ScanArgs) -> Page {
+fn nothing_left(project: &Project, args: &ScanArgs, hidden: Hidden) -> Page {
     let mut page = Page::new();
     if !args.names.is_empty() {
         let wanted = args.names.join("`, `");
@@ -402,7 +405,7 @@ fn nothing_left(project: &Project, args: &ScanArgs) -> Page {
         return page;
     }
     let title = if args.missing {
-        "Everything the code reads has a value"
+        "Everything the code needs has a value"
     } else if args.unused {
         "Nothing in your env files is unused"
     } else if args.undocumented {
@@ -411,7 +414,17 @@ fn nothing_left(project: &Project, args: &ScanArgs) -> Page {
         "No code in the browser reads a variable"
     };
     page.add(Callout::new(Tone::Good, title));
+    if let Some(line) = not_shown(hidden) {
+        page.line(line);
+    }
     page
+}
+
+/// Says how many names `--missing` leaves out because the code can do without them.
+fn not_shown(hidden: Hidden) -> Option<Text> {
+    let count = plural(hidden.optional, "variable");
+    let text = format!("Not shown: {count}, not set but optional");
+    (hidden.optional > 0).then(|| dim(text))
 }
 
 /// Says which files are missing from the result.
@@ -459,6 +472,9 @@ fn page(scan: &Scan, args: &ScanArgs) -> Page {
         page.end_section();
     }
     page.add(total(scan));
+    if let Some(line) = not_shown(scan.hidden) {
+        page.line(line);
+    }
     let steps = more_to_see(scan, args);
     if !steps.is_empty() {
         page.add(steps);
@@ -672,7 +688,7 @@ fn more_to_see(scan: &Scan, args: &ScanArgs) -> Pairs {
         let undocumented = variables().filter(|variable| !variable.documented);
         add(undocumented.count(), "in no example file", "--undocumented");
     }
-    let Hidden { tests, ci } = scan.hidden;
+    let Hidden { tests, ci, .. } = scan.hidden;
     add(tests + ci, "only in tests or CI", "--all");
     pairs
 }
