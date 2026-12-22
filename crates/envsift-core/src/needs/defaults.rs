@@ -82,8 +82,7 @@ fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, bool)> {
         .collect()
 }
 
-static COMPOSE_NAME: LazyLock<Regex> =
-    LazyLock::new(|| constant_regex(r"\$\{?([A-Za-z_]\w*)"));
+static COMPOSE_NAME: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\$\{?([A-Za-z_]\w*)"));
 
 /// Names with a default behind them, with their line.
 fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
