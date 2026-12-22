@@ -276,7 +276,8 @@ pub struct Live {
 impl Live {
     /// Writes the hooks and starts `args.command` in `ctx.root`. It gets no input.
     pub fn start(ctx: &Context, args: &TraceArgs) -> Result<Self, CliError> {
-        let run = Arc::new(Run::prepare(ctx, args)?);
+        // A question would be lost on the app's screen, so a link out of the project is refused.
+        let run = Arc::new(Run::prepare(ctx, args, false)?);
         // Its notes about hooks would write over the app's screen, so they are left out.
         let (command, _, _, audit) = hooked_command(ctx, args, &run.trace_file)?;
         let mut launch = Launch::from(command);
