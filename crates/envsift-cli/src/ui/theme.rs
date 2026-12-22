@@ -63,7 +63,11 @@ impl Theme {
         self.depth != Depth::None
     }
 
-    fn detect(color: bool, terminal: bool, env: &dyn Fn(&str) -> Option<String>) -> Self {
+    pub(super) fn detect(
+        color: bool,
+        terminal: bool,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Self {
         if !color {
             return Self::plain();
         }
@@ -189,7 +193,7 @@ fn nearest(red: u8, green: u8, blue: u8) -> Ansi256Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{accent, badge, bad, dim, link, strong};
+    use crate::ui::{accent, bad, badge, dim, link, strong};
 
     fn theme(variables: &[(&str, &str)]) -> Theme {
         Theme::detect(true, true, &|name| {
@@ -241,7 +245,10 @@ mod tests {
         let docs = link("docs", "https://example.com");
         let expected = "\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\";
         assert_eq!(theme(&[("TERM", "xterm")]).paint(&docs), expected);
-        let remote = [("TERM", "xterm"), ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")];
+        let remote = [
+            ("TERM", "xterm"),
+            ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22"),
+        ];
         assert_eq!(theme(&remote).paint(&docs), "docs");
         assert_eq!(theme(&[("TERM", "screen")]).paint(&docs), "docs");
         let piped = Theme::detect(true, false, &|_| None);

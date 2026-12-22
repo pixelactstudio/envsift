@@ -52,8 +52,8 @@ pub(super) struct Span {
 /// let line: Text = strong("DATABASE_URL") + " is set in " + dim(".env.local");
 /// ```
 ///
-/// Control characters in the input are shown escaped, so names and paths from a repository
-/// cannot move the cursor or recolor the terminal.
+/// Control and invisible characters in the input are shown escaped, so names and paths from a
+/// repository cannot move the cursor, recolor the terminal or hide text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use]
 pub struct Text {
@@ -70,7 +70,7 @@ impl Text {
     pub fn toned(tone: Tone, text: impl AsRef<str>) -> Self {
         Self {
             spans: vec![Span {
-                text: clean(text.as_ref()),
+                text: escape(text.as_ref()).replace('\t', "    "),
                 tone,
                 badge: false,
                 link: None,
@@ -156,13 +156,18 @@ impl Text {
         }
         let glyphs = self.glyphs();
         let room = width.saturating_sub(1);
-        let (head, tail) = folder_cut(&glyphs, room).unwrap_or_else(|| {
-            let last = fitting(glyphs.iter().rev(), room - room / 3);
-            let tail = glyphs.len() - last;
-            let head = fitting(glyphs.iter(), room - measure(&glyphs[tail..]));
-            (head, tail)
-        });
-        self.slice(&glyphs[..head]) + dim("…") + self.slice(&glyphs[tail..])
+        if let Some((head, tail)) = folder_cut(&glyphs, room) {
+            return self.slice(&glyphs[..head]) + dim("…") + self.slice(&glyphs[tail..]);
+        }
+        // Not even the file name fits: keep its start and more of its end.
+        let slash = glyphs.iter().rposition(|&(c, _)| is_slash(c));
+        let start = slash.filter(|_| width > 12).map_or(0, |at| at + 1);
+        let folders = if start > 0 { dim("…/") } else { Self::new() };
+        let name = &glyphs[start..];
+        let room = room.saturating_sub(folders.width());
+        let tail = name.len() - fitting(name.iter().rev(), room - room / 3);
+        let head = fitting(name.iter(), room - measure(&name[tail..]));
+        folders + self.slice(&name[..head]) + dim("…") + self.slice(&name[tail..])
     }
 
     /// Without spaces at the end, except those that belong to a badge.
@@ -396,7 +401,7 @@ fn folder_cut(glyphs: &[(char, usize)], room: usize) -> Option<(usize, usize)> {
     let slashes: Vec<usize> = glyphs
         .iter()
         .enumerate()
-        .filter_map(|(at, &(c, _))| matches!(c, '/' | '\\').then_some(at))
+        .filter_map(|(at, &(c, _))| is_slash(c).then_some(at))
         .collect();
     let first_folder = slashes.first()? + 1;
     [first_folder, 0].into_iter().find_map(|head| {
@@ -408,24 +413,61 @@ fn folder_cut(glyphs: &[(char, usize)], room: usize) -> Option<(usize, usize)> {
     })
 }
 
-/// Whether a character changes the order in which the text around it is shown.
-fn reorders(c: char) -> bool {
-    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+fn is_slash(c: char) -> bool {
+    matches!(c, '/' | '\\')
 }
 
-/// Keeps line breaks and shows every other control character escaped.
-fn clean(text: &str) -> String {
-    let mut cleaned = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\n' => cleaned.push(c),
-            '\t' => cleaned.push_str("    "),
-            '\r' => {}
-            _ if c.is_control() || reorders(c) => cleaned.extend(c.escape_unicode()),
-            _ => cleaned.push(c),
+/// Shows characters that control the terminal or that nobody can see as `\u{1b}`. Keeps line
+/// breaks, tabs and the invisible parts of emoji.
+pub(crate) fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut before = '\0';
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied().unwrap_or('\0');
+        let keep = match c {
+            '\n' | '\t' => true,
+            '\u{200d}' => (is_emoji(before) || before == '\u{fe0f}') && is_emoji(next),
+            '\u{fe0f}' => is_emoji(before),
+            _ => !c.is_control() && !is_invisible(c),
+        };
+        if keep {
+            escaped.push(c);
+        } else if (c, next) != ('\r', '\n') {
+            escaped.extend(c.escape_unicode());
         }
+        before = c;
     }
-    cleaned
+    escaped
+}
+
+fn is_emoji(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}')
+}
+
+/// Characters without a shape of their own: what Unicode calls default ignorable (zero-width
+/// spaces, text direction, variation selectors, tags), line separators and annotations.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 #[cfg(test)]
@@ -484,7 +526,7 @@ mod tests {
         assert_eq!(shorten(49), plain(&path));
         assert_eq!(shorten(40), "packages/…/lib/server.ts:31");
         assert_eq!(shorten(20), "…/lib/server.ts:31");
-        assert_eq!(shorten(13), "pack…er.ts:31");
+        assert_eq!(shorten(13), "…/ser…r.ts:31");
         let name = Text::from("a-single-long-file-name.ts:7");
         assert_eq!(plain(&name.shorten_path(16)), "a-sin…-name.ts:7");
     }
@@ -492,10 +534,21 @@ mod tests {
     #[test]
     fn escapes_control_characters() {
         let text = Text::from("a\u{1b}[31mb\u{7}\tc\r\n\u{202e}d");
-        assert_eq!(
-            plain(&text),
-            "a\\u{1b}[31mb\\u{7}    c\n\\u{202e}d"
-        );
+        assert_eq!(plain(&text), "a\\u{1b}[31mb\\u{7}    c\n\\u{202e}d");
+    }
+
+    #[test]
+    fn escapes_what_nobody_can_see() {
+        let shown = |text: &str| escape(text);
+        assert_eq!(shown("PO\u{200b}RT"), "PO\\u{200b}RT");
+        assert_eq!(shown("a\u{2060}\u{feff}b"), "a\\u{2060}\\u{feff}b");
+        assert_eq!(shown("a\u{e0041}\u{fe01}"), "a\\u{e0041}\\u{fe01}");
+        assert_eq!(shown("名\u{200d}前"), "名\\u{200d}前");
+        assert_eq!(shown("a\u{2028}b\rc"), "a\\u{2028}b\\u{d}c");
+        // Emoji are made of several characters, some of them invisible.
+        let emoji = "👩\u{200d}💻 ❤\u{fe0f} 🏳\u{fe0f}\u{200d}🌈";
+        assert_eq!(shown(emoji), emoji);
+        assert_eq!(shown("❤\u{fe0f}\u{fe0f}"), "❤\u{fe0f}\\u{fe0f}");
     }
 
     #[test]

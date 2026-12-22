@@ -8,9 +8,9 @@ expression: gallery().to_plain(60)
 ┃ → envsift panic  see what to rotate
 
 Needs attention  3 variables
-  Variable           Where           Uses  First seen
-  STRIPE_SECRET_KEY  server, client    18  …/server.ts:31
-  DATABASE_URL       server             4  …/index.ts:7
+  Variable           First seen
+  STRIPE_SECRET_KEY  packages/…/lib/server.ts:31
+  DATABASE_URL       packages/prisma/index.ts:7
   and 12 more (add --all)
 
 STRIPE_SECRET_KEY

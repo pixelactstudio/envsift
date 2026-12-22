@@ -40,15 +40,19 @@ With `--json` an error is a JSON document too, next to the message on stderr:
   "error": {
     "exitCode": 2,
     "kind": "usage",
-    "message": "unexpected argument '--detials' found",
-    "next": "a similar argument exists: '--details'",
+    "message": "`envsift scan` has no option `--detials`",
+    "next": "did you mean `--details`?",
+    "usage": "envsift scan [OPTIONS]",
     "why": null
   }
 }
 ```
 
-`kind` is stable, so scripts can rely on it. `why` and `next` are `null` when there is nothing to
-add.
+`kind` is stable, so scripts can rely on it. `why`, `next` and `usage` are `null` when there is
+nothing to add.
+
+Names and paths from a repository are shown with control and invisible characters escaped, for
+example `\u{1b}`.
 
 | Code  | Meaning                                                                         |
 | ----- | ------------------------------------------------------------------------------- |

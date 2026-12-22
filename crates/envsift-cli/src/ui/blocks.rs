@@ -6,6 +6,9 @@ use super::{Block, inset};
 /// Cells of a [`bar`].
 const BAR: usize = 20;
 
+/// With less room than this next to its label, a value goes below it.
+const ROOM: usize = 20;
+
 /// Labels with their values, aligned:
 ///
 /// ```text
@@ -46,6 +49,12 @@ impl Block for Pairs {
         let column = widest.unwrap_or(0) + 2;
         let mut lines = Vec::new();
         for (key, value) in &self.rows {
+            if inset(width, column) < ROOM {
+                let value = value.lines(inset(width, 2));
+                lines.extend(key.lines(width));
+                lines.extend(hang(&spaces(2), &spaces(2), value));
+                continue;
+            }
             let first = key.clone() + spaces(column - key.width());
             let value = value.lines(inset(width, column));
             lines.extend(hang(&first, &spaces(column), value));
@@ -224,13 +233,22 @@ mod tests {
     fn aligns_labels_and_wraps_values() {
         let mut pairs = Pairs::new();
         pairs.row("Value", "sk_l••••d20");
-        pairs.row("Read by", "one two three");
+        pairs.row("Read by", "one two three four five");
         assert_eq!(
-            plain(&pairs, 17),
+            plain(&pairs, 29),
             [
                 "Value    sk_l••••d20",
-                "Read by  one two",
-                "         three"
+                "Read by  one two three four",
+                "         five"
+            ]
+        );
+        assert_eq!(
+            plain(&pairs, 28),
+            [
+                "Value",
+                "  sk_l••••d20",
+                "Read by",
+                "  one two three four five"
             ]
         );
         assert_eq!(plain(&pairs, UNLIMITED).len(), 2);

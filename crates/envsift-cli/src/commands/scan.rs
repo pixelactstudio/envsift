@@ -13,9 +13,7 @@ use serde::Serialize;
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 pub(crate) use crate::ui::plural;
-use crate::ui::{
-    Callout, Column, Page, Spinner, Table, Text, Tone, dim, info, location, strong,
-};
+use crate::ui::{Callout, Column, Page, Spinner, Table, Text, Tone, dim, info, location, strong};
 
 /// Arguments for `envsift scan`.
 #[derive(Debug, Clone, Args)]
@@ -57,10 +55,14 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     ctx.output.page(&page(&scan, &ctx.root, args.details));
-    let most_used = scan.variables.iter().max_by_key(|variable| variable.usages.len());
+    let most_used = scan
+        .variables
+        .iter()
+        .max_by_key(|variable| variable.usages.len());
     if let Some(variable) = most_used {
         let command = format!("envsift why {}", variable.name);
-        ctx.output.next_step(&command, "see where a value comes from");
+        ctx.output
+            .next_step(&command, "see where a value comes from");
     }
     Ok(ExitStatus::Success)
 }
@@ -116,9 +118,7 @@ fn page(scan: &Scan, root: &Path, details: bool) -> Page {
     page.add(
         strong(plural(scan.variables.len(), "variable"))
             + format!(", {mentions} in {files}")
-            + dim(format!(
-                " · {client} read on the client, {server} on the server"
-            )),
+            + dim(format!(" · {client} client, {server} server")),
     );
     page
 }
@@ -127,7 +127,7 @@ fn page(scan: &Scan, root: &Path, details: bool) -> Page {
 fn overview(scan: &Scan, root: &Path) -> Table {
     let mut table = Table::new([
         Column::new("Variable"),
-        Column::new("Where").optional(),
+        Column::new("Where").shorten().optional(),
         Column::new("Uses").right().optional(),
         Column::new("First seen").path(),
     ]);
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn fits_the_table_into_the_terminal() {
-        let summary = "1 variable, 2 mentions in 2 files · 1 read on the client, 1 on the server";
+        let summary = "1 variable, 2 mentions in 2 files · 1 client, 1 server";
         assert_eq!(
             lines(&sample(), false, 80),
             [
@@ -280,8 +280,8 @@ mod tests {
         assert_eq!(
             lines(&sample(), false, 60)[..2],
             [
-                "Variable           Where           Uses  First seen",
-                "STRIPE_SECRET_KEY  server, client     2  …/lib/server.ts:31",
+                "Variable           Where           First seen",
+                "STRIPE_SECRET_KEY  server, client  packages/…/server.ts:31",
             ]
         );
     }

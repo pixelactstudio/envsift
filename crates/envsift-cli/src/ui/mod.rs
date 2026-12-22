@@ -40,7 +40,7 @@
 //! | A message with `` `code` `` in it | [`marked`] |
 //! | Status sign, chip, score, meter | [`mark`], [`badge`], [`score`], [`bar`] |
 //! | `file:line` that opens on click, web link | [`location`], [`link`] |
-//! | Columns | [`Table`] with [`Column`] |
+//! | Columns, the name first | [`Table`] with [`Column`] |
 //! | Label and value | [`Pairs`] |
 //! | What contains or overrides what | [`Tree`] |
 //! | A problem, a success or an empty state | [`Callout`], with the next step |
@@ -57,7 +57,8 @@
 //! - Color repeats what the words say. Without color a badge reads `[live]` and a mark is a
 //!   different sign for each meaning.
 //! - Piped output is never shortened or wrapped, unless `COLUMNS` is set.
-//! - Text from a repository is safe to pass in: control characters are shown escaped.
+//! - Text from a repository is safe to pass in: control and invisible characters are shown
+//!   escaped.
 
 mod blocks;
 pub mod prompt;
@@ -75,6 +76,7 @@ pub use self::blocks::{Callout, Pairs, Tree, bar, mark, more, next_step, score};
 pub use self::spinner::Spinner;
 pub(crate) use self::spinner::clear_line;
 pub use self::table::{Column, Table};
+pub(crate) use self::text::escape;
 pub use self::text::{
     Text, Tone, accent, bad, badge, dim, good, info, link, location, marked, strong, warn,
 };
@@ -323,8 +325,14 @@ mod tests {
         page.add(table);
         page.section("STRIPE_SECRET_KEY", "");
         let mut pairs = Pairs::new();
-        pairs.row("Value", Text::from("sk_l••••d20 ") + badge(Tone::Bad, "live"));
-        pairs.row("Read", "18 places, for example packages/app-store/stripepayment/lib/server.ts");
+        pairs.row(
+            "Value",
+            Text::from("sk_l••••d20 ") + badge(Tone::Bad, "live"),
+        );
+        pairs.row(
+            "Read",
+            "18 places, for example packages/app-store/stripepayment/lib/server.ts",
+        );
         pairs.row("Health", score(82));
         page.add(pairs);
         let mut tree = Tree::new(strong("apps/web"));

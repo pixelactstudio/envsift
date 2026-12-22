@@ -83,17 +83,73 @@ fn errors_are_json_with_the_json_flag() {
 
     let (error, stderr) = json_error(&project, &["scan", "--json", "-C", missing], 2);
     assert_eq!(error["kind"], "usage");
-    let message = error["message"].as_str().unwrap();
-    assert!(message.ends_with("is not a directory"), "{message}");
-    assert!(stderr.contains("is not a directory"), "{stderr}");
+    assert_eq!(error["why"], "`-C` points to a folder that does not exist");
+    assert_says_the_same(&error, &stderr);
 
     let (error, stderr) = json_error(&project, &["scan", "--detials", "--json"], 2);
-    assert_eq!(error["message"], "unexpected argument '--detials' found");
-    assert_eq!(error["next"], "a similar argument exists: '--details'");
-    assert!(stderr.starts_with("error: unexpected argument"), "{stderr}");
+    assert_eq!(error["next"], "did you mean `--details`?");
+    assert_eq!(error["usage"], "envsift scan [OPTIONS]");
+    assert_says_the_same(&error, &stderr);
 
-    let (error, _) = json_error(&project, &["--json"], 2);
-    assert_eq!(error["message"], "a command is missing");
+    let (error, stderr) = json_error(&project, &["--json"], 2);
+    assert_eq!(error["message"], "`envsift` needs a command");
+    assert_says_the_same(&error, &stderr);
+
+    let (error, stderr) = json_error(&project, &["open", "no-such-file", "--json"], 3);
+    assert_eq!(error["kind"], "io");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.starts_with("could not read "), "{message}");
+    assert!(error["why"].is_string(), "{error}");
+    assert_says_the_same(&error, &stderr);
+}
+
+/// The text on stderr has the same parts as the JSON on stdout.
+fn assert_says_the_same(error: &Value, stderr: &str) {
+    let message = error["message"].as_str().unwrap();
+    assert!(stderr.starts_with(&format!("✗ {message}\n")), "{stderr}");
+    let mut rows = stderr.lines().skip(1);
+    for label in ["why", "next", "usage"] {
+        if let Some(text) = error[label].as_str() {
+            let row = rows.next().unwrap_or_default().trim_start();
+            let value = row.strip_prefix(label).unwrap_or_default().trim_start();
+            assert_eq!(value, text, "{stderr}");
+        }
+    }
+    assert_eq!(rows.next(), None, "{stderr}");
+}
+
+#[test]
+fn a_mistyped_command_is_explained() {
+    let project = fixture("next-app");
+    let output = envsift(&project).arg("scn").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let expected = "\
+✗ there is no command `scn`
+  next   did you mean `envsift scan` or `envsift send`?
+  usage  envsift <command> [options]
+";
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
+}
+
+#[test]
+fn names_from_a_repository_cannot_control_the_terminal() {
+    let project = fixture("next-app");
+    // Windows does not allow such file names, and there the variable name is enough.
+    let file = if cfg!(windows) {
+        "hostile.js"
+    } else {
+        "\u{1b}[2J\u{202e}\u{200b}hostile.js"
+    };
+    let source = "process.env.HOSTILE; process.env[\"\u{1b}]0;x\u{7}\"];\n";
+    std::fs::write(project.root.join(file), source).unwrap();
+    for args in [&["scan"][..], &["scan", "--details"], &["why", "HOSTILE"]] {
+        let output = envsift(&project).args(args).output().unwrap();
+        let shown = describe(&output);
+        assert!(shown.contains("HOSTILE"), "{args:?}: {shown}");
+        for hidden in ['\u{1b}', '\u{7}', '\u{202e}', '\u{200b}'] {
+            assert!(!shown.contains(hidden), "{args:?}: {shown:?}");
+        }
+    }
 }
 
 #[test]
@@ -104,7 +160,7 @@ fn errors_stay_off_stdout_without_the_json_flag() {
     command.arg("scan").arg("-C").arg(&missing);
     let output = command.output().unwrap();
     assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
-    assert!(output.stdout.is_empty(), "{}", describe(&output));
+    assert_eq!(output.stdout.len(), 0, "{}", describe(&output));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.starts_with("✗ "), "{stderr}");
 }
@@ -117,10 +173,7 @@ mod pipes {
 
     /// A pipe whose reader is gone, as after `| head` has seen enough.
     fn closed_pipe() -> Stdio {
-        let mut reader = Command::new("true")
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut reader = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
         let writer = reader.stdin.take().unwrap();
         reader.wait().unwrap();
         Stdio::from(writer)
@@ -173,7 +226,13 @@ mod pipes {
     #[test]
     fn a_full_disk_is_an_error() {
         let project = fixture("next-app");
-        for args in [&["scan"][..], &["scan", "--json"], &["completions", "zsh"]] {
+        for args in [
+            &["scan"][..],
+            &["scan", "--json"],
+            &["completions", "zsh"],
+            &["--help"],
+            &["--version"],
+        ] {
             let full = std::fs::OpenOptions::new()
                 .write(true)
                 .open("/dev/full")

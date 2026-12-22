@@ -54,7 +54,7 @@ fn suggests_what_to_run_next_on_stderr() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("envsift why STRIPE_SECRET_KEY"), "{stderr}");
     let quiet = envsift(&project).args(["scan", "-q"]).output().unwrap();
-    assert!(quiet.stdout.is_empty() && quiet.stderr.is_empty());
+    assert_eq!((quiet.stdout.len(), quiet.stderr.len()), (0, 0));
 }
 
 #[test]

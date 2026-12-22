@@ -11,9 +11,7 @@ use std::fmt::Display;
 use std::io::{self, IsTerminal};
 
 use anstyle::{AnsiColor, Color as Shade};
-use inquire::ui::{
-    Attributes, Color, ErrorMessageRenderConfig, RenderConfig, StyleSheet, Styled,
-};
+use inquire::ui::{Attributes, Color, ErrorMessageRenderConfig, RenderConfig, StyleSheet, Styled};
 use inquire::{Confirm, InquireError, Password, PasswordDisplayMode, Select, Text};
 use zeroize::Zeroizing;
 
@@ -116,9 +114,15 @@ fn sheet(theme: Theme, tone: Tone) -> StyleSheet {
     sheet.fg = theme.color(tone).map(color);
     match tone {
         Tone::Strong | Tone::Accent => sheet.with_attr(Attributes::BOLD),
-        Tone::Dim => sheet.with_fg(Color::DarkGrey),
+        // `inquire` cannot dim, and the "bright black" of the 16 colors is invisible in some
+        // color schemes, so gray needs the 256 color palette.
+        Tone::Dim if has_gray(theme) => sheet.with_fg(Color::AnsiValue(244)),
         _ => sheet,
     }
+}
+
+fn has_gray(theme: Theme) -> bool {
+    !matches!(theme.color(Tone::Accent), Some(Shade::Ansi(_)))
 }
 
 fn color(shade: Shade) -> Color {
@@ -145,6 +149,16 @@ mod tests {
         let plain = look(Theme::plain());
         assert!(plain.prompt.is_empty() && plain.answer.is_empty());
         assert!(plain.prompt_prefix.style.is_empty());
+    }
+
+    #[test]
+    fn gray_text_is_visible_in_every_color_scheme() {
+        let basic = Theme::detect(true, true, &|_| None);
+        assert!(sheet(basic, Tone::Dim).is_empty());
+        let indexed = Theme::detect(true, true, &|name| {
+            (name == "TERM").then(|| "xterm-256color".to_owned())
+        });
+        assert_eq!(sheet(indexed, Tone::Dim).fg, Some(Color::AnsiValue(244)));
     }
 
     #[test]

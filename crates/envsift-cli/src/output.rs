@@ -15,7 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::Serialize;
 
 use crate::cli::GlobalArgs;
-use crate::error::CliError;
+use crate::error::{Advice, CliError};
 use crate::ui::{self, Page, Pairs, Text, Theme, Tone};
 
 /// The first failure to write to stdout, except a closed pipe.
@@ -72,10 +72,10 @@ impl Output {
         }
     }
 
-    /// Prints a line to stdout exactly as it is. Prefer [`Output::page`].
+    /// Prints a line to stdout without layout. Prefer [`Output::page`].
     pub fn line(self, text: &str) {
         if !self.quiet {
-            write_stdout(format!("{text}\n").as_bytes());
+            write_stdout(format!("{}\n", ui::escape(text)).as_bytes());
         }
     }
 
@@ -96,10 +96,10 @@ impl Output {
         }
     }
 
-    /// Prints a line of progress or context to stderr exactly as it is.
+    /// Prints a line of progress or context to stderr without layout.
     pub fn note(self, text: &str) {
         if !self.quiet {
-            write_stderr(&format!("{text}\n"));
+            write_stderr(&format!("{}\n", ui::escape(text)));
         }
     }
 
@@ -127,17 +127,17 @@ impl Output {
     /// Prints the error that stopped the command: what happened, why, and what to do. With
     /// `--json` it is also the JSON document on stdout, unless there is one already.
     pub fn failure(self, error: &CliError) {
-        self.error(&error.to_string());
-        let (why, next) = error.advice();
-        let mut advice = Pairs::new();
-        for (label, text) in [("why", why), ("next", next)] {
+        self.error(&error.message());
+        let Advice { why, next, usage } = error.advice();
+        let mut rows = Pairs::new();
+        for (label, text) in [("why", why), ("next", next), ("usage", usage)] {
             if let Some(text) = text {
-                advice.row(label, ui::marked(text));
+                rows.row(label, ui::marked(&text));
             }
         }
-        if !advice.is_empty() {
+        if !rows.is_empty() {
             let mut page = Page::new();
-            page.add(advice);
+            page.add(rows);
             let width = ui::inset(ui::stderr_width(), 2);
             for line in page.render(Theme::stderr(), width).lines() {
                 write_stderr(&format!("  {line}\n"));

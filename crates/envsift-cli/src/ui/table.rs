@@ -1,14 +1,22 @@
 //! Tables that fit the terminal.
 
+use std::cmp::Reverse;
+
 use super::blocks::spaces;
 use super::text::{Text, dim};
-use super::{Block, UNLIMITED};
+use super::Block;
 
 /// Columns between two columns.
 const GAP: usize = 2;
 
-/// A column that may be shortened keeps at least this much.
-const LEAST: usize = 12;
+/// The least width of a column that may be shortened.
+const LEAST: usize = 14;
+
+/// The least width of names and paths, which say little in less.
+const LEAST_NAME: usize = 24;
+
+/// A name on a line of its own costs this many shortened cells.
+const OWN_LINE: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fit {
@@ -18,7 +26,7 @@ enum Fit {
 }
 
 /// A column of a [`Table`] and what may happen to it on a narrow terminal. Without any of the
-/// options the column is always shown whole.
+/// options the column is shown whole.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct Column {
@@ -62,19 +70,14 @@ impl Column {
         self.optional = true;
         self
     }
-
-    /// The least width of the column when its widest text has `natural` columns.
-    fn least(&self, natural: usize) -> usize {
-        if self.fit == Fit::Whole {
-            natural
-        } else {
-            natural.min(LEAST)
-        }
-    }
 }
 
-/// Rows with aligned columns that fit the terminal: columns are shortened first, then the
-/// optional ones are left out. In a pipe everything is shown whole.
+/// Rows with aligned columns that fit the terminal. A few long cells do not take the room of all
+/// others: widths are chosen so that as few cells as possible are shortened. When there is still
+/// too little room, optional columns are left out. In a pipe everything is shown whole.
+///
+/// The first column names the row. A long name gets a line of its own instead of being cut, so
+/// that it can be read and copied.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct Table {
@@ -109,38 +112,75 @@ impl Table {
         self.rows.is_empty()
     }
 
+    /// Whether the first column holds names that are never cut.
+    fn has_names(&self) -> bool {
+        self.columns.first().is_some_and(|it| it.fit == Fit::Whole)
+    }
+
     /// The width of each column, `None` for columns that are left out.
     fn layout(&self, width: usize) -> Vec<Option<usize>> {
-        let natural = |index: usize| {
-            let cells = self.rows.iter().filter_map(|row| row.get(index));
-            let title = Text::from(self.columns[index].title.as_str()).width();
-            cells.map(Text::width).fold(title, usize::max)
-        };
-        let mut widths: Vec<usize> = (0..self.columns.len()).map(natural).collect();
-        let least: Vec<usize> = self
-            .columns
-            .iter()
-            .zip(&widths)
-            .map(|(column, natural)| column.least(*natural))
-            .collect();
+        let titles = self.columns.iter().map(|column| dim(&column.title).width());
+        let titles: Vec<usize> = titles.collect();
+        let rows = self.rows.iter().map(|row| row.iter().map(Text::width));
+        let rows: Vec<Vec<usize>> = rows.map(Iterator::collect).collect();
+        let mut widths = titles.clone();
+        for row in &rows {
+            for (widest, cell) in widths.iter_mut().zip(row) {
+                *widest = (*widest).max(*cell);
+            }
+        }
         let mut shown: Vec<usize> = (0..self.columns.len()).collect();
-        if width != UNLIMITED {
-            // Leave columns out until the rest fits at its least width.
+        if total(&shown, &widths) > width {
+            let natural = widths.clone();
+            // How many cells of each column have exactly a certain width: the ones that are
+            // shortened when the column becomes narrower than that.
+            let mut cells: Vec<Vec<usize>> = widths.iter().map(|it| vec![0; it + 1]).collect();
+            for row in &rows {
+                for (counts, cell) in cells.iter_mut().zip(row) {
+                    counts[*cell] += 1;
+                }
+            }
+            let least: Vec<usize> = (0..widths.len())
+                .map(|at| {
+                    let enough = match self.columns[at].fit {
+                        Fit::Whole if at > 0 => widths[at],
+                        Fit::Whole | Fit::Path => LEAST_NAME,
+                        Fit::End => LEAST,
+                    };
+                    widths[at].min(enough).max(titles[at])
+                })
+                .collect();
             while total(&shown, &least) > width {
                 let optional = shown.iter().rposition(|&at| self.columns[at].optional);
                 let Some(position) = optional else { break };
                 shown.remove(position);
             }
-            // Take the missing room from the widest column that may shrink, and from any
-            // column when that is not enough.
+            // Take the missing room where it costs least, and below the least widths only when
+            // that is not enough.
+            let cost = |at: usize, width: usize| {
+                let price = if at == 0 && self.has_names() {
+                    OWN_LINE
+                } else {
+                    1
+                };
+                (cells[at][width] * price, Reverse(width), Reverse(at))
+            };
             for floor in [least, vec![1; widths.len()]] {
                 while total(&shown, &widths) > width {
                     let shrinking = shown.iter().filter(|&&at| widths[at] > floor[at]);
-                    let Some(&widest) = shrinking.max_by_key(|&&at| widths[at]) else {
+                    let Some(&cheapest) = shrinking.min_by_key(|&&at| cost(at, widths[at])) else {
                         break;
                     };
-                    widths[widest] -= 1;
+                    widths[cheapest] -= 1;
                 }
+            }
+            // Names with a line of their own need no room in the column. The others get it back.
+            while self.has_names() && widths[0] > titles[0] && cells[0][widths[0]] == 0 {
+                widths[0] -= 1;
+            }
+            for &at in shown.iter().rev().filter(|&&at| at > 0) {
+                let room = width.saturating_sub(total(&shown, &widths));
+                widths[at] = natural[at].min(widths[at] + room);
             }
         }
         let widths = widths.into_iter().enumerate();
@@ -149,25 +189,36 @@ impl Table {
             .collect()
     }
 
-    fn line<'a>(&self, cells: impl Iterator<Item = &'a Text>, layout: &[Option<usize>]) -> Text {
+    /// A row as one line, or two when its name does not fit the first column.
+    fn lines_of(&self, cells: &[Text], layout: &[Option<usize>], width: usize) -> Vec<Text> {
+        let mut lines = Vec::new();
         let mut line = Text::new();
-        for ((cell, column), width) in cells.zip(&self.columns).zip(layout) {
-            let Some(width) = *width else { continue };
-            if !line.is_empty() {
-                line += spaces(GAP);
+        let mut gap = 0;
+        for (at, (cell, column)) in cells.iter().zip(&self.columns).enumerate() {
+            let Some(room) = layout[at] else { continue };
+            line += spaces(gap);
+            gap = GAP;
+            if at == 0 && self.has_names() && cell.width() > room {
+                lines.push(cell.shorten(width));
+                line += spaces(room);
+                continue;
             }
             let cell = match column.fit {
-                Fit::Path => cell.shorten_path(width),
-                Fit::Whole | Fit::End => cell.shorten(width),
+                Fit::Path => cell.shorten_path(room),
+                Fit::Whole | Fit::End => cell.shorten(room),
             };
-            let padding = spaces(width.saturating_sub(cell.width()));
+            let padding = spaces(room.saturating_sub(cell.width()));
             line += if column.right {
                 padding + cell
             } else {
                 cell + padding
             };
         }
-        line.trim_end()
+        let line = line.trim_end();
+        if lines.is_empty() || !line.is_empty() {
+            lines.push(line);
+        }
+        lines
     }
 }
 
@@ -187,10 +238,10 @@ impl Block for Table {
         if self.columns.iter().any(|column| !column.title.is_empty()) {
             let columns = self.columns.iter();
             let titles: Vec<Text> = columns.map(|column| dim(&column.title)).collect();
-            lines.push(self.line(titles.iter(), &layout));
+            lines.extend(self.lines_of(&titles, &layout, width));
         }
         for row in &self.rows {
-            lines.push(self.line(row.iter(), &layout));
+            lines.extend(self.lines_of(row, &layout, width));
         }
         if let Some(footer) = &self.footer {
             lines.extend(footer.lines(width));
@@ -202,7 +253,7 @@ impl Block for Table {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{Theme, strong};
+    use crate::ui::{Theme, UNLIMITED, strong};
 
     fn table() -> Table {
         let mut table = Table::new([
@@ -241,27 +292,52 @@ mod tests {
     fn shortens_paths_before_leaving_columns_out() {
         let expected = [
             "Variable      Where   Uses  First seen",
-            "DATABASE_URL  server    12  …/client.ts:4",
+            "DATABASE_URL  server    12  packages/…/client.ts:4",
             "PORT                     1  a.js:1",
         ];
-        assert_eq!(plain(&table(), 42), expected);
+        assert_eq!(plain(&table(), 52), expected);
     }
 
     #[test]
     fn leaves_out_the_last_optional_column_first() {
-        let lines = plain(&table(), 38);
+        let lines = plain(&table(), 50);
         assert_eq!(lines[0], "Variable      Where   First seen");
-        assert_eq!(lines[1], "DATABASE_URL  server  …/client.ts:4");
-        let lines = plain(&table(), 30);
+        assert_eq!(lines[1], "DATABASE_URL  server  packages/db/src/client.ts:4");
+        let lines = plain(&table(), 42);
         assert_eq!(lines[0], "Variable      First seen");
-        assert_eq!(lines[1], "DATABASE_URL  …/client.ts:4");
+        assert_eq!(lines[1], "DATABASE_URL  packages/db/src/client.ts:4");
+    }
+
+    fn table_with_a_long_name() -> Table {
+        let mut table = table();
+        table.row([
+            strong("NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY_FOR_TESTS"),
+            Text::from("client"),
+            Text::from(3),
+            Text::from("src/pay.ts:9"),
+        ]);
+        table
     }
 
     #[test]
-    fn cuts_even_whole_columns_when_nothing_else_helps() {
-        for width in 5..30 {
-            for line in table().lines(width) {
-                assert!(line.width() <= width, "{width}: {line:?}");
+    fn one_long_name_does_not_squeeze_the_other_rows() {
+        let expected = [
+            "Variable      Where   Uses  First seen",
+            "DATABASE_URL  server    12  packages/db/src/client.ts:4",
+            "PORT                     1  a.js:1",
+            "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY_FOR_TESTS",
+            "              client     3  src/pay.ts:9",
+        ];
+        assert_eq!(plain(&table_with_a_long_name(), 80), expected);
+    }
+
+    #[test]
+    fn no_line_is_wider_than_asked() {
+        for width in 5..90 {
+            for table in [table(), table_with_a_long_name()] {
+                for line in table.lines(width) {
+                    assert!(line.width() <= width, "{width}: {line:?}");
+                }
             }
         }
     }
@@ -278,6 +354,6 @@ mod tests {
     fn prints_nothing_without_rows() {
         let mut table = Table::new([Column::new("Variable")]);
         table.footer("and 2 more");
-        assert!(table.lines(80).is_empty());
+        assert_eq!(table.lines(80).len(), 0);
     }
 }

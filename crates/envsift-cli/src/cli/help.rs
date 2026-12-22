@@ -4,13 +4,21 @@
 //! listed under "More", and names without a command are skipped, so adding or removing a
 //! command never breaks the help.
 
+use std::error::Error as _;
+use std::ffi::OsString;
+
 use clap::builder::Styles;
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Command, CommandFactory};
 
 use crate::cli::Cli;
 use crate::error::CliError;
 use crate::ui::{self, Page, Pairs, Theme, Tone, accent, dim, strong};
+
+const NAME: &str = "envsift";
+
+/// How envsift is written, in help and in usage errors.
+const USAGE: &str = "envsift <command> [options]";
 
 /// Commands by purpose, in the order people need them.
 const GROUPS: &[(&str, &[&str])] = &[
@@ -28,7 +36,10 @@ const GROUPS: &[(&str, &[&str])] = &[
 const START: &[Example] = &[
     ("envsift why DATABASE_URL", "where a value comes from"),
     ("envsift send --to octocat", "encrypt .env to a teammate"),
-    ("envsift exec -- npm test", "let an agent use secrets unseen"),
+    (
+        "envsift exec -- npm test",
+        "let an agent use secrets unseen",
+    ),
 ];
 
 /// A command line and what it does.
@@ -68,10 +79,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         "drift",
         &[
             ("envsift drift", "every platform with a token"),
-            (
-                "envsift drift --vercel --env production",
-                "one environment",
-            ),
+            ("envsift drift --vercel --env production", "one environment"),
         ],
     ),
     (
@@ -160,24 +168,151 @@ pub fn command() -> Command {
         })
 }
 
-/// What a usage error says, for `--json`.
-pub fn usage_error(error: &clap::Error) -> CliError {
-    let help = "run it again with `--help`";
-    if matches!(
-        error.kind(),
-        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand
-    ) {
-        return CliError::Usage("a command is missing".to_owned()).next_step(help);
+/// A usage error in the form of every other error: what is wrong, the closest match, and how the
+/// command is written. `args` are the arguments of the process.
+pub fn usage_error(error: &clap::Error, args: &[OsString]) -> CliError {
+    let mut tree = Cli::command();
+    tree.build();
+    let command = asked(&tree, args);
+    let path = command.get_bin_name().unwrap_or(NAME);
+    let usage = if path == NAME {
+        USAGE.to_owned()
+    } else {
+        let usage = command.clone().render_usage().to_string();
+        usage.trim_start_matches("Usage: ").trim().to_owned()
+    };
+    let (message, similar) = mistake(error, path, &usage);
+    let similar: Vec<String> = similar.iter().map(|it| format!("`{it}`")).collect();
+    let next = if similar.is_empty() {
+        format!("run `{path} --help`")
+    } else {
+        format!("did you mean {}?", either(&similar))
+    };
+    let explained = CliError::Usage(message).next_step(next).usage(usage);
+    let allowed = values(error, ContextKind::ValidValue);
+    if !allowed.is_empty() {
+        return explained.why(format!("it can be {}", either(&allowed)));
     }
-    // `error: <message>`, tips and usage, with blank lines between them.
+    match error.source() {
+        Some(reason) => explained.why(reason.to_string()),
+        None => explained,
+    }
+}
+
+/// What is wrong, and what was probably meant, the closest match first.
+fn mistake(error: &clap::Error, path: &str, usage: &str) -> (String, Vec<String>) {
+    let first = |kind| values(error, kind).into_iter().next().unwrap_or_default();
+    let argument = first(ContextKind::InvalidArg);
+    match error.kind() {
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::MissingSubcommand => {
+            (format!("`{path}` needs a command"), Vec::new())
+        }
+        ErrorKind::InvalidSubcommand => {
+            let name = first(ContextKind::InvalidSubcommand);
+            let message = if path == NAME {
+                format!("there is no command `{name}`")
+            } else {
+                format!("`{path}` has no command `{name}`")
+            };
+            // Clap puts the most similar name last.
+            let names = values(error, ContextKind::SuggestedSubcommand);
+            let closest = names.iter().rev().take(2);
+            let similar = closest.map(|name| format!("{path} {name}")).collect();
+            (message, similar)
+        }
+        ErrorKind::UnknownArgument if argument.starts_with('-') => {
+            if let Some(line) = option_of_a_command(error) {
+                let message = format!("`{argument}` belongs after its command");
+                return (message, vec![line]);
+            }
+            let message = format!("`{path}` has no option `{argument}`");
+            (message, values(error, ContextKind::SuggestedArg))
+        }
+        ErrorKind::UnknownArgument => {
+            // `envsift exec npm test` instead of `envsift exec -- npm test`.
+            let runs_a_command = usage.contains(" -- ");
+            let similar = runs_a_command.then(|| format!("{path} -- {argument}"));
+            let message = format!("`{path}` does not take `{argument}`");
+            (message, similar.into_iter().collect())
+        }
+        ErrorKind::MissingRequiredArgument => {
+            let missing = values(error, ContextKind::InvalidArg).join(" and ");
+            (format!("`{path}` needs {missing}"), Vec::new())
+        }
+        ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
+            let value = first(ContextKind::InvalidValue);
+            let message = if value.is_empty() {
+                format!("`{argument}` needs a value")
+            } else {
+                format!("`{value}` is not a value for `{argument}`")
+            };
+            (message, values(error, ContextKind::SuggestedValue))
+        }
+        ErrorKind::ArgumentConflict => {
+            let others = values(error, ContextKind::PriorArg);
+            let message = if others.is_empty() || others.contains(&argument) {
+                format!("`{argument}` can only be given once")
+            } else {
+                format!("`{argument}` cannot be used with `{}`", others.join("`, `"))
+            };
+            (message, Vec::new())
+        }
+        _ => (first_paragraph(error), Vec::new()),
+    }
+}
+
+/// What clap knows about an error.
+fn values(error: &clap::Error, kind: ContextKind) -> Vec<String> {
+    match error.get(kind) {
+        Some(ContextValue::String(value)) => vec![value.clone()],
+        Some(ContextValue::Strings(values)) => values.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The command named in `args`, as far as the names are right.
+fn asked<'a>(tree: &'a Command, args: &[OsString]) -> &'a Command {
+    let mut command = tree;
+    let mut args = args.iter().skip(1).take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "-C" {
+            let _folder = args.next();
+        } else if arg != "help" && !arg.to_string_lossy().starts_with('-') {
+            let Some(found) = command.find_subcommand(arg) else {
+                break;
+            };
+            command = found;
+        }
+    }
+    command
+}
+
+/// `envsift scan --details` when the option was given before its command. Clap only says so in
+/// the text: `tip: 'scan --details' exists`.
+fn option_of_a_command(error: &clap::Error) -> Option<String> {
+    let text = error.render().to_string();
+    let mut lines = text.lines().map(str::trim);
+    lines.find_map(|line| {
+        let option = line.strip_prefix("tip: '")?.strip_suffix("' exists")?;
+        Some(format!("{NAME} {option}"))
+    })
+}
+
+/// What clap says, for errors we have no words for: `error: <message>`, a blank line, details.
+fn first_paragraph(error: &clap::Error) -> String {
     let text = error.render().to_string();
     let message = text.split("\n\n").next().unwrap_or_default();
     let message: Vec<&str> = message.lines().map(str::trim).collect();
-    let message = message.join(" ");
-    let message = message.strip_prefix("error: ").unwrap_or(&message);
-    let mut lines = text.lines().map(str::trim);
-    let tip = lines.find_map(|line| line.strip_prefix("tip: "));
-    CliError::Usage(message.to_owned()).next_step(tip.unwrap_or(help))
+    message.join(" ").trim_start_matches("error: ").to_owned()
+}
+
+/// `a, b or c`.
+fn either(options: &[String]) -> String {
+    match options {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} or {last}", first.join(", ")),
+    }
 }
 
 fn styles(theme: Theme) -> Styles {
@@ -215,7 +350,7 @@ fn overview(command: &Command) -> Page {
     if let Some(about) = command.get_about() {
         page.line(about.to_string());
     }
-    page.add(accent("Usage:") + " " + strong("envsift") + " <command> [options]");
+    page.add(accent("Usage:") + " " + USAGE);
 
     let known: Vec<&Command> = command
         .get_subcommands()
@@ -266,7 +401,10 @@ fn overview(command: &Command) -> Page {
 
 fn options(command: &Command) -> Pairs {
     let mut pairs = Pairs::new();
-    for option in command.get_arguments().filter(|option| !option.is_hide_set()) {
+    for option in command
+        .get_arguments()
+        .filter(|option| !option.is_hide_set())
+    {
         let short = option.get_short().map(|short| format!("-{short}"));
         let long = option.get_long().map(|long| format!("--{long}"));
         let names: Vec<String> = short.into_iter().chain(long).collect();
@@ -308,7 +446,7 @@ mod tests {
 
     #[test]
     fn fits_the_terminal() {
-        for width in [60, 80, 120] {
+        for width in [40, 60, 80, 120] {
             let help = overview(&Cli::command()).to_plain(width);
             for line in help.lines() {
                 assert!(line.chars().count() <= width, "{width}: {line}");
@@ -325,20 +463,90 @@ mod tests {
         }
     }
 
+    fn explain(line: &str) -> (String, crate::error::Advice) {
+        let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+        let error = command().try_get_matches_from(&args).unwrap_err();
+        let error = usage_error(&error, &args);
+        assert_eq!(error.exit_code(), 2);
+        (error.message(), error.advice())
+    }
+
     #[test]
     fn explains_usage_errors() {
-        let error_of = |line: &str| {
-            let error = command().try_get_matches_from(line.split(' ')).unwrap_err();
-            usage_error(&error).to_json()["error"].clone()
-        };
-        let unknown = error_of("envsift scan --detials");
-        assert_eq!(unknown["message"], "unexpected argument '--detials' found");
-        assert_eq!(unknown["next"], "a similar argument exists: '--details'");
-        assert_eq!(unknown["exitCode"], 2);
-        let missing = error_of("envsift why");
-        let expected = "the following required arguments were not provided: <VAR>";
-        assert_eq!(missing["message"], expected);
-        assert_eq!(missing["next"], "run it again with `--help`");
-        assert_eq!(error_of("envsift")["message"], "a command is missing");
+        let cases = [
+            (
+                "envsift scn",
+                "there is no command `scn`",
+                "did you mean `envsift scan` or `envsift send`?",
+            ),
+            (
+                "envsift -C scan agent grnt",
+                "`envsift agent` has no command `grnt`",
+                "did you mean `envsift agent grant`?",
+            ),
+            (
+                "envsift scan --detials",
+                "`envsift scan` has no option `--detials`",
+                "did you mean `--details`?",
+            ),
+            (
+                "envsift --details scan",
+                "`--details` belongs after its command",
+                "did you mean `envsift scan --details`?",
+            ),
+            (
+                "envsift scan extra",
+                "`envsift scan` does not take `extra`",
+                "run `envsift scan --help`",
+            ),
+            (
+                "envsift exec npm test",
+                "`envsift exec` does not take `npm`",
+                "did you mean `envsift exec -- npm`?",
+            ),
+            (
+                "envsift why",
+                "`envsift why` needs <VAR>",
+                "run `envsift why --help`",
+            ),
+            (
+                "envsift completions fsh",
+                "`fsh` is not a value for `<SHELL>`",
+                "did you mean `fish`?",
+            ),
+            (
+                "envsift report --port abc",
+                "`abc` is not a value for `--port <N>`",
+                "run `envsift report --help`",
+            ),
+            (
+                "envsift scan -q --verbose",
+                "`--quiet` cannot be used with `--verbose`",
+                "run `envsift scan --help`",
+            ),
+            (
+                "envsift --json",
+                "`envsift` needs a command",
+                "run `envsift --help`",
+            ),
+        ];
+        for (line, message, next) in cases {
+            let (found, advice) = explain(line);
+            assert_eq!(found, message, "{line}");
+            assert_eq!(advice.next.as_deref(), Some(next), "{line}");
+        }
+    }
+
+    #[test]
+    fn shows_allowed_values_and_the_usage() {
+        let (_, advice) = explain("envsift completions fsh");
+        let allowed = "it can be bash, elvish, fish, powershell or zsh";
+        assert_eq!(advice.why.as_deref(), Some(allowed));
+        let usage = "envsift completions [OPTIONS] <SHELL>";
+        assert_eq!(advice.usage.as_deref(), Some(usage));
+        let (_, advice) = explain("envsift report --port abc");
+        assert!(advice.why.is_some_and(|why| why.contains("invalid digit")));
+        let (_, advice) = explain("envsift scn");
+        assert_eq!(advice.usage.as_deref(), Some(USAGE));
     }
 }

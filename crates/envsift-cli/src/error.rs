@@ -74,11 +74,20 @@ pub enum CliError {
     Explained {
         /// What happened.
         error: Box<CliError>,
-        /// Why it happened.
-        why: Option<String>,
-        /// What the user can do.
-        next: Option<String>,
+        /// What the user should know besides.
+        advice: Advice,
     },
+}
+
+/// What goes with the message of an error.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Advice {
+    /// Why it happened.
+    pub why: Option<String>,
+    /// What the user can do.
+    pub next: Option<String>,
+    /// How the command is written, for usage errors.
+    pub usage: Option<String>,
 }
 
 impl CliError {
@@ -102,49 +111,69 @@ impl CliError {
     /// Adds why it happened.
     #[must_use]
     pub fn why(self, reason: impl Into<String>) -> Self {
-        let (error, _, next) = self.parts();
-        Self::Explained {
-            error,
-            why: Some(reason.into()),
-            next,
-        }
+        self.advise(|advice| advice.why = Some(reason.into()))
     }
 
     /// Adds what the user can do, for example ``run `envsift key` first``.
     #[must_use]
     pub fn next_step(self, step: impl Into<String>) -> Self {
-        let (error, why, _) = self.parts();
-        Self::Explained {
-            error,
-            why,
-            next: Some(step.into()),
+        self.advise(|advice| advice.next = Some(step.into()))
+    }
+
+    /// Adds how the command is written.
+    #[must_use]
+    pub fn usage(self, usage: impl Into<String>) -> Self {
+        self.advise(|advice| advice.usage = Some(usage.into()))
+    }
+
+    fn advise(self, change: impl FnOnce(&mut Advice)) -> Self {
+        let (error, mut advice) = match self {
+            Self::Explained { error, advice } => (error, advice),
+            error => (Box::new(error), Advice::default()),
+        };
+        change(&mut advice);
+        Self::Explained { error, advice }
+    }
+
+    /// What happened, without the cause: `could not read .env`.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Explained { error, .. } => error.message(),
+            Self::Io { context, .. } => could_not(context),
+            _ => self.to_string(),
         }
     }
 
-    fn parts(self) -> (Box<Self>, Option<String>, Option<String>) {
+    /// Why it happened and what to do, as far as it is known.
+    pub fn advice(&self) -> Advice {
         match self {
-            Self::Explained { error, why, next } => (error, why, next),
-            error => (Box::new(error), None, None),
-        }
-    }
-
-    /// Why it happened and what to do, when known.
-    pub fn advice(&self) -> (Option<&str>, Option<&str>) {
-        match self {
-            Self::Explained { why, next, .. } => (why.as_deref(), next.as_deref()),
-            _ => (None, None),
+            Self::Explained { error, advice } => Advice {
+                why: advice.why.clone().or_else(|| error.advice().why),
+                ..advice.clone()
+            },
+            Self::Io { source, .. } => {
+                let reason = source.to_string();
+                // The number says nothing to a person: `Permission denied (os error 13)`.
+                let reason = reason.split(" (os error ").next().unwrap_or(&reason);
+                Advice {
+                    why: Some(reason.to_owned()),
+                    ..Advice::default()
+                }
+            }
+            _ => Advice::default(),
         }
     }
 
     /// The error as `--json` prints it.
     pub fn to_json(&self) -> Value {
-        let (why, next) = self.advice();
+        let Advice { why, next, usage } = self.advice();
         json!({
             "error": {
                 "kind": self.kind(),
-                "message": self.to_string(),
+                "message": self.message(),
                 "why": why,
                 "next": next,
+                "usage": usage,
                 "exitCode": self.exit_code(),
             }
         })
@@ -172,6 +201,26 @@ impl CliError {
             Self::Explained { error, .. } => error.kind(),
         }
     }
+}
+
+/// Contexts read `could not read x` or `reading x`. People see one form.
+fn could_not(context: &str) -> String {
+    let verbs = [
+        ("reading ", "read "),
+        ("writing ", "write "),
+        ("creating ", "create "),
+        ("starting ", "start "),
+        ("stopping ", "stop "),
+        ("waiting for ", "wait for "),
+        ("watching for ", "watch for "),
+    ];
+    verbs
+        .iter()
+        .find_map(|(doing, verb)| Some((verb, context.strip_prefix(doing)?)))
+        .map_or_else(
+            || context.to_owned(),
+            |(verb, what)| format!("could not {verb}{what}"),
+        )
 }
 
 #[cfg(test)]
@@ -209,11 +258,25 @@ mod tests {
                 "message": "no `.env` here",
                 "why": "the folder is empty",
                 "next": "run `envsift setup`",
+                "usage": null,
                 "exitCode": 2,
             }
         });
         assert_eq!(error.to_json(), expected);
         let plain = CliError::failed("decrypt", "nope").to_json();
         assert_eq!(plain["error"]["next"], Value::Null);
+    }
+
+    #[test]
+    fn splits_io_errors_into_what_and_why() {
+        let denied = || io::Error::from_raw_os_error(13);
+        let error = CliError::io("reading .env", denied());
+        assert_eq!(error.message(), "could not read .env");
+        let why = error.advice().why.unwrap();
+        assert!(!why.contains("os error"), "{why}");
+        let error = CliError::io("could not save it", denied()).next_step("try again");
+        assert_eq!(error.message(), "could not save it");
+        assert_eq!(error.advice().why, Some(why));
+        assert_eq!(error.advice().next.as_deref(), Some("try again"));
     }
 }
