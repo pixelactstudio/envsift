@@ -33,8 +33,8 @@ export const Route = createFileRoute("/")({
 // What `envsift exec` prints when a script writes out what it was given.
 const RUN = [
   "$ envsift exec -- ./migrate.sh",
+  "Fake keys: STRIPE_SECRET_KEY. Real values: DATABASE_URL.",
   "Connecting to [DATABASE_URL]",
-  "Stripe key [STRIPE_SECRET_KEY]",
   "Listening on port 3000",
 ]
 
@@ -52,9 +52,10 @@ function HomePage() {
             Let AI agents use your secrets without reading them.
           </h1>
           <p className="mt-4 max-w-2xl text-sm/relaxed text-muted-foreground sm:text-base/relaxed">
-            Claude Code, Codex and Cursor run your app with the real values, and
-            see names where the values would be. EnvSift also explains missing
-            variables, shares files encrypted and keeps secrets out of git.
+            Claude Code, Codex and Cursor run your app with fake API keys that
+            only work at their own service, and see names where secrets would be
+            printed. EnvSift also explains missing variables, shares files
+            encrypted and keeps secrets out of git.
           </p>
           <div className="mt-5 flex flex-wrap gap-3">
             <Link
@@ -84,7 +85,7 @@ function HomePage() {
         </div>
         <Terminal
           lines={RUN}
-          caption="The script got the real values. An agent reading this sees the names."
+          caption="The database address is real, the Stripe key a fake. An agent reading this sees names."
         />
       </section>
 
