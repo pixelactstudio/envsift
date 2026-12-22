@@ -1,6 +1,6 @@
 //! Running a child process with its stdout and stderr piped through a [`Scrubber`].
 //!
-//! [`run_streaming`] (exec, mask) copies scrubbed output to envsift's own stdout and stderr as
+//! [`run_streaming`] (exec, mask, trace) copies scrubbed output to envsift's own stdout and stderr as
 //! it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed
 //! output up to a limit, gives the child no stdin and stops it after a timeout.
 //!
