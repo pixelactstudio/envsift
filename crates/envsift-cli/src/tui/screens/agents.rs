@@ -16,8 +16,8 @@ use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 use super::step_for;
 use crate::broker::approvals::{Decision, Event, Question, Request};
 use crate::broker::audit::{Approval, Entry, Outcome};
-use crate::broker::display::names;
-use crate::broker::grants::{Grant, unix_from_iso};
+use crate::broker::display::{ago, names};
+use crate::broker::grants::{Grant, minutes_left};
 use crate::broker::status::Status;
 use crate::commands::agent;
 use crate::ops::home_dir;
@@ -524,9 +524,8 @@ impl Agents {
             }
         }
         for grant in &self.grants {
-            let left = unix_from_iso(&grant.expires_at).map_or(0, |end| end - now);
-            if left > 0 {
-                let minutes = (left + 59) / 60;
+            let minutes = minutes_left(&grant.expires_at, now);
+            if minutes > 0 {
                 let line = accent("● ") + "Agents may use " + strong(&grant.env);
                 lines.push(line + dim(format!("  {minutes} min left, x takes it back")));
             }
@@ -648,18 +647,4 @@ fn details(entry: &Entry, folder: Text, width: usize) -> Vec<Text> {
     }
     pairs.row("In", folder);
     pairs.lines(width)
-}
-
-/// `3 min ago` for an RFC 3339 time.
-fn ago(time: &str, now: i64) -> String {
-    let Some(then) = unix_from_iso(time) else {
-        return time.to_owned();
-    };
-    match now.saturating_sub(then) {
-        ..5 => "just now".to_owned(),
-        seconds @ ..60 => format!("{seconds} s ago"),
-        seconds @ ..3600 => format!("{} min ago", seconds / 60),
-        seconds @ ..86_400 => format!("{} h ago", seconds / 3600),
-        seconds => format!("{} d ago", seconds / 86_400),
-    }
 }

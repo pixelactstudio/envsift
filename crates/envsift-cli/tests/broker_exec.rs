@@ -118,7 +118,8 @@ fn a_person_opens_production_for_some_minutes() {
     assert!(project.grant_file("production").is_none(), "{shown}");
     let (code, shown) = project.in_terminal(&grant, "y\n");
     assert_eq!(code, Some(0), "{shown}");
-    assert!(shown.contains("Agents can use production until"), "{shown}");
+    let answer = "Agents can use production for 5 minutes.";
+    assert!(shown.contains(answer), "{shown}");
 
     for mut agent in [project.envsift(), project.agent()] {
         let (stdout, stderr) = run_expecting(agent.args(PRODUCTION), 0);
@@ -185,7 +186,7 @@ fn a_command_sees_a_terminal_where_a_person_does() {
     project.write(".env", &format!("API_TOKEN={token}\n"));
     project.write(
         "look.sh",
-        "for n in 0 1 2; do test -t $n && echo \"$n is a terminal\"; done >&2\n\
+        "for n in 0 1 2; do test -t $n && echo \"$n is a terminal\" >&2; done\n\
          echo \"token=$API_TOKEN\"\n",
     );
     let line = format!("'{}' exec -- sh look.sh", env!("CARGO_BIN_EXE_envsift"));

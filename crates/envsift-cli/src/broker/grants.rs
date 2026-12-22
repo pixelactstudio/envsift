@@ -149,6 +149,11 @@ impl Grants {
     }
 }
 
+/// Minutes until `end` (RFC 3339, UTC). Not above 0 when that is over.
+pub fn minutes_left(end: &str, now: i64) -> i64 {
+    (unix_from_iso(end).map_or(0, |end| end - now) + 59) / 60
+}
+
 /// Parses `YYYY-MM-DDTHH:MM:SSZ` (UTC) into Unix seconds.
 pub fn unix_from_iso(text: &str) -> Option<i64> {
     const TEMPLATE: &[u8] = b"0000-00-00T00:00:00Z";
@@ -202,6 +207,10 @@ mod tests {
         assert_eq!(unix_from_iso("2026-13-01T00:00:00Z"), None);
         assert_eq!(unix_from_iso("2026-01-01 00:00:00Z"), None);
         assert_eq!(unix_from_iso("soon"), None);
+        for (seconds, minutes) in [(900, 15), (841, 15), (1, 1), (0, 0), (-600, -9)] {
+            let end = iso_from_unix(1_700_000_000 + seconds);
+            assert_eq!(minutes_left(&end, 1_700_000_000), minutes, "{seconds}");
+        }
     }
 
     #[test]

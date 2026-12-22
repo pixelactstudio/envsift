@@ -301,10 +301,8 @@ fn grant(ctx: &Context, env: &str, minutes: u32) -> CommandResult {
     if ctx.output.is_json() {
         ctx.output.json(&grant)?;
     } else {
-        ctx.output.success(&format!(
-            "Agents can use {env} until {} ({minutes} minutes).",
-            grant.expires_at
-        ));
+        ctx.output
+            .success(&format!("Agents can use {env} for {minutes} minutes."));
         hint(
             ctx.output,
             &format!("Revoke it early with `envsift agent revoke {env}`."),
@@ -414,7 +412,7 @@ fn resume(ctx: &Context) -> CommandResult {
     };
     let person = Person::at_terminal()?;
     // A script that a person starts must not do this without them noticing.
-    let question = format!("Agents are paused since {since}. Let them work again? [y/N]");
+    let question = pause::text(&since) + " Let them work again? [y/N]";
     let is_agreed = is_yes(&person.ask(&question)?);
     if is_agreed {
         pause::resume(&person, state)?;

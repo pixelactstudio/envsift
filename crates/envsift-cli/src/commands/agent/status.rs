@@ -1,6 +1,10 @@
 //! The page of `envsift agent status`.
 
+use envsift_core::time::now_unix;
+
 use crate::broker::display::names;
+use crate::broker::grants::minutes_left;
+use crate::broker::pause;
 use crate::broker::policy::Allow;
 use crate::broker::status::{Agent, Environment, Status};
 use crate::commands::{CommandResult, Context};
@@ -97,7 +101,7 @@ fn headline(status: &Status) -> (Tone, String) {
         return (Tone::Good, text.to_owned());
     }
     if let Some(since) = &status.paused {
-        let text = format!("Agents are paused since {since}. They get no values.");
+        let text = pause::text(since) + " They get no values.";
         return (Tone::Warn, text);
     }
     if status.outside_project {
@@ -155,13 +159,18 @@ fn allowed(environment: &Environment) -> Text {
     match (environment.allow, &environment.granted_until) {
         (Allow::Deny, _) => good("never for agents"),
         (Allow::Auto, _) => Text::from("commands of agents use it without asking"),
-        (Allow::Grant, Some(until)) => warn(format!("open for agents until {until}")),
+        (Allow::Grant, Some(until)) => {
+            let minutes = minutes_left(until, now_unix());
+            warn(format!("open for agents, {minutes} min left"))
+        }
         (Allow::Grant, None) => good("you are asked before every command"),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use envsift_core::time::iso_from_unix;
+
     use super::*;
     use crate::broker::agreed::Destination;
     use crate::broker::status::{Gap, Lock, Runs};
@@ -257,8 +266,14 @@ mod tests {
         let mut status = status();
         status.runs.locked = 14;
         assert!(first(&status).contains("Agents here work in a lock"));
-        status.paused = Some("2026-12-22T10:00:00Z".into());
-        assert!(first(&status).contains("paused since 2026-12-22T10:00:00Z"));
+        for (since, expected) in [
+            (iso_from_unix(now_unix() - 130), "paused all agents 2 min ago. They"),
+            // The file is there, but nobody can read it.
+            (String::new(), "paused all agents. They"),
+        ] {
+            status.paused = Some(since);
+            assert!(first(&status).contains(expected), "{}", first(&status));
+        }
         status.inside_lock = true;
         assert!(first(&status).contains("inside a lock"));
     }
