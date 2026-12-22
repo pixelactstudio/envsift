@@ -8,6 +8,7 @@ EnvSift's broker lets an agent _use_ values without _reading_ them:
 
 - the agent runs commands through `envsift exec` or the `envsift` MCP server;
 - envsift puts the values in the command's environment, not in the agent's context;
+- API keys are fake, and the real ones only go into requests to the service they belong to;
 - secrets in the command's output are replaced with `[NAME]` before the agent sees it;
 - live keys, production and other protected environments need a person's approval;
 - every run is logged, with names only.
@@ -41,6 +42,12 @@ These rules and texts ask the agent to behave. To make sure of it, start the age
 With the sandbox of Claude Code turned on, its shell commands cannot read `.env` files at all, and
 that includes `envsift exec`. The MCP tools run outside the sandbox and keep working.
 
+To see how well a project is protected, and what to do next:
+
+```sh
+envsift agent status
+```
+
 ## Lock the agent in
 
 ```sh
@@ -60,7 +67,8 @@ What the inside looks like:
   appear or change later are hidden too. So are other ways to a file: links, a second mount, other
   names (hard links), and files that your shell has open.
 - **EnvSift's own files** (keys, approvals, the log) do not exist, whatever `HOME` or
-  `XDG_STATE_HOME` say. The SSH keys that open your team's env files cannot be read either.
+  `XDG_STATE_HOME` say. A program that moves them away is stopped, with everything in the lock. The
+  SSH keys that open your team's env files cannot be read either.
 - **Other processes** do not exist, so nobody can read their environment or memory. The terminals
   you have open cannot be written to.
 - **Docker, D-Bus, tmux, X11 and Wayland** cannot be reached, because what they start runs outside.
@@ -87,8 +95,9 @@ When the agent ends, everything it left running ends too.
 - Env files outside your home folder that no link in the project leads to are not hidden, for
   example in `/srv`.
 - It hides files. It does not stop the agent from changing files that you or your tools run later:
-  scripts in `package.json`, Git hooks, `~/.bashrc`, editor extensions. Look at the changes as you
-  would without a lock.
+  scripts in `package.json`, Git hooks, `~/.bashrc`, editor extensions. That includes the small file
+  that EnvSift loads into Node.js programs with [fake keys](#fake-keys), in its cache folder. Look at
+  the changes as you would without a lock.
 - Programs that run outside and answer anybody on this machine are not part of it, for example a
   database or a dev server you started. A command that gets values can also still write them
   somewhere.
@@ -166,6 +175,25 @@ allow = "deny"   # never
 
 Without the file, or for environments it does not list, `development` is `auto` and every other
 environment is `grant`. Unknown keys in the file are an error, so a typo cannot switch a rule off.
+
+**Single variables** can have rules too. `*` stands for any text:
+
+```toml
+[variables."STRIPE_*"]
+commands = ["npm test", "npm run stripe:*"]   # no other command gets them
+
+[variables.ACME_API_KEY]
+hosts = ["api.acme.example"]     # give commands a fake, and use the real key at this host
+sent_in = ["header:x-api-key"]   # where it is in a request; default: the Authorization header
+
+[variables.SMTP_KEY]
+fake = false                     # commands need the real value
+```
+
+`commands` compares the whole command line. It keeps a key out of everything else an agent runs. It
+does not look into the command: whoever can change `package.json` decides what `npm test` does. When
+several patterns fit a variable, for example `API_*` and `API_TOKEN`, a command has to be on both
+lists.
 
 **Live keys** need approval whatever file they are in, because a plain `.env` often holds one. A key
 counts as live when its provider marks it (`sk_live_...`), when the value says `live_`, or when it
@@ -245,6 +273,59 @@ what `on` allowed.
 Someone who may start containers on a machine can start one with the variable. Access to Docker is
 access to everything on that machine, for an agent too.
 
+### Stop all agents
+
+```sh
+envsift agent pause     # no agent gets a value, in any project
+envsift agent resume
+```
+
+Commands that run already go on.
+
+## Fake keys
+
+A command that an agent starts, with `exec` or over MCP, does not get your API keys. It gets fakes
+that look the same, and its web requests go through a small proxy that EnvSift starts for this one
+run. When a request goes to the service a key belongs to, the proxy puts the real key in. What the
+command prints, uploads or writes to a file is a fake.
+
+```text
+$ envsift exec -- node ask.js
+Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE_URL.
+```
+
+- **Which keys.** The ones of about 60 services that EnvSift knows. For another service, name its
+  host in the [policy](#policy-what-agents-may-use).
+- **What stays real.** Database addresses, and secrets that sign something: a fake would only break
+  the command. EnvSift names them before every run. To keep them from an agent, list the `commands`
+  that may have them, or set the environment to `grant`.
+- **Hosts that nobody has confirmed.** Some keys do not say where they belong, and the only hint is
+  another variable: a Supabase key goes to the host in `SUPABASE_URL`. An agent could change that
+  variable, so you confirm such a host once with `envsift agent approve`. Until then the key stays
+  fake there. When the variable names another host later, you are asked again. That also goes for a
+  service on your computer, such as a local Supabase at `http://127.0.0.1:54321`, and for the proxy
+  of a company network in `HTTPS_PROXY`. When no variable names the host, the key stays fake until
+  you name one in the policy.
+- **Only the usual place.** A key is only put where its service expects it, for example in the
+  `Authorization` header. In the text of an issue or a chat message it stays fake.
+- **Programs that ignore proxy settings** send the fake key, and the service refuses it. Nothing
+  leaks, but the command fails. That happens with Node.js before 22.21, Java, Python's `aiohttp`, and
+  in containers. On macOS and Windows, programs written in Go do not trust the proxy. EnvSift says
+  so when a run looks like that. If you want the command to have the real key, set `fake = false`
+  for it and run `envsift agent trust`.
+- **Changes to the policy** that give a key away (`hosts`, `sent_in`, `fake = false`) only count after
+  `envsift agent trust`, like every looser rule.
+
+Your own commands get real values, and so do programs that nobody can tell apart from them, such as a
+cron job or an editor. Agents are recognized by the variables they set and by their name: Claude
+Code, Codex, Cursor, Gemini CLI, OpenCode, GitHub Copilot, Amp, Aider and others. For an agent that
+is not, use the lock or `envsift exec --fake-keys -- <command>`, which works for your own commands
+too.
+
+Without a lock, an agent that wants to can still open `.env` itself. Fake keys and
+[the lock](#lock-the-agent-in) belong together: then a key is in no file, no variable and no process
+that the agent can look at.
+
 ## Running commands
 
 ```sh
@@ -310,13 +391,14 @@ ones.
 
 Every `exec` and `run_with_env` call, allowed or refused, appends one JSON line to
 `agent-log.jsonl` in envsift's state directory: time, `exec` or `mcp`, project path, environment,
-the names of the variables, the command line with secrets replaced, who started it, why it was
-allowed, the outcome (`ran`, `denied`, `not-granted`), the exit code and how many secrets were
-hidden in the output.
+the names of the variables and which of them were fake, the command line with secrets replaced, who
+started it and whether that was in a lock, why it was allowed, the outcome (`ran`, `denied`,
+`not-granted`), the exit code, how many secrets were hidden in the output, and which hosts the keys
+were used for.
 
 ```sh
 envsift agent log --limit 20
-envsift agent log --verbose    # with the variable names
+envsift agent log --verbose    # with the variable names and the hosts
 envsift agent log --json
 ```
 
@@ -350,11 +432,11 @@ time-limited human decision.
   comes from or to change envsift's own files. For that, the operating system has to separate the
   two: [lock the agent in](#lock-the-agent-in), or use a container or a virtual machine without
   your secrets.
-- **A command written to exfiltrate.** `run_with_env` and `exec` give real values to the
-  command. A command that sends them over the network, writes them to a file the agent then
-  reads, or transforms them in a way the scrubber does not know (encrypted, compressed, one
-  character at a time) gets past the scrubber. Review what agents run, especially with production
-  values.
+- **A command written to exfiltrate.** API keys are fake, but `run_with_env` and `exec` give the
+  command the values that [cannot be](#fake-keys), such as a database address. A command that sends
+  them over the network, writes them to a file the agent then reads, or transforms them in a way the
+  scrubber does not know (encrypted, compressed, one character at a time) gets past the scrubber.
+  Review what agents run, especially with production values.
 - **Agents with full shell access, without a lock.** An agent that can run arbitrary shell commands
   can read files by other means, such as a script. Deny rules are only written for Claude Code.
 - **Your own approvals.** An approval is only as good as the look you take at the command.

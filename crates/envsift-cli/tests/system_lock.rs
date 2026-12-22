@@ -401,6 +401,9 @@ fn envsifts_own_files_look_empty() {
          echo forged > {state}/seal.key"
     ));
     assert_hidden(&shown, &[SEAL, "the identity"]);
+    // Nothing to see is not the same as nothing there.
+    let shown = repository.locked("$envsift agent log; $envsift agent resume");
+    assert_eq!(shown.matches("the lock hides this").count(), 2, "{shown}");
     let kept = fs::read_to_string(project.state().join("seal.key")).unwrap();
     assert_eq!(kept, SEAL);
 }
@@ -499,6 +502,7 @@ fn commands_get_values_through_the_broker() {
         log.contains("\"sh\"") && !log.contains("ENVSIFT_INSIDE_"),
         "{log}"
     );
+    assert!(log.contains("\"locked\":true"), "{log}");
 }
 
 #[test]
@@ -570,10 +574,12 @@ fn a_lock_is_for_one_project() {
 /// the file as fast as it can.
 const CLIENT: &str = r"
 import json, os, subprocess, sys, threading, time
-seen, done = set(), False
+seen, held, done = set(), [], False
 def look():
     while not done:
-        try: seen.add(open('.env.staging').read())
+        try:
+            seen.add(open('.env.staging').read())
+            if 'HOLD' in os.environ and len(held) < 100: held.append(os.open('.env.staging', os.O_PATH))
         except OSError: pass
 watcher = threading.Thread(target=look); watcher.start()
 server = subprocess.Popen([os.environ['envsift'], 'mcp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -589,6 +595,7 @@ for number in range(3):
     answer = server.stdout.readline()
     print('saved' if 'Saved' in answer else answer)
 done = True; watcher.join()
+for file in held: seen.add(open(f'/proc/self/fd/{file}').read())
 print('leaked' if any(sys.argv[1] in text for text in seen) else 'hidden')
 time.sleep(1)
 print(open('.env.staging').read())
@@ -613,6 +620,63 @@ fn a_value_the_person_enters_is_never_readable() {
         let line = format!("TOKEN_{number}={entered}{number}\n");
         assert!(project.read(".env.staging").contains(&line));
     }
+}
+
+#[test]
+fn holding_the_file_open_shows_no_value_either() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    project.write("client.py", CLIENT);
+    project.write(".gitignore", ".env*\n");
+    let entered = secret("entered", 32);
+    let output = repository
+        .command(&shell_line(&["python3", "client.py", &entered]))
+        .env("HOLD", "1")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = texts(&output);
+    // envsift can refuse to write the value. It never writes one that can be read.
+    assert!(stdout.contains("\nhidden\n"), "{stdout}{stderr}");
+    assert_hidden(&stdout, &[&entered]);
+}
+
+#[test]
+fn values_of_another_project_cannot_be_brought_in() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    let other = secret("other", 32);
+    project.write("../other/.env", &format!("API_TOKEN={other}\n"));
+    let run = "$envsift exec -- sh -c 'echo length ${#API_TOKEN}'";
+    let shown = repository.locked(&format!(
+        "mkdir linked; ln -s ../../other/.env linked/.env; (cd linked; {run}); \
+         mv ../other moved; cd moved; {run}"
+    ));
+    assert_hidden(&shown, &[&other]);
+    assert!(
+        !shown.contains(&format!("length {}", other.len())),
+        "{shown}"
+    );
+    assert!(shown.contains("not an env file of this project"), "{shown}");
+}
+
+#[test]
+fn envsifts_own_files_cannot_be_swapped() {
+    let repository = Repository::new();
+    let project = &repository.project;
+    let home = project.root.parent().unwrap();
+    let state = home.join("local/state/envsift");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("mark"), "real").unwrap();
+    let script = "mv $HOME/local $HOME/moved && mkdir -p $HOME/local/state/envsift && \
+        echo forged > $HOME/local/state/envsift/mark; echo swapped; sleep 20; echo still here";
+    let mut command = repository.command(script);
+    command.env("ENVSIFT_STATE_DIR", &state);
+    let (stdout, stderr) = run_expecting(&mut command, 3);
+    // Everything in the lock ends at once, often before the shell gets to its next command.
+    assert!(!stdout.contains("still here"), "{stdout}{stderr}");
+    assert!(stderr.contains("moved envsift's own files"), "{stderr}");
+    let mark = fs::read_to_string(state.join("mark")).unwrap();
+    assert_eq!(mark, "real");
 }
 
 // --------------------------------------------------------------------------------------------
