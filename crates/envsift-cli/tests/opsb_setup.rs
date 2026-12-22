@@ -282,13 +282,13 @@ fn asks_for_what_the_example_forgot() {
     let project = Project::empty();
     project.write(".env.example", "PORT=3000\n");
     project.write("mail.js", "send(process.env.MAIL_KEY, process.env.PORT);\n");
-    let small = report(&project, &["--dry-run"], 0);
-    assert_eq!(names(&small["missing"]), ["MAIL_KEY"]);
-    assert_eq!(small["missing"][0]["reason"], json!("mail.js:1 reads it"));
-    // Without anybody to ask, that alone does not make it a value that is missing.
-    let written = report(&project, &["--yes"], 0);
-    assert_eq!(written["missing"], json!([]));
-    assert_eq!(written["unlisted"], json!(["MAIL_KEY"]));
+    // Without anybody to ask, that alone does not make it a value that is missing, and a dry run
+    // says what `--yes` says.
+    for flag in ["--dry-run", "--yes"] {
+        let small = report(&project, &[flag], 0);
+        assert_eq!(small["missing"], json!([]), "{flag}");
+        assert_eq!(small["unlisted"], json!(["MAIL_KEY"]), "{flag}");
+    }
 
     // Of many names it only asks for the ones that the app needs.
     let project = large_project();
@@ -352,6 +352,34 @@ fn a_dry_run_shows_the_plan_and_writes_nothing() {
     assert_eq!(report["dryRun"], json!(true));
     assert_eq!(report["written"], json!(false));
     assert_eq!(names(&report["filled"]), ["DATABASE_URL", "AUTH_SECRET"]);
+}
+
+#[test]
+fn a_long_dry_run_is_counted_and_shows_no_secret() {
+    let project = Project::empty();
+    let mut example = String::from("REDIS_AUTH=myredissecret\nE2E_QA_PASSWORD=password\n");
+    project.write(".env.example", &example);
+    let short = stdout(project.envsift().args(["setup", "--dry-run"]), 0);
+    assert!(short.contains("REDIS_AUTH"), "{short}");
+    assert!(!short.contains("myredissecret"), "{short}");
+
+    for number in 0..40 {
+        writeln!(example, "PORT_{number}=30{number}").unwrap();
+    }
+    project.write(".env.example", &example);
+    let long = stdout(project.envsift().args(["setup", "--dry-run"]), 0);
+    assert!(long.contains("from the example file"), "{long}");
+    assert!(long.contains("and 38 more"), "{long}");
+    assert!(long.lines().count() < 20, "{long}");
+
+    // A password that everybody knows is asked for: the report would count it as a problem.
+    let dry = report(&project, &["--dry-run"], 0);
+    let written = report(&project, &["--yes"], 1);
+    for list in ["filled", "missing", "skipped"] {
+        assert_eq!(dry[list], written[list]);
+    }
+    assert_eq!(names(&written["missing"]), ["E2E_QA_PASSWORD"]);
+    assert!(!project.read(".env").contains("E2E_QA_PASSWORD"));
 }
 
 #[cfg(unix)]

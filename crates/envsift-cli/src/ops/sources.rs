@@ -272,8 +272,11 @@ impl Collector {
                 } else if depth < max_depth && !skipped_dir(&name) {
                     self.walk(&path, depth + 1, max_depth);
                 }
-            } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {
+            } else if kind.is_file() {
                 self.project_file(&path, &name);
+            } else if kind.is_symlink() && path.is_file() {
+                // A link is no copy: the file it leads to is the place.
+                self.project_file(&canonical(&path), &name);
             }
         }
     }
@@ -672,7 +675,7 @@ fn skipped_ssh_file(name: &str) -> bool {
 }
 
 /// Expired and sample tokens, and the default login of a local database, are not worth a report.
-fn worth_reporting(detection: &Detection, value: &str) -> bool {
+pub fn worth_reporting(detection: &Detection, value: &str) -> bool {
     match detection.rule_id.as_deref() {
         Some(JWT_RULE) => detect::jwt_state(value) == Jwt::Usable,
         Some(DATABASE_RULE) => detect::url_login(value).is_none_or(|login| {

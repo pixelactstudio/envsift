@@ -489,7 +489,7 @@ fn allow_findings(ctx: &Context, places: &[String], reason: &str) -> CommandResu
             let message = format!("{place}: give a file inside the repository");
             return Err(CliError::Usage(message));
         };
-        let checked = staged::check_tree(&git, Some(&inside))?;
+        let checked = staged::check_tree(&git, Some(&inside), &|_, _| {})?;
         let found = checked.blocked.into_iter().chain(checked.warnings);
         let here: Vec<Issue> = found
             .filter(|issue| line.is_none_or(|line| issue.line == Some(line)))
@@ -571,7 +571,10 @@ fn scan(ctx: &Context, path: Option<&Path>) -> CommandResult {
     };
     let git = Git::toplevel(folder)?;
     let spinner = Spinner::start(ctx.output, "Checking files");
-    let checked = staged::check_tree(&git, below(&git, &start).as_deref())?;
+    let below = below(&git, &start);
+    let checked = staged::check_tree(&git, below.as_deref(), &|done, total| {
+        spinner.progress(done, total);
+    })?;
     drop(spinner);
     if ctx.output.is_json() {
         ctx.output.json(&checked)?;

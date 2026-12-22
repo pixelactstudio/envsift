@@ -490,6 +490,16 @@ mod tests {
     }
 
     #[test]
+    fn asks_for_the_few_names_that_the_example_forgot() {
+        let (dir, ctx) = project("PORT=3000\n");
+        let code = "send(process.env.MAIL_KEY);\n";
+        fs::write(dir.path().join("mail.js"), code).unwrap();
+        let mut script = Script::default();
+        run(&ctx, &SetupArgs::default(), &mut script);
+        assert_eq!(script.asked, ["MAIL_KEY:"]);
+    }
+
+    #[test]
     fn going_back_changes_the_last_answer() {
         let (dir, ctx) = project(EXAMPLE);
         let mut script = Script {

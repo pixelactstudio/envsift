@@ -10,7 +10,7 @@ use envsift_core::envfiles::environment_of;
 use envsift_core::parser::parse;
 use envsift_core::rules::rules;
 use envsift_core::scrub::encoded_forms;
-use regex::bytes::RegexSet;
+use regex::bytes::{RegexSet, RegexSetBuilder};
 use zeroize::Zeroizing;
 
 use super::detect::{self, ALLOW_MARKER, Detection, EnvUse, Found, Names};
@@ -286,7 +286,12 @@ impl Searcher {
             .rules
             .iter()
             .filter(|rule| rule.keywords.is_empty() && rule.names.is_empty());
-        let wordless = RegexSet::new(wordless.map(|rule| &rule.pattern)).ok();
+        // Keys are ASCII. A Unicode `\b` makes the regex slow on every line with other letters,
+        // and an ASCII one only lets more lines through to the rule itself.
+        let wordless = RegexSetBuilder::new(wordless.map(|rule| &rule.pattern))
+            .unicode(false)
+            .build()
+            .ok();
         let names = [
             "bearer",
             "credential",
@@ -490,6 +495,9 @@ mod tests {
             format!("send(\"{mailgun}-1a2b3c4d-5e6f7a8b\")"),
         ] {
             assert_eq!(searcher.find(&code, Names::Source).len(), 1, "{code}");
+            let among_letters = format!("// ключ\n{code} // 秘密\n");
+            let found = searcher.find(&among_letters, Names::Source);
+            assert_eq!(found.len(), 1, "{among_letters}");
         }
     }
 

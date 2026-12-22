@@ -9,8 +9,8 @@ expression: "pictures((80, 24))"
 │   ✓ api                  ││     web does not start without it                │
 │   ✗ web          Next.js ││   ✗ STRIPE_SECRET_KEY                       look │
 │                          ││     a live key in apps/web/.env.local            │
-│                          ││   ! STRIPE_SECRET_KEY                        add │
-│                          ││     turbo.json hides it from web                 │
+│                          ││   ! STRIPE_SECRET_KEY +2 more                add │
+│                          ││     not in turbo.json, so tasks do not get them  │
 │                          ││   ! NEXT_PUBLIC_API_URL +1 more              add │
 │                          ││     not in apps/web/.env.example                 │
 │                          ││   • OLD_FLAG                                list │
@@ -35,7 +35,7 @@ expression: "pictures((80, 24))"
 │   ✓ api                  ││     web does not start without it                │
 │   ✗ web          Next.js ││   ✗ STRIPE_SECRET_KEY                       look │
 │                          ││     a live key in apps/web/.env.local            │
-│                          ││   ! STRIPE_SECRET_KEY                        add │
+│                          ││   ! STRIPE_SECRET_KEY +2 more                add │
 │   ╭─ Add 2 names to apps/web/.env.example ───────────── only adds names ─╮   │
 │   │   3 +                                                                │ ↵ │
 │   │   4 + # URL of the API for Next.js client code.                      │   │

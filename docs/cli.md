@@ -901,7 +901,8 @@ files under your code folders and linked git worktrees, downloads, and clipboard
 
 Keys are recognised by their provider format, by the name they are assigned to and by being a
 copy of a value in one of your env files, also when encoded. Fake keys made by envsift are not
-reported, nor are sample keys such as `AKIAIOSFODNN7EXAMPLE`.
+reported, nor are sample keys such as `AKIAIOSFODNN7EXAMPLE`. A link to an env file is no copy: only
+the file it leads to is a place. Advice that several secrets have in common is said once, below them.
 
 **AI agents.** When an AI agent runs `exposed`, it gets counts by kind of place and severity, and
 no paths, lines, hosts or masked values: a list of places would be a map to your secrets. A person
@@ -1001,7 +1002,7 @@ version, run `install` again to add the new ones.
   and your local `.env` lacks.
 
 `guard scan` runs the same checks on every file git tracks or would add, in the repository or
-below `PATH`.
+below `PATH`, several at a time, and shows how far it is.
 
 Exit codes: 0; `guard run pre-commit`, `commit-msg`, `pre-push` and `guard scan` exit 1 when
 something is blocked.
@@ -1025,7 +1026,7 @@ committed on any ref or stash, including on branches that were merged and in mer
 the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
 (`git filter-repo` or BFG, force-push, what collaborators must do), warning first when there are
 stashes, which the steps can delete, then walks you through a rotation checklist with revoke links.
-Progress is saved in `.envsift/panic-state.json` (gitignored). A shallow clone lacks older commits:
+Progress is saved in `.envsift/panic-state.json`, which it adds to `.gitignore` and says so. A shallow clone lacks older commits:
 `panic` says so instead of calling the history clean. It never fetches, so for a partial clone it
 says how many versions it could not read, and how to get them.
 
@@ -1043,16 +1044,23 @@ tags and local branches still lead to it, which of them still have a secret in t
 which leaked values an env file of yours still holds.
 
 `panic done <VARIABLE>` ticks a secret off the checklist, or `path:VARIABLE` for one file only,
-and warns when an env file still holds the committed value. An AI agent cannot run it.
+and warns when an env file still holds the committed value. An AI agent cannot run it, and `panic`
+does not ask one what is rotated.
 
 | Flag            | Effect                                                         |
 | --------------- | -------------------------------------------------------------- |
 | `--file <PATH>` | Look for one committed file. Default: every env file.          |
 | `-y`, `--yes`   | Do not ask about each secret; print the checklist and save it. |
 
-Exit codes: 0 when no env file with real values is in history, 1 when one is.
+It judges a file by what it holds, as `guard` does. An env file with only comments or settings is
+named, not counted as a leak, and a link to an env file is left out. With `--file` that file is shown
+whatever it holds.
 
-`--json`: `{ files, commands, checklist, shallow }`. Each file has `unread`, `reach`
+Exit codes: 0 when no env file with a secret is in history, 1 when one is or when a partial clone
+lacks versions of one, and 1 for a `--file` that was committed.
+
+`--json`: `{ files, harmless, commands, checklist, shallow }`. `harmless` are the paths of committed
+env files without a secret. Each file has `unread`, `reach`
 (`{ pushed, tags, local, holding }`), and each of its `leaks` has `inUse`, the env file, when the
 value is still there.
 
@@ -1080,8 +1088,8 @@ At the end it offers to write `.env.example` with their names and no values, so 
 gets them from there. An example file that is not complete works the same way: `setup` also asks for
 a name that only the code has when the app stops without it, or when there are only a few of them,
 and offers to add it to the example file. `envsift fix --only example` adds all of them. With
-`--yes`, a name that is not in the example file only counts as missing when the app stops without
-it.
+`--yes` or `--dry-run`, a name that is not in the example file only counts as missing when the app
+stops without it.
 
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
@@ -1137,7 +1145,8 @@ nothing says so and only a few variables are blank, it asks for all of them.
 `@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
 Compose service that fits the name and publishes its port, and a random value for well known
 secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRET:-secret}`), the
-random value comes first. Placeholders such as `your-api-key` are not used; a secret with a
+random value comes first. Placeholders such as `your-api-key` are not used, nor is a password
+that everybody knows (`password`), unless a local service takes it; a secret with a
 placeholder gets a random value when the comment or its name says how to make one. For a blank
 variable the app does not need, guesses are only suggested, because a value can switch a feature on.
 For the same reason, a variable that is in the env file without a value counts as left blank when
@@ -1173,7 +1182,7 @@ SESSION_SECRET= # @generate hex:32
 | `--all`                   | Set up every app that has an example file.                                                                 |
 | `--out <FILE>`            | File to write. Default: the one the app loads, or the name of `EXAMPLE` without `.example`.                |
 | `-y`, `--yes`             | Write every value that needs no answer, and list the ones still needed.                                    |
-| `--dry-run`               | Show what would be written and what is still needed. Changes nothing.                                      |
+| `--dry-run`               | Show what `--yes` would write and what is still needed. Counts more than 12 values. Changes nothing.       |
 | `--only <NAME>`           | Only these variables, also when they have a value. Separate names with commas; `*` matches any text.       |
 | `--from <FILE>`           | Take values from another env file on this machine. Repeat it for more files.                               |
 | `--check`                 | Check that the databases and services in the file answer. Only connects to this machine and sends nothing. |

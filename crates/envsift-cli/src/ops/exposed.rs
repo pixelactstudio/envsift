@@ -154,6 +154,8 @@ impl Source {
 
 const FIX_ENV_FILE: &str = "Delete stale copies and keep one .env per project, or share it \
                             with `envsift team`.";
+const FIX_ONE_ENV_FILE: &str = "It is only in its env file, where it belongs. Keep that file out \
+                                of git and away from AI agents (`envsift agent init`).";
 const FIX_SHELL_HISTORY: &str = "Delete the line from the history file. Pass secrets with \
                                  `envsift exec`, and start sensitive commands with a space \
                                  (HISTCONTROL=ignorespace).";
@@ -762,6 +764,14 @@ pub fn group(
     }
     let mut exposures: Vec<Exposure> = groups.into_values().collect();
     for exposure in &mut exposures {
+        let env_files = exposure.locations.iter();
+        let env_files = env_files.filter(|at| at.source == Source::EnvFile);
+        if env_files.count() == 1 {
+            // Nothing is stale about the only copy.
+            for fix in exposure.fixes.iter_mut().filter(|fix| *fix == FIX_ENV_FILE) {
+                FIX_ONE_ENV_FILE.clone_into(fix);
+            }
+        }
         exposure.action = action(exposure);
     }
     exposures.sort_by_key(|item| {
@@ -784,8 +794,12 @@ fn action(exposure: &Exposure) -> String {
     if at(Source::AiConfig) {
         return FIX_AI_CONFIG.to_owned();
     }
-    let first = exposure.locations.first();
-    first.map_or_else(String::new, |at| at.source.fix().to_owned())
+    let mut elsewhere = exposure.locations.iter();
+    // Its env file is where it may stay.
+    if let Some(at) = elsewhere.find(|at| at.source != Source::EnvFile) {
+        return at.source.fix().to_owned();
+    }
+    exposure.fixes.first().cloned().unwrap_or_default()
 }
 
 /// The masked form of a secret for display. Private keys and values that no provider rule

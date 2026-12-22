@@ -19,7 +19,7 @@ use super::session::{Group, Prompter, Question, ReadyChoice, Reply};
 use crate::error::CliError;
 use crate::output::Output;
 use crate::share::live_keys;
-use crate::ui::{Page, Pairs, accent, dim, link, plural, prompt};
+use crate::ui::{Page, Pairs, accent, dim, link, plural, prompt, stderr_width};
 
 /// Typed instead of a value to go back one question.
 const BACK: &str = "<";
@@ -35,6 +35,12 @@ const GROUP_ROWS: usize = 12;
 
 /// Longest list of names next to a group, in characters.
 const MAX_GROUP_NAMES: usize = 48;
+
+/// Fewest characters worth showing of that list.
+const MIN_GROUP_NAMES: usize = 12;
+
+/// Columns that `inquire` puts in front of an option, and the last one, which stays free.
+const OPTION_MARKS: usize = 6;
 
 const WRITE: &str = "Write them";
 const REVIEW: &str = "Go through them one by one";
@@ -150,9 +156,11 @@ impl Prompter for Terminal {
         self.output.note(&format!(
             "{count} more are blank; nothing says that the app needs them."
         ));
+        // `inquire` breaks a line that is too long in the middle of a word.
+        let width = stderr_width().saturating_sub(OPTION_MARKS);
         let options: Vec<String> = groups
             .iter()
-            .map(|group| prompt::shown(&group_line(plan, group)))
+            .map(|group| prompt::shown(&group_line(plan, group, width)))
             .collect();
         let help = prompt::shown("space: pick · enter: go on · type to search");
         let mut prompt = MultiSelect::new("Fill in any of these now?", options)
@@ -313,19 +321,26 @@ fn clean<'a>(name: &str, input: &'a str) -> &'a str {
         .unwrap_or(value)
 }
 
-/// `Stripe (12)  STRIPE_CLIENT_ID, STRIPE_PRIVATE_KEY, ...`.
-fn group_line(plan: &Plan, group: &Group) -> String {
-    let names: Vec<&str> = group
-        .entries
-        .iter()
+/// `Stripe (12)  STRIPE_CLIENT_ID, STRIPE_PRIVATE_KEY, ...` in at most `width` characters.
+fn group_line(plan: &Plan, group: &Group, width: usize) -> String {
+    let names = group.entries.iter();
+    let names: Vec<&str> = names
         .map(|at| plan.entries[*at].item.name.as_str())
         .collect();
-    format!(
-        "{} ({})  {}",
-        group.title,
-        names.len(),
-        shorten(&names.join(", "), MAX_GROUP_NAMES)
-    )
+    option_line(&group.title, &names, width)
+}
+
+fn option_line(title: &str, names: &[&str], width: usize) -> String {
+    let count = format!(" ({})", names.len());
+    // 2 for the ` …` of a title that is cut.
+    let title = shorten(title, width.saturating_sub(count.len() + 2));
+    let start = format!("{title}{count}");
+    let room = width.saturating_sub(start.chars().count() + 4);
+    if room < MIN_GROUP_NAMES {
+        return start;
+    }
+    let names = shorten(&names.join(", "), room.min(MAX_GROUP_NAMES));
+    format!("{start}  {names}")
 }
 
 /// The start of a long text, cut after a whole word.
@@ -399,6 +414,21 @@ mod tests {
                 assert!(!text.contains(['\\', '[', '^', '*']), "{text}");
                 assert!(text.len() < 120, "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn an_option_fits_on_one_line() {
+        let names = ["STRIPE_CLIENT_ID", "STRIPE_PRIVATE_KEY", "STRIPE_HOOK_ID"];
+        let line = |title: &str, width: usize| option_line(title, &names, width);
+        let all = "Stripe (3)  STRIPE_CLIENT_ID, STRIPE_PRIVATE_KEY …";
+        assert_eq!(line("Stripe", 74), all);
+        assert_eq!(line("Stripe", 34), "Stripe (3)  STRIPE_CLIENT_ID …");
+        let heading = "Formbricks Experience Management Integration";
+        for width in [30, 54, 74] {
+            let line = line(heading, width);
+            assert!(line.chars().count() <= width, "{line}");
+            assert!(line.contains("(3)"), "{line}");
         }
     }
 

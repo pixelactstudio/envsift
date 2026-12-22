@@ -2,7 +2,7 @@
 //! `RESEND_API_KEY=resend-api-key`. The app starts with them, so they are written, but the feature
 //! behind them does not work before somebody replaces them.
 
-use envsift_core::rules::known_var;
+use envsift_core::rules::{known_var, rules};
 use envsift_core::schema::{SchemaItem, is_private_host, split_url};
 use regex::Regex;
 
@@ -64,6 +64,16 @@ pub fn is_stand_in(item: &SchemaItem, value: &str, local: &Local) -> bool {
     looks_wrong && !is_local(&item.name, value, local)
 }
 
+/// Whether `value` is a secret that everybody knows, such as `password`, and no service on this
+/// machine takes it. The first password of a local database is often one.
+pub fn is_weak_secret(item: &SchemaItem, value: &str, local: &Local) -> bool {
+    let is_chosen_here = known_var(&item.name).is_some_and(|known| known.generate.is_some());
+    rules().is_weak_value(value)
+        && rules().is_secret_name(&item.name)
+        && !is_chosen_here
+        && !is_local(&item.name, value, local)
+}
+
 /// Letters only, which no random key has. `ENABLE_ACCESS_TOKEN=false` is a switch.
 fn is_words(value: &str) -> bool {
     let is_switch = ["true", "false"].contains(&value.to_ascii_lowercase().as_str());
@@ -89,6 +99,22 @@ mod tests {
     use envsift_core::{compose, schema};
 
     use super::*;
+
+    #[test]
+    fn knows_passwords_that_only_a_local_service_takes() {
+        let is_weak = |line: &str| {
+            let item = schema::parse(line).items.remove(0);
+            is_weak_secret(&item, &item.example, &Local::default())
+        };
+        assert!(is_weak("E2E_QA_PASSWORD=password"));
+        for line in [
+            "POSTGRES_PASSWORD=password",
+            "E2E_QA_PASSWORD=correct-horse",
+            "APP_MODE=test",
+        ] {
+            assert!(!is_weak(line), "{line}");
+        }
+    }
 
     #[test]
     fn knows_values_that_only_stand_in_for_a_key() {

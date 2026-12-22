@@ -1190,6 +1190,53 @@ fn the_palette_finds_variables_and_commands() {
 }
 
 #[test]
+fn the_palette_finds_apps_before_names() {
+    let mut driver = driver();
+    driver.keys(":web");
+    let screen = driver.screen();
+    let is_app = |line: &str| line.contains("› web") && line.contains(" app ");
+    assert!(screen.lines().any(is_app), "{screen}");
+    driver.press(KeyCode::Enter);
+    driver.keys("2");
+    assert!(driver.screen().contains("Variables of web"));
+}
+
+#[test]
+fn says_which_apps_have_no_column() {
+    let names = ["admin", "api", "docs", "jobs", "mail", "web"];
+    let package = r#"{"scripts":{"start":"node index.js"}}"#;
+    let mut files = vec![(
+        "package.json".to_owned(),
+        r#"{"name":"shop","workspaces":["apps/*"]}"#.to_owned(),
+    )];
+    for (at, name) in names.iter().enumerate() {
+        // The last ones have fewer variables.
+        let shared = (0..names.len() - at).map(|at| format!("use(process.env.SHARED_{at})\n"));
+        let code: String = shared.collect();
+        let own = format!("use(process.env.ONLY_{})\n", name.to_uppercase());
+        files.push((format!("apps/{name}/package.json"), package.to_owned()));
+        files.push((format!("apps/{name}/index.js"), code + &own));
+        let env = format!("ONLY_{}=1\n", name.to_uppercase());
+        files.push((format!("apps/{name}/.env"), env));
+    }
+    let files = files.iter();
+    let files = files.map(|(path, text)| (path.as_str(), text.as_str()));
+    let files: Vec<(&str, &str)> = files.collect();
+    let (_dir, project) = read_files(&files);
+    let mut driver = Driver::with(&Arc::new(project), Theme::plain());
+    driver.keys("2");
+    let screen = driver.screen();
+    assert!(screen.contains("more apps: press a"), "{screen}");
+    let row = |text: &str| screen.lines().find(|line| line.contains(text)).unwrap();
+    assert!(row("Name ").contains("+2 apps"), "{screen}");
+    // Set in an app that has no column.
+    assert!(row("ONLY_WEB").contains('✓'), "{screen}");
+    driver.size = (200, 40);
+    let screen = driver.screen();
+    assert!(!screen.contains("more apps"), "{screen}");
+}
+
+#[test]
 fn keeps_the_selection_when_the_project_changes() {
     let project = shop();
     let mut driver = Driver::with(&project, Theme::plain());

@@ -101,25 +101,25 @@ impl Checklist {
         serde_json::from_str(&text).ok()
     }
 
-    /// Writes the checklist and makes sure git ignores it.
-    pub fn save(&self, root: &Path) -> Result<(), CliError> {
+    /// Writes the checklist and makes sure git ignores it. Returns whether `.gitignore` changed.
+    pub fn save(&self, root: &Path) -> Result<bool, CliError> {
         let json = serde_json::to_string_pretty(self)?;
         write_public(&root.join(STATE_PATH), format!("{json}\n").as_bytes())?;
         ensure_ignored(root)
     }
 }
 
-/// Adds the state file to `.gitignore` unless git already ignores it.
-fn ensure_ignored(root: &Path) -> Result<(), CliError> {
+/// Adds the state file to `.gitignore` unless git already ignores it. Returns whether it did.
+fn ensure_ignored(root: &Path) -> Result<bool, CliError> {
     // The command succeeds when git ignores the file.
     let args = ["check-ignore", "-q", "--no-index", "--", STATE_PATH];
     if Git::new(root).optional(&args).is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let path = root.join(".gitignore");
     let mut text = read_optional(&path)?.unwrap_or_default();
     if text.lines().any(lists_state) {
-        return Ok(());
+        return Ok(false);
     }
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
@@ -127,7 +127,8 @@ fn ensure_ignored(root: &Path) -> Result<(), CliError> {
     text.push_str("# envsift panic checklist\n/");
     text.push_str(STATE_PATH);
     text.push('\n');
-    write_public(&path, text.as_bytes())
+    write_public(&path, text.as_bytes())?;
+    Ok(true)
 }
 
 fn lists_state(line: &str) -> bool {
@@ -167,7 +168,7 @@ mod tests {
         let mut checklist = Checklist::build(&files, None);
         assert_eq!(checklist.pending(), 2);
         checklist.items[0].mark_rotated();
-        checklist.save(dir.path()).unwrap();
+        assert!(checklist.save(dir.path()).unwrap());
 
         let saved = Checklist::load(dir.path()).unwrap();
         let rebuilt = Checklist::build(&files, Some(&saved));
@@ -178,7 +179,7 @@ mod tests {
         assert!(!text.contains("sk_l"));
         let ignore = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
         assert!(ignore.contains("/.envsift/panic-state.json"));
-        checklist.save(dir.path()).unwrap();
+        assert!(!checklist.save(dir.path()).unwrap());
         let again = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
         assert_eq!(again, ignore);
     }

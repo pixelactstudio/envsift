@@ -189,7 +189,11 @@ impl SetupReport {
             page.line(format!("Nothing to write to {}.", self.file));
         } else if self.dry_run {
             page.section(&format!("Would write to {}", self.file), &written);
-            page.add(values(plan, &plan.positions(Entry::is_ready)));
+            page.add(overview(plan, &plan.positions(Entry::is_ready)));
+            if self.filled.len() > MAX_LISTED {
+                let how = "--json names all of them, --only <NAME> shows single values.";
+                page.line(dim(how));
+            }
             page.end_section();
         } else if self.nothing_done(session) {
             page.line(format!("Nothing written to {}.", self.file));

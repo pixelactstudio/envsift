@@ -364,3 +364,39 @@ fn kept_copies_are_listed_until_they_are_deleted() {
     fs::remove_dir_all(&folder).unwrap();
     exposed(&sandbox, &["--ai"], 0);
 }
+
+#[test]
+fn says_the_same_advice_once() {
+    let sandbox = Sandbox::new();
+    let (key, token) = (stripe_live(), github_token());
+    let env = format!("STRIPE_KEY={key}\nGH_TOKEN={token}\n");
+    sandbox.home_file("code/shop/.env", &env);
+    let count = |advice: &str| {
+        let (stdout, _) = exposed(&sandbox, &[], 1);
+        // Without the line breaks.
+        let words: Vec<&str> = stdout.split_whitespace().collect();
+        words.join(" ").matches(advice).count()
+    };
+    // It is no stale copy when there is only one.
+    assert_eq!(count("Delete stale copies"), 0);
+    assert_eq!(count("where it belongs"), 1);
+    sandbox.home_file("code/old/.env", &env);
+    assert_eq!(count("Delete stale copies"), 1);
+    assert_eq!(count("where it belongs"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_an_env_file_is_no_copy() {
+    let sandbox = Sandbox::new();
+    let env = format!("STRIPE_KEY={}\n", stripe_live());
+    sandbox.home_file("code/shop/.env", &env);
+    let folder = sandbox.home.join("code/shop/a/prisma");
+    fs::create_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink("../../.env", folder.join(".env")).unwrap();
+    let (stdout, _) = exposed(&sandbox, &["--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let locations = result["exposures"][0]["locations"].as_array().unwrap();
+    assert_eq!(locations.len(), 1, "{stdout}");
+    assert_eq!(locations[0]["path"], "~/code/shop/.env", "{stdout}");
+}
