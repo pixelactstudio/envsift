@@ -105,10 +105,10 @@ function CliPage() {
         <section id="app" className="scroll-mt-20">
           <h2 className="text-xl font-semibold">Terminal app</h2>
           <p className="mt-3 text-sm/relaxed text-muted-foreground">
-            Run <code className="text-foreground">envsift</code> with no command,
-            or <code className="text-foreground">envsift ui</code>, in your
-            project. It shows what needs attention, every variable and what AI
-            agents run. Only a person can open it.
+            Run <code className="text-foreground">envsift</code> with no
+            command, or <code className="text-foreground">envsift ui</code>, in
+            your project. It shows what needs attention, every variable and what
+            AI agents run. Only a person can open it.
           </p>
           <dl className="mt-3 grid gap-2 text-sm/relaxed sm:grid-cols-2">
             {APP_KEYS.map((item) => (
