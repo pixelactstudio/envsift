@@ -6,10 +6,11 @@
 
 use std::collections::BTreeMap;
 
+use envsift_core::parser::parse;
 use envsift_core::rules::rules;
 use envsift_core::schema::service_word;
 use envsift_core::shape::KeyMode;
-use envsift_crypto::dotenv;
+use envsift_core::writer::{Unwritable, format_entry};
 use zeroize::Zeroizing;
 
 use super::plan::{Entry, Plan, Proposal, Source, State, random_for};
@@ -238,7 +239,7 @@ impl<'a> Session<'a> {
         let target = &plan.target;
         let existing = Zeroizing::new(read_optional(target)?.unwrap_or_default());
         let total = values.len();
-        let present = dotenv::to_pairs(dotenv::parse(&existing));
+        let present = parse(&existing).into_pairs();
         values.retain(|(at, new)| {
             let name = &plan.entries[*at].item.name;
             let Some((_, value)) = present.iter().find(|(key, _)| key == name) else {
@@ -282,9 +283,9 @@ impl<'a> Session<'a> {
             if references.contains(&name) {
                 with_references(name, value)
             } else {
-                dotenv::format_entry(name, value)
+                format_entry(name, value)
             }
-        });
+        })?;
         write_private(target, merged.as_bytes())?;
         for (at, _) in &values {
             self.found.remove(at);
@@ -334,9 +335,14 @@ fn current(value: Zeroizing<String>) -> Proposal {
 
 /// `NAME="value"` for an example value with `${OTHER}` in it. In single quotes, which are the
 /// default for such text, Docker Compose would not fill the reference in.
-fn with_references(name: &str, value: &str) -> Zeroizing<String> {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    Zeroizing::new(format!("{name}=\"{escaped}\""))
+fn with_references(name: &str, value: &str) -> Result<Zeroizing<String>, Unwritable> {
+    let line = Zeroizing::new(format!("{name}=\"{value}\""));
+    let same = matches!(parse(&line).entries.as_slice(), [one] if one.value.as_str() == value);
+    if same {
+        Ok(line)
+    } else {
+        format_entry(name, value)
+    }
 }
 
 /// The optional variables of a plan by heading, in the order of the example file. Without a

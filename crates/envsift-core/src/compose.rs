@@ -502,7 +502,7 @@ where
 }
 
 /// Index of the `}` that closes a `${` whose body starts `body`.
-fn matching_brace(body: &str) -> Option<usize> {
+pub(crate) fn matching_brace(body: &str) -> Option<usize> {
     let mut depth = 1_usize;
     for (index, c) in body.char_indices() {
         match c {

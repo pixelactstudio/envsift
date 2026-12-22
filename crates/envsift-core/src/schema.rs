@@ -467,6 +467,11 @@ fn read_drafts<'a>(
     for (index, raw) in text.lines().enumerate() {
         let line_number = index + 1;
         let line = raw.trim();
+        // A line inside a quoted value is neither a comment nor a variable.
+        let mut entries = document.entries.iter();
+        if entries.any(|entry| entry.line < line_number && line_number <= entry.last_line) {
+            continue;
+        }
         if let Some(comment) = line.strip_prefix('#') {
             block.push(Comment {
                 line: line_number,
@@ -529,12 +534,11 @@ fn read_drafts<'a>(
         let entry = document
             .entries
             .iter()
-            .find(|entry| entry.line == line_number && entry.key == name)
-            .filter(|_| !only_comment_after_equals(line));
+            .find(|entry| entry.line == line_number && entry.key == name);
         drafts.push(Draft {
             name,
             line: line_number,
-            example: entry.map_or_else(String::new, |entry| entry.value.clone()),
+            example: entry.map_or_else(String::new, |entry| entry.value.as_str().to_owned()),
             decorators,
             notes: comments::read(name, comments, inline),
             heading: heading.clone(),
@@ -684,12 +688,6 @@ fn assignment_name(line: &str) -> Option<&str> {
     let (name, _) = line.split_once('=')?;
     let name = name.trim();
     is_env_name(name).then_some(name)
-}
-
-/// `KEY= # comment`: no value, only a comment (the dotenv parser would keep `# comment`).
-fn only_comment_after_equals(line: &str) -> bool {
-    line.split_once('=')
-        .is_some_and(|(_, raw)| raw.starts_with([' ', '\t']) && raw.trim_start().starts_with('#'))
 }
 
 /// The comment after a value: `KEY=value # comment`, skipping `#` inside quotes.
@@ -1258,6 +1256,16 @@ SESSION=randomHex(32)
         assert!(is_loopback("127.0.0.1") && is_loopback("LOCALHOST"));
         assert!(!is_loopback("127.example.com") && !is_loopback("db"));
         assert!(is_private_host("db") && !is_private_host("db.example.com"));
+    }
+
+    #[test]
+    fn values_over_several_lines_hold_no_variables() {
+        let text = "KEY=\"-----BEGIN\nMIIEabc=\n# no comment\n-----END\"\n\
+                    FLAG=\"a\" # set to \"b\"\nNEXT=1\n";
+        let schema = parse(text);
+        assert_eq!(schema.names(), ["KEY", "FLAG", "NEXT"]);
+        assert_eq!(item(&schema, "FLAG").example, "a");
+        assert_eq!(item(&schema, "NEXT").description, None);
     }
 
     #[test]

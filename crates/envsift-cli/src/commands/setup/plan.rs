@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::compose::{self, COMPOSE_FILES, Service};
 use envsift_core::needs::{self, Need};
+use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::scan_source;
 use envsift_core::schema::{Certainty, Generate, GenerateError, SchemaItem, split_url};
 use envsift_core::suggest::suggestions;
-use envsift_crypto::dotenv;
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
@@ -344,7 +344,7 @@ pub fn present(target: &Path) -> Result<Vec<(String, Values)>, CliError> {
     for name in std::iter::once(name.as_str()).chain(overrides) {
         if let Some(text) = read_optional(&target.with_file_name(name))? {
             let text = Zeroizing::new(text);
-            present.push((name.to_owned(), dotenv::to_pairs(dotenv::parse(&text))));
+            present.push((name.to_owned(), parse(&text).into_pairs()));
         }
     }
     Ok(present)
@@ -375,7 +375,7 @@ fn read_from(ctx: &Context, path: &Path) -> Result<(String, Values), CliError> {
     let text = std::fs::read_to_string(resolve(ctx, path))
         .map(Zeroizing::new)
         .map_err(|error| CliError::io(format!("reading {name}"), error))?;
-    Ok((name, dotenv::to_pairs(dotenv::parse(&text))))
+    Ok((name, parse(&text).into_pairs()))
 }
 
 /// The project's compose files, with `${VAR}` resolved from the shell and the values that are

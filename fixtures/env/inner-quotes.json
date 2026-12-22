@@ -1,0 +1,18 @@
+{
+  "name": "quotes inside a value keep their backslash",
+  "input": "SAY=\"say \\\"hi\\\"\"\nJSON='{\"a\":\"b#c\"}'\nRAW={\"a\":1,\"b\":\"x\"}\nIT='it\\'s'",
+  "expected": {
+    "entries": [
+      { "key": "SAY", "value": "say \\\"hi\\\"", "line": 1 },
+      { "key": "JSON", "value": "{\"a\":\"b#c\"}", "line": 2 },
+      { "key": "RAW", "value": "{\"a\":1,\"b\":\"x\"}", "line": 3 },
+      { "key": "IT", "value": "it\\'s", "line": 4 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  },
+  "node": {
+    "SAY": "say \\",
+    "IT": "it\\"
+  }
+}

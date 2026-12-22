@@ -17,8 +17,8 @@ use std::path::Path;
 
 use clap::Args;
 use envsift_core::findings::is_builtin;
+use envsift_core::parser::parse;
 use envsift_core::scanner::{MAX_FILE_BYTES, scan_source};
-use envsift_crypto::dotenv;
 use serde_json::json;
 
 use self::comment::Posted;
@@ -104,7 +104,7 @@ fn documented_names(root: &Path) -> Result<BTreeSet<String>, CliError> {
             }
             // Team files keep names in plain text; only the values are encrypted.
             if let Ok(text) = fs::read_to_string(&path) {
-                names.extend(dotenv::parse(&text).into_iter().map(|entry| entry.key));
+                names.extend(parse(&text).entries.into_iter().map(|entry| entry.key));
             }
         }
     }

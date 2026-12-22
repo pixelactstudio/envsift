@@ -4,11 +4,34 @@ import {
   compareManyEnvs,
   compareEnvs,
   convertEnvironment,
+  formatEnv,
   formatEnvFile,
   generateExample,
   mergeEnvs,
   parseEnv,
 } from "./env"
+
+/**
+ * What dotenv 16 reads. Its `LINE` pattern and steps, with one change: spaces do not run over
+ * the end of a line, so `A` or `A=` never takes its value from the next line.
+ */
+const DOTENV_LINE =
+  /^[^\S\n]*(?:export\s+)?([\w.-]+)(?:[^\S\n]*=|:[^\S\n]+?)([^\S\n]*'(?:\\'|[^'])*'|[^\S\n]*"(?:\\"|[^"])*"|[^\S\n]*`(?:\\`|[^`])*`|[^#\n]+)?[^\S\n]*(?:#.*)?$/gm
+
+function dotenvReference(source: string) {
+  const values: Record<string, string> = {}
+  const text = source.replace(/\r\n?/g, "\n")
+  for (const match of text.matchAll(DOTENV_LINE)) {
+    let value = (match[2] ?? "").trim()
+    const isDouble = value.startsWith('"')
+    value = value.replace(/^(['"`])([\s\S]*)\1$/gm, "$2")
+    if (isDouble) {
+      value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r")
+    }
+    values[match[1]] = value
+  }
+  return values
+}
 
 describe("ENV helpers", () => {
   it("parses, compares, redacts, merges, and converts without exposing input", () => {
@@ -98,9 +121,107 @@ describe("ENV helpers", () => {
     const document = parseEnv('MESSAGE="first line\\"\nsecond line"\nPORT=3000')
 
     expect(document.issues).toEqual([])
+    // Like dotenv, the backslash stays in the value.
     expect(document.entries).toEqual([
-      { key: "MESSAGE", value: 'first line"\nsecond line', line: 1 },
+      { key: "MESSAGE", value: 'first line\\"\nsecond line', line: 1 },
       { key: "PORT", value: "3000", line: 3 },
     ])
+  })
+
+  it("ends a quoted value at its comment", () => {
+    const source =
+      'FLAG="false" # set to "true" to enable\nKEY=\'a\' # it\'s here\nLAST=1'
+    expect(parseEnv(source).entries).toEqual([
+      { key: "FLAG", value: "false", line: 1 },
+      { key: "KEY", value: "a", line: 2 },
+      { key: "LAST", value: "1", line: 3 },
+    ])
+    expect(formatEnvFile(source, "smart", false).output).toBe(
+      "FLAG=false\nKEY=a\nLAST=1"
+    )
+  })
+
+  it("never puts part of a value into an example", () => {
+    const source =
+      "# Keys\nPEM='first\n#second\n\nTHIRD=x'\nAPI=1\nAPI=2\nnot valid"
+    expect(generateExample(source)).toBe(
+      "# Keys\nPEM=\nAPI=\n# Duplicate API omitted\n# Invalid line 8 omitted"
+    )
+    const formatted = formatEnvFile("A='x\n#y'\n# note\nB=1", "smart", false)
+    expect(formatted).toMatchObject({
+      comments: 1,
+      output: 'A="x\\n#y"\n# note\nB=1',
+    })
+  })
+
+  it("writes values that dotenv reads back unchanged", () => {
+    const values = [
+      "it's",
+      'say "hi"',
+      'it\'s "both"',
+      'it\'s "both" # x',
+      "C:\\new\\dir",
+      "C:\\my dir\\",
+      "x #\\",
+      "a#b",
+      " padded ",
+      "tab\tbed\r\nline",
+      "`tick`",
+    ]
+    for (const value of values) {
+      const source = `${formatEnv([{ key: "A", value }])}\nB="it's" # "x"`
+      expect(parseEnv(source).entries).toMatchObject([
+        { key: "A", value },
+        { key: "B", value: "it's" },
+      ])
+      const always = formatEnvFile(source, "always").output
+      expect(parseEnv(always).entries[0]).toMatchObject({ value })
+      expect(dotenvReference(source)).toEqual({ A: value, B: "it's" })
+    }
+    expect(() => formatEnv([{ key: "KEY", value: "'\"`\n#" }])).toThrow("KEY")
+  })
+
+  it("refuses names a shell cannot export", () => {
+    expect(() => convertEnvironment("my-key=1", "env", "shell")).toThrow(
+      "my-key"
+    )
+    expect(convertEnvironment("my-key=1", "env", "json")).toContain("my-key")
+  })
+
+  it("reads random files like dotenv 16", () => {
+    const pieces =
+      "A B C = = = \\n \\r \" ' ` \\ # x y1 export : - . 1 $ é".split(" ")
+    pieces.push(
+      " ",
+      " ",
+      "\n",
+      "\n",
+      "\n",
+      "\r\n",
+      "\t",
+      " # ",
+      '\\"',
+      '="',
+      "\ufeff"
+    )
+    let seed = 7
+    const random = (limit: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return Math.floor((seed / 2147483648) * limit)
+    }
+    for (let round = 0; round < 20_000; round += 1) {
+      const text = Array.from(
+        { length: 1 + random(18) },
+        () => pieces[random(pieces.length)]
+      ).join("")
+      const source = round % 3 ? `A=${text}` : text
+      const ours = Object.fromEntries(
+        parseEnv(source).entries.map(({ key, value }) => [key, value])
+      )
+      expect({ source, ours }).toEqual({
+        source,
+        ours: dotenvReference(source),
+      })
+    }
   })
 })

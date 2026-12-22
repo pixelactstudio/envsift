@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use envsift_crypto::dotenv;
+use envsift_core::parser::parse;
 use envsift_crypto::github::{GitHub, KeySource, lookup_user};
 use envsift_crypto::keys::{PublicKey, parse_keys};
 use envsift_crypto::send::{Header, Payload, PayloadKind};
@@ -174,7 +174,7 @@ fn read_input(ctx: &Context, input: Option<&str>) -> Result<Zeroizing<Vec<u8>>, 
 
 /// `env` with the number of variables when the text has assignments, `value` otherwise.
 fn classify(text: &str) -> (PayloadKind, Option<usize>) {
-    let pairs = dotenv::to_pairs(dotenv::parse(text));
+    let pairs = parse(text).into_pairs();
     if pairs.is_empty() {
         (PayloadKind::Value, None)
     } else {

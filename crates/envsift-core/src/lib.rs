@@ -6,7 +6,11 @@
 //!
 //! The main entry points:
 //!
-//! - [`parser::parse`] parses `.env` text exactly like `@envsift/core` does.
+//! - [`parser::parse`] parses `.env` text the way dotenv does, exactly like `@envsift/core`;
+//!   [`writer::format_entry`] writes a line it reads back unchanged.
+//! - [`expand::expand`] expands `$VAR` for the tools that do.
+//! - [`workspace::Workspace::discover`] finds the apps of a repository and the env files each one
+//!   loads.
 //! - [`rules::rules`] returns the compiled secret rules; [`rules::detect_secrets`] finds secrets in
 //!   free text and [`rules::detect_named`] classifies the value of a named variable.
 //! - [`shape::shape`] describes a value (kind, provider, length, host, expiry) without the value.
@@ -27,8 +31,10 @@
 
 #![forbid(unsafe_code)]
 
+mod comments;
 pub mod compose;
 pub mod envfiles;
+pub mod expand;
 pub mod findings;
 pub mod fingerprint;
 pub mod frameworks;
@@ -46,3 +52,5 @@ pub mod suggest;
 mod text;
 pub mod time;
 pub mod trace;
+pub mod workspace;
+pub mod writer;
