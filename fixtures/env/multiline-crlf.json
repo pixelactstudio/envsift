@@ -1,0 +1,12 @@
+{
+  "name": "values over several lines with CRLF",
+  "input": "KEY=\"one\r\n\r\n# two\r\nthree\" # note\r\nNEXT='x'\r\n",
+  "expected": {
+    "entries": [
+      { "key": "KEY", "value": "one\n\n# two\nthree", "line": 1 },
+      { "key": "NEXT", "value": "x", "line": 5 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

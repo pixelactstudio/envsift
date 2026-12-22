@@ -1,0 +1,18 @@
+{
+  "name": "byte order mark",
+  "input": "\ufeffA=1\nB=2",
+  "expected": {
+    "entries": [
+      { "key": "A", "value": "1", "line": 1 },
+      { "key": "B", "value": "2", "line": 2 }
+    ],
+    "issues": [
+      { "severity": "warning", "line": 1, "key": "A" }
+    ],
+    "duplicateKeys": []
+  },
+  "node": {
+    "A": null,
+    "\ufeffA": "1"
+  }
+}

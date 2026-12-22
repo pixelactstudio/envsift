@@ -392,15 +392,11 @@ pub fn parse(text: &str) -> Schema {
             continue;
         };
         seen_item = true;
-        let example = if only_comment_after_equals(line) {
-            String::new()
-        } else {
-            document
-                .entries
-                .iter()
-                .find(|entry| entry.line == line_number && entry.key == name)
-                .map_or_else(String::new, |entry| entry.value.clone())
-        };
+        let example = document
+            .entries
+            .iter()
+            .find(|entry| entry.line == line_number && entry.key == name)
+            .map_or_else(String::new, |entry| entry.value.as_str().to_owned());
         let mut decorators = Decorators::default();
         let mut description: Vec<&str> = Vec::new();
         for (comment_line, comment) in &comments {
@@ -472,12 +468,6 @@ fn assignment_name(line: &str) -> Option<&str> {
     let (name, _) = line.split_once('=')?;
     let name = name.trim();
     is_env_name(name).then_some(name)
-}
-
-/// `KEY= # comment`: no value, only a comment (the dotenv parser would keep `# comment`).
-fn only_comment_after_equals(line: &str) -> bool {
-    line.split_once('=')
-        .is_some_and(|(_, raw)| raw.starts_with([' ', '\t']) && raw.trim_start().starts_with('#'))
 }
 
 /// The comment after a value: `KEY=value # comment`, skipping `#` inside quotes.

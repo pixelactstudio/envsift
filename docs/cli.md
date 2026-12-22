@@ -5,6 +5,7 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 [README](../README.md#install). `envsift <command> --help` prints the same flags as this page.
 
 - [Global flags and exit codes](#global-flags-and-exit-codes)
+- [Env files](#env-files)
 - [Understand](#understand): `scan`, `why`, `report`
 - [Share](#share): `send`, `open`, `init`
 - [Team](#team): `team`, `run`
@@ -31,7 +32,28 @@ These flags work with every command, before or after the command name:
 | `-V`, `--version` | Print the version.                                           |
 
 Data goes to stdout and messages (warnings, hints, errors) go to stderr, so `--json` output can
-be piped safely.
+be piped safely. Piped output is never shortened; in a terminal tables fit its width.
+
+With `--json` an error is a JSON document too, next to the message on stderr:
+
+```json
+{
+  "error": {
+    "exitCode": 2,
+    "kind": "usage",
+    "message": "`envsift scan` has no option `--detials`",
+    "next": "did you mean `--details`?",
+    "usage": "envsift scan [OPTIONS]",
+    "why": null
+  }
+}
+```
+
+`kind` is stable, so scripts can rely on it. `why`, `next` and `usage` are `null` when there is
+nothing to add.
+
+Names and paths from a repository are shown with control and invisible characters escaped, for
+example `\u{1b}`.
 
 | Code  | Meaning                                                                         |
 | ----- | ------------------------------------------------------------------------------- |
@@ -43,6 +65,32 @@ be piped safely.
 
 Apart from `envsift open`, which prints what you decrypt, commands never print values in full.
 Where one shows a value it is masked, for example `sk_t••••abc`.
+
+## Env files
+
+These files count as env files, up to eight folders below the root:
+
+- `.env` and `.env.<name>`
+- `<name>.env`, for example `docker.env`
+- `.dev.vars` and `.dev.vars.<name>` (Cloudflare Workers)
+
+A name that ends in `example`, `sample`, `template`, `dist`, `defaults` or `schema` is a template,
+also after another name: `.env.staging.example`. Links count when they lead to a file in the same
+repository. Dependency and build folders, and encrypted copies such as `.env.age`, are skipped.
+
+Values are read the way dotenv reads them, which most apps use to load their files:
+
+- Quotes are `"`, `'` or backticks. A quoted value can have several lines. Only a comment may
+  follow the closing quote.
+- Without quotes, the value ends at the first `#`: `KEY=abc#def` is `abc`. Docker Compose and shells
+  keep `abc#def`, so EnvSift warns about it. Put such values in quotes.
+- In double quotes, `\n` and `\r` are line breaks. Other backslashes stay as they are, so `\"`
+  keeps its backslash.
+- `export KEY=value` and `KEY: value` work too.
+- When a name is set twice, the last line wins.
+
+A value no env file can hold, such as one with all three kinds of quotes, a line break and a `#`,
+is refused instead of written wrongly.
 
 ## Understand
 
@@ -56,12 +104,13 @@ Lists every env var mention in code and config: JS/TS (`process.env`, `import.me
 `Bun.env`, `Deno.env`, t3-env), Python, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell,
 Dockerfiles, Compose files, GitHub Actions workflows, `wrangler.toml`, `fly.toml`, Kubernetes
 manifests, `netlify.toml` and `vercel.json`. The walk respects `.gitignore` and skips
-dependency and build folders. Each variable is shown with its number of uses, where it runs
-(client, server, build, config) and where it is first seen.
+dependency and build folders. Each variable is shown with where it runs (client, server, build,
+config), its number of uses and where it is first seen. In terminals with link support a click on
+a location opens the file.
 
-| Flag        | Effect                               |
-| ----------- | ------------------------------------ |
-| `--details` | List every usage under its variable. |
+| Flag        | Effect                                                    |
+| ----------- | --------------------------------------------------------- |
+| `--details` | List every usage under its variable instead of the table. |
 
 Exit codes: 0, or 2 when the root is not a directory.
 
@@ -79,11 +128,11 @@ envsift why <VAR> [--mode <MODE>]
 ```
 
 Explains where a variable's value comes from, or why it is undefined. It detects the framework
-(Next.js, Vite and its relatives, Node with dotenv, Docker Compose, Laravel, Rails, Django or
-generic), walks its env file load order and shows which file wins, which files are overridden,
-skipped or missing, whether the shell overrides them, where the code reads the variable (client
-or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or rebuild hints,
-and spelling suggestions for names that do not exist. Values are only shown masked.
+(Next.js, Vite and its relatives, NestJS, Node with dotenv, Cloudflare Workers, Docker Compose,
+Laravel, Rails, Django or generic), walks its env file load order and shows which file wins, which
+files are overridden, skipped or missing, whether the shell overrides them, where the code reads
+the variable (client or server), public prefix rules such as `NEXT_PUBLIC_` and `VITE_`, restart or
+rebuild hints, and spelling suggestions for names that do not exist. Values are only shown masked.
 
 | Flag            | Effect                                                                                                    |
 | --------------- | --------------------------------------------------------------------------------------------------------- |
@@ -640,7 +689,9 @@ envsift completions zsh > "${fpath[1]}/_envsift"
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `ENVSIFT_TELEMETRY`                                                                            | `0`, `false`, `off` or `no` turns telemetry off.                                                     |
 | `DO_NOT_TRACK`                                                                                 | Any non-empty value other than `0`/`false`/`off`/`no` turns telemetry off.                           |
-| `NO_COLOR`                                                                                     | Disables colors.                                                                                     |
+| `NO_COLOR`                                                                                     | Any non-empty value disables colors, like `--no-color`.                                              |
+| `CLICOLOR_FORCE`                                                                               | Any non-empty value keeps colors in a pipe, for example for `less -R`.                               |
+| `COLUMNS`                                                                                      | Width to use when stdout is not a terminal.                                                          |
 | `ENVSIFT_CONFIG_DIR`                                                                           | Config directory (telemetry settings, envsift identity).                                             |
 | `ENVSIFT_STATE_DIR`                                                                            | State directory (agent audit log, grants).                                                           |
 | `ENVSIFT_IDENTITY`                                                                             | Default key for decryption (`open`, `team`, `run`, `exec`, `mask`, `setup`).                         |

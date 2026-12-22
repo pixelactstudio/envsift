@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::{Usage, UsageContext};
+use crate::comments::slash_comment_end;
 use crate::text::{LineIndex, indent, is_env_name};
 
 use UsageContext::{Build, Client, Config, Server, Unknown};
@@ -642,30 +643,13 @@ fn string_end(bytes: &[u8], open: usize) -> usize {
     bytes.len()
 }
 
-/// End of the comment that starts at `index`, if one does.
-fn comment_end(text: &str, index: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    if bytes.get(index) != Some(&b'/') {
-        return None;
-    }
-    let rest = &text[index..];
-    match bytes.get(index + 1) {
-        Some(b'/') => Some(rest.find('\n').map_or(text.len(), |at| index + at)),
-        Some(b'*') => {
-            let close = rest[2..].find("*/");
-            Some(close.map_or(text.len(), |at| index + at + 4))
-        }
-        _ => None,
-    }
-}
-
 /// Index of the bracket that closes the one at `open`.
 fn matching_close(text: &str, open: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut depth = 0_usize;
     let mut index = open;
     while index < bytes.len() {
-        if let Some(end) = comment_end(text, index) {
+        if let Some(end) = slash_comment_end(text, index) {
             index = end;
             continue;
         }
@@ -701,7 +685,7 @@ fn top_level_keys(text: &str, open: usize, close: usize) -> Vec<(String, usize)>
             index += 1;
             continue;
         }
-        if let Some(end) = comment_end(text, index) {
+        if let Some(end) = slash_comment_end(text, index) {
             index = end;
             continue;
         }

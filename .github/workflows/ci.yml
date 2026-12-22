@@ -353,6 +353,13 @@ jobs:
           mkdir -p hands-on
           strip --strip-debug -o hands-on/envsift target/debug/envsift
           cp target/debug/libenvsift_trace_preload.so hands-on/libenvsift_trace.so
+          # Examples run parts that no command uses yet. Copies with a hash in the name are skipped.
+          for example in target/debug/examples/*; do
+            if [[ -x "$example" && ! "$example" =~ -[0-9a-f]{16}$ ]]; then
+              mkdir -p hands-on/examples
+              strip --strip-debug -o "hands-on/examples/${example##*/}" "$example"
+            fi
+          done
 
       - name: Upload the Linux binary for hands-on testing
         if: ${{ !cancelled() && hashFiles('hands-on/envsift') != '' }}

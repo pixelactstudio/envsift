@@ -10,9 +10,7 @@
 //! - [`sign`]: SSHSIG signatures in the `envsift` namespace.
 //! - [`send`]: the link and file format of `envsift send`.
 //! - [`team`]: team mode files and the per-environment data key envelope.
-//! - [`dotenv`]: a small `.env` reader and writer for the values this crate handles.
 
-pub mod dotenv;
 pub mod encoding;
 pub mod error;
 pub mod github;

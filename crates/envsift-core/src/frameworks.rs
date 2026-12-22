@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 use crate::envfiles::{EnvFile, EnvFilesError, discover};
+use crate::expand::Syntax;
 use crate::parser::Entry;
 
 /// Raw `packages/rules/frameworks.json`.
@@ -21,7 +22,7 @@ pub const FRAMEWORKS_JSON: &str = include_str!("../../../packages/rules/framewor
 const MODE_PLACEHOLDER: &str = "{mode}";
 
 /// Dependency sections of `package.json`.
-const NPM_SECTIONS: &[&str] = &[
+pub(crate) const NPM_SECTIONS: &[&str] = &[
     "dependencies",
     "devDependencies",
     "peerDependencies",
@@ -91,6 +92,9 @@ pub struct Framework {
     /// Whether only the first existing file is loaded.
     #[serde(default)]
     pub exclusive: bool,
+    /// How it expands `$VAR` in env files, when it does.
+    #[serde(default)]
+    pub expand: Option<Syntax>,
     /// Whether variables already set in the shell win over env files.
     #[serde(default)]
     pub shell_wins: bool,
