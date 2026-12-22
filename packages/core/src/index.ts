@@ -8,6 +8,7 @@ export {
   generateExample,
   mergeEnvs,
   parseEnv,
+  pickAssignments,
 } from "./env"
 export type {
   DockerValueMode,

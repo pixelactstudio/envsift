@@ -6,7 +6,7 @@ Cross-language test data. Every value here is fake and exists only for tests.
 | Directory   | Contents                                                       |
 | ----------- | -------------------------------------------------------------- |
 | `env/`      | `.env` parser cases shared by `@envsift/core` and Rust         |
-| `env/key-blocks/` | The same for private keys without quotes; Rust reads them so far |
+| `env/key-blocks/` | The same for private keys without quotes                       |
 | `env-corpus/` | Whole env files we must read like Node's `util.parseEnv`     |
 | `loaders/`  | What the real env file loaders read, and the scripts that ask them |
 | `projects/` | Small sample projects for the scanner and framework detection  |

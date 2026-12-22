@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use envsift_core::envfiles::{EnvFile, environment_of, main_example};
 use envsift_core::loader::Loader;
 use envsift_core::parser::{Document, parse};
+use envsift_core::quote::quote_name;
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::{App, AppEnvFile, LoadReason, Workspace};
 use zeroize::Zeroizing;
@@ -95,19 +96,20 @@ pub struct Picked {
 }
 
 impl Job {
-    /// The command that sets up the same file again.
-    pub fn command(&self, ctx: &Context, args: &SetupArgs) -> String {
-        let mut command = base_command(ctx);
+    /// The command that sets up the same file again. `None` when a name in it is not safe to
+    /// copy.
+    pub fn command(&self, ctx: &Context, args: &SetupArgs) -> Option<String> {
+        let mut command = base_command(ctx)?;
         if let Some(example) = &args.example {
-            command = format!("{command} {}", example.display());
+            command = format!("{command} {}", quote_path(example)?);
         }
         if !self.apps.is_empty() {
-            command = format!("{command} --app {}", self.apps.join(","));
+            command = format!("{command} --app {}", quote_name(&self.apps.join(","))?);
         }
         if let Some(out) = &args.out {
-            command = format!("{command} --out {}", out.display());
+            command = format!("{command} --out {}", quote_path(out)?);
         }
-        command
+        Some(command)
     }
 
     /// `12 variables, not set up yet` or `10 of 12 set`.
@@ -133,17 +135,22 @@ impl Job {
     }
 }
 
-fn base_command(ctx: &Context) -> String {
+fn quote_path(path: &Path) -> Option<String> {
+    quote_name(&path.display().to_string())
+}
+
+fn base_command(ctx: &Context) -> Option<String> {
     if ctx.root == Path::new(".") {
-        "envsift setup".to_owned()
-    } else {
-        format!("envsift -C {} setup", ctx.root.display())
+        return Some("envsift setup".to_owned());
     }
+    let root = quote_path(&ctx.root)?;
+    Some(format!("envsift -C {root} setup"))
 }
 
 /// The command that sets up every app.
-pub fn all_command(ctx: &Context) -> String {
-    format!("{} --all", base_command(ctx))
+pub fn all_command(ctx: &Context) -> Option<String> {
+    let base = base_command(ctx)?;
+    Some(format!("{base} --all"))
 }
 
 /// Decides what to set up, and asks when that is not clear.
@@ -683,11 +690,13 @@ impl<'a> Repository<'a> {
 
     /// One command per app, for people and scripts that have to be told.
     fn commands(&self, jobs: &[Job]) -> String {
-        let base = base_command(self.ctx);
-        let all = format!("`{}`", all_command(self.ctx));
-        let apps = jobs.iter().take(MAX_LISTED).map(|job| {
-            let apps = job.apps.join(",");
-            format!("`{base} --app {apps}`")
+        let Some(base) = base_command(self.ctx) else {
+            return "pick them with `--app` or take `--all`".to_owned();
+        };
+        let all = format!("`{base} --all`");
+        let apps = jobs.iter().take(MAX_LISTED).filter_map(|job| {
+            let apps = quote_name(&job.apps.join(","))?;
+            Some(format!("`{base} --app {apps}`"))
         });
         let mut lines: Vec<String> = std::iter::once(all).chain(apps).collect();
         if jobs.len() > MAX_LISTED {

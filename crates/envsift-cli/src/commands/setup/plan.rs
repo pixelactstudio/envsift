@@ -167,8 +167,8 @@ pub struct ComposeFile {
 
 /// Everything `setup` found out. Holds values, so it is never serialized.
 pub struct Plan {
-    /// The command that runs this setup again.
-    pub command: String,
+    /// The command that runs this setup again, when it is safe to copy.
+    pub command: Option<String>,
     /// The app, when `--app` or `--all` picked it.
     pub app: Option<String>,
     /// The example file, for example `.env.example`.
@@ -492,7 +492,8 @@ fn read_code(
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for folder in &job.code {
         let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
-        for (name, mut need) in needs::find(folder, &report.usages, &report.files, &open, &job.skipped) {
+        let (usages, files) = (&report.usages, &report.files);
+        for (name, mut need) in needs::find(folder, usages, files, &open, &job.skipped) {
             need.file = relative(&job.base, &folder.join(&need.file));
             let known = needs.get(&name);
             if known.is_none_or(|known| need.required && !known.required) {

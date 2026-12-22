@@ -80,6 +80,35 @@ test("send encrypts an env that opens in another page", async ({
   await expect(plaintext).toHaveValue(source)
 })
 
+test("send passes on the chosen variables with a note and an end date", async ({
+  context,
+  page,
+}) => {
+  const key = generateTestKey()
+  await mockGitHub(page, { [USER]: key })
+
+  await page.goto("/send")
+  await page
+    .locator("#send-source")
+    .fill(
+      "# staging\nAPI_URL=https://api.example.test\nSESSION_SECRET=e2e-only"
+    )
+  await addRecipient(page, "send")
+  await page.getByRole("checkbox", { name: "SESSION_SECRET" }).uncheck()
+  await page.locator("#send-lifetime").selectOption({ label: "1 day" })
+  await page.locator("#send-note").fill("For the staging box")
+  await page.getByRole("button", { name: "Encrypt", exact: true }).click()
+  const fragment = await fragmentOf(page, "#send-link")
+  // A raw age file has no room for a note or an end date.
+  await expect(page.getByText("Download .age")).toHaveCount(0)
+
+  const reader = await context.newPage()
+  const plaintext = await openAndDecrypt(reader, fragment, key)
+  await expect(plaintext).toHaveValue("API_URL=https://api.example.test\n")
+  await expect(reader.getByText("For the staging box")).toBeVisible()
+  await expect(reader.getByText("EnvSift stops showing this on")).toBeVisible()
+})
+
 test("a request is filled in and the answers open", async ({
   context,
   page,

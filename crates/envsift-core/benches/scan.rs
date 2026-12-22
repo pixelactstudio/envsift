@@ -110,7 +110,8 @@ fn benchmarks(c: &mut Criterion) {
     });
     group.bench_function("report 5k files", |b| {
         b.iter(|| {
-            ReportBuilder::new(black_box(dir.path()))
+            let inventory = Inventory::read(black_box(dir.path())).expect("read the project");
+            ReportBuilder::new(&inventory)
                 .fingerprinter(Fingerprinter::with_salt(&[7; 32]))
                 .now(0)
                 .build()

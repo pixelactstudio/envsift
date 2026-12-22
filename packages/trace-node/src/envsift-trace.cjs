@@ -170,6 +170,11 @@ function packageFromPath(file) {
   return first || "app"
 }
 
+// Vite bundles your config, and what it imports from the project, into
+// `.vite-temp` to run it. That code is yours, but its lines are not.
+const VITE_CONFIG =
+  /^(.*\/)node_modules\/\.vite-temp\/([^/]+)\.timestamp-[^/]*$/
+
 // Stack frames repeat on every read, so each file is described once.
 const described = new Map()
 
@@ -177,7 +182,11 @@ function describeFile(file) {
   let info = described.get(file)
   if (!info) {
     const by = packageFromPath(file)
-    info = { by, shown: by === null ? undefined : displayFile(file) }
+    const config =
+      by === null ? null : VITE_CONFIG.exec(toPath(file).replaceAll("\\", "/"))
+    info = config
+      ? { by: "app", shown: displayFile(config[1] + config[2]), bundled: true }
+      : { by, shown: by === null ? undefined : displayFile(file) }
     described.set(file, info)
   }
   return info
@@ -242,7 +251,7 @@ function callerFromSites(sites, through) {
     if (!at || isHook(at.file)) {
       continue
     }
-    const { by, shown } = describeFile(at.file)
+    const { by, shown, bundled } = describeFile(at.file)
     if (by === null) {
       via = internalFrame(at.file, via)
       continue
@@ -250,7 +259,7 @@ function callerFromSites(sites, through) {
     const caller = {
       by,
       file: shown,
-      line: at.line ?? undefined,
+      line: bundled ? undefined : (at.line ?? undefined),
       column: site.getColumnNumber?.() ?? undefined,
       via,
     }

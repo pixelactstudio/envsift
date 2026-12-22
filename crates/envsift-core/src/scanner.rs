@@ -31,6 +31,7 @@ pub const SKIP_DIRS: &[&str] = &[
     ".svelte-kit",
     ".turbo",
     ".venv",
+    ".yarn",
     "__pycache__",
     "build",
     "coverage",
@@ -125,11 +126,18 @@ impl Usage {
     /// What the file is for. Someone who runs the app does not need a variable whose usages are
     /// all [`Scope::Test`] or [`Scope::Ci`], so the smallest scope of a name tells.
     pub fn scope(&self) -> Scope {
-        let path = self.file.to_ascii_lowercase();
+        Scope::of(&self.file)
+    }
+}
+
+impl Scope {
+    /// What a file is for, from its path relative to the root.
+    pub(crate) fn of(path: &str) -> Self {
+        let path = path.to_ascii_lowercase();
         let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
         let is_in = |names: &[&str]| folders.split('/').any(|folder| names.contains(&folder));
         if is_in(CI_DIRS) || matches!(name, "action.yml" | "action.yaml") {
-            return Scope::Ci;
+            return Self::Ci;
         }
         let word = name.split(['.', '-']).next().unwrap_or_default();
         let is_marked = |marks: &[&str]| marks.iter().any(|mark| name.contains(mark));
@@ -145,7 +153,7 @@ impl Usage {
             ])
             || name.starts_with("test_")
             || word == "conftest";
-        if is_test { Scope::Test } else { Scope::App }
+        if is_test { Self::Test } else { Self::App }
     }
 }
 
@@ -323,6 +331,7 @@ mod tests {
         write(root, "src/app.tsx", client);
         write(root, "node_modules/pkg/index.js", "process.env.DEP\n");
         write(root, "dist/out.js", "process.env.BUILT\n");
+        write(root, ".yarn/releases/yarn.cjs", "process.env.YARN\n");
         write(root, "ignored/file.js", "process.env.IGNORED\n");
         write(root, ".gitignore", "ignored/\n");
         write(root, "README.md", "process.env.NOT_CODE\n");

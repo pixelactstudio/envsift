@@ -7,7 +7,7 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 - [Terminal app](#terminal-app): `ui`
 - [Global flags and exit codes](#global-flags-and-exit-codes)
 - [Env files](#env-files)
-- [Understand](#understand): `scan`, `why`, `report`
+- [Understand](#understand): `scan`, `why`, `report`, `fix`
 - [Share](#share): `send`, `open`, `key`
 - [Team](#team): `team`, `run`
 - [AI agents](#ai-agents): `agent`, `exec`, `mcp`, `mask`
@@ -93,6 +93,10 @@ example `\u{1b}`.
 Apart from `envsift open`, which prints what you decrypt, commands never print values in full.
 Where one shows a value it is masked, for example `sk_t••••abc`.
 
+Names of files, folders and variables are quoted in the commands that EnvSift shows for copying,
+also in `--json`. Where no quotes make a name safe, such as one with a line break, there is no
+command.
+
 ## Env files
 
 These files count as env files, up to eight folders below the root:
@@ -168,9 +172,10 @@ anything: `envsift scan 'STRIPE_*'`.
 | `--app <NAME\|DIR>` | Only one app, by package name or folder. Inside an app this is the default. |
 
 Variables that the system, a platform or a tool sets, such as `NODE_ENV` or `VERCEL_URL`, are never
-missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, that
-appears anywhere in the code, or whose env file only goes to containers (`env_file` in a Compose
-file) is never unused.
+missing or undocumented. A name that a schema calls optional or gives a default is not undocumented
+either: an empty line for it in an env file would take the place of the default. A name that a
+library may read by itself, such as `AWS_REGION`, that appears anywhere in the code, or whose env
+file only goes to containers (`env_file` in a Compose file) is never unused.
 
 Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
@@ -232,21 +237,28 @@ envsift why NEXT_PUBLIC_API_URL --mode production
 ### `envsift report`
 
 ```text
-envsift report [--html <FILE>] [--json-file <FILE>] [--no-open] [--port <N>] [--machine]
-               [--trace <FILE>]
+envsift report [--app <NAME|DIR>] [--html <FILE>] [--json-file <FILE>] [--no-open] [--port <N>]
+               [--machine] [--trace <FILE>]
 ```
 
-Builds a report of the project's env setup and opens it in your browser: env files, variables
-per file, usages, findings (missing from `.env.example`, unused, secrets with a public prefix,
-the same secret in several environments, weak values, expiring keys, committed env files, live
-keys in development and more) and a score from 0 to 100 with a grade. The report holds names,
-value shapes and salted fingerprints, never values.
+Says how the env setup of the project is doing: a score from 0 to 100 with a grade, what each
+point was lost for, and the command that solves it. Then it opens the full report in your browser:
+apps, env files, variables per file, usages and findings. The report holds names, what values look
+like and salted fingerprints, never values or parts of them.
+
+In a repository with several apps each app has a score of its own. Inside an app, or with `--app`,
+the report is only about that app. Files that could not be read are named, because their variables
+are missing.
+
+A repository without env files, such as a fresh clone, is "not set up yet". The score is then about
+what is in the repository, and the next step is `envsift setup`.
 
 By default it serves the report on `127.0.0.1` (random port) until you press Ctrl-C. With
 `--html` or `--json-file` it writes the file instead and does not start a server.
 
 | Flag                 | Effect                                                   |
 | -------------------- | -------------------------------------------------------- |
+| `--app <NAME\|DIR>`  | Look at one app of the repository, by name or folder.    |
 | `--html <FILE>`      | Write a self-contained HTML report.                      |
 | `--json-file <FILE>` | Write the report JSON.                                   |
 | `--no-open`          | Serve without opening a browser.                         |
@@ -254,15 +266,78 @@ By default it serves the report on `127.0.0.1` (random port) until you press Ctr
 | `--machine`          | Include secrets exposed on this machine (see `exposed`). |
 | `--trace <FILE>`     | Merge a runtime trace recorded with `envsift trace`.     |
 
+#### The score
+
+It starts at 100. Names that a list lacks cost their share of the points the list is worth. For
+everything else the first problem of a kind costs most, and there is a limit for each kind and
+severity, so that one long list does not hide everything else. Information costs nothing.
+
+| Problem                                                                                                                                       | Severity | Points                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------- |
+| A key or a database address in git, or sent to the browser                                                                                    | critical | 40, then 15 each, at most 70 |
+| A password in git, a live key in a development file, an expired value, one secret for development and production, a placeholder in production | high     | 15, then 5 each, at most 30  |
+| A value the code needs, a typo in a name, a broken line, a file with secrets that git does not ignore, a live key in `.env`                   | medium   | 6, then 2 each, at most 15   |
+| A name set twice, a placeholder in development                                                                                                | low      | 2, then 1 each, at most 10   |
+| Names that no example file lists, names that `turbo.json` does not list                                                                       | low      | their share of 10            |
+| Names in example files that nothing reads                                                                                                     | low      | their share of 5             |
+
+A template is not a leak, unless it holds a real key. Files that projects keep in git on purpose
+(`.env.development`, `.env.test`, `*.defaults`) are only a problem when they hold a key; passwords
+of a local database are normal there. `turbo.json` counts where the project lists names in it and
+does not run in loose mode.
+
 Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written or the server cannot
 start. `--machine` names the places where secrets lie, so an AI agent is refused it.
 
-`--json`: prints the full report (schema in `packages/rules/report.schema.json`) and exits
-without serving. A JSON file you write with `--json-file` can be opened on
-[envsift.damnlabs.com/report](https://envsift.damnlabs.com/report).
+`--json`: prints the full report (schema in `packages/rules/report.schema.json`, version 2) and
+exits without serving. A JSON file you write with `--json-file` can be opened on
+[envsift.damnlabs.com/report](https://envsift.damnlabs.com/report), also one from an older version.
 
 ```sh
 envsift report --html envsift-report.html
+```
+
+### `envsift fix`
+
+```text
+envsift fix [NAME]... [--only <KIND>] [--dry-run] [-y|--yes] [--app <NAME|DIR>]
+```
+
+Does what `envsift report` asks for. It shows the exact lines of each change and asks before it
+makes it. Values are never changed and never shown (`…` stands for one). When a file changed after
+you saw the plan, nothing is written.
+
+| Kind        | What it does                                                                         | `--yes` |
+| ----------- | ------------------------------------------------------------------------------------ | ------- |
+| `example`   | Adds names that the code reads to the example file of the app, or makes one.         | yes     |
+| `gitignore` | Adds env files that git could pick up to `.gitignore`.                               | yes     |
+| `turbo`     | Adds names to the list in `turbo.json` that the project already uses. Comments stay. | yes     |
+| `git`       | Takes env files with secrets out of git, keeps them here and ignores them.           | asks    |
+| `rename`    | Renames a variable with a typo to the name the code reads. Its value stays.          | asks    |
+| `stale`     | Removes names that nothing reads from example files.                                 | asks    |
+
+`NAME` keeps the changes about these variables; `*` stands for anything, as in `scan`.
+
+| Flag                | Effect                                                      |
+| ------------------- | ----------------------------------------------------------- |
+| `--only <KIND>`     | Only these kinds of changes. Repeat it, or use commas.      |
+| `--dry-run`         | Show every change and make none.                            |
+| `--yes`             | Make the changes that only add names. The others still ask. |
+| `--app <NAME\|DIR>` | Look at one app of the repository, by name or folder.       |
+
+AI agents can run `envsift fix --yes`: it only adds names. Everything else is refused for them, and
+without a terminal it is left for later.
+
+A file that a link leads out of the repository is never changed.
+
+Exit codes: 0, 1 when a change could not be made (the others still are), 2 for a bad project root.
+
+`--json`: `{"root", "fixes": [{"kind", "title", "file", "names", "isSafe", "warning"?, "command"?,
+"changedFile", "changes": [{"line", "before"?, "after"?}], "done", "error"?: {"kind", "message",
+"why", "next"}}]}`. Without `--yes` nothing is changed.
+
+```sh
+envsift fix --only example,turbo --yes
 ```
 
 ## Share
@@ -572,12 +647,18 @@ envsift trace --compare <OLD> <NEW>
 ```
 
 Runs a command and records which env files load, which variables are read and which programs
-are started, and by whom: your app, a named npm package or Python distribution (with version,
-file and line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`,
+are started, and by whom: your app, a named npm, JSR or Python package (with version, file and
+line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`,
 Node.js 16 and newer), `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so`
 (found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing
 off). The trace holds names, callers, file paths and program names, never values or a program's
 arguments.
+
+Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
+adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
+Bun cannot be traced: `Bun.env` cannot be watched. When Bun runs code (not only a `node` script
+through `bun run`), or Deno records nothing, the result says so, never reports that all is well,
+and `--save` and `--check` fail.
 
 The command reads your secrets itself, so its output is scrubbed like
 [`envsift exec`](#envsift-exec)'s: secrets appear as `[NAME]`, and an agent sees no more than
@@ -623,8 +704,8 @@ trace file. `--compare` reads two trace files (`--out` of earlier runs) and runs
 
 Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
 did something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
-Node.js or Python process besides the package manager could be traced, for example when
-`npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
+Node.js, Python or Deno process besides the package manager could be traced, or when part of the
+run could not be seen, for example when `npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
 its install scripts, so one that runs none passes. Ctrl-C stops a server and the result follows.
 
 `--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
@@ -670,8 +751,9 @@ Not checked: code a bundler copies into your app's own output counts as your app
 does this, `next dev` keeps the package names); Next.js middleware and `runtime = "edge"`
 routes read a copy of the environment that is not watched; printing `process.env` with
 `console.log` or `util.inspect` is not seen; what a started program then does with the
-variables; native programs and package managers are not packages; Bun and Deno are not traced;
-and Turborepo's strict mode drops `PYTHONPATH`, so Python tasks under it are not traced.
+variables; native programs and package managers are not packages; and Turborepo's strict mode
+drops `PYTHONPATH` and `BUN_OPTIONS`, so Python tasks under it are not traced and Bun there goes
+unnoticed (add `BUN_OPTIONS` to `globalPassThroughEnv`).
 `structuredClone(process.env)` fails under the trace.
 
 ## Protect this machine and repository
@@ -957,7 +1039,7 @@ pull request's base branch, or `origin`'s default branch) and reports:
 - variables that code starts to read and that no example file (`.env.example`, `.env.schema`) or
   team file lists, with the example file they belong in and whether the app stops without them. In a
   repository with several apps that is the file of the app that reads them. A variable that moved
-  to another file is not new.
+  to another file is not new, and one that a schema calls optional or gives a default can stay out.
 - names in example files that lost their last reader, or were added without one. They are a warning
   and do not fail the check.
 - new variables that `turbo.json` does not list for an app that reads them, as a warning.
@@ -978,8 +1060,9 @@ Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a 
 outside a git repository or when the base is not found.
 
 `--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
-apps, documented, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
-driftErrors, unreadable: [{ file, reason }], passed }`.
+apps, documented, optional, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
+driftErrors, unreadable: [{ file, reason }], passed }`. A variable is missing when it is neither
+`documented` nor `optional`.
 
 The [GitHub Action](./github-action.md) runs this command on pull requests.
 

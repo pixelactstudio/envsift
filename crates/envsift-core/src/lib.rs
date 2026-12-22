@@ -24,6 +24,7 @@
 //! - [`frameworks::detect`] and [`frameworks::resolve`] explain which env file wins for a variable.
 //! - [`report::ReportBuilder`] builds the report (names, shapes and fingerprints only).
 //! - [`redact::mask`] shortens a value for display, for example `sk_l••••9F2`.
+//! - [`quote::quote_name`] makes a file, folder or variable name safe in a command people copy.
 //! - [`schema::parse`] reads `.env.example` decorators; [`compose::parse`] reads compose services
 //!   and [`compose::propose`] suggests local connection values from them.
 //! - [`needs::find`] tells which variables the code needs to start.
@@ -46,6 +47,7 @@ pub mod loader;
 pub mod needs;
 pub mod parser;
 pub mod project;
+pub mod quote;
 pub mod redact;
 pub mod report;
 pub mod rules;

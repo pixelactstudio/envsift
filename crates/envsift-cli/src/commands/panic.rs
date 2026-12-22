@@ -69,7 +69,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     ctx.output.page(&file_page(&files));
-    print_purge(ctx.output, &commands, &history::bfg_command(&paths));
+    let bfg = history::bfg_command(&paths);
+    print_purge(ctx.output, &commands, bfg.as_deref());
     checklist.save(git.dir())?;
     if !args.yes && interactive() && checklist.pending() > 0 {
         ask(ctx.output, &mut checklist, git.dir())?;
@@ -118,10 +119,11 @@ fn purge_commands(paths: &[String]) -> Vec<String> {
     if paths.is_empty() {
         return Vec::new();
     }
-    vec![
-        history::filter_repo_command(paths),
-        "git push --force --all && git push --force --tags".to_owned(),
-    ]
+    let Some(filter) = history::filter_repo_command(paths) else {
+        return Vec::new();
+    };
+    let push = "git push --force --all && git push --force --tags";
+    vec![filter, push.to_owned()]
 }
 
 /// One section per committed file: its commits and what they held.
@@ -162,19 +164,24 @@ fn file_page(files: &[CommittedFile]) -> Page {
     page
 }
 
-fn print_purge(output: Output, commands: &[String], bfg: &str) {
+fn print_purge(output: Output, commands: &[String], bfg: Option<&str>) {
     output.line("");
     output.line("Remove the files from every commit (install git-filter-repo first):");
+    if commands.is_empty() {
+        output.line("    There is no command to copy: a file has a name that is not safe in one.");
+    }
     // Printed unwrapped, so that they can be copied.
     for command in commands {
         output.line(&format!("    {command}"));
     }
-    output.line("Or with BFG (matches file names anywhere):");
-    // The files that were found: a pattern like `.env*` would delete templates too.
-    output.line(&format!(
-        "    {bfg} && git reflog expire --expire=now --all"
-    ));
-    output.line("    git gc --prune=now --aggressive");
+    if let Some(bfg) = bfg {
+        output.line("Or with BFG (matches file names anywhere):");
+        // The files that were found: a pattern like `.env*` would delete templates too.
+        output.line(&format!(
+            "    {bfg} && git reflog expire --expire=now --all"
+        ));
+        output.line("    git gc --prune=now --aggressive");
+    }
     output.warn(
         "History rewrites change commit IDs: collaborators must re-clone or reset to it. \
          Forks, open pull requests and caches can keep old copies.",

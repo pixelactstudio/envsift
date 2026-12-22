@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use envsift_core::parser::parse;
+use envsift_core::quote::quote_name;
 use envsift_core::rules::{Severity, rules};
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -232,18 +233,19 @@ fn parse_name_status(fields: &[String]) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// `git filter-repo` command that removes the paths from every commit.
-pub fn filter_repo_command(paths: &[String]) -> String {
+/// `git filter-repo` command that removes the paths from every commit. `None` when a path cannot
+/// be part of a command.
+pub fn filter_repo_command(paths: &[String]) -> Option<String> {
     let mut command = "git filter-repo --invert-paths".to_owned();
     for path in paths {
-        command.push_str(" --path ");
-        command.push_str(&shell_quote(path));
+        command.push(' ');
+        command.push_str(&option("--path", path)?);
     }
-    command
+    Some(command)
 }
 
-/// BFG alternative (matches file names, not paths).
-pub fn bfg_command(paths: &[String]) -> String {
+/// BFG alternative (matches file names, not paths). `None` like above.
+pub fn bfg_command(paths: &[String]) -> Option<String> {
     let mut names: Vec<&str> = paths
         .iter()
         .map(|path| path.rsplit('/').next().unwrap_or(path))
@@ -255,19 +257,19 @@ pub fn bfg_command(paths: &[String]) -> String {
     } else {
         format!("{{{}}}", names.join(","))
     };
-    format!("bfg --delete-files {}", shell_quote(&pattern))
+    let files = option("--delete-files", &pattern)?;
+    Some(format!("bfg {files}"))
 }
 
-/// Quotes a word for POSIX shells when it needs it.
-fn shell_quote(word: &str) -> String {
-    let plain = word
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || "._-/".contains(character));
-    if plain {
-        word.to_owned()
+/// An option with a name from the repository. Both tools compare names as git writes them, so
+/// one that looks like an option comes after a `=` and not with `./` in front.
+fn option(option: &str, name: &str) -> Option<String> {
+    let quoted = quote_name(name)?;
+    Some(if name.starts_with(['-', ':']) {
+        format!("{option}={}", quoted.replacen("./", "", 1))
     } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
+        format!("{option} {quoted}")
+    })
 }
 
 #[cfg(test)]
@@ -296,13 +298,26 @@ mod tests {
 
     #[test]
     fn builds_purge_commands() {
-        let paths = vec![".env".to_owned(), "apps/x y/.env.local".to_owned()];
-        let filter = filter_repo_command(&paths);
-        let expected = "git filter-repo --invert-paths --path .env --path 'apps/x y/.env.local'";
-        assert_eq!(filter, expected);
-        let bfg = "bfg --delete-files '{.env,.env.local}'";
-        assert_eq!(bfg_command(&paths), bfg);
-        assert_eq!(bfg_command(&paths[..1]), "bfg --delete-files .env");
+        let commands = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            (filter_repo_command(&paths), bfg_command(&paths))
+        };
+        let quote = if cfg!(windows) { '"' } else { '\'' };
+        let expected = format!(
+            "git filter-repo --invert-paths --path .env --path {quote}apps/x y/.env.local{quote}"
+        );
+        let bfg = format!("bfg --delete-files {quote}{{.env,.env.local}}{quote}");
+        let expected = (Some(expected), Some(bfg));
+        assert_eq!(commands(&[".env", "apps/x y/.env.local"]), expected);
+
+        let (filter, bfg) = commands(&["-rf/-x.env"]);
+        let expected = "git filter-repo --invert-paths --path=-rf/-x.env";
+        assert_eq!(filter.as_deref(), Some(expected));
+        assert_eq!(bfg.as_deref(), Some("bfg --delete-files=-x.env"));
+
+        let (filter, bfg) = commands(&["new\nline/.env"]);
+        assert_eq!(filter, None);
+        assert_eq!(bfg.as_deref(), Some("bfg --delete-files .env"));
     }
 
     #[test]

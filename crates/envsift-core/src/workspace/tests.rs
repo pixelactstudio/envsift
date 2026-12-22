@@ -212,7 +212,10 @@ fn a_single_project_is_one_app() {
 #[test]
 fn knows_which_library_reads_a_file() {
     let (_dir, workspace) = workspace(&[
-        ("web/package.json", r#"{"name": "web", "dependencies": {"next": "15", "vite": "8"}}"#),
+        (
+            "web/package.json",
+            r#"{"name": "web", "dependencies": {"next": "15", "vite": "8"}}"#,
+        ),
         ("worker/package.json", r#"{"name": "worker"}"#),
         ("worker/wrangler.toml", "name = \"worker\"\n"),
         ("shop/manage.py", ""),

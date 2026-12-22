@@ -14,20 +14,26 @@ type ParserCase = {
   }
 }
 
-const fixturesDirectory = new URL("../../../fixtures/env/", import.meta.url)
-const cases = readdirSync(fixturesDirectory)
-  .filter((file) => file.endsWith(".json"))
-  .sort()
-  .map((file) => {
-    const parserCase = JSON.parse(
-      readFileSync(new URL(file, fixturesDirectory), "utf8")
-    ) as ParserCase
-    return [file, parserCase] as const
-  })
+function casesIn(folder: string) {
+  const directory = new URL(`../../../fixtures/${folder}/`, import.meta.url)
+  return readdirSync(directory)
+    .filter((file) => file.endsWith(".json"))
+    .sort()
+    .map((file) => {
+      const parserCase = JSON.parse(
+        readFileSync(new URL(file, directory), "utf8")
+      ) as ParserCase
+      return [`${folder}/${file}`, parserCase] as const
+    })
+}
+
+const keyCases = casesIn("env/key-blocks")
+const cases = [...casesIn("env"), ...keyCases]
 
 describe("shared parser fixtures", () => {
   it("finds the fixture files", () => {
-    expect(cases.length).toBeGreaterThan(0)
+    expect(cases.length).toBeGreaterThan(keyCases.length)
+    expect(keyCases.length).toBeGreaterThanOrEqual(16)
   })
 
   it.each(cases)("%s", (_file, parserCase) => {
