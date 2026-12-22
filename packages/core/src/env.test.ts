@@ -9,6 +9,7 @@ import {
   generateExample,
   mergeEnvs,
   parseEnv,
+  pickAssignments,
 } from "./env"
 
 /**
@@ -243,6 +244,21 @@ describe("ENV helpers", () => {
         expect(generateExample(source, true)).not.toMatch(/MIIEvQ|dGFpbA/)
       }
     }
+  })
+
+  it("picks assignments as they are written, without comments", () => {
+    const source = [
+      "# why",
+      "export A='two words' # note",
+      "B=1",
+      "A=last#x",
+      'C="x',
+      'y" # c',
+    ].join("\n")
+    expect(pickAssignments(source, new Set(["A", "C"]))).toBe(
+      'A=last\nC="x\ny"\n'
+    )
+    expect(pickAssignments(source, new Set(["B"]))).toBe("B=1\n")
   })
 
   it("leaves the lines of a commented key where they are", () => {

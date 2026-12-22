@@ -1,6 +1,6 @@
 import { ENV_KEY_PATTERN, UNQUOTED_ENV_VALUE_PATTERN } from "./constants"
 import { DEFAULT_SECRET_RULES } from "./default-rules"
-import { BEGIN, isKeyLine, keyBlockEnd } from "./key-block"
+import { BEGIN, isKeyLine, keyBlock } from "./key-block"
 
 export type EnvEntry = {
   key: string
@@ -34,6 +34,8 @@ type ParsedEntry = EnvEntry & {
   exported: boolean
   /** What follows the value on its last line: spacing and a comment, or "". */
   comment: string
+  /** The assignment as it is written, up to where its value ends. */
+  written: string
 }
 
 const INVALID_LINE = "Expected a KEY=value assignment."
@@ -85,6 +87,8 @@ function readValue(
 ): {
   value: string
   end: number
+  /** Where the value ends, quotes included. */
+  stop: number
   comment?: string
   hashCuts?: boolean
   error?: string
@@ -102,11 +106,9 @@ function readValue(
     const lastEnd = lineEnd(text, closing)
     const rest = text.slice(closing + 1, lastEnd).trimEnd()
     // `encodeEntry` ends a value with a backslash like this; it is not a comment.
-    const comment =
-      value.endsWith("\\") && rest.startsWith(` #${quote}.`)
-        ? rest.slice(4)
-        : rest
-    return { value, end: lastEnd, comment }
+    const marked = value.endsWith("\\") && rest.startsWith(` #${quote}.`)
+    const comment = marked ? rest.slice(4) : rest
+    return { value, end: lastEnd, stop: closing + (marked ? 5 : 1), comment }
   }
 
   const hash = raw.indexOf("#")
@@ -116,7 +118,7 @@ function readValue(
     // Without a value, `# note` needs its space back: `A=# note` reads as text elsewhere.
     const comment =
       hash === -1 ? "" : (cut ? "" : " ") + raw.slice(cut.length).trimEnd()
-    return { value: cut, end, comment, hashCuts }
+    return { value: cut, end, stop: start + cut.length, comment, hashCuts }
   }
 
   // The quotes do not add up. Like dotenv: take the line, without the quotes when the same
@@ -125,6 +127,7 @@ function readValue(
   return {
     value: decode(wrapped ? cut.slice(1, -1) : cut),
     end,
+    stop: start + cut.length,
     error: raw.indexOf(quote, 1) === -1 ? UNCLOSED_QUOTE : TEXT_AFTER_QUOTE,
   }
 }
@@ -174,7 +177,7 @@ function parseSource(source: string) {
       if (isText) {
         issues.push({ severity: "error", line, message: INVALID_LINE })
       }
-      const end = keyBlockEnd(text, start, firstEnd) ?? firstEnd
+      const end = keyBlock(text, start, firstEnd)?.end ?? firstEnd
       const lastLine = line + text.slice(start, end).split("\n").length - 1
       for (let below = line + 1; below <= lastLine; below += 1) {
         keyText.add(below)
@@ -186,14 +189,13 @@ function parseSource(source: string) {
 
     const key = match[2]
     const read = readValue(text, start + match[0].length, firstEnd)
-    const blockEnd = keyBlockEnd(text, start, read.end)
-    const end = blockEnd ?? read.end
+    const block = keyBlock(text, start, read.end)
+    const end = block?.end ?? read.end
     const lastLine = line + text.slice(start, end).split("\n").length - 1
     const count = (counts.get(key) ?? 0) + 1
     counts.set(key, count)
 
-    const error =
-      read.error ?? (blockEnd === undefined ? undefined : UNQUOTED_KEY)
+    const error = read.error ?? (block ? UNQUOTED_KEY : undefined)
     if (error) {
       issues.push({ severity: "error", line, key, message: error })
     }
@@ -216,6 +218,7 @@ function parseSource(source: string) {
       lastLine,
       exported: Boolean(match[1]),
       comment: read.comment ?? "",
+      written: text.slice(start, (block ?? read).stop),
     })
     start = end + 1
     line = lastLine + 1
@@ -500,6 +503,19 @@ export function formatEnvFile(
     duplicates: document.duplicateKeys.length,
     comments,
   }
+}
+
+/**
+ * The assignments of `names` as they are written, without the comments around them, as
+ * `envsift send --only` sends them. When a name is set twice, the last one counts.
+ */
+export function pickAssignments(source: string, names: ReadonlySet<string>) {
+  const { entries } = parseSource(source)
+  const last = new Set(uniqueEntries(entries))
+  return entries
+    .filter((entry) => names.has(entry.key) && last.has(entry))
+    .map((entry) => `${entry.written}\n`)
+    .join("")
 }
 
 export function formatEnv(entries: Array<Pick<EnvEntry, "key" | "value">>) {

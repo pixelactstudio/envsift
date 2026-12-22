@@ -114,13 +114,24 @@ function linesBelow(lines: string[]) {
 }
 
 /**
- * Where the block ends that begins in `text[start, end)`, which are whole lines, and does
- * not end there.
+ * The block that begins in `text[start, end)`, which are whole lines, and does not end
+ * there: `end` is where its last line ends, `stop` where only a comment can follow.
  */
-export function keyBlockEnd(text: string, start: number, end: number) {
+export function keyBlock(text: string, start: number, end: number) {
   if (end >= text.length || !OPEN.test(text.slice(start, end))) return undefined
   const below = text.slice(end + 1).split("\n")
   const count = linesBelow(below)
   if (!count) return undefined
-  return below.slice(0, count).reduce((at, line) => at + line.length + 1, end)
+  const stopped = below
+    .slice(0, count)
+    .reduce((at, line) => at + line.length + 1, end)
+  const lastStart = text.lastIndexOf("\n", stopped - 1) + 1
+  const last = text.slice(lastStart, stopped)
+  const marker = END.exec(last)
+  const hash = last.indexOf(
+    "#",
+    marker ? marker.index + marker[0].length : last.length
+  )
+  const value = hash === -1 ? last : last.slice(0, hash)
+  return { end: stopped, stop: lastStart + value.trimEnd().length }
 }
