@@ -13,7 +13,7 @@ use crate::ops::ai::Tool;
 use crate::ops::exposed::{Exposed, Exposure, Location, Source, places};
 use crate::ops::home_dir;
 use crate::tui::app::{Action, Effect};
-use crate::tui::look::{Canvas, List, ListId, Rows, cells, ends, focus};
+use crate::tui::look::{Canvas, List, ListId, Rows, behind, cells, ends, focus};
 use crate::tui::project::tone;
 use crate::ui::{
     Block, Pairs, Text, Tone, accent, bad, bar, dim, good, mark, plural, score, strong, warn,
@@ -285,7 +285,10 @@ fn headline(result: &Exposed, width: usize) -> Vec<Text> {
         0 => warn("! ") + strong("No secret outside of your env files in what could be read"),
         _ => {
             let line = bad("✗ ") + strong(plural(found, "secret")) + " outside of your env files";
-            ends(&line, score(result.score.value), width)
+            let bar = score(result.score.value);
+            let is_wide = line.width() + bar.width() < width;
+            let short = dim(format!("{}/100", result.score.value));
+            ends(&line, if is_wide { bar } else { short }, width)
         }
     };
     let mut lines = vec![first.shorten(width)];
@@ -293,8 +296,8 @@ fn headline(result: &Exposed, width: usize) -> Vec<Text> {
     let (seen, urgent) = (count(seen_by_ai), count(is_urgent));
     if urgent > 0 {
         let line =
-            format!("  {seen} went to an AI, {urgent} of them still in use. Rotate those first.");
-        lines.push(bad(line).shorten(width));
+            format!("{seen} went to an AI, {urgent} of them still in use. Rotate those first.");
+        lines.extend(behind(&Text::from("  "), &bad(line), width));
     } else if seen > 0 {
         lines.push(dim(format!(
             "  {seen} went to an AI, none is in your env files any more."

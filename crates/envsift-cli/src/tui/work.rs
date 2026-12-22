@@ -473,7 +473,7 @@ fn check_link(root: &Path, file: &Path) -> Result<(), CliError> {
     let file = file.display();
     Err(
         CliError::failed("outside", format!("{file} leads out of this project"))
-            .next_step("nothing was written; change that file in your editor"),
+            .why("nothing was written, edit it yourself"),
     )
 }
 

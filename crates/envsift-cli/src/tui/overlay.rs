@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use super::app::{Action, Effect, Secret, Tab};
 use super::fuzzy;
 use super::input::Input;
-use super::look::{Canvas, List, ListId, Rows, cells, ends};
+use super::look::{Canvas, List, ListId, Rows, cells, chunks, ends};
 use super::project::{Filter, Fix, Project};
 use super::screens::step_for;
 use crate::commands::fix;
@@ -91,10 +91,7 @@ impl Overlay {
 
     /// Lines that envsift can change.
     pub fn change(fix: Box<fix::Fix>) -> Self {
-        Self::Change(Change {
-            fix,
-            list: List::default(),
-        })
+        Self::Change(Change { fix, top: 0 })
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Outcome {
@@ -376,7 +373,8 @@ impl Edit {
 /// Shows the lines that a change is about, and asks before it is made.
 pub struct Change {
     fix: Box<fix::Fix>,
-    list: List,
+    /// First visible line.
+    top: usize,
 }
 
 impl Change {
@@ -390,18 +388,21 @@ impl Change {
         }
     }
 
-    /// The lines that go and come. Values in them are hidden already.
-    fn lines(&self) -> Vec<Text> {
-        let changes = self.fix.changes.iter();
-        let lines = changes.flat_map(|change| {
-            let line = |sign: Text, text: &String| {
-                dim(format!("{:>3} ", change.line)) + sign + " " + Text::from(text)
-            };
-            let before = change.before.as_ref().map(|text| line(bad("-"), text));
-            let after = change.after.as_ref().map(|text| line(good("+"), text));
-            before.into_iter().chain(after)
-        });
-        lines.collect()
+    /// The lines that go and come, completely. Values in them are hidden already.
+    fn lines(&self, width: usize) -> Vec<Text> {
+        let mut lines = Vec::new();
+        for change in &self.fix.changes {
+            let sides = [(bad("- "), &change.before), (good("+ "), &change.after)];
+            for (sign, text) in sides {
+                let mut start = dim(format!("{:>3} ", change.line)) + sign;
+                let room = width.saturating_sub(start.width());
+                for part in text.iter().flat_map(|text| chunks(text, room)) {
+                    let next = Text::from(" ".repeat(start.width()));
+                    lines.push(std::mem::replace(&mut start, next) + part);
+                }
+            }
+        }
+        lines
     }
 
     fn key(&mut self, key: KeyEvent) -> Outcome {
@@ -409,7 +410,7 @@ impl Change {
             return Outcome::Done(Effect::Change(self.fix.clone()));
         }
         if let Some(step) = step_for(key) {
-            self.list.step(step, self.lines().len());
+            self.top = step.scroll(self.top);
         }
         Outcome::Stay
     }
@@ -422,15 +423,18 @@ impl Change {
             below.extend((warn("! ") + marked(warning)).wrap(room));
         }
         below.push(Text::new());
-        let mut hints = vec![("↑↓", "scroll"), ("esc", "cancel")];
-        if let Some((_, key)) = self.apply_key() {
-            hints.insert(0, (key, "change it"));
-        }
-        below.push(keys(&hints));
-
-        let lines = self.lines();
-        let most = canvas.area().height.saturating_sub(cells(below.len()) + 4);
+        let lines = self.lines(room);
+        let most = canvas.area().height.saturating_sub(cells(below.len()) + 5);
         let shown = cells(lines.len()).min(most).max(1);
+        let mut hints = Vec::new();
+        if let Some((_, key)) = self.apply_key() {
+            hints.push((key, "change it"));
+        }
+        if usize::from(shown) < lines.len() {
+            hints.push(("↑↓", "scroll"));
+        }
+        hints.push(("esc", "cancel"));
+        below.push(keys(&hints));
         let note = if self.fix.is_safe {
             "only adds names"
         } else {
@@ -438,16 +442,14 @@ impl Change {
         };
         let height = shown + cells(below.len()) + 2;
         let area = canvas.popup(width, height, &marked(&self.fix.title), &dim(note));
-        let list = Rect {
+        let text = Rect {
             height: shown,
             ..area
         };
-        let rows = Rows {
-            count: lines.len(),
-            height: 1,
-            draw: &|row, width| vec![lines[row].shorten(width)],
-        };
-        canvas.list(list, &mut self.list, ListId::Places, false, &rows);
+        let shown_lines = usize::from(shown);
+        self.top = self.top.min(lines.len().saturating_sub(shown_lines));
+        canvas.lines(text, &lines[self.top..]);
+        canvas.scrollbar(text, self.top, shown_lines, lines.len());
         let rest = Rect {
             y: area.y + shown,
             height: area.height.saturating_sub(shown),

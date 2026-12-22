@@ -22,7 +22,9 @@ use crate::broker::status::Status;
 use crate::commands::agent;
 use crate::ops::home_dir;
 use crate::tui::app::{Action, Effect};
-use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
+use crate::tui::look::{
+    Canvas, List, ListId, Rows, Step, behind, cells, chunks, ends, fill, focus,
+};
 use crate::ui::{Block, Pairs, Text, Tone, accent, bad, dim, good, plural, strong, warn};
 
 /// How long `t` allows, in minutes.
@@ -152,21 +154,12 @@ impl Agents {
             if let Some(decision) = decision {
                 return self.answer(decision, now, is_focused);
             }
-            match step_for(key) {
-                Some(Step::Up) => self.top = self.top.saturating_sub(1),
-                Some(Step::Down) => self.top = self.top.saturating_add(1),
-                Some(Step::PageUp | Step::First) => self.top = 0,
-                Some(Step::PageDown | Step::Last) => self.top = usize::MAX,
-                None => {}
+            if let Some(step) = step_for(key) {
+                self.top = step.scroll(self.top);
             }
         } else if let Some(step) = step_for(key) {
             if self.has_status {
-                self.status_top = match step {
-                    Step::Up => self.status_top.saturating_sub(1),
-                    Step::Down => self.status_top.saturating_add(1),
-                    Step::PageUp | Step::First => 0,
-                    Step::PageDown | Step::Last => usize::MAX,
-                };
+                self.status_top = step.scroll(self.status_top);
             } else {
                 self.list.step(step, self.entries.len());
             }
@@ -307,11 +300,11 @@ impl Agents {
         if self.waiting.is_empty() {
             match (is_wide, self.has_status) {
                 (true, _) => {
-                    self.draw_log(canvas, left);
+                    self.draw_log(canvas, left, true);
                     self.draw_status(canvas, right);
                 }
                 (false, true) => self.draw_status(canvas, area),
-                (false, false) => self.draw_log(canvas, area),
+                (false, false) => self.draw_log(canvas, area, false),
             }
             return;
         }
@@ -319,7 +312,7 @@ impl Agents {
             self.since = Some(now);
         }
         if is_wide {
-            self.draw_log(canvas, left);
+            self.draw_log(canvas, left, false);
             self.draw_question(canvas, right, is_focused);
             return;
         }
@@ -339,7 +332,7 @@ impl Agents {
         };
         self.draw_question(canvas, top, is_focused);
         if below.height > 0 {
-            self.draw_log(canvas, below);
+            self.draw_log(canvas, below, false);
         }
     }
 
@@ -442,7 +435,8 @@ impl Agents {
         canvas.text(inner, body.height + 1, &hints);
     }
 
-    fn draw_log(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect) {
+    /// `has_status` says whether the status is on the screen too.
+    fn draw_log(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect, has_status: bool) {
         let has_details = area.height >= DETAILS + 6 && !self.entries.is_empty();
         let height = if has_details { DETAILS } else { 0 };
         let top = Rect {
@@ -452,7 +446,7 @@ impl Agents {
         let is_hot = self.waiting.is_empty() && !self.has_status;
         let note = dim(plural(self.entries.len(), "run"));
         let inner = canvas.panel(top, &Text::from("Activity"), &note, focus(is_hot));
-        let status = self.remarks(usize::from(inner.width));
+        let status = self.remarks(usize::from(inner.width), has_status);
         canvas.lines(inner, &status);
         let used = cells(status.len());
         let list = Rect {
@@ -504,7 +498,7 @@ impl Agents {
     }
 
     /// What a person should know before the log, and a blank line.
-    fn remarks(&self, width: usize) -> Vec<Text> {
+    fn remarks(&self, width: usize, has_status: bool) -> Vec<Text> {
         let mut lines = Vec::new();
         let now = now_unix();
         if let Some(status) = &self.status {
@@ -516,7 +510,7 @@ impl Agents {
             let known = ["envsift agent resume", "envsift agent approve"];
             let gaps = status.gaps.iter();
             let mut gaps = gaps.filter(|gap| !known.contains(&gap.command.as_str()));
-            if let Some(gap) = gaps.next() {
+            if let Some(gap) = gaps.next().filter(|_| !has_status) {
                 let more = match gaps.count() {
                     0 => String::new(),
                     more => format!("  +{more} more"),
@@ -544,14 +538,13 @@ impl Agents {
 
 /// Something to know with what it is about, below it when there is no room next to it.
 fn remark(title: &str, about: &str, width: usize) -> Vec<Text> {
-    let title = warn("! ") + title;
-    let about = dim(about);
-    if title.width() + 2 + about.width() <= width {
-        return vec![title + "  " + about];
+    let (title, about) = (Text::from(title), dim(about));
+    if title.width() + about.width() + 4 <= width {
+        return vec![warn("! ") + title + "  " + about];
     }
-    let below = about.wrap(width.saturating_sub(2)).into_iter();
-    let below = below.map(|line| Text::from("  ") + line);
-    title.wrap(width).into_iter().chain(below).collect()
+    let mut lines = behind(&warn("! "), &title, width);
+    lines.extend(behind(&Text::from("  "), &about, width));
+    lines
 }
 
 /// How many variables a command gets, and their names as far as they fit into `width` columns.
@@ -574,18 +567,12 @@ fn gets(question: &Question, width: usize) -> Text {
     text
 }
 
-fn no_runs() -> Vec<Text> {
-    let mut lines = vec![
+fn no_runs() -> [Text; 3] {
+    [
         Text::new(),
         strong("No agent ran anything yet"),
         dim("Commands that agents run with `envsift exec` show up here, live."),
-    ];
-    if cfg!(target_os = "linux") {
-        lines.push(Text::new());
-        lines.push(dim("Start an agent so that it cannot open env files:"));
-        lines.push(accent("→ ") + "envsift agent run -- claude");
-    }
-    lines
+    ]
 }
 
 /// One run: when, what came of it, the command, how many secrets were hidden, and the project

@@ -14,7 +14,7 @@ use crate::error::CliError;
 use crate::tui::app::{Action, Effect};
 use crate::tui::fuzzy;
 use crate::tui::input::Input;
-use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, ends, focus};
+use crate::tui::look::{Canvas, List, ListId, Rows, Step, behind, cells, ends, focus};
 use crate::ui::{Block, Pairs, Text, accent, bad, dim, good, marked, plural, strong, warn};
 
 /// Lines of the box below the list, with the border.
@@ -426,7 +426,8 @@ impl Trace {
         let is_variable = |row: &&Row| matches!(row, Row::Variable(_));
         let count = if self.query.is_empty() {
             let variables = self.rows.iter().filter(is_variable).count();
-            dim(plural(variables, "variable") + " read")
+            let verb = if self.is_partly_unseen() { "seen" } else { "read" };
+            dim(format!("{} {verb}", plural(variables, "variable")))
         } else {
             accent(self.rows.len().to_string()) + dim(" found")
         };
@@ -440,22 +441,22 @@ impl Trace {
         if !files.is_empty() {
             lines.push((dim("Loaded ") + files).shorten(width));
         }
-        for text in self.verdict(data) {
-            lines.extend(text.wrap(width));
+        for (mark, text) in self.verdict(data) {
+            lines.extend(behind(&mark, &text, width));
         }
         lines
     }
 
-    /// What the run says about packages, and which code was not seen.
-    fn verdict(&self, data: &TraceData) -> Vec<Text> {
+    /// What the run says about packages, and which code was not seen. Each with its mark.
+    fn verdict(&self, data: &TraceData) -> Vec<(Text, Text)> {
         let is_running = self.is_running();
         // Deno tells what it read a little later, so only the end shows that it did not.
         let unseen = data.summary.unseen.iter();
         let unseen = unseen.filter(|runtime| !is_running || **runtime == Runtime::Bun);
-        let mut lines: Vec<Text> = unseen
+        let mut lines: Vec<(Text, Text)> = unseen
             .map(|runtime| {
                 let (what, why) = why_unseen(*runtime);
-                warn("! ") + strong(what) + ". " + marked(why)
+                (warn("! "), strong(what) + ". " + marked(why))
             })
             .collect();
         // Nothing may look like a clean result next to it.
@@ -466,11 +467,14 @@ impl Trace {
         let packages = packages.filter(|row| matches!(row, Row::Package(_)));
         let is_filtered = !self.query.is_empty();
         lines.push(match (data.traced, is_running) {
-            (false, true) => dim("Waiting for a Node.js, Python or Deno program to start."),
+            (false, true) => {
+                let text = "Waiting for a Node.js, Python or Deno program to start.";
+                (Text::new(), dim(text))
+            }
             (false, false) => {
-                warn("! ")
-                    + "Nothing was traced. It has to start a Node.js, Python or Deno program \
-                       besides the package manager."
+                let text = "Nothing was traced. It has to start a Node.js, Python or Deno program \
+                            besides the package manager.";
+                (warn("! "), Text::from(text))
             }
             (true, _) if !data.needs_review.is_empty() => {
                 let count = if is_filtered {
@@ -478,13 +482,21 @@ impl Trace {
                 } else {
                     plural(packages.count(), "package")
                 };
-                warn("! ") + strong(count) + " can see secrets. Check that this is expected."
+                let text = strong(count) + " can see secrets. Check that this is expected.";
+                (warn("! "), text)
             }
-            (true, true) => dim("No package did anything that needs a look so far."),
+            (true, true) => {
+                let text = "No package did anything that needs a look so far.";
+                (Text::new(), dim(text))
+            }
             (true, false) if data.allow_file.is_some() => {
-                good("✓ ") + "Packages did only what you allowed."
+                let text = "Packages did only what you allowed.";
+                (good("✓ "), Text::from(text))
             }
-            (true, false) => good("✓ ") + "No package read a secret it should not need.",
+            (true, false) => {
+                let text = "No package read a secret it should not need.";
+                (good("✓ "), Text::from(text))
+            }
         });
         lines
     }

@@ -603,6 +603,26 @@ fn a_change_is_shown_before_it_is_made() {
 }
 
 #[test]
+fn a_long_line_of_a_change_is_shown_completely() {
+    let names: Vec<String> = (0..60).map(|at| format!("process.env.NAME_{at:02}")).collect();
+    let (_dir, project) = read_files(&[
+        ("package.json", r#"{"name":"a","scripts":{"dev":"node a.js"}}"#),
+        ("a.js", &format!("use({})\n", names.join(", "))),
+        ("turbo.json", r#"{"globalEnv":["NAME_00"]}"#),
+        (".env", &names.join("=1\n").replace("process.env.", "")),
+    ]);
+    let mut driver = Driver::with(&Arc::new(project), Theme::plain());
+    driver.press(KeyCode::Enter);
+    let first = driver.screen();
+    assert!(first.contains("\"NAME_01\""), "{first}");
+    assert!(!first.contains("NAME_59"), "{first}");
+    assert!(first.contains("↑↓ scroll"), "{first}");
+    driver.press(KeyCode::End);
+    let last = driver.screen();
+    assert!(last.contains("NAME_59"), "{last}");
+}
+
+#[test]
 fn a_change_of_what_is_there_needs_its_own_key() {
     let (_dir, project) = read_files(&[
         ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
