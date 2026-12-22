@@ -267,7 +267,10 @@ mod tests {
         status.runs.locked = 14;
         assert!(first(&status).contains("Agents here work in a lock"));
         for (since, expected) in [
-            (iso_from_unix(now_unix() - 130), "paused all agents 2 min ago. They"),
+            (
+                iso_from_unix(now_unix() - 130),
+                "paused all agents 2 min ago. They",
+            ),
             // The file is there, but nobody can read it.
             (String::new(), "paused all agents. They"),
         ] {
