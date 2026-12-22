@@ -6,9 +6,9 @@ Variable                            Where           Uses  First seen
 BUILD_ID                            build              1  next.config.mjs:4
 DATABASE_URL                        server             1  lib/db.ts:1
 JWT_SIGNING_KEY                     server             1  lib/auth.ts:1
-NEXT_PUBLIC_API_URL                 server             1  app/page.tsx:6
+NEXT_PUBLIC_API_URL                 client             1  app/page.tsx:6
 NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY  client             1  components/checkout-button.tsx:3
 SESSION_SECRET                      server             1  lib/auth.ts:1
 STRIPE_SECRET_KEY                   server, client     2  app/api/checkout/route.ts:3
 
-7 variables, 8 mentions in 6 files · 2 client, 5 server
+7 variables, 8 mentions in 6 files · 3 client, 4 server

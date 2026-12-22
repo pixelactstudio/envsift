@@ -29,6 +29,9 @@ const TEMPLATE_WORDS: &[&str] = &[
     "example", "sample", "template", "dist", "defaults", "schema",
 ];
 
+/// What stands between the words of a name: `.env.example`, `.env-example`, `.env_example`.
+const SEPARATORS: [char; 3] = ['.', '-', '_'];
+
 /// One parsed env file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvFile {
@@ -95,10 +98,23 @@ fn is_template_word(word: &str) -> bool {
         .any(|known| known.eq_ignore_ascii_case(word))
 }
 
+/// The environment that a word in a file name stands for.
+fn known_environment(word: &str) -> Option<&'static str> {
+    match word.to_ascii_lowercase().as_str() {
+        "local" => Some("local"),
+        "dev" | "develop" | "development" => Some("development"),
+        "prod" | "production" => Some("production"),
+        "test" | "testing" => Some("test"),
+        "stage" | "staging" => Some("staging"),
+        _ => None,
+    }
+}
+
 /// Whether a file name is an env file's: `.env`, `.env.<something>`, `.dev.vars` (Cloudflare),
-/// `.dev.vars.<something>`, `<something>.env` and its templates, but not an encrypted copy.
+/// `.dev.vars.<something>`, `<something>.env`, `.env-<environment>` and their templates, also
+/// without the first dot (`env.example`), but not an encrypted copy.
 pub fn is_env_file_name(name: &str) -> bool {
-    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let (_, extension) = name.rsplit_once('.').unwrap_or((name, ""));
     let dotted = [".env", ".dev.vars"].into_iter().any(|prefix| {
         name.strip_prefix(prefix)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
@@ -106,15 +122,31 @@ pub fn is_env_file_name(name: &str) -> bool {
     if dotted {
         return !ENCRYPTED_EXTENSIONS.contains(&extension);
     }
-    let is_copy = extension == "local" || is_template_word(extension);
-    extension == "env" || (is_copy && stem.strip_suffix(".env").is_some())
+    if extension == "env" {
+        return true;
+    }
+    let Some((base, word)) = name.rsplit_once(SEPARATORS) else {
+        return false;
+    };
+    if is_template_word(word) {
+        // `env.example`, `env.production.example`
+        let environment = base.strip_prefix("env").map(|rest| {
+            let rest = rest.strip_prefix(SEPARATORS).unwrap_or(rest);
+            rest.is_empty() || known_environment(rest).is_some()
+        });
+        return environment == Some(true) || is_env_file_name(base);
+    }
+    // Other words can mean anything, such as the `.env-cmdrc` of env-cmd.
+    let is_dotted = matches!(base, ".env" | ".dev.vars");
+    (is_dotted && known_environment(word).is_some()) || (word == "local" && is_env_file_name(base))
 }
 
-/// Whether an env file name is a template's: `.env.example`, `.env.staging.sample`,
+/// Whether an env file name is a template's: `.env.example`, `.env-staging.sample`,
 /// `docker.env.template` or `.example.env`.
 fn is_template_name(name: &str) -> bool {
     let label = name.strip_suffix(".env").unwrap_or(name);
-    label.rsplit('.').next().is_some_and(is_template_word)
+    let mut words = label.rsplit(SEPARATORS);
+    words.next().is_some_and(is_template_word)
 }
 
 /// Environment of an env file from its name.
@@ -134,19 +166,14 @@ pub fn environment_of(file_name: &str) -> String {
         let stem = file_name.strip_suffix(".env").unwrap_or(file_name);
         (stem, false)
     };
-    let label = label.strip_prefix('.').unwrap_or(label);
+    let label = label.strip_prefix(SEPARATORS).unwrap_or(label);
     let base = label.strip_suffix(".local").unwrap_or(label);
-    let environment = match base.to_ascii_lowercase().as_str() {
+    let environment = known_environment(base).unwrap_or(match base {
         "" => "default",
-        "local" => "local",
-        "dev" | "develop" | "development" => "development",
-        "prod" | "production" => "production",
-        "test" | "testing" => "test",
-        "stage" | "staging" => "staging",
         word if is_template_word(word) => "local",
         _ if is_environment => base,
         _ => "default",
-    };
+    });
     environment.to_owned()
 }
 
@@ -159,9 +186,14 @@ pub fn main_example<'a>(files: impl IntoIterator<Item = &'a EnvFile>) -> Option<
         .filter(|file| file.is_example())
         .min_by_key(|file| {
             let name = file.file_name();
-            let word = name.strip_prefix(".env.").unwrap_or(name);
+            // `example` for `.env.example`, `.env-example` and `env.example`.
+            let word = name.trim_start_matches('.').strip_prefix("env");
+            let word = word.and_then(|rest| rest.strip_prefix(SEPARATORS));
+            let word = word.unwrap_or(name);
             let rank = TEMPLATE_WORDS.iter().position(|known| *known == word);
-            let label = word.rsplit_once('.').map_or(word, |(label, _)| label);
+            let label = word
+                .rsplit_once(SEPARATORS)
+                .map_or(word, |(label, _)| label);
             let fallback = if matches!(label, "dev" | "development" | "local") {
                 TEMPLATE_WORDS.len()
             } else if label.contains("test") || label.contains("e2e") {
@@ -441,6 +473,16 @@ mod tests {
             (".dev.vars", "development"),
             (".dev.vars.production", "production"),
             (".dev.vars.example", "example"),
+            (".env-template", "example"),
+            (".env_example", "example"),
+            (".env.dist", "example"),
+            (".env-production.sample", "example"),
+            ("env.example", "example"),
+            ("env-sample", "example"),
+            ("example.env", "example"),
+            (".env-local", "local"),
+            (".env-prod", "production"),
+            (".env_staging.local", "staging"),
         ];
         for (name, environment) in cases {
             assert_eq!(environment_of(name), environment, "{name}");
@@ -459,6 +501,20 @@ mod tests {
             "docker.env.example",
             "docker.env.local",
             ".example.env",
+            "example.env",
+            ".env-template",
+            ".env-example",
+            ".env_example",
+            ".env.dist",
+            ".env.sample",
+            ".env.production-example",
+            ".env-staging.example",
+            "env.example",
+            "env-sample",
+            "env.production.template",
+            ".env-local",
+            ".env-production",
+            ".env_dev.local",
         ];
         for name in env_files {
             assert!(is_env_file_name(name), "{name}");
@@ -470,6 +526,13 @@ mod tests {
             "env.ts",
             "docker.env.ts",
             ".dev.varsity",
+            ".env-cmdrc",
+            ".env-cmdrc.example",
+            "env.d.ts",
+            "env.local",
+            "env.js.example",
+            "environment.example",
+            "example",
         ] {
             assert!(!is_env_file_name(name), "{name}");
         }
@@ -494,6 +557,11 @@ mod tests {
         let files = discover(root).unwrap();
         assert_eq!(best(&files).as_deref(), Some(".env.example"));
         assert_eq!(best(&files[..1]), None);
+
+        fs::remove_file(root.join(".env.example")).unwrap();
+        write(root, ".env-template", "A=\n");
+        let files = discover(root).unwrap();
+        assert_eq!(best(&files).as_deref(), Some(".env-template"));
     }
 
     #[test]

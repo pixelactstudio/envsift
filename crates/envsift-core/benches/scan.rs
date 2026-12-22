@@ -18,14 +18,34 @@ use envsift_core::scanner::{ScanOptions, scan};
 const DIRECTORIES: usize = 50;
 const FILES_PER_DIRECTORY: usize = 100;
 
-/// One file body per language the scanner reads. `NAME` becomes a variable name.
-const SOURCES: [(&str, &str); 6] = [
+/// One file body per way the scanner reads code. `NAME` becomes a variable name.
+const SOURCES: [(&str, &str); 11] = [
     ("ts", "export const value = process.env.NAME ?? \"\";\n"),
     ("tsx", "\"use client\";\nconst v = import.meta.env.NAME;\n"),
+    (
+        "mjs",
+        "const env = process.env;\nconst { NAME } = env;\nenv.NAME;\n",
+    ),
+    (
+        "js",
+        "const s = z.object({ NAME: z.string() });\ns.parse(process.env);\n",
+    ),
+    ("jsx", "export const Nothing = () => <p>{`${1}`}</p>;\n"),
     ("py", "import os\n\nVALUE = os.getenv(\"NAME\")\n"),
     ("go", "package main\n\nvar value = os.Getenv(\"NAME\")\n"),
     ("rb", "VALUE = ENV.fetch(\"NAME\")\n"),
-    ("sh", "#!/bin/sh\necho \"$NAME\"\n"),
+    (
+        "sh",
+        "#!/bin/sh\nLOCAL=\"$NAME\"\necho \"$LOCAL ${NAME:-x}\"\n",
+    ),
+    (
+        "dockerfile",
+        "ARG NAME\nENV A=1 \\\n    B=2\nRUN echo $NAME\n",
+    ),
+    (
+        "yml",
+        "apiVersion: v1\nkind: Pod\nspec:\n  env:\n    - name: NAME\n",
+    ),
 ];
 
 fn source(index: usize) -> (&'static str, String) {

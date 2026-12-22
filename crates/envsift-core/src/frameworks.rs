@@ -21,6 +21,9 @@ pub const FRAMEWORKS_JSON: &str = include_str!("../../../packages/rules/framewor
 /// Placeholder for the mode in load order entries.
 const MODE_PLACEHOLDER: &str = "{mode}";
 
+/// Default mode of frameworks that run without one until something sets it.
+const NO_MODE: &str = "unset";
+
 /// Dependency sections of `package.json`.
 pub(crate) const NPM_SECTIONS: &[&str] = &[
     "dependencies",
@@ -81,7 +84,8 @@ pub struct Framework {
     /// Variable or flag that selects the mode, for example `NODE_ENV`.
     #[serde(default)]
     pub mode_variable: Option<String>,
-    /// Mode used when none is given.
+    /// Mode used when none is given. `unset` when there is none until something sets it; then
+    /// the files with `{mode}` in their name do not count.
     pub default_mode: String,
     /// Env files from highest to lowest precedence; `{mode}` is the mode.
     #[serde(default)]
@@ -118,6 +122,12 @@ impl Framework {
             .iter()
             .map(|file| file.replace(MODE_PLACEHOLDER, mode))
             .collect()
+    }
+
+    /// Whether a file of the load order is loaded alone: once it exists, the files after it do
+    /// not count. Wrangler reads no `.env` next to a `.dev.vars`.
+    pub fn loads_alone(&self, file: &str) -> bool {
+        self.exclusive || file.starts_with(".dev.vars")
     }
 
     /// The public prefix of `name` in this framework, if any.
@@ -349,18 +359,21 @@ pub fn resolve_with(
     let mode = mode.unwrap_or(&framework.default_mode).to_owned();
     let at_root = |path: &str| files.iter().find(|file| file.path == path);
     let mut candidates = Vec::new();
-    let mut loaded_one = false;
+    let mut alone: Option<String> = None;
     let paths = framework.files_for(&mode);
     for (template, path) in framework.load_order.iter().zip(paths) {
+        if mode == NO_MODE && template.contains(MODE_PLACEHOLDER) {
+            continue;
+        }
         let file = at_root(&path);
         let status = if mode == "test" && framework.skip_in_test.contains(template) {
             CandidateStatus::Skipped(format!("{path} is not loaded in the test mode"))
         } else if file.is_none() {
             CandidateStatus::Missing
-        } else if framework.exclusive && loaded_one {
-            CandidateStatus::NotLoaded(format!("{} loads only one env file", framework.name))
+        } else if let Some(only) = &alone {
+            CandidateStatus::NotLoaded(format!("{} loads only {only}", framework.name))
         } else {
-            loaded_one = true;
+            alone = framework.loads_alone(&path).then(|| path.clone());
             CandidateStatus::Loaded
         };
         let entry = file.and_then(|file| file.document.get(variable)).cloned();
@@ -401,7 +414,9 @@ mod tests {
     use super::*;
 
     fn write(root: &Path, path: &str, text: &str) {
-        fs::write(root.join(path), text).unwrap();
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
     fn ids(root: &Path) -> Vec<&'static str> {
@@ -530,13 +545,103 @@ mod tests {
         let dir = project(&[(".env", "A=base\n"), (".env.local", "B=local\n")]);
         let files = discover(dir.path()).unwrap();
         let laravel = framework("laravel").unwrap();
-        let resolution = resolve_with(laravel, &files, "A", None);
-        assert_eq!(resolution.mode, "local");
+        let resolution = resolve_with(laravel, &files, "A", Some("local"));
         assert_eq!(winner(&resolution), None);
         assert!(matches!(
             resolution.candidates[1].status,
             CandidateStatus::NotLoaded(_)
         ));
+    }
+
+    #[test]
+    fn files_with_a_mode_need_one() {
+        let dir = project(&[
+            (".env", "A=base\n"),
+            (".env.local", "A=local\n"),
+            (".dev.vars", "A=base\n"),
+            (".dev.vars.development", "A=development\n"),
+        ]);
+        let files = discover(dir.path()).unwrap();
+        for (id, file) in [("laravel", ".env"), ("cloudflare-workers", ".dev.vars")] {
+            let resolution = resolve_with(framework(id).unwrap(), &files, "A", None);
+            assert_eq!(winner(&resolution), Some(file), "{id}");
+            assert_eq!(resolution.candidates[0].file, file, "{id}");
+        }
+    }
+
+    #[test]
+    fn wrangler_merges_env_files_without_dev_vars() {
+        let wrangler = framework("cloudflare-workers").unwrap();
+        let dir = project(&[
+            (".env", "A=base\nB=base\n"),
+            (".env.local", "A=local\n"),
+            (".env.staging", "A=staging\n"),
+        ]);
+        let files = discover(dir.path()).unwrap();
+        let find = |name: &str, mode: Option<&str>| resolve_with(wrangler, &files, name, mode);
+        assert_eq!(winner(&find("A", None)), Some(".env.local"));
+        assert_eq!(winner(&find("B", None)), Some(".env"));
+        assert_eq!(winner(&find("A", Some("staging"))), Some(".env.staging"));
+
+        write(dir.path(), ".dev.vars", "A=vars\n");
+        let files = discover(dir.path()).unwrap();
+        assert_eq!(
+            winner(&resolve_with(wrangler, &files, "A", None)),
+            Some(".dev.vars")
+        );
+        assert_eq!(winner(&resolve_with(wrangler, &files, "B", None)), None);
+    }
+
+    #[test]
+    fn picks_the_framework_that_loads_env_files() {
+        let cases: &[(&[(&str, &str)], &str)] = &[
+            // Plain Vite apps with Svelte have this file too.
+            (
+                &[
+                    ("package.json", r#"{"devDependencies":{"vite":"8"}}"#),
+                    ("svelte.config.js", ""),
+                ],
+                "vite",
+            ),
+            (&[("src/app.html", "")], "sveltekit"),
+            (
+                &[(
+                    "package.json",
+                    r#"{"dependencies":{"expo":"58","vite":"8"}}"#,
+                )],
+                "expo",
+            ),
+            (
+                &[(
+                    "package.json",
+                    r#"{"dependencies":{"@tanstack/react-start":"1","vite":"8"}}"#,
+                )],
+                "tanstack-start",
+            ),
+            (
+                &[(
+                    "composer.json",
+                    r#"{"require":{"symfony/framework-bundle":"8"}}"#,
+                )],
+                "symfony",
+            ),
+            (
+                &[("requirements.txt", "flask==3\npython-dotenv\n")],
+                "flask",
+            ),
+            (
+                &[(
+                    "package.json",
+                    r#"{"dependencies":{"hono":"4"},"devDependencies":{"@types/bun":"1"}}"#,
+                )],
+                "bun",
+            ),
+            (&[("angular.json", "{}")], "generic"),
+        ];
+        for (files, expected) in cases {
+            let dir = project(files);
+            assert_eq!(primary(&detect(dir.path())).unwrap().id, *expected);
+        }
     }
 
     #[test]

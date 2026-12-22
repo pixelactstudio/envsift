@@ -392,7 +392,7 @@ impl Workspace {
                     continue;
                 }
                 self.add_file(found, &path, reason);
-                if framework.exclusive {
+                if framework.loads_alone(template) {
                     break;
                 }
             }
@@ -491,7 +491,7 @@ fn workspace_kind(folder: &Path) -> Option<WorkspaceKind> {
 }
 
 /// Text of a file that is not unreasonably large.
-fn read_small(path: &Path) -> Option<String> {
+pub(crate) fn read_small(path: &Path) -> Option<String> {
     let is_small = fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_FILE_BYTES);
     let bytes = is_small.then(|| fs::read(path).ok()).flatten()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -514,7 +514,7 @@ fn ancestors(folder: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Whether `path` is `folder` or below it. Both are relative to the root.
-fn contains(folder: &str, path: &str) -> bool {
+pub(crate) fn contains(folder: &str, path: &str) -> bool {
     folder.is_empty()
         || path
             .strip_prefix(folder)
@@ -522,7 +522,7 @@ fn contains(folder: &str, path: &str) -> bool {
 }
 
 /// `path` as seen from `folder`, relative to the root. `path` stays inside the root.
-fn join(folder: &str, path: &str) -> String {
+pub(crate) fn join(folder: &str, path: &str) -> String {
     resolve(folder, path).unwrap_or_default()
 }
 

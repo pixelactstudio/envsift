@@ -29,6 +29,18 @@ pub(crate) fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches([' ', '\t']).len()
 }
 
+/// Lines with the byte offset where each starts, without line endings.
+pub(crate) fn lines_with_offsets(text: &str) -> Vec<(usize, &str)> {
+    let mut offset = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len();
+            (start, line.trim_end_matches(['\n', '\r']))
+        })
+        .collect()
+}
+
 /// Maps byte offsets to 1-based line numbers.
 #[derive(Debug, Clone)]
 pub(crate) struct LineIndex {
