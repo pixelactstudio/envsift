@@ -361,6 +361,8 @@ fn reads_only_one_env_file_without_a_project() {
 
     fs::remove_file(setup.work.path().join(".env")).unwrap();
     setup.write("package.json", r#"{"dependencies":{"next":"16.0.0"}}"#);
+    // Without it, the root of a repository with other packages is no app of its own.
+    setup.write("next.config.js", "");
     let merged = setup.open(&[link, "--merge", "--yes"]);
     assert!(merged.status.success(), "{}", stderr(&merged));
     assert_eq!(setup.read(".env.local"), "TOKEN=t\n");
