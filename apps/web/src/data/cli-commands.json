@@ -23,6 +23,13 @@
   ],
   "commands": [
     {
+      "name": "agent status",
+      "usage": "envsift agent status",
+      "summary": "See what is protected from AI agents in this project and what is not, with the command that closes each gap.",
+      "example": "envsift agent status",
+      "group": "agents"
+    },
+    {
       "name": "agent init",
       "usage": "envsift agent init [--yes]",
       "summary": "Set up a project for AI agents: the MCP server, Claude Code deny rules and instructions in AGENTS.md. Shows a diff and asks first.",
@@ -38,8 +45,8 @@
     },
     {
       "name": "exec",
-      "usage": "envsift exec [--env <name>] [--identity <file>] [--raw] -- <command>",
-      "summary": "Run a command with your env values. Secrets in its output are replaced with [NAME] and every run is logged. envsift run is another name.",
+      "usage": "envsift exec [--env <name>] [--identity <file>] [--raw] [--fake-keys] -- <command>",
+      "summary": "Run a command with your env values. Agents get fake API keys, and the real ones only go into requests to the right host. Secrets in the output are replaced with [NAME]. envsift run is another name.",
       "example": "envsift exec -- npm test",
       "group": "agents"
     },
@@ -60,7 +67,7 @@
     {
       "name": "agent revoke",
       "usage": "envsift agent revoke [<env>]",
-      "summary": "End the grant for one environment, or all grants.",
+      "summary": "End the grant for one environment, or all grants. Without a name it also forgets the hosts you agreed to.",
       "example": "envsift agent revoke production",
       "group": "agents"
     },
@@ -76,6 +83,20 @@
       "usage": "envsift agent trust",
       "summary": "Review rules in .envsift/agent.toml that give agents more access, and let them count.",
       "example": "envsift agent trust",
+      "group": "agents"
+    },
+    {
+      "name": "agent pause",
+      "usage": "envsift agent pause",
+      "summary": "Keep every agent on this machine from your values until you turn them on again. Only works in your own terminal.",
+      "example": "envsift agent pause",
+      "group": "agents"
+    },
+    {
+      "name": "agent resume",
+      "usage": "envsift agent resume",
+      "summary": "Let agents work again after envsift agent pause. Only works in your own terminal.",
+      "example": "envsift agent resume",
       "group": "agents"
     },
     {
@@ -328,6 +349,13 @@
       "usage": "envsift panic [--file <path>] [--yes]",
       "summary": "Committed a .env? Find it in history, print purge commands and walk through rotating each secret.",
       "example": "envsift panic --file .env.production",
+      "group": "protect"
+    },
+    {
+      "name": "panic done",
+      "usage": "envsift panic done <variable>...",
+      "summary": "Tick secrets off the rotation checklist once they are rotated.",
+      "example": "envsift panic done STRIPE_SECRET_KEY",
       "group": "protect"
     },
     {

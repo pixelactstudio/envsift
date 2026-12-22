@@ -76,6 +76,9 @@ pub struct Entry {
     pub env: String,
     /// Names of the variables given to the command.
     pub variables: Vec<String>,
+    /// The ones among them that were fakes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fake: Vec<String>,
     /// The program (argv[0]).
     pub command: String,
     /// The whole command line, with secrets replaced.
@@ -84,6 +87,9 @@ pub struct Entry {
     /// Who started it, for example `Claude Code`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
+    /// Whether it came from inside a lock (`envsift agent run`).
+    #[serde(default)]
+    pub locked: bool,
     /// What happened.
     pub outcome: Outcome,
     /// Why it was allowed, when it ran.
@@ -95,6 +101,27 @@ pub struct Entry {
     /// How many secrets were replaced in its output.
     #[serde(default)]
     pub hidden: usize,
+    /// What became of its requests with keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<KeyUse>,
+}
+
+/// Requests to one host that had the same outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyUse {
+    /// Names of the keys. Empty when a request was refused before anybody looked for keys.
+    pub keys: Vec<String>,
+    /// The host, with the port unless it is 443.
+    pub host: String,
+    /// `swapped` (the real key went out), `kept-fake`, `hidden` (the answer had the real key in
+    /// it) or `refused`.
+    pub action: String,
+    /// Why, for example `wrong-host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// How many requests.
+    pub requests: usize,
 }
 
 impl Entry {
@@ -108,13 +135,16 @@ impl Entry {
             project: project.to_string_lossy().into_owned(),
             env: env.to_owned(),
             variables: Vec::new(),
+            fake: Vec::new(),
             command: program.to_owned(),
             command_line: shorten(command_line, MAX_COMMAND_LINE),
             caller: None,
+            locked: false,
             outcome: Outcome::NotGranted,
             approval: None,
             exit_code: None,
             hidden: 0,
+            uses: Vec::new(),
         }
     }
 }
@@ -173,13 +203,22 @@ mod tests {
             project: "/work/app".into(),
             env: "development".into(),
             variables: vec!["API_TOKEN".into()],
+            fake: vec!["API_TOKEN".into()],
             command: command.into(),
             command_line: format!("{command} --flag"),
             caller: Some("Codex".into()),
+            locked: true,
             outcome,
             approval: exit_code.map(|_| Approval::Policy),
             exit_code,
             hidden: 2,
+            uses: vec![KeyUse {
+                keys: vec!["API_TOKEN".into()],
+                host: "api.example.com".into(),
+                action: "swapped".into(),
+                reason: None,
+                requests: 3,
+            }],
         }
     }
 

@@ -16,6 +16,8 @@ pub mod live;
 mod print;
 mod versions;
 
+pub(crate) use hooks::cache_dir;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -53,10 +55,15 @@ const NOTHING_TRACED: &str = "nothing was traced, so no package could be checked
 const NOTHING_TRACED_WHY: &str = "The hooks need a Node.js, Python or Deno process besides the \
                                   package manager, and some task runners drop PYTHONPATH.";
 const NOTHING_TRACED_NEXT: &str = "trace the command that starts your app, such as `node app.js`";
-/// The same for a run with code that was not watched.
-const UNSEEN_WHY: &str = "Bun code cannot be traced, and Deno records what it reads only from \
-                          version 2.5 on, not on Windows.";
-const UNSEEN_NEXT: &str = "run that part with Node.js, or trace the rest on its own";
+/// The same for a run with code that was not watched: why, and what to do.
+const UNSEEN_BUN: [&str; 2] = [
+    "Bun code cannot be traced: `Bun.env` cannot be watched.",
+    "run that part with Node.js, or trace the rest on its own",
+];
+const UNSEEN_DENO: [&str; 2] = [
+    "Deno records what it reads only from version 2.5 on, not on Windows.",
+    "use Deno 2.5 or newer on Linux or macOS, or trace the rest on its own",
+];
 
 /// Its ` -- ` is how `envsift trace npm start` gets told where the command belongs.
 const USAGE: &str = "envsift trace [OPTIONS] -- <COMMAND>...\n       \
@@ -409,7 +416,7 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
         return Ok((exit_code, false));
     }
     // The command reads the project's secrets itself, so they are hidden like `exec` does.
-    let scrubber = values::scrub_set(ctx, None, None, &[])?;
+    let scrubber = values::scrub_set(ctx, None, None, None)?;
     let mut launch = Launch::from(command);
     let stdout: Box<dyn Write + Send> = if output.is_json() {
         Box::new(io::stderr())
@@ -556,6 +563,7 @@ fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliErro
         allow_file: allow_name(args).display().to_string(),
         save: suggest(ctx, args, "--save"),
         check: suggest(ctx, args, "--check"),
+        fake: print::envsift_line(&ctx.root, &["exec", "--fake-keys"], &args.command),
         verbose: output.is_verbose(),
         narrowed: args.package.is_some() || args.var.is_some(),
     };
@@ -636,8 +644,10 @@ fn status(args: &TraceArgs, data: &TraceData) -> CommandResult {
             "checked"
         };
         let message = format!("part of the run could not be seen, so it was not {done}");
-        let error = CliError::failed("trace_unseen", message).why(UNSEEN_WHY);
-        return Err(error.next_step(UNSEEN_NEXT));
+        let bun = data.summary.unseen.contains(&Runtime::Bun);
+        let [why, next] = if bun { UNSEEN_BUN } else { UNSEEN_DENO };
+        let error = CliError::failed("trace_unseen", message).why(why);
+        return Err(error.next_step(next));
     }
     if nothing_to_check(args, data) {
         let error = CliError::failed("trace_empty", NOTHING_TRACED);

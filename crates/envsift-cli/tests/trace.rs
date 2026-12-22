@@ -442,6 +442,7 @@ fn saves_package_access_and_checks_it() {
                  node_modules/tiny-analytics/index.js:5\n";
     assert!(text.contains(found), "{text}");
     assert!(text.contains("envsift trace --save -- sh -c"), "{text}");
+    assert!(text.contains("envsift exec --fake-keys -- sh -c"), "{text}");
 
     // `--quiet` still says what failed, and `--json` lists it.
     let quiet = replay(
@@ -532,4 +533,6 @@ fn a_run_with_code_that_was_not_seen_is_neither_checked_nor_saved() {
     assert_eq!(checked.status.code(), Some(3), "{checked:?}");
     let shown = String::from_utf8_lossy(&checked.stderr);
     assert!(shown.contains("could not be seen"), "{shown}");
+    // Only the runtime that was there is explained.
+    assert!(!shown.contains("Deno"), "{shown}");
 }

@@ -12,7 +12,7 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-use crate::hosts::Target;
+use crate::hosts::host_in;
 use crate::keys::Places;
 
 /// How many characters carry the checksum. Fewer random characters than this are not enough for
@@ -136,7 +136,8 @@ impl Unfaked {
 /// Decides what to do with a variable, from the provider rules. `var` looks up other variables
 /// of the same environment: the key of a Supabase project belongs to the host in `SUPABASE_URL`.
 /// Such a host lands in [`FakeSecret::asked_hosts`], because whoever can write that variable
-/// could name a host of their own. A key that names its project itself ignores the variables.
+/// could name a host of their own. Without the variable there is no host at all, until a person
+/// names one. A key that names its project itself ignores the variables.
 pub fn plan(name: &str, value: &str, var: &dyn Fn(&str) -> Option<String>) -> Plan {
     let found = rules().find_named(name, value);
     // Part of a longer value, for example of a JSON document, is not a key by itself. Some keys
@@ -158,10 +159,9 @@ pub fn plan(name: &str, value: &str, var: &dyn Fn(&str) -> Option<String>) -> Pl
     let mut asked_hosts: Vec<AskedHost> = Vec::new();
     if hosts.is_empty() {
         for variable in &rule.host_vars {
-            let Some(target) = var(variable).and_then(|text| Target::from_address(&text)) else {
+            let Some(host) = var(variable).and_then(|text| host_in(&text)) else {
                 continue;
             };
-            let host = target.to_string();
             if asked_hosts.iter().all(|asked| asked.host != host) {
                 asked_hosts.push(AskedHost {
                     host,
@@ -170,7 +170,9 @@ pub fn plan(name: &str, value: &str, var: &dyn Fn(&str) -> Option<String>) -> Pl
             }
         }
     }
-    if (hosts.is_empty() && asked_hosts.is_empty()) || whole.is_none() {
+    // Without the variable the key stays fake everywhere. Whoever can take the variable away must
+    // not get the real key for it.
+    if (hosts.is_empty() && rule.host_vars.is_empty()) || whole.is_none() {
         return Plan::Keep(Unfaked::UnknownHost);
     }
     match fake_for(Some(rule), value) {
@@ -672,9 +674,6 @@ mod tests {
         let sid = format!("SK{}", &HEX[..32]);
         assert_eq!(why("TWILIO_API_KEY", &sid), Unfaked::Identifier);
         assert_eq!(why("SESSION_SECRET", MIXED), Unfaked::UnknownHost);
-        // Without the project URL nobody knows where this key belongs.
-        let supabase = format!("sb_secret_{}", &MIXED[..31]);
-        assert_eq!(why("SUPABASE_KEY", &supabase), Unfaked::UnknownHost);
         let wrapped = format!("{{\"key\":\"sk_live_{}\"}}", &MIXED[..24]);
         assert_eq!(why("CONFIG", &wrapped), Unfaked::UnknownHost);
     }
@@ -715,5 +714,20 @@ mod tests {
         let shop = fake(&format!("shpat_{}", &HEX[..32]), &project);
         assert_eq!(shop.hosts.len(), 0);
         assert_eq!(shop.asked_hosts[0].host, "one.myshopify.com");
+    }
+
+    #[test]
+    fn a_key_stays_fake_when_the_variable_with_its_host_is_no_help() {
+        let value = format!("sb_secret_{}", &MIXED[..31]);
+        for url in [None, Some(""), Some("http://klmnopqrst.supabase.co")] {
+            let secret = fake(&value, &|_| url.map(str::to_owned));
+            assert_eq!(secret.hosts.len(), 0, "{url:?}");
+            assert_eq!(secret.asked_hosts.len(), 0, "{url:?}");
+        }
+        // Supabase on this machine.
+        let secret = fake(&value, &|_| Some("http://127.0.0.1:54321".to_owned()));
+        assert_eq!(secret.hosts.len(), 0);
+        assert_eq!(secret.asked_hosts.len(), 1);
+        assert_eq!(secret.asked_hosts[0].host, "http://127.0.0.1:54321");
     }
 }

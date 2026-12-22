@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::detect::{self, Found, Jwt, Names};
+use super::exposed::LeftOut;
 use super::known::Searcher;
 
 /// Files listed before discovery stops.
@@ -456,17 +457,23 @@ pub struct Discovery {
     pub files: Vec<AiFile>,
     /// Compressed or encoded stores, which may hold secrets too.
     pub unreadable: Vec<PathBuf>,
+    /// Files and folders that were not listed.
+    pub left_out: LeftOut,
     listed: HashSet<PathBuf>,
 }
 
 impl Discovery {
     fn add(&mut self, tool: Option<Tool>, path: &Path, how: How, project: Option<&Path>) {
-        let Ok(metadata) = fs::metadata(path) else {
-            return;
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                self.left_out.failed(path, &error);
+                return;
+            }
         };
         if metadata.is_dir() {
             self.walk(tool, path, how, project, 0);
-        } else {
+        } else if metadata.is_file() {
             self.push(tool, path.to_path_buf(), &metadata, how, project);
         }
     }
@@ -479,8 +486,12 @@ impl Discovery {
         project: Option<&Path>,
         depth: usize,
     ) {
-        let Ok(entries) = fs::read_dir(folder) else {
-            return;
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.left_out.failed(folder, &error);
+                return;
+            }
         };
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
@@ -518,11 +529,20 @@ impl Discovery {
             return;
         }
         let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if self.files.len() >= MAX_FILES || !self.listed.insert(key) {
+        if !self.listed.insert(key) {
+            return;
+        }
+        if self.files.len() >= MAX_FILES {
+            self.left_out.cut_short();
             return;
         }
         if cascade || extension == "zst" || name == "threads.db" {
             self.unreadable.push(path);
+            return;
+        }
+        // Opened now, so that a file this user may not read is counted, not passed over.
+        if let Err(error) = File::open(&path) {
+            self.left_out.failed(&path, &error);
             return;
         }
         self.files.push(AiFile {
@@ -628,7 +648,11 @@ fn file_uri(uri: &str) -> Option<PathBuf> {
 
 /// Project folders the tools remember: their configs live there, and their env files say which
 /// secrets are still in use.
-pub fn referenced_projects(home: &Path, overrides: &Overrides) -> Vec<PathBuf> {
+pub fn referenced_projects(
+    home: &Path,
+    overrides: &Overrides,
+    left_out: &mut LeftOut,
+) -> Vec<PathBuf> {
     let mut projects = Vec::new();
     for relative in [".claude.json", ".gemini/projects.json"] {
         let json = read_json(&place(home, relative, overrides));
@@ -646,7 +670,10 @@ pub fn referenced_projects(home: &Path, overrides: &Overrides) -> Vec<PathBuf> {
     projects.retain(|project| project.is_absolute() && project.is_dir());
     projects.sort();
     projects.dedup();
-    projects.truncate(MAX_PROJECTS);
+    if projects.len() > MAX_PROJECTS {
+        left_out.cut_short();
+        projects.truncate(MAX_PROJECTS);
+    }
     projects
 }
 

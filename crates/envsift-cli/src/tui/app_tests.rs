@@ -18,6 +18,7 @@ use super::look::Look;
 use super::project::{Project, tests::sample};
 use super::screens::agents::{News, Setup};
 use super::screens::variables::Revealed;
+use crate::broker::agreed::Destination;
 use crate::broker::approvals::{self, Decision, Request};
 use crate::broker::audit::{Approval, Entry, Outcome};
 use crate::ui::Theme;
@@ -143,13 +144,16 @@ fn entry(command: &str, seconds: i64, outcome: Outcome, exit_code: Option<u8>) -
         project: "/work/shop".into(),
         env: "development".into(),
         variables: vec!["DATABASE_URL".into(), "STRIPE_SECRET_KEY".into()],
+        fake: Vec::new(),
         command: command.split(' ').next().unwrap_or_default().into(),
         command_line: command.into(),
         caller: Some("Claude Code".into()),
+        locked: false,
         outcome,
         approval: exit_code.map(|_| Approval::Policy),
         exit_code,
         hidden: usize::from(exit_code == Some(0)) * 2,
+        uses: Vec::new(),
     }
 }
 
@@ -485,7 +489,8 @@ fn a_person_answers_a_question() {
     ];
     for (key, decision) in answers {
         let mut driver = driver();
-        driver.receive(asked("k3f9a", "node refund.js"));
+        let request = Box::new(request("k3f9a", "node refund.js"));
+        driver.receive(happened(approvals::Event::Asked((*request).clone())));
         assert_eq!(driver.app.title(), "(1) envsift: shop waiting");
         let screen = driver.screen();
         assert!(screen.contains("Claude Code needs your answer"), "{screen}");
@@ -498,9 +503,42 @@ fn a_person_answers_a_question() {
         }
         driver.wait(Duration::from_secs(1));
         let effect = driver.keys(&key.to_string());
-        let id = "k3f9a".to_owned();
-        assert_eq!(effect, Some(Effect::Answer { id, decision }), "{key}");
+        assert_eq!(effect, Some(Effect::Answer { request, decision }), "{key}");
         assert!(!driver.screen().contains("refund.js"));
+    }
+}
+
+#[test]
+fn a_person_sees_where_a_key_would_go() {
+    let key_and_host = || Destination {
+        key: Some("SUPABASE_SECRET_KEY".into()),
+        host: "abcdefghij.supabase.co".into(),
+        from: "SUPABASE_URL".into(),
+    };
+    // With a command that waits for more, and as a question of its own.
+    for grants in [vec!["production".to_owned()], Vec::new()] {
+        let mut driver = driver();
+        let mut request = request("k3f9a", "node app.js");
+        request.question.destinations = vec![key_and_host()];
+        request.question.live_keys = Vec::new();
+        request.question.grants.clone_from(&grants);
+        driver.receive(happened(approvals::Event::Asked(request)));
+        driver.keys("3");
+        let screen = driver.screen();
+        for shown in [
+            "SUPABASE_SECRET_KEY",
+            "abcdefghij.supabase.co",
+            "SUPABASE_URL",
+        ] {
+            assert!(screen.contains(shown), "{screen}");
+        }
+        driver.wait(Duration::from_secs(1));
+        if grants.is_empty() {
+            assert!(screen.contains("yes, from now on"), "{screen}");
+            // Minutes make no sense here.
+            assert_eq!(driver.keys("t"), None);
+        }
+        assert!(matches!(driver.keys("y"), Some(Effect::Answer { .. })));
     }
 }
 
@@ -550,7 +588,8 @@ fn a_key_meant_for_something_else_is_no_answer() {
     driver.screen();
     driver.wait(Duration::from_secs(1));
     driver.receive(asked("second", "two"));
-    assert!(matches!(driver.keys("y"), Some(Effect::Answer { id, .. }) if id == "first"));
+    let effect = driver.keys("y");
+    assert!(matches!(effect, Some(Effect::Answer { request, .. }) if request.id == "first"));
     // The next question starts anew.
     assert_eq!(driver.keys("y"), None);
     assert!(driver.screen().contains("two"));

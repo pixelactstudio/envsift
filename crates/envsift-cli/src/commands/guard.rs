@@ -373,13 +373,13 @@ fn left_out(page: &mut Page, checked: &Checked) {
         page.line(dim(format!("{findings} let through by {file}.")));
     }
     if let Some(first) = checked.skipped.first() {
-        let files = plural(checked.skipped.len(), "file");
+        let paths = plural(checked.skipped.len(), "path");
         let more = if checked.skipped.len() == 1 {
             ""
         } else {
             " and others"
         };
-        let line = format!("Not checked, binary or over 10 MB: {files}, {first}{more}.");
+        let line = format!("Not checked, binary, too large or unreadable: {paths}, {first}{more}.");
         page.line(dim(line));
     }
 }
@@ -500,10 +500,14 @@ fn scan_summary(checked: &Checked) -> Callout {
             .detail(read)
             .next_step("envsift panic", "rotate the ones already committed");
     }
-    if checked.warnings.is_empty() {
+    if !checked.warnings.is_empty() {
+        return Callout::new(Tone::Warn, "Nothing certain, but have a look").detail(read);
+    }
+    // Only a check of everything gets a check mark.
+    if checked.skipped.is_empty() {
         Callout::new(Tone::Good, "No secrets found").detail(read)
     } else {
-        Callout::new(Tone::Warn, "Nothing certain, but have a look").detail(read)
+        Callout::new(Tone::Warn, "No secrets found in what could be read").detail(read)
     }
 }
 

@@ -76,6 +76,9 @@ pub enum KeyMode {
     Test,
 }
 
+/// Stands in for a value in an env file, for programs in the lock of `envsift agent run`.
+pub const HIDDEN_VALUE: &str = "hidden-by-envsift";
+
 /// Description of a value that is safe to put in a report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +101,9 @@ pub struct Shape {
     /// Expiry of a JWT or certificate, as an ISO 8601 string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    /// Whether this is only [`HIDDEN_VALUE`]. Then nothing else here says anything.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 impl Shape {
@@ -110,6 +116,7 @@ impl Shape {
             public,
             host: None,
             expires_at: None,
+            hidden: false,
         }
     }
 }
@@ -121,6 +128,12 @@ pub fn shape(name: &str, value: &str) -> Shape {
     let length = value.chars().count();
     if value.is_empty() {
         return Shape::new(ShapeKind::Empty, length, public);
+    }
+    if value == HIDDEN_VALUE {
+        return Shape {
+            hidden: true,
+            ..Shape::new(ShapeKind::Text, length, public)
+        };
     }
 
     let mut shape = structural_shape(value, length, public);
