@@ -14,6 +14,7 @@ authors = ["Pixelact Studio"]
 [workspace.dependencies]
 envsift-core = { path = "crates/envsift-core", version = "0.3.1" }
 envsift-crypto = { path = "crates/envsift-crypto", version = "0.3.1" }
+envsift-proxy = { path = "crates/envsift-proxy", version = "0.3.1" }
 
 aho-corasick = "1.1"
 anstream = "1"
@@ -62,6 +63,18 @@ ssh-key = { version = "0.6.7", default-features = false, features = [
 ] }
 toml = "1"
 zeroize = "1.8"
+
+# Fake keys proxy. aws-lc-rs is the TLS library ureq already brings in.
+aws-lc-rs = { version = "1.16", default-features = false, features = [
+  "aws-lc-sys",
+] }
+httparse = "1.10"
+rustls = { version = "0.23", default-features = false, features = [
+  "aws_lc_rs",
+  "std",
+  "tls12",
+] }
+webpki-root-certs = "1"
 
 # Test-only
 assert_cmd = "2"
