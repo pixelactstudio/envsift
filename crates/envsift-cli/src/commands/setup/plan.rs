@@ -6,8 +6,9 @@
 //!
 //! A value comes from the first of: `--from` files, team mode, `@from compose:`, `@generate`, a
 //! generator named in a comment, the example file, a Compose service that fits the name, and the
-//! generator of a well known secret. Guesses are only used for variables the app needs; for
-//! optional ones they are offers, because a value can switch a feature on.
+//! generator of a well known secret. A secret that another app of the repository has already is
+//! not made twice, because apps that share its name share it. Guesses are only used for variables
+//! the app needs; for optional ones they are offers, because a value can switch a feature on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -16,13 +17,14 @@ use envsift_core::compose::{self, COMPOSE_FILES, Service};
 use envsift_core::needs::{self, Need};
 use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
-use envsift_core::scanner::scan_source;
+use envsift_core::scanner::{ScanError, ScanOptions, Usage, scan, scan_source};
 use envsift_core::schema::{Certainty, Generate, GenerateError, SchemaItem, split_url};
 use envsift_core::suggest::suggestions;
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
-use super::template::{self, Template};
+use super::apps::Job;
+use super::template::relative;
 use crate::commands::Context;
 use crate::config::process_env;
 use crate::error::CliError;
@@ -35,15 +37,13 @@ use crate::ui::Spinner;
 /// list every feature of the app, so it only asks for what something says is needed.
 const ASK_ALL_LIMIT: usize = 10;
 
-/// Files that are loaded over `.env` on a developer's machine.
-const OVERRIDES: &[&str] = &[".env.development.local", ".env.local", ".env.development"];
-
-type Values = Vec<(String, Zeroizing<String>)>;
+/// Names and values of one env file.
+pub type Values = Vec<(String, Zeroizing<String>)>;
 
 /// Where a value came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// A file passed with `--from`.
+    /// A file passed with `--from`, or the env file of another app.
     File(String),
     /// Team mode (`.envsift/<env>.env`).
     Team,
@@ -157,8 +157,8 @@ impl Entry {
 
 /// Services of one compose file.
 pub struct ComposeFile {
-    /// File name, for `docker compose -f`.
-    pub name: &'static str,
+    /// Path as people see it, for `docker compose -f`.
+    pub name: String,
     /// Its services.
     pub services: Vec<Service>,
 }
@@ -167,12 +167,18 @@ pub struct ComposeFile {
 pub struct Plan {
     /// The command that runs this setup again.
     pub command: String,
+    /// The app, when `--app` or `--all` picked it.
+    pub app: Option<String>,
     /// The example file, for example `.env.example`.
     pub example: String,
-    /// The file to write, relative to the project when it is inside.
+    /// The file to write, relative to the folder of the command.
     pub file: String,
     /// Path of that file.
     pub target: PathBuf,
+    /// Folder with the `.gitignore` for it.
+    pub repository: PathBuf,
+    /// Env files that are loaded together with it, the strongest first.
+    pub loaded: Vec<PathBuf>,
     /// Every variable, in the order of the example file.
     pub entries: Vec<Entry>,
     /// Compose files of the project.
@@ -196,6 +202,10 @@ impl Plan {
 /// Everything proposals are made from.
 struct Sources<'a> {
     files: &'a [(String, Values)],
+    /// Env files of the other apps.
+    others: &'a [(String, Values)],
+    /// The same without the values that everybody can read in the repository.
+    private: &'a [(String, Values)],
     team: Option<&'a Values>,
     composes: &'a [ComposeFile],
     /// Variables the compose files read, such as `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}`.
@@ -206,42 +216,48 @@ struct Sources<'a> {
 type Generator<'a> = &'a dyn Fn(Generate) -> Result<String, GenerateError>;
 
 /// Reads the project and decides what to do about every variable.
-pub fn collect(ctx: &Context, args: &SetupArgs) -> Result<Plan, CliError> {
-    let Template {
-        name: example,
-        target,
-        mut schema,
-        mut warnings,
-    } = template::load(ctx, args)?;
-    if schema.items.is_empty() {
+pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliError> {
+    let example = job.template.name.clone();
+    let target = &job.template.target;
+    let mut warnings = job.template.warnings.clone();
+    let mut items = job.template.schema.items.clone();
+    if items.is_empty() {
         return Err(CliError::Usage(format!(
             "{example} lists no variables; nothing to set up"
         )));
     }
-    let blank = undecided(&schema.items);
-    keep_only(&mut schema.items, &args.only)?;
+    if job.only_read {
+        keep_read(&mut items, job, &example)?;
+    }
+    let blank = undecided(&items);
+    keep_only(&mut items, &args.only)?;
 
-    let current = present(&target)?;
+    // The file itself first: only a value in there can be changed here.
+    let beside = job.loaded.iter().filter(|path| *path != target);
+    let current = read_files(&job.base, std::iter::once(target).chain(beside))?;
     let mut from = Vec::new();
     for path in &args.from {
         from.push(read_from(ctx, path)?);
     }
-    let (composes, compose_reads) = read_composes(ctx, &current, &mut warnings);
+    let others = read_files(&job.base, &job.others)?;
+    let private = without_public(&others, &read_files(&job.base, &job.public)?);
+    let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
     let team = read_team(ctx, args, &mut warnings);
     let sources = Sources {
         files: &from,
+        others: &others,
+        private: &private,
         team: team.as_ref(),
         composes: &composes,
         compose_reads: &compose_reads,
     };
-    let evidence = read_code(ctx, &schema.items, &current)?;
+    let evidence = read_code(ctx, job, &items, &current)?;
 
-    let file = template::relative(&ctx.root, &target);
-    let mut entries = Vec::with_capacity(schema.items.len());
-    for item in schema.items {
+    let file = relative(&job.base, target);
+    let mut entries = Vec::with_capacity(items.len());
+    for item in items {
         if let Some((holder, value)) = find_value(&current, &item.name) {
-            // Only a value in the file itself can be changed here.
-            let proposal = (holder == file_name(&target)).then(|| Proposal {
+            let proposal = (holder == file).then(|| Proposal {
                 value: value.clone(),
                 source: Source::Current,
                 offer: false,
@@ -275,10 +291,13 @@ pub fn collect(ctx: &Context, args: &SetupArgs) -> Result<Plan, CliError> {
         });
     }
     Ok(Plan {
-        command: template::command(ctx, args),
+        command: job.command(ctx, args),
+        app: (!job.apps.is_empty()).then(|| job.apps.join(", ")),
         example,
         file,
-        target,
+        target: target.clone(),
+        repository: job.repository.clone(),
+        loaded: job.loaded.clone(),
         entries,
         composes,
         warnings,
@@ -291,6 +310,33 @@ fn undecided(items: &[SchemaItem]) -> usize {
         .iter()
         .filter(|item| item.certainty == Certainty::Unknown && item.default_value().is_none())
         .count()
+}
+
+/// Leaves out what the code of the app does not read. Its example file is for other apps too.
+fn keep_read(items: &mut Vec<SchemaItem>, job: &Job, example: &str) -> Result<(), CliError> {
+    let mut read = BTreeSet::new();
+    for folder in &job.code {
+        let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
+        let is_own = |usage: &Usage| {
+            let path = folder.join(&usage.file);
+            !job.skipped.iter().any(|skipped| path.starts_with(skipped))
+        };
+        let own = report.usages.into_iter().filter(is_own);
+        read.extend(own.map(|usage| usage.variable));
+    }
+    items.retain(|item| read.contains(&item.name));
+    if items.is_empty() {
+        let app = job.apps.join(", ");
+        return Err(
+            CliError::Usage(format!("{app} reads none of the variables in {example}"))
+                .next_step("it needs no env file, or an example file of its own"),
+        );
+    }
+    Ok(())
+}
+
+fn unreadable(error: &ScanError) -> CliError {
+    CliError::Usage(error.to_string())
 }
 
 /// Applies `--only`: names, or patterns with `*`.
@@ -316,7 +362,7 @@ fn keep_only(items: &mut Vec<SchemaItem>, only: &[String]) -> Result<(), CliErro
 }
 
 /// Whether `name` matches a pattern where `*` stands for any text.
-fn matches(pattern: &str, name: &str) -> bool {
+pub fn matches(pattern: &str, name: &str) -> bool {
     let Some((start, rest)) = pattern.split_once('*') else {
         return pattern == name;
     };
@@ -336,24 +382,42 @@ fn matches(pattern: &str, name: &str) -> bool {
     true
 }
 
-/// The values that are there already: the target file, then the files loaded over `.env`.
-pub fn present(target: &Path) -> Result<Vec<(String, Values)>, CliError> {
-    let name = file_name(target);
-    let overrides = OVERRIDES.iter().filter(|_| name == ".env").copied();
-    let mut present = Vec::new();
-    for name in std::iter::once(name.as_str()).chain(overrides) {
-        if let Some(text) = read_optional(&target.with_file_name(name))? {
+/// The env files at `paths` that exist, by their name relative to `base`.
+pub fn read_files<'a>(
+    base: &Path,
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<Vec<(String, Values)>, CliError> {
+    let mut files = Vec::new();
+    for path in paths {
+        if let Some(text) = read_optional(path)? {
             let text = Zeroizing::new(text);
-            present.push((name.to_owned(), parse(&text).into_pairs()));
+            files.push((relative(base, path), parse(&text).into_pairs()));
         }
     }
-    Ok(present)
+    Ok(files)
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+/// The values in `files` that are not in a `public` file for the same variable.
+fn without_public(
+    files: &[(String, Values)],
+    public: &[(String, Values)],
+) -> Vec<(String, Values)> {
+    let public: BTreeSet<(&str, &str)> = public
+        .iter()
+        .flat_map(|(_, values)| values)
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let is_private =
+        |pair: &&(String, Zeroizing<String>)| !public.contains(&(pair.0.as_str(), pair.1.as_str()));
+    files
+        .iter()
+        .map(|(file, values)| {
+            (
+                file.clone(),
+                values.iter().filter(is_private).cloned().collect(),
+            )
+        })
+        .collect()
 }
 
 /// The first file with a value for `name` that is not blank.
@@ -378,10 +442,10 @@ fn read_from(ctx: &Context, path: &Path) -> Result<(String, Values), CliError> {
     Ok((name, parse(&text).into_pairs()))
 }
 
-/// The project's compose files, with `${VAR}` resolved from the shell and the values that are
-/// there, and the names of the variables they read.
+/// The compose files of the app and of the repository, with `${VAR}` resolved from the shell and
+/// the values that are there, and the names of the variables they read.
 fn read_composes(
-    ctx: &Context,
+    job: &Job,
     current: &[(String, Values)],
     warnings: &mut Vec<String>,
 ) -> (Vec<ComposeFile>, BTreeSet<String>) {
@@ -393,12 +457,17 @@ fn read_composes(
     };
     let mut composes = Vec::new();
     let mut reads = BTreeSet::new();
-    for name in COMPOSE_FILES.iter().copied() {
-        let Ok(Some(text)) = read_optional(&ctx.root.join(name)) else {
+    let paths = job
+        .services
+        .iter()
+        .flat_map(|folder| COMPOSE_FILES.iter().map(|name| folder.join(name)));
+    for path in paths {
+        let Ok(Some(text)) = read_optional(&path) else {
             continue;
         };
+        let name = relative(&job.base, &path);
         reads.extend(
-            scan_source(name, &text)
+            scan_source(&name, &text)
                 .into_iter()
                 .map(|usage| usage.variable),
         );
@@ -434,6 +503,7 @@ fn read_team(ctx: &Context, args: &SetupArgs, warnings: &mut Vec<String>) -> Opt
 /// What the code says about the variables that nobody decided about yet.
 fn read_code(
     ctx: &Context,
+    job: &Job,
     items: &[SchemaItem],
     current: &[(String, Values)],
 ) -> Result<BTreeMap<String, Need>, CliError> {
@@ -447,7 +517,19 @@ fn read_code(
         return Ok(BTreeMap::new());
     }
     let _spinner = Spinner::start(ctx.output, "Reading what the code needs");
-    needs::find(&ctx.root, &open).map_err(|error| CliError::Usage(error.to_string()))
+    let mut needs: BTreeMap<String, Need> = BTreeMap::new();
+    for folder in &job.code {
+        let found = needs::find(folder, &open, &job.skipped);
+        let found = found.map_err(|error| unreadable(&error))?;
+        for (name, mut need) in found {
+            need.file = relative(&job.base, &folder.join(&need.file));
+            let known = needs.get(&name);
+            if known.is_none_or(|known| need.required && !known.required) {
+                needs.insert(name, need);
+            }
+        }
+    }
+    Ok(needs)
 }
 
 /// Why the app needs the variable, or `None` when nothing says so. A decorator is a decision, so
@@ -484,6 +566,18 @@ fn propose(
         source,
         offer: false,
     };
+    let shared = find_value(sources.others, &item.name)
+        .filter(|(_, value)| item.validate(value).is_ok())
+        .map(|(file, value)| found(value.clone(), Source::File(file.to_owned())));
+    // Apps that share the name of a secret share the secret: one signs what another one checks.
+    let random = |spec: Generate, prefix: &str| -> Result<Proposal, GenerateError> {
+        if let Some(shared) = &shared {
+            return Ok(shared.clone());
+        }
+        let value = Zeroizing::new(generate(spec)?);
+        let value = Zeroizing::new(format!("{prefix}{}", value.as_str()));
+        Ok(found(value, Source::Generated))
+    };
     if let Some((file, value)) = find_value(sources.files, &item.name) {
         return Ok(Some(found(value.clone(), Source::File(file.to_owned()))));
     }
@@ -501,8 +595,7 @@ fn propose(
         }
     }
     if let Some(spec) = item.generate {
-        let value = Zeroizing::new(generate(spec)?);
-        return Ok(Some(found(value, Source::Generated)));
+        return random(spec, "").map(Some);
     }
 
     let default = item
@@ -515,14 +608,27 @@ fn propose(
     let offer = !required && !placeholder && default.is_none();
     // A secret from the example is the same for everybody who can read the repository.
     if let Some(spec) = item.generate_hint {
-        let value = Zeroizing::new(generate(spec)?);
-        return Ok(Some(Proposal {
-            offer,
-            ..found(value, Source::Generated)
-        }));
+        return random(spec, "").map(|value| Some(Proposal { offer, ..value }));
+    }
+    // The app next to it does not use the secret from the example, so this one must not either.
+    // Every server has a password of its own.
+    let is_password = item.name.ends_with("PASSWORD");
+    if default.is_some() && item.sensitive && !is_password {
+        if let Some((file, value)) = find_value(sources.private, &item.name) {
+            if item.validate(value).is_ok() {
+                return Ok(Some(found(value.clone(), Source::File(file.to_owned()))));
+            }
+        }
     }
     if default.is_some() && !item.default_is_template() {
         return Ok(default);
+    }
+    let generator = known_generator(item, sources);
+    // `${AUTH_SECRET:-secret}` in a compose file is a default that everybody can read, and Compose
+    // takes the real value from this file. A database keeps its first password, so that one stays.
+    let is_read = sources.compose_reads.contains(&item.name);
+    if let Some((spec, prefix)) = generator.filter(|_| is_read && !is_password) {
+        return random(spec, prefix).map(|value| Some(Proposal { offer, ..value }));
     }
     if let Some(guess) = from_compose(item, sources) {
         return Ok(Some(Proposal { offer, ..guess }));
@@ -530,14 +636,14 @@ fn propose(
     if default.is_some() {
         return Ok(default);
     }
-    let Some((spec, prefix)) = known_generator(item, sources) else {
-        return Ok(None);
-    };
-    let value = Zeroizing::new(format!("{prefix}{}", generate(spec)?));
-    Ok(Some(Proposal {
-        offer,
-        ..found(value, Source::Generated)
-    }))
+    match generator {
+        Some((spec, prefix)) => random(spec, prefix).map(|value| Some(Proposal { offer, ..value })),
+        // Another app may well use another value for the same name.
+        None => Ok(shared.map(|value| Proposal {
+            offer: true,
+            ..value
+        })),
+    }
 }
 
 /// A connection value from the first compose file with a service that fits.
@@ -602,7 +708,8 @@ mod tests {
     use super::*;
 
     const COMPOSE: &str = "services:\n  db:\n    image: postgres:17\n    environment:\n      \
-                           POSTGRES_PASSWORD: app\n      REDIS_PASSWORD: ${REDIS_PASSWORD}\n    \
+                           POSTGRES_PASSWORD: app\n      REDIS_PASSWORD: ${REDIS_PASSWORD}\n      \
+                           NEXTAUTH_SECRET: mysecret\n      SESSION_SECRET: fixed\n    \
                            ports: ['5433:5432']\n";
 
     fn fixed(spec: Generate) -> Result<String, GenerateError> {
@@ -624,11 +731,24 @@ mod tests {
         team: &Values,
     ) -> Vec<String> {
         let composes = [ComposeFile {
-            name: "compose.yaml",
+            name: "compose.yaml".to_owned(),
             services: compose::parse(COMPOSE, &|_: &str| None).unwrap(),
         }];
-        let compose_reads = BTreeSet::from(["REDIS_PASSWORD".to_owned()]);
+        let compose_reads = ["REDIS_PASSWORD", "NEXTAUTH_SECRET"].map(str::to_owned);
+        let compose_reads = BTreeSet::from(compose_reads);
+        let others = [(
+            "apps/api/.env".to_owned(),
+            pairs(&[
+                ("JWT_SECRET", "api-secret"),
+                ("PARTNER_ID", "7"),
+                ("SIGNING_SECRET", "committed"),
+                ("SMTP_PASSWORD", "api-password"),
+            ]),
+        )];
+        let public = [(String::new(), pairs(&[("SIGNING_SECRET", "committed")]))];
         let sources = Sources {
+            others: &others,
+            private: &without_public(&others, &public),
             files,
             team: Some(team),
             composes: &composes,
@@ -692,6 +812,35 @@ mod tests {
         assert_eq!(
             required("INSIGHTS_DATABASE_URL=\n"),
             ["INSIGHTS_DATABASE_URL: none"]
+        );
+    }
+
+    #[test]
+    fn a_default_in_a_compose_file_is_no_secret() {
+        let values = required("NEXTAUTH_SECRET=\nSESSION_SECRET=\n");
+        assert!(values[0].ends_with("(generated)"), "{}", values[0]);
+        // This one is fixed, so the service only works with the same value.
+        assert_eq!(values[1], "SESSION_SECRET=fixed (compose:db)");
+    }
+
+    #[test]
+    fn apps_share_their_secrets() {
+        assert_eq!(
+            required("JWT_SECRET=\n# @generate hex:2\nSYNC_SECRET=\nPARTNER_ID=\n"),
+            [
+                "JWT_SECRET=api-secret (file:apps/api/.env)",
+                "SYNC_SECRET=0101 (generated)",
+                "PARTNER_ID=7 (file:apps/api/.env?)",
+            ]
+        );
+        // Also when the example has one, unless the other app took its own from an example too.
+        assert_eq!(
+            required("JWT_SECRET=a1b2c3d4\nSIGNING_SECRET=e5f6a7b8\nSMTP_PASSWORD=mail\n"),
+            [
+                "JWT_SECRET=api-secret (file:apps/api/.env)",
+                "SIGNING_SECRET=e5f6a7b8 (default)",
+                "SMTP_PASSWORD=mail (default)",
+            ]
         );
     }
 

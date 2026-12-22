@@ -31,7 +31,7 @@ static UUID: LazyLock<Regex> =
 /// Words that say the app works without the variable.
 static OPTIONAL: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(
-        r"(?i)\boptional\b|\bdeprecated\b|\b(?:only|not) (?:required|needed|necessary)\b|\bif you (?:want|need|use|don't)\b|\bleave (?:it |this )?(?:empty|blank|unset)\b|\bfalls? back to\b",
+        r"(?i)\boptional\b|\bdeprecated\b|\b(?:only|not) (?:required|needed|necessary)\b|\bif you (?:want|need|use|don't)\b|\bleave (?:it |this )?(?:empty|blank|unset)\b|\bfalls? back to\b|\bdefaults? to\b|\b(?:if|when) (?:it is |this is |left )?(?:blank|empty|not set|omitted|undefined|unset)\b|\b(?:blank|empty|unset) (?:allows|disables|keeps|means|selects|turns|uses)\b",
     )
 });
 
@@ -248,6 +248,9 @@ mod tests {
             ),
             ("Only required if you enable rate limiting", Some(false)),
             ("Not needed for testing", Some(false)),
+            ("Timeout in milliseconds; defaults to 30000.", Some(false)),
+            ("Project IDs; empty selects nobody.", Some(false)),
+            ("The checker URL (the cloud when unset)", Some(false)),
             ("Required.", Some(true)),
             ("The database. This is required!", Some(true)),
             ("Main key (required)", Some(true)),

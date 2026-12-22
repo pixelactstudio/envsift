@@ -602,8 +602,8 @@ envsift panic --file .env.production
 ### `envsift setup`
 
 ```text
-envsift setup [EXAMPLE] [--out <FILE>] [-y | --dry-run] [--only <NAME>] [--from <FILE>] [--check]
-              [--env <NAME>] [-i <FILE>]
+envsift setup [EXAMPLE | --app <NAME> | --all] [--out <FILE>] [-y | --dry-run] [--only <NAME>]
+              [--from <FILE>] [--check] [--env <NAME>] [-i <FILE>]
 ```
 
 Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what the app needs:
@@ -622,6 +622,20 @@ is replaced in one step, so a full disk or a crash leaves the old one. `.env` is
 and values in `.env.local`, `.env.development` and `.env.development.local` count as set.
 Passwords and other secrets are never printed.
 
+**In a repository with several apps**, `envsift setup` fills in the example file of the folder you
+are in. At the root of a repository where each app has its own, it asks which ones to set up.
+`--app web` picks one from anywhere, by name or folder, and `--all` takes every folder with an
+example file, except tests and examples.
+
+- The file to write is the one the app really loads: its own `.env`, or the one at the root when the
+  app reads that with `dotenv`, `--env-file`, a script or Nx. Apps that share a file are set up
+  together.
+- When an app does not load the shared file, it gets its own one with only the variables that its
+  code reads.
+- Only the code of that app, and of the packages it uses, decides what it needs.
+- A random secret that another app has already is used again, because one app signs what the other
+  one checks. Other values of the same name are only suggested.
+
 **What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
 check at the top of a file that stops the app, zod, valibot, envalid, yup, Joi and pydantic
 schemas, `ENV.fetch`, `${NAME:?}` in a Compose file); and the words in the example file ("optional",
@@ -631,9 +645,10 @@ all of them.
 **Where values come from**, in order: `--from` files, team mode, `@from compose:<service>`,
 `@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
 Compose service that fits the name and publishes its port, and a random value for well known
-secrets. Placeholders such as `your-api-key` are not used; a secret with a placeholder gets a random
-value when the comment or its name says how to make one. For a blank variable the app does not need,
-guesses are only suggested, because a value can switch a feature on.
+secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRET:-secret}`), the
+random value comes first. Placeholders such as `your-api-key` are not used; a secret with a
+placeholder gets a random value when the comment or its name says how to make one. For a blank
+variable the app does not need, guesses are only suggested, because a value can switch a feature on.
 
 `.env.example` comments can carry decorators:
 
@@ -661,7 +676,9 @@ SESSION_SECRET= # @generate hex:32
 | Flag                      | Effect                                                                                                     |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `EXAMPLE`                 | Another example file, such as `.env.dev.example`.                                                          |
-| `--out <FILE>`            | File to write. Default: `.env`, or the name of `EXAMPLE` without `.example`.                               |
+| `--app <NAME>`            | Set up this app, by name or folder. Repeat it for more.                                                    |
+| `--all`                   | Set up every app that has an example file.                                                                 |
+| `--out <FILE>`            | File to write. Default: the one the app loads, or the name of `EXAMPLE` without `.example`.                |
 | `-y`, `--yes`             | Write every value that needs no answer, and list the ones still needed.                                    |
 | `--dry-run`               | Show what would be written and what is still needed. Changes nothing.                                      |
 | `--only <NAME>`           | Only these variables, also when they have a value. Separate names with commas; `*` matches any text.       |
@@ -673,11 +690,13 @@ SESSION_SECRET= # @generate hex:32
 Exit codes: 0; 1 when a value the app needs is still missing or `--check` finds a service that does
 not answer; 2 for bad input; 3 for errors.
 
-`--json`: `{ example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
+`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
 reason, section, docs }], skipped, gitignoreUpdated, checks }`. `source` is `file:<path>`, `team`,
-`compose:<service>`, `generated`, `default` or `input`.
+`compose:<service>`, `generated`, `default` or `input`. With `--all` or several `--app`, there is one
+such object per env file in `{ files: [...] }`.
 
 ```sh
+envsift setup --app web
 envsift setup --dry-run
 envsift setup --yes --from ../old-checkout/.env
 envsift setup --only "STRIPE_*"

@@ -172,7 +172,7 @@ impl Terminal {
             State::Needed(reason) => rows.row("Needed", reason),
             // The file itself offers its value as the suggestion.
             State::Set(file) if entry.proposal.is_none() => {
-                rows.row("Set in", format!("{file}, which is loaded over this file"));
+                rows.row("Set in", format!("{file}, which the app loads too"));
             }
             _ => {}
         }
