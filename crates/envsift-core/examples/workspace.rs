@@ -30,7 +30,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     for app in &workspace.apps {
         let kind = if app.is_app { "app" } else { "library" };
-        let framework = app.framework.map_or("no framework", |found| found.name.as_str());
+        let framework = app
+            .framework
+            .map_or("no framework", |found| found.name.as_str());
         println!("\n{} ({kind}, {framework}) {}", label(&app.dir), app.name);
         println!("  uses {}", app.uses.join(" "));
         println!("  template {}", app.example.as_deref().unwrap_or("none"));

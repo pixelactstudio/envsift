@@ -176,7 +176,10 @@ mod tests {
     fn replaces_only_the_line_of_a_commented_value() {
         let existing = "FLAG=\"false\" # set to \"true\"\nKEY=\"old\"\nLAST=1\n";
         let merged = apply(existing, &incoming(&[("FLAG", "true"), ("KEY", "new")])).unwrap();
-        assert_eq!(merged.as_str(), "FLAG=true # set to \"true\"\nKEY=new\nLAST=1\n");
+        assert_eq!(
+            merged.as_str(),
+            "FLAG=true # set to \"true\"\nKEY=new\nLAST=1\n"
+        );
     }
 
     #[test]
@@ -184,8 +187,7 @@ mod tests {
         let existing = "A=\"old\" # rotate in March\r\nB=old#1  # it's\nC=old\nD='x\ny' # last";
         let new = incoming(&[("A", "it's"), ("B", "2"), ("C", "3"), ("D", "z #\\")]);
         let merged = apply(existing, &new).unwrap();
-        let expected =
-            "A=\"it's\" # rotate in March\r\nB=2 # it's\nC=3\nD='z #\\' #'. # last\n";
+        let expected = "A=\"it's\" # rotate in March\r\nB=2 # it's\nC=3\nD='z #\\' #'. # last\n";
         assert_eq!(merged.as_str(), expected);
         assert_eq!(plan(&merged, &new).same.len(), 4);
 
