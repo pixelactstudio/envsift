@@ -111,9 +111,7 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
             // Said by name, so that a mistyped path does not read as a clean history.
             let clean = match &file {
                 Some(file) => format!("{file} is in no commit of any branch or stash."),
-                None => {
-                    "No env files with real values in the history of any branch.".to_owned()
-                }
+                None => "No env files with real values in the history of any branch.".to_owned(),
             };
             ctx.output.success(&clean);
         }
@@ -306,7 +304,9 @@ fn whereabouts(reach: &Reach) -> Vec<String> {
     }
     if !reach.holding.is_empty() {
         let names = names(&reach.holding);
-        lines.push(format!("Still in the files, not only the history, of: {names}."));
+        lines.push(format!(
+            "Still in the files, not only the history, of: {names}."
+        ));
     }
     lines
 }
@@ -381,7 +381,10 @@ fn checklist_line(item: &Item) -> String {
         || " -> change it where it was made".to_owned(),
         |url| format!(" -> {url}"),
     );
-    format!("{mark} {} in {}{provider}{action}", item.variable, item.path)
+    format!(
+        "{mark} {} in {}{provider}{action}",
+        item.variable, item.path
+    )
 }
 
 /// Asks about each pending item and saves after every answer. `q` stops early.
@@ -440,13 +443,19 @@ mod tests {
     fn says_where_a_file_still_is() {
         let mut reach = Reach::default();
         let lines = whereabouts(&reach);
-        assert_eq!(lines, ["In no branch or tag: only stashes or old commits hold it."]);
+        assert_eq!(
+            lines,
+            ["In no branch or tag: only stashes or old commits hold it."]
+        );
         reach.local = vec!["leak".to_owned()];
         let lines = whereabouts(&reach);
         assert!(lines[0].starts_with("Only here, in leak:"), "{lines:?}");
         reach.pushed = ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec();
         let lines = whereabouts(&reach);
-        assert_eq!(lines, ["Pushed, so others can have it: a, b, c and 2 more."]);
+        assert_eq!(
+            lines,
+            ["Pushed, so others can have it: a, b, c and 2 more."]
+        );
     }
 
     #[test]

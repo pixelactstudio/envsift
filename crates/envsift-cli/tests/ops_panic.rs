@@ -236,7 +236,11 @@ fn says_where_a_leaked_value_still_is() {
     assert!(stdout.contains("still used in .env"), "{stdout}");
     let pushed = "Pushed, so others can have it: origin/leak.";
     assert!(stdout.contains(pushed), "{stdout}");
-    assert_eq!(stdout.matches("as of your last fetch").count(), 1, "{stdout}");
+    assert_eq!(
+        stdout.matches("as of your last fetch").count(),
+        1,
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -253,10 +257,7 @@ fn ticks_rotated_secrets_off_the_checklist() {
     recover(&["--yes"], 1);
     recover(&["done", "NOT_THERE"], 2);
     let (stdout, stderr) = recover(&["done", "STRIPE_SECRET_KEY"], 0);
-    assert!(
-        stdout.contains("[x] STRIPE_SECRET_KEY in .env"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("[x] STRIPE_SECRET_KEY in .env"), "{stdout}");
     // The `.env` that stayed behind has no new value yet.
     assert!(stderr.contains(".env still holds"), "{stderr}");
 
