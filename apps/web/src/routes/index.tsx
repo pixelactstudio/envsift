@@ -98,9 +98,10 @@ function HomePage() {
             the files and lines that use it, and the questions of AI agents,
             which you answer with one key.
           </p>
-          <Link
-            to="/cli"
-            hash="app"
+          {/* Relative on purpose: the prerender crawls links that start with
+              "/", and would list /cli#app as a page of its own. */}
+          <a
+            href="cli#app"
             className={cn(
               buttonVariants({ variant: "outline", size: "lg" }),
               "mt-4"
@@ -111,7 +112,7 @@ function HomePage() {
             data-ph-capture-attribute-location="home_app"
           >
             The terminal app
-          </Link>
+          </a>
         </div>
         <AppPicture />
       </section>
