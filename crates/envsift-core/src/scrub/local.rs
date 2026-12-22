@@ -33,16 +33,13 @@ pub struct Together<'a> {
 }
 
 impl<'a> Together<'a> {
-    /// The texts to hide, each with the name of its variable.
-    pub(super) fn secrets(&self) -> Vec<(&'a str, String)> {
+    /// Every variable that is not such a password, by name, with the texts to hide for it.
+    pub(super) fn secrets(&self) -> Vec<(&'a str, Vec<String>)> {
         let is_local = self.is_local();
         let variables = self.variables.iter();
         variables
             .filter(|(name, value)| !(is_local && self.repeats_a_word(name, value)))
-            .flat_map(|&(name, value)| {
-                let secrets = secrets_in(name, value).into_iter();
-                secrets.map(move |secret| (name, secret))
-            })
+            .map(|&(name, value)| (name, secrets_in(name, value)))
             .collect()
     }
 
@@ -63,10 +60,8 @@ impl<'a> Together<'a> {
             let is_known = url.password.is_some_and(|password| {
                 is_plain(password) && (url.user == Some(password) || has_word(name, password))
             });
-            let others = Url {
-                password: None,
-                ..url
-            };
+            let mut others = url;
+            others.password = None;
             return is_known && is_local_url(value) && !others.holds_secret(name);
         }
         is_plain(value)
@@ -159,7 +154,7 @@ mod tests {
             variables,
         };
         let secrets = together.secrets().into_iter();
-        secrets.map(|(_, secret)| secret).collect()
+        secrets.flat_map(|(_, secrets)| secrets).collect()
     }
 
     #[test]
@@ -209,12 +204,19 @@ mod tests {
             &[("DB_USER", "somebody"), same],
             // Not on this computer.
             &[password, ("CLICKHOUSE_HOST", "ch.example.com")],
-            &[password, ("CLICKHOUSE_HOSTS", "ch:9000,ch.example.com:9000")],
+            &[
+                password,
+                ("CLICKHOUSE_HOSTS", "ch:9000,ch.example.com:9000"),
+            ],
             &[password, ("CLICKHOUSE_HOST", "${REMOTE}")],
             &[password, ("CLICKHOUSE_URL", "https://ch.example.com:8443")],
             &[user, same, ("DATABASE_HOST", "10.0.0.5")],
             &[user, same, ("PGHOST", "db.example.com")],
-            &[user, same, ("APP_DB_URL", "jdbc:mysql://db.example.com/app")],
+            &[
+                user,
+                same,
+                ("APP_DB_URL", "jdbc:mysql://db.example.com/app"),
+            ],
             // The same for people who use it.
             &[password, ("NODE_ENV", "production")],
             &[password, ("DEPLOY_ENV", "PROD")],

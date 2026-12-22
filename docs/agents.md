@@ -402,9 +402,9 @@ elsewhere: the host is on another computer, the file is for another environment 
 or test, or it says `NODE_ENV=production`.
 
 **In which form.** The value itself in upper or lower case, base64 (also inside something longer,
-such as a login header or an encoded file), hex, percent-encoding, JSON, HTML and shell escaping,
-backwards, wrapped over several lines, with terminal colors in between, and longer parts of
-generated keys.
+such as a login header or an encoded file), hex, percent-encoding, JSON, HTML, YAML, SQL and shell
+escaping, backwards, wrapped over several lines, with terminal colors in between, and longer parts
+of generated keys.
 
 Output is passed on as it arrives, and both outputs of a command stay in order. Only bytes that may
 be the start of a secret wait for the next ones. When a line ends, the command pauses or it writes

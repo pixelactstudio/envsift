@@ -122,9 +122,16 @@ impl Scrubber {
     /// that only repeats a word next to it (`CLICKHOUSE_PASSWORD=clickhouse`) stays readable,
     /// unless another file has it for something that is not local.
     pub fn for_files(files: &[Together<'_>]) -> Result<Self, ScrubError> {
+        let secrets: Vec<(&str, Vec<String>)> = files.iter().flat_map(Together::secrets).collect();
         let mut patterns = Patterns::default();
-        for (name, secret) in files.iter().flat_map(Together::secrets) {
-            patterns.add(name, &secret);
+        // `DB_PASSWORD` says more about a password than `DATABASE_URL`, which has it inside.
+        for (name, secrets) in &secrets {
+            patterns.add(name, secrets.first().map_or("", String::as_str));
+        }
+        for (name, secrets) in &secrets {
+            for secret in secrets.iter().skip(1) {
+                patterns.add(name, secret);
+            }
         }
         patterns.build()
     }
@@ -835,6 +842,19 @@ mod tests {
     }
 
     #[test]
+    fn a_password_has_its_own_name_also_when_a_url_repeats_it() {
+        let scrubber = Scrubber::for_variables([
+            ("DATABASE_URL", "postgres://app:hunter2hunter2@db/app"),
+            ("DB_PASSWORD", "hunter2hunter2"),
+        ])
+        .unwrap();
+        assert_eq!(
+            scrubber.scrub_str("hunter2hunter2 postgres://app:hunter2hunter2@db/app"),
+            "[DB_PASSWORD] [DATABASE_URL]"
+        );
+    }
+
+    #[test]
     fn skips_short_values_and_empty_input() {
         let scrubber = scrubber(&[("PORT", "3000"), ("NAME", "")]);
         assert!(scrubber.is_empty());
@@ -944,7 +964,10 @@ mod tests {
             ("x a1b2|c3 and", "x a1b2c3 and"),
             ("x |a1b2c3d4XYZ and|", "x a1b2c3d4XYZ and"),
             // Everybody knows how a URL starts.
-            ("to postgres| and post|gres://b", "to postgres and postgres://b"),
+            (
+                "to postgres| and post|gres://b",
+                "to postgres and postgres://b",
+            ),
             ("postgres://app|:hunter2@db", "postgres://app[URL]"),
         ] {
             let mut pauses = Vec::new();
