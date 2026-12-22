@@ -40,6 +40,7 @@ const LIBRARY_MANIFESTS: &[&str] = &[
 
 /// Files that tell an app from a library, besides the config files of frameworks.
 pub(super) const APP_FILES: &[&str] = &[
+    "Dockerfile",
     "index.html",
     "main.go",
     "main.rs",
@@ -125,7 +126,7 @@ pub(super) fn read(root: &Path, files: &Files, env_files: &[EnvFile]) -> Vec<App
         .iter()
         .map(|package| {
             let frameworks = package.frameworks(root, files);
-            let mut all = loads::from_scripts(package.dir, &package.scripts());
+            let mut all = loads::from_scripts(package.dir, &package.scripts(), package.is_app);
             if !package.dir.is_empty() && package.json.is_some() {
                 all.extend(shared.iter().cloned());
             }
@@ -208,7 +209,9 @@ impl<'a> Package<'a> {
                 .known
                 .iter()
                 .any(|path| contains(&commands, path) && file_name(path) == "main.go");
-        ENTRY_FILES.iter().any(is_entry) || has_command || self.is_js_app(files)
+        // The Dockerfile at the root is often for one of the packages below it.
+        let has_image = !self.dir.is_empty() && self.has(files, "Dockerfile");
+        ENTRY_FILES.iter().any(is_entry) || has_command || has_image || self.is_js_app(files)
     }
 
     fn is_js_app(&self, files: &Files) -> bool {
@@ -240,9 +243,13 @@ impl<'a> Package<'a> {
     }
 
     fn is_part_of_the_project(&self, env_files: &[EnvFile]) -> bool {
-        let is_sample = self.dir.rsplit('/').skip(1).any(|folder| {
-            SAMPLE_FOLDERS.contains(&folder) || folder.starts_with('.')
-        });
+        // Compose files in a `test` folder start what the tests need.
+        let own_name = usize::from(!self.has_only_compose());
+        let is_sample = self
+            .dir
+            .rsplit('/')
+            .skip(own_name)
+            .any(|folder| SAMPLE_FOLDERS.contains(&folder) || folder.starts_with('.'));
         let has_env = env_files.iter().any(|file| file.directory() == self.dir);
         let is_library = LIBRARY_MANIFESTS
             .iter()

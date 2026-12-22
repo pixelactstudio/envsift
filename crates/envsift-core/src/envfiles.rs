@@ -461,7 +461,14 @@ mod tests {
         for name in env_files {
             assert!(is_env_file_name(name), "{name}");
         }
-        for name in [".envrc", ".env.age", "env", "env.ts", "docker.env.ts", ".dev.varsity"] {
+        for name in [
+            ".envrc",
+            ".env.age",
+            "env",
+            "env.ts",
+            "docker.env.ts",
+            ".dev.varsity",
+        ] {
             assert!(!is_env_file_name(name), "{name}");
         }
     }
@@ -498,7 +505,12 @@ mod tests {
 
         let files = discover(root).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-        let expected = [".env", ".env.example", "a/b/c/d/.env", "apps/web/.env.local"];
+        let expected = [
+            ".env",
+            ".env.example",
+            "a/b/c/d/.env",
+            "apps/web/.env.local",
+        ];
         assert_eq!(paths, expected);
         assert_eq!(files[0].variable_count(), 2);
         assert_eq!(files[0].document.get("A").unwrap().value.as_str(), "3");

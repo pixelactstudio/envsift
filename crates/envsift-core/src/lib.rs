@@ -30,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+mod comments;
 pub mod compose;
 pub mod envfiles;
 pub mod expand;

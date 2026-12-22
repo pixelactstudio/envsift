@@ -208,12 +208,17 @@ impl Workspace {
         }
         let root = find_root(&canonical(start));
         let mut files = Files::read(&root);
-        let env_files = envfiles::read_all(&root, std::mem::take(&mut files.env));
-        let kind = workspace_kind(&root);
+        let mut env_files = envfiles::read_all(&root, std::mem::take(&mut files.env));
+        let apps = packages::read(&root, &files, &env_files);
+        let missed = missed_files(&root, &apps, &env_files);
+        if !missed.is_empty() {
+            env_files.extend(envfiles::read_all(&root, missed));
+            env_files.sort_by(|left, right| left.path.cmp(&right.path));
+        }
         let mut workspace = Self {
-            apps: packages::read(&root, &files, &env_files),
+            kind: workspace_kind(&root),
             root,
-            kind,
+            apps,
             env_files,
         };
         let app_files: Vec<Vec<AppEnvFile>> = workspace
@@ -279,6 +284,7 @@ impl Workspace {
         for load in app.loads.iter().filter(|load| load.first) {
             self.add_load(&mut found, app, load, mode);
         }
+        let is_off = app.loads.iter().any(|load| load.target == Target::Nothing);
         let moved = |load: &&Load| load.target == Target::Folder { replaces: true };
         let mut folders: Vec<&str> = app
             .loads
@@ -286,7 +292,7 @@ impl Workspace {
             .filter(moved)
             .map(|load| load.path.as_str())
             .collect();
-        if folders.is_empty() {
+        if folders.is_empty() && !is_off {
             folders.push(&app.dir);
         }
         for folder in folders {
@@ -357,7 +363,7 @@ impl Workspace {
             Target::Folder { replaces: false } => {
                 self.add_load_order(found, app, &load.path, mode, &load.reason);
             }
-            Target::Folder { replaces: true } => {}
+            Target::Folder { replaces: true } | Target::Nothing => {}
         }
     }
 
@@ -405,6 +411,25 @@ impl Workspace {
             found.push(added);
         }
     }
+}
+
+/// Files that scripts and compose files load as env files although their name says nothing, for
+/// example `env_file: ./urls.defaults`.
+fn missed_files(root: &Path, apps: &[App], env_files: &[EnvFile]) -> Vec<String> {
+    let known: BTreeSet<&str> = env_files.iter().map(|file| file.path.as_str()).collect();
+    let missed: BTreeSet<&str> = apps
+        .iter()
+        .flat_map(|app| &app.loads)
+        .filter(|load| {
+            matches!(
+                load.reason,
+                LoadReason::Script { .. } | LoadReason::Compose { .. }
+            )
+        })
+        .map(|load| load.path.as_str())
+        .filter(|path| !known.contains(path) && root.join(path).is_file())
+        .collect();
+    missed.into_iter().map(str::to_owned).collect()
 }
 
 /// The repository around `start`; without one, the highest workspace folder above it. Never

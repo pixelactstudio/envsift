@@ -191,7 +191,19 @@ describe("ENV helpers", () => {
   it("reads random files like dotenv 16", () => {
     const pieces =
       "A B C = = = \\n \\r \" ' ` \\ # x y1 export : - . 1 $ é".split(" ")
-    pieces.push(" ", " ", "\n", "\n", "\n", "\r\n", "\t", " # ", '\\"', '="', "\ufeff")
+    pieces.push(
+      " ",
+      " ",
+      "\n",
+      "\n",
+      "\n",
+      "\r\n",
+      "\t",
+      " # ",
+      '\\"',
+      '="',
+      "\ufeff"
+    )
     let seed = 7
     const random = (limit: number) => {
       seed = (seed * 1103515245 + 12345) % 2147483648
@@ -206,7 +218,10 @@ describe("ENV helpers", () => {
       const ours = Object.fromEntries(
         parseEnv(source).entries.map(({ key, value }) => [key, value])
       )
-      expect(ours, JSON.stringify(source)).toEqual(dotenvReference(source))
+      expect({ source, ours }).toEqual({
+        source,
+        ours: dotenvReference(source),
+      })
     }
   })
 })

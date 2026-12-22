@@ -46,6 +46,8 @@ pub struct Entry {
     pub line: usize,
     /// 1-based line where it ends. Differs from `line` for values over several lines.
     pub last_line: usize,
+    /// Byte in the last line where the value ends, quotes included. Only a comment can follow.
+    pub value_end: usize,
     /// Quote around the value, if any. Docker Compose, shells, Ruby and Python do not expand
     /// `$VAR` inside single quotes.
     pub quote: Option<char>,
@@ -214,6 +216,7 @@ pub fn parse(source: &str) -> Document {
             value: value.text,
             line,
             last_line,
+            value_end: value.stop - text[..value.end].rfind('\n').map_or(0, |at| at + 1),
             quote: value.quote,
             other_reading: value.other,
         });
@@ -341,6 +344,8 @@ struct Value {
     text: Zeroizing<String>,
     quote: Option<char>,
     other: Option<Zeroizing<String>>,
+    /// Where the value ends in the text; only a comment can follow on that line.
+    stop: usize,
     /// Where the last line of the assignment ends in the text.
     end: usize,
     error: Option<&'static str>,
@@ -358,12 +363,10 @@ fn read_value(text: &str, start: usize, end: usize) -> Value {
     if let Some(closing) = closing {
         let inner = &text[start + 1..closing];
         let other = (double && inner.contains('\\')).then(|| unescape(inner));
-        return Value::new(
-            decode(inner, double),
-            opening,
-            other,
-            line_end(text, closing),
-        );
+        let end = line_end(text, closing);
+        let mut value = Value::new(decode(inner, double), opening, other, end);
+        value.stop = closing + 1;
+        return value;
     }
 
     let hash = raw.find('#');
@@ -375,6 +378,7 @@ fn read_value(text: &str, start: usize, end: usize) -> Value {
         let whole = js_trim_end(&raw[..comment.map_or(raw.len(), |(at, _)| at)]);
         let other = Some(Zeroizing::new(whole.to_owned()));
         let mut value = Value::new(decode(cut, false), None, other, end);
+        value.stop = start + whole.len();
         value.hash_cuts = whole != cut;
         return value;
     };
@@ -405,6 +409,7 @@ impl Value {
             other: other.filter(|other| *other != text && !other.is_empty()),
             text,
             quote,
+            stop: end,
             end,
             error: None,
             hash_cuts: false,

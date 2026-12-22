@@ -5,17 +5,18 @@ use std::collections::BTreeMap;
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{LoadReason, contains, file_name, folder_of, resolve};
-use crate::compose::interpolate;
+use crate::comments::{Syntax, blank_comments};
+use crate::compose::{COMPOSE_FILES, interpolate};
 use crate::text::is_env_name;
 
-/// Names (without extension) of files that set up an app, and so load its env files.
+/// Names (without extension) of files that set up an app, and so load its env files. Every name
+/// that ends in `config` or `settings` counts too.
 const ENTRY_NAMES: &[&str] = &[
     "__init__",
     "app",
     "app.module",
     "asgi",
     "bootstrap",
-    "config",
     "db",
     "env",
     "index",
@@ -25,7 +26,6 @@ const ENTRY_NAMES: &[&str] = &[
     "main",
     "manage",
     "server",
-    "settings",
     "start",
     "worker",
     "wsgi",
@@ -43,11 +43,15 @@ const TEST_WORDS: &[&str] = &[
     "cypress",
 ];
 
-/// Code this many folders below its package still belongs to the setup: `src/config/env.ts`.
-const MAX_CODE_DEPTH: usize = 3;
+/// Paths this long, seen from their package, still belong to the setup: `src/config/env.ts`,
+/// `src/shop/server/settings.py`.
+const MAX_CODE_DEPTH: usize = 4;
 
 /// Commands that run another command with env files: `dotenv -e ../.env -- next dev`.
 const WRAPPERS: &[&str] = &["dotenv", "dotenvx", "dotenv-cli", "dotenv-flow", "env-cmd"];
+
+/// First word of the scripts that run or build an app, the usual one first.
+const APP_SCRIPTS: &[&str] = &["dev", "start", "serve", "preview", "build"];
 
 /// Tools whose scripts start other packages of the repository.
 const RUNNERS: &[&str] = &["turbo", "nx", "lerna", "pnpm", "yarn", "npm", "bun"];
@@ -75,6 +79,8 @@ pub(super) enum Target {
     Folder { replaces: bool },
     /// A folder; the closest `.env` in it or above it is loaded.
     Upward,
+    /// No path: the framework is told not to load env files.
+    Nothing,
 }
 
 /// What a file says about env files, before it is known which package it belongs to.
@@ -126,7 +132,8 @@ pub(super) fn hints(path: &str, read: impl FnOnce() -> Option<String>) -> Vec<Hi
     if is_compose && matches!(extension, "yaml" | "yml") {
         return read().map_or_else(Vec::new, |text| compose_hints(&text));
     }
-    if !name.ends_with(".config") && !ENTRY_NAMES.contains(&name) {
+    let is_setup = ["config", "settings"].iter().any(|end| name.ends_with(end));
+    if !is_setup && !ENTRY_NAMES.contains(&name) {
         return Vec::new();
     }
     let find = match extension {
@@ -135,7 +142,12 @@ pub(super) fn hints(path: &str, read: impl FnOnce() -> Option<String>) -> Vec<Hi
         "go" => go_hints,
         _ => return Vec::new(),
     };
-    read().map_or_else(Vec::new, |text| find(&text))
+    let syntax = if extension == "py" {
+        Syntax::Hash
+    } else {
+        Syntax::Slashes
+    };
+    read().map_or_else(Vec::new, |text| find(&blank_comments(&text, syntax)))
 }
 
 fn js_hints(text: &str) -> Vec<Hint> {
@@ -154,6 +166,10 @@ fn js_hints(text: &str) -> Vec<Hint> {
             first,
             ..Hint::new(path, Target::File)
         }));
+    }
+    // NestJS
+    if after(text, "ignoreEnvFile", ':').any(|rest| rest.starts_with("true")) {
+        hints.push(Hint::new((Base::Package, String::new()), Target::Nothing));
     }
     for rest in after(text, "loadEnvFile", '(') {
         let mut found = paths(rest, text);
@@ -178,7 +194,9 @@ fn python_hints(text: &str) -> Vec<Hint> {
     let mut hints = Vec::new();
     for rest in after(text, "load_dotenv", '(') {
         let named = rest.strip_prefix("dotenv_path").map(str::trim_start);
-        let argument = named.and_then(|rest| rest.strip_prefix('=')).unwrap_or(rest);
+        let argument = named
+            .and_then(|rest| rest.strip_prefix('='))
+            .unwrap_or(rest);
         let found = paths(argument.trim_start(), text);
         if found.is_empty() {
             // Without a path, python-dotenv looks in the folder of the file and above it.
@@ -272,6 +290,13 @@ pub(super) fn from_code(loaders: &BTreeMap<String, Vec<Hint>>, dirs: &[&str]) ->
         above.max_by_key(|dir| dir.len()).unwrap_or_default()
     };
     let mut loads = LoadsByFolder::new();
+    // `docker-compose.yaml` explains more than the template it was made from.
+    let is_variant = |file: &str| {
+        let name = file_name(file);
+        name.contains("compose") && !COMPOSE_FILES.contains(&name)
+    };
+    let mut loaders: Vec<(&String, &Vec<Hint>)> = loaders.iter().collect();
+    loaders.sort_by_key(|(file, _)| is_variant(file));
     for (file, hints) in loaders {
         let folder = folder_of(file);
         for hint in hints {
@@ -314,17 +339,18 @@ pub(super) fn from_code(loaders: &BTreeMap<String, Vec<Hint>>, dirs: &[&str]) ->
 }
 
 /// The loads of the scripts in `dir/package.json`. A script sets the variables before the app
-/// starts, so its files win.
-pub(super) fn from_scripts(dir: &str, scripts: &[(&str, &str)]) -> Vec<Load> {
+/// starts, so its files win. Of an app only the scripts that run it count: `dotenv -e .env --
+/// prisma generate` says nothing about what the app itself sees.
+pub(super) fn from_scripts(dir: &str, scripts: &[(&str, &str)], is_app: bool) -> Vec<Load> {
+    let rank = |name: &str| {
+        let word = name.split([':', '-']).next().unwrap_or(name);
+        APP_SCRIPTS.iter().position(|known| *known == word)
+    };
     let mut scripts: Vec<&(&str, &str)> = scripts
         .iter()
-        .filter(|(name, _)| !is_for_tests(name))
+        .filter(|(name, _)| !is_for_tests(name) && (!is_app || rank(name).is_some()))
         .collect();
-    let order = ["dev", "start", "serve", "preview", "build"];
-    scripts.sort_by_key(|(name, _)| {
-        let word = name.split([':', '-']).next().unwrap_or(name);
-        order.iter().position(|known| *known == word).unwrap_or(order.len())
-    });
+    scripts.sort_by_key(|(name, _)| rank(name).unwrap_or(APP_SCRIPTS.len()));
     let mut loads: Vec<Load> = Vec::new();
     for (name, command) in scripts {
         for path in files_in_command(command) {
@@ -355,7 +381,7 @@ pub(super) fn from_shared_scripts(scripts: &[(&str, &str)]) -> Vec<Load> {
         .copied()
         .filter(|(_, command)| starts_packages(command))
         .collect();
-    from_scripts("", &shared)
+    from_scripts("", &shared, true)
 }
 
 /// Whether a root script starts other packages, for example `turbo run dev`.
@@ -392,7 +418,11 @@ fn files_in_command(command: &str) -> Vec<String> {
         } else if flag == "dotenv_config_path" {
             wrapped.pop();
             wrapped.extend(value.map(str::to_owned));
-        } else if word.rsplit('/').next().is_some_and(|tool| WRAPPERS.contains(&tool)) {
+        } else if word
+            .rsplit('/')
+            .next()
+            .is_some_and(|tool| WRAPPERS.contains(&tool))
+        {
             let before = wrapped.len();
             words.next_if_eq(&"run");
             while let Some(option) = words.next_if(|word| word.starts_with('-') && *word != "--") {

@@ -425,9 +425,7 @@ export function generateExample(source: string, sort = false) {
       continue
     }
     output.push(
-      seen.has(entry.key)
-        ? `# Duplicate ${entry.key} omitted`
-        : `${entry.key}=`
+      seen.has(entry.key) ? `# Duplicate ${entry.key} omitted` : `${entry.key}=`
     )
     seen.add(entry.key)
     index = entry.lastLine

@@ -152,7 +152,12 @@ mod tests {
 
     #[test]
     fn a_trailing_backslash_does_not_run_into_the_next_lines() {
-        let entries = [("A", "x #\\"), ("B", "y' # z"), ("C", "it's #\\"), ("D", "1")];
+        let entries = [
+            ("A", "x #\\"),
+            ("B", "y' # z"),
+            ("C", "it's #\\"),
+            ("D", "1"),
+        ];
         let entries: Vec<(String, Zeroizing<String>)> = entries
             .iter()
             .map(|(key, value)| ((*key).to_owned(), Zeroizing::new((*value).to_owned())))

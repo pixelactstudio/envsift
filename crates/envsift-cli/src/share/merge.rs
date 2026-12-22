@@ -2,7 +2,8 @@
 //!
 //! The preview uses names only: `+ NAME` (new), `~ NAME` (changed), `= NAME` (same) and, for
 //! `team pull`, `- NAME` (only in the local file, kept). Changed values are replaced in place,
-//! new ones are appended, and everything else in the file (comments, order) stays as it was.
+//! new ones are appended, and everything else in the file (comments, order) stays as it was, also
+//! the comment behind a changed value.
 
 use std::collections::BTreeMap;
 
@@ -82,20 +83,26 @@ pub fn apply(
     incoming: &[(String, Zeroizing<String>)],
 ) -> Result<Zeroizing<String>, Unwritable> {
     let entries = parse(existing).entries;
+    let lines = raw_lines(existing);
     let mut replacements: BTreeMap<usize, (usize, Zeroizing<String>)> = BTreeMap::new();
     let mut additions: Vec<Zeroizing<String>> = Vec::new();
     for (name, value) in incoming {
         match entries.iter().rev().find(|entry| entry.key == *name) {
             Some(entry) if entry.value.as_str() == value.as_str() => {}
             Some(entry) => {
-                let line = format_entry(name, value)?;
+                let mut line = format_entry(name, value)?;
+                let comment = lines[entry.last_line - 1][entry.value_end..].trim();
+                // Behind a value over several lines the comment would sit on the wrong line.
+                if !comment.is_empty() && !line.contains('\n') {
+                    line.push(' ');
+                    line.push_str(comment);
+                }
                 replacements.insert(entry.line - 1, (entry.last_line, line));
             }
             None => additions.push(format_entry(name, value)?),
         }
     }
 
-    let lines = raw_lines(existing);
     let mut merged = Zeroizing::new(String::with_capacity(existing.len() + 64));
     let mut index = 0;
     while index < lines.len() {
@@ -152,7 +159,10 @@ mod tests {
     fn applies_in_place_and_appends() {
         let existing = "# keep me\nA=1\nB=\"multi\nline\"\nC=3";
         let merged = apply(existing, &incoming(&[("B", "new"), ("D", "4"), ("A", "1")]));
-        assert_eq!(merged.unwrap().as_str(), "# keep me\nA=1\nB=new\nC=3\nD=4\n");
+        assert_eq!(
+            merged.unwrap().as_str(),
+            "# keep me\nA=1\nB=new\nC=3\nD=4\n"
+        );
     }
 
     #[test]
@@ -166,7 +176,22 @@ mod tests {
     fn replaces_only_the_line_of_a_commented_value() {
         let existing = "FLAG=\"false\" # set to \"true\"\nKEY=\"old\"\nLAST=1\n";
         let merged = apply(existing, &incoming(&[("FLAG", "true"), ("KEY", "new")])).unwrap();
-        assert_eq!(merged.as_str(), "FLAG=true\nKEY=new\nLAST=1\n");
+        assert_eq!(merged.as_str(), "FLAG=true # set to \"true\"\nKEY=new\nLAST=1\n");
+    }
+
+    #[test]
+    fn keeps_the_comment_behind_a_changed_value() {
+        let existing = "A=\"old\" # rotate in March\r\nB=old#1  # it's\nC=old\nD='x\ny' # last";
+        let new = incoming(&[("A", "it's"), ("B", "2"), ("C", "3"), ("D", "z #\\")]);
+        let merged = apply(existing, &new).unwrap();
+        let expected =
+            "A=\"it's\" # rotate in March\r\nB=2 # it's\nC=3\nD='z #\\' #'. # last\n";
+        assert_eq!(merged.as_str(), expected);
+        assert_eq!(plan(&merged, &new).same.len(), 4);
+
+        let lines = apply("A=1 # one\nB=2\n", &incoming(&[("A", "\"'\n")])).unwrap();
+        assert_eq!(parse(&lines).get("A").unwrap().value.as_str(), "\"'\n");
+        assert!(!lines.contains("# one"));
     }
 
     #[test]
