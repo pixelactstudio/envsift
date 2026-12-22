@@ -14,6 +14,7 @@ import type {
   Loss,
   Machine,
   MachineFinding,
+  MachineSkipped,
   PerFileEntry,
   Report,
   Score,
@@ -383,11 +384,25 @@ function parseMachineFinding(value: unknown, path: string): MachineFinding {
   )
 }
 
-function parseMachine(value: unknown, path: string): Machine {
+function parseMachineSkipped(value: unknown, path: string): MachineSkipped {
   const input = object(value, path)
   return {
-    findings: array(input.findings, `${path}.findings`, parseMachineFinding),
+    tooLarge: count(input.tooLarge, `${path}.tooLarge`),
+    unreadable: count(input.unreadable, `${path}.unreadable`),
+    cutShort: boolean(input.cutShort, `${path}.cutShort`),
   }
+}
+
+function parseMachine(value: unknown, path: string): Machine {
+  const input = object(value, path)
+  return withOptional<Machine>(
+    {
+      findings: array(input.findings, `${path}.findings`, parseMachineFinding),
+    },
+    {
+      skipped: optional(input.skipped, `${path}.skipped`, parseMachineSkipped),
+    }
+  )
 }
 
 function validate(value: unknown): Report {

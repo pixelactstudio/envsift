@@ -305,7 +305,8 @@ of a local database are normal there. `turbo.json` counts where the project list
 does not run in loose mode.
 
 Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written or the server cannot
-start. `--machine` names the places where secrets lie, so an AI agent is refused it.
+start. `--machine` names the places where secrets lie, so an AI agent is refused it. The report also
+says how many files that search left out, because they are too large or cannot be read.
 
 `--json`: prints the full report (schema in `packages/rules/report.schema.json`, version 2) and
 exits without serving. A JSON file you write with `--json-file` can be opened on
@@ -1193,7 +1194,8 @@ In GitHub Actions it also adds annotations to the changed lines and writes the m
 summary.
 
 Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a platform drifted, 2
-outside a git repository or when the base is not found.
+outside a git repository or when the base is not found, 3 in a partial clone that lacks files of the
+base. `git fetch --refetch --no-filter` loads them; `check` lets git do that only in a CI job.
 
 `--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
 apps, documented, optional, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
