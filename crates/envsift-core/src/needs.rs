@@ -404,9 +404,7 @@ static PYDANTIC_PREFIX: LazyLock<Regex> =
 
 /// `validation_alias="NAME"` and `validation_alias=AliasChoices("A", "B")`.
 static PYDANTIC_ALIAS: LazyLock<Regex> = LazyLock::new(|| {
-    constant_regex(
-        r#"\b(?:validation_)?alias\s*=\s*(?:AliasChoices\(([^)]*)\)|["'](\w+)["'])"#,
-    )
+    constant_regex(r#"\b(?:validation_)?alias\s*=\s*(?:AliasChoices\(([^)]*)\)|["'](\w+)["'])"#)
 });
 
 static PYTHON_WORD: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\w+"));
@@ -432,7 +430,9 @@ fn pydantic_fields(text: &str, found: &mut Vec<(String, bool, usize)>) {
         let Some(class) = settings_class(text, name.start()) else {
             continue;
         };
-        let value = captures.get(3).map(|value| text[value.start() + 1..].trim_start());
+        let value = captures
+            .get(3)
+            .map(|value| text[value.start() + 1..].trim_start());
         let field = value.and_then(|value| value.strip_prefix("Field("));
         let field = field.map(|rest| arguments(rest).trim_start());
         let required = match field {
@@ -444,7 +444,10 @@ fn pydantic_fields(text: &str, found: &mut Vec<(String, bool, usize)>) {
         };
         if let Some(alias) = field.and_then(|field| PYDANTIC_ALIAS.captures(field)) {
             let names = alias.get(1).or_else(|| alias.get(2));
-            for alias in names.iter().flat_map(|names| PYTHON_WORD.find_iter(names.as_str())) {
+            for alias in names
+                .iter()
+                .flat_map(|names| PYTHON_WORD.find_iter(names.as_str()))
+            {
                 found.push((alias.as_str().to_owned(), required, name.start()));
             }
             continue;
@@ -481,7 +484,9 @@ fn settings_class(text: &str, at: usize) -> Option<&str> {
     if NOT_SETTINGS.iter().any(|name| bases.contains(name)) {
         return None;
     }
-    let end = text[at..].find("\nclass ").map_or(text.len(), |end| at + end);
+    let end = text[at..]
+        .find("\nclass ")
+        .map_or(text.len(), |end| at + end);
     Some(&text[start..end])
 }
 

@@ -398,18 +398,25 @@ pub fn read_files<'a>(
 }
 
 /// The values in `files` that are not in a `public` file for the same variable.
-fn without_public(files: &[(String, Values)], public: &[(String, Values)]) -> Vec<(String, Values)> {
+fn without_public(
+    files: &[(String, Values)],
+    public: &[(String, Values)],
+) -> Vec<(String, Values)> {
     let public: BTreeSet<(&str, &str)> = public
         .iter()
         .flat_map(|(_, values)| values)
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    let is_private = |pair: &&(String, Zeroizing<String>)| {
-        !public.contains(&(pair.0.as_str(), pair.1.as_str()))
-    };
+    let is_private =
+        |pair: &&(String, Zeroizing<String>)| !public.contains(&(pair.0.as_str(), pair.1.as_str()));
     files
         .iter()
-        .map(|(file, values)| (file.clone(), values.iter().filter(is_private).cloned().collect()))
+        .map(|(file, values)| {
+            (
+                file.clone(),
+                values.iter().filter(is_private).cloned().collect(),
+            )
+        })
         .collect()
 }
 

@@ -543,7 +543,10 @@ impl<'a> Repository<'a> {
         let mut code = vec![folder];
         let used = apps.iter().flat_map(|app| &app.uses).map(String::as_str);
         let used: BTreeSet<&str> = used.collect();
-        code.extend(used.iter().filter(|used| !Path::new(used).starts_with(folder)));
+        code.extend(
+            used.iter()
+                .filter(|used| !Path::new(used).starts_with(folder)),
+        );
         let skipped = self.workspace.apps.iter().filter(|other| {
             other.dir != folder
                 && Path::new(&other.dir).starts_with(folder)

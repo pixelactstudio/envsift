@@ -108,7 +108,10 @@ pub fn example_file(root: &Path) -> Option<String> {
 /// The example file and `.env.schema`, each parsed, in that order.
 fn schema_files(root: &Path) -> Result<Vec<(String, Schema)>, CliError> {
     let mut files = Vec::new();
-    for name in example_file(root).into_iter().chain([SCHEMA_FILE.to_owned()]) {
+    for name in example_file(root)
+        .into_iter()
+        .chain([SCHEMA_FILE.to_owned()])
+    {
         if let Some(text) = read_optional(&root.join(&name))? {
             let schema = parse(&name, &text);
             files.push((name, schema));
@@ -201,7 +204,7 @@ pub fn no_example(ctx: &Context) -> CliError {
         })
         .take(MAX_LISTED)
         .collect();
-    let error = CliError::Usage(format!("there is no {} in {place}", EXAMPLE_FILE));
+    let error = CliError::Usage(format!("there is no {EXAMPLE_FILE} in {place}"));
     if commands.is_empty() {
         return error.next_step("create one that lists every variable");
     }
@@ -228,7 +231,10 @@ mod tests {
         assert_eq!(target(".env.local"), None);
         assert_eq!(target("env.example"), Some(PathBuf::from(".env")));
         assert_eq!(target(".example.env"), Some(PathBuf::from(".env")));
-        assert_eq!(target("docker.env.sample"), Some(PathBuf::from("docker.env")));
+        assert_eq!(
+            target("docker.env.sample"),
+            Some(PathBuf::from("docker.env"))
+        );
     }
 
     #[test]
