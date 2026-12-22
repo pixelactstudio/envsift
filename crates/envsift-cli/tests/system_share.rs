@@ -138,7 +138,12 @@ fn open_asks_before_it_writes_where_others_can_read_or_choose() {
     fs::remove_file(&env).unwrap();
     let mut git = std::process::Command::new("git");
     let git = git.args(["rm", "-qf", "--cached", ".env"]);
-    assert!(git.current_dir(setup.work.path()).status().unwrap().success());
+    assert!(
+        git.current_dir(setup.work.path())
+            .status()
+            .unwrap()
+            .success()
+    );
     std::os::unix::fs::symlink(&shared, &env).unwrap();
     let (merge, question) = ("Merge into .env?", "make that link?");
     let no = [(merge, "\r"), (question, "\r")];

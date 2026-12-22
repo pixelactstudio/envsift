@@ -23,9 +23,12 @@ pub fn keep_out(root: &Path, file: &Path) -> Result<bool, CliError> {
 /// Otherwise it looks for the exact name in `.gitignore`.
 pub fn ensure_ignored(root: &Path, name: &str) -> Result<bool, CliError> {
     let refused = |why: &str| {
-        CliError::failed("gitignore", format!("could not tell git to ignore {name:?}"))
-            .why(why)
-            .next_step("add it to `.git/info/exclude` yourself, then run this again")
+        CliError::failed(
+            "gitignore",
+            format!("could not tell git to ignore {name:?}"),
+        )
+        .why(why)
+        .next_step("add it to `.git/info/exclude` yourself, then run this again")
     };
     if git_ignores(root, name) == Some(true) {
         return Ok(false);

@@ -400,7 +400,14 @@ mod tests {
         for name in ["new", ".gitignore", "own"] {
             assert!(is_in_project(&root, &root.join(name)), "{name}");
         }
-        let outside = ["out", "absent", "twice", "hook", "folder/new", "missing/new"];
+        let outside = [
+            "out",
+            "absent",
+            "twice",
+            "hook",
+            "folder/new",
+            "missing/new",
+        ];
         for name in outside {
             assert!(!is_in_project(&root, &root.join(name)), "{name}");
         }

@@ -248,11 +248,7 @@ fn read(path: &Path) -> Result<Zeroizing<String>, CliError> {
 fn preview(parts: &[Part]) -> Page {
     let mut page = Page::new();
     for part in parts {
-        let place = if part.place.is_public {
-            ", in git"
-        } else {
-            ""
-        };
+        let place = if part.place.is_public { ", in git" } else { "" };
         page.section(&part.file(), &format!("{}{place}", part.plan.summary()));
         for (tone, sign, names) in [
             (Tone::Good, "+ ", &part.plan.added),
@@ -307,13 +303,14 @@ fn spare_public_files(ctx: &Context, parts: &mut [Part], yes: bool) -> Result<()
     }
     let files: Vec<String> = spared.into_iter().map(|(file, _)| file).collect();
     let files = files.join(" and ");
-    Err(
-        CliError::failed("in_git", format!("{files} is in git, so nothing was written"))
-            .why("the values would be committed")
-            .next_step(format!(
-                "take the file out of git with `git rm --cached`, or {ask}"
-            )),
+    Err(CliError::failed(
+        "in_git",
+        format!("{files} is in git, so nothing was written"),
     )
+    .why("the values would be committed")
+    .next_step(format!(
+        "take the file out of git with `git rm --cached`, or {ask}"
+    )))
 }
 
 /// Asks which changes to make. `yes` makes all of them.
