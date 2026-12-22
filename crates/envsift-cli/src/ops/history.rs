@@ -6,18 +6,23 @@
 use std::collections::{BTreeMap, HashSet};
 
 use envsift_core::parser::parse;
-use envsift_core::redact::mask;
 use envsift_core::rules::{Severity, rules};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::detect::{Detection, classify_entry, plausible_credential};
+use super::exposed::masked;
 use super::git::{Git, nul_fields};
 use super::staged::is_blocked_env_path;
 use crate::error::CliError;
 
-/// Pathspec for every env file at any depth.
-const ENV_PATHSPEC: &str = ":(glob)**/.env*";
+/// Pathspecs for every env file at any depth: `.env.local`, `docker.env`, `.dev.vars`.
+const ENV_PATHSPECS: &[&str] = &[
+    ":(glob)**/.env*",
+    ":(glob)**/.dev.vars*",
+    ":(glob)**/*.env",
+    ":(glob)**/*.env.*",
+];
 
 /// One commit that touched an env file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -80,23 +85,24 @@ struct Commit {
 /// Finds env files in the history of every ref. With `file`, only that path is searched (and
 /// templates are not filtered out).
 pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<CommittedFile>, CliError> {
-    let pathspec = match file {
-        Some(path) => format!(":(literal){path}"),
-        None => ENV_PATHSPEC.to_owned(),
-    };
-    let log = git.text(&[
+    let literal = file.map(|path| format!(":(literal){path}"));
+    let pathspecs = literal
+        .as_deref()
+        .map_or_else(|| ENV_PATHSPECS.to_vec(), |literal| vec![literal]);
+    let mut args = vec![
         "log",
         "--all",
         "--no-renames",
         "--format=%H%x00%an%x00%aI%x00%s",
         "--",
-        &pathspec,
-    ])?;
+    ];
+    args.extend(&pathspecs);
+    let log = git.text(&args)?;
     let commits = parse_log(&log);
     let mut files: BTreeMap<String, CommittedFile> = BTreeMap::new();
     let mut blobs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for commit in &commits {
-        let output = git.bytes(&[
+        let mut args = vec![
             "diff-tree",
             "-r",
             "-z",
@@ -106,8 +112,9 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
             "--name-status",
             &commit.sha,
             "--",
-            &pathspec,
-        ])?;
+        ];
+        args.extend(&pathspecs);
+        let output = git.bytes(&args)?;
         for (status, path) in parse_name_status(&nul_fields(&output)) {
             if file.is_none() && !is_blocked_env_path(&path) {
                 continue;
@@ -152,7 +159,7 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
         let bytes = git.bytes(&["cat-file", "blob", id])?;
         let text = String::from_utf8_lossy(&bytes);
         for (variable, detection, value) in secrets_in_env(&text) {
-            let masked = mask(&value);
+            let shown = masked(&detection, &value);
             let entry = leaks.entry(variable.clone());
             let leak = entry.or_insert_with(|| Leak {
                 variable,
@@ -162,8 +169,8 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
                 revoke_url: detection.revoke_url.clone(),
                 masked: Vec::new(),
             });
-            if !leak.masked.contains(&masked) {
-                leak.masked.push(masked);
+            if !leak.masked.contains(&shown) {
+                leak.masked.push(shown);
             }
         }
     }

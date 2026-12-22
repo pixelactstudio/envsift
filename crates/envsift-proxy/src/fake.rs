@@ -363,8 +363,9 @@ mod tests {
 
     /// Variable, value and the id of the rule that must match, for every kind of key that can
     /// have a fake.
+    #[allow(clippy::too_many_lines)] // one entry for every rule with a host
     fn keys() -> Vec<(&'static str, String, &'static str)> {
-        let key = |prefix: &str, length: usize| format!("{prefix}{}", &MIXED[..length]);
+        let key = |prefix: &str, length: usize| format!("{prefix}{}", &MIXED.repeat(3)[..length]);
         let hex = |prefix: &str, length: usize| format!("{prefix}{}", &HEX[..length]);
         let service = r#"{"iss":"supabase","ref":"abcdefghij","role":"service_role"}"#;
         vec![
@@ -434,6 +435,137 @@ mod tests {
                 "discord-bot-token",
             ),
             ("A", key("123456789:AA", 33), "telegram-bot-token"),
+            ("A", key("sk_org_live_", 24), "stripe-live-org-key"),
+            ("A", key("sk_org_test_", 24), "stripe-test-org-key"),
+            (
+                "CLERK_SECRET_KEY",
+                key("sk_live_", 40),
+                "clerk-live-secret-key",
+            ),
+            (
+                "CLERK_SECRET_KEY",
+                key("sk_test_", 40),
+                "clerk-test-secret-key",
+            ),
+            ("A", key("gldt-", 20), "gitlab-automation-token"),
+            ("A", key("glft-", 20), "gitlab-limited-token"),
+            ("A", key("ABSK", 128), "aws-bedrock-api-key"),
+            (
+                "A",
+                key(&format!("xapp-{}", "1-A0123BCDEF-1234567890123-"), 64),
+                "slack-app-token",
+            ),
+            ("A", key("sk-ant-oat01-", 60), "anthropic-oauth-token"),
+            ("A", hex("sk-or-v1-", 64), "openrouter-api-key"),
+            ("A", key("gsk_", 52), "groq-api-key"),
+            ("A", key("xai-", 80), "xai-api-key"),
+            ("A", key("pplx-", 48), "perplexity-api-key"),
+            ("A", key("r8_", 37), "replicate-api-token"),
+            ("A", key("hf_", 34), "huggingface-token"),
+            ("A", hex("sk_", 48), "elevenlabs-api-key"),
+            (
+                "A",
+                format!("{}_{}", hex("lsv2_pt_", 32), &HEX[..10]),
+                "langsmith-api-key",
+            ),
+            (
+                "A",
+                format!("{}-{}", hex("sk-lf-", 8), "0a1b-4c5d-8e9f-0a1b2c3d4e5f"),
+                "langfuse-secret-key",
+            ),
+            (
+                "A",
+                format!("{}_{}", key("pcsk_", 6), key("", 63)),
+                "pinecone-api-key",
+            ),
+            ("A", key("AQ.Ab8", 44), "google-auth-key"),
+            ("A", key("GOCSPX-", 28), "google-oauth-client-secret"),
+            ("A", key("ya29.", 60), "google-oauth-access-token"),
+            (
+                "A",
+                format!("{}-{}", hex("xkeysib-", 64), &MIXED[..16]),
+                "brevo-api-key",
+            ),
+            ("A", key("dckr_pat_", 27), "docker-token"),
+            ("A", hex("sbp_", 40), "supabase-access-token"),
+            ("A", key("vcp_", 56), "vercel-prefixed-token"),
+            ("A", key("vck_", 56), "vercel-ai-gateway-key"),
+            (
+                "A",
+                format!("{}{}", key("cfut_", 40), &HEX[..8]),
+                "cloudflare-scannable-token",
+            ),
+            (
+                "A",
+                format!("{}{}", key("cfk_", 40), &HEX[..8]),
+                "cloudflare-scannable-global-key",
+            ),
+            ("A", key("nfp_", 36), "netlify-token"),
+            ("A", key("fm2_", 120), "fly-token"),
+            ("A", key("HRKU-", 60), "heroku-api-key"),
+            ("A", key("dp.pt.", 43), "doppler-token"),
+            ("A", hex("pul-", 40), "pulumi-token"),
+            (
+                "A",
+                format!("{}.atlasv1.{}", key("", 14), key("", 67)),
+                "terraform-cloud-token",
+            ),
+            ("A", hex("dapi", 32), "databricks-token"),
+            (
+                "A",
+                format!("{}CNTRL-{}", key("tskey-api-k", 10), key("", 32)),
+                "tailscale-key",
+            ),
+            ("A", key("sq0atp-", 22), "square-token"),
+            (
+                "SQUARE_ACCESS_TOKEN",
+                key("EAAA", 60),
+                "square-access-token",
+            ),
+            (
+                "A",
+                format!("{}_{}_aB3", hex("pdl_live_apikey_", 26), key("", 22)),
+                "paddle-live-api-key",
+            ),
+            (
+                "A",
+                format!("{}_{}_aB3", hex("pdl_sdbx_apikey_", 26), key("", 22)),
+                "paddle-sandbox-api-key",
+            ),
+            ("A", key("polar_oat_", 43), "polar-token"),
+            (
+                "A",
+                key("https://discord.com/api/webhooks/123456789012345678/", 68),
+                "discord-webhook",
+            ),
+            ("A", key("lin_api_", 40), "linear-api-key"),
+            ("A", key("ntn_12345678901", 35), "notion-token"),
+            ("A", key("secret_", 43), "notion-legacy-token"),
+            ("A", format!("{}.{HEX}", key("pat", 14)), "airtable-token"),
+            ("A", key("figd_", 40), "figma-token"),
+            ("A", key("ATATT3", 60), "atlassian-api-token"),
+            (
+                "A",
+                format!("{}-{}", hex("PMAK-", 24), &HEX[..34]),
+                "postman-api-key",
+            ),
+            (
+                "A",
+                format!("{}_{}", key("sntrys_eyJ", 40), &MIXED[..43]),
+                "sentry-org-token",
+            ),
+            ("A", hex("sntryu_", 64), "sentry-user-token"),
+            ("A", key("phx_", 43), "posthog-personal-api-key"),
+            ("A", key("phs_", 43), "posthog-secret-key"),
+            ("A", key("NRAK-", 27), "newrelic-user-key"),
+            (
+                "A",
+                format!("{}_{}", key("glsa_", 32), &HEX[..8]),
+                "grafana-service-account-token",
+            ),
+            ("A", key("glc_eyJ", 60), "grafana-cloud-token"),
+            ("A", key("napi_", 64), "neon-api-key"),
+            ("A", key("pscale_tkn_", 43), "planetscale-token"),
         ]
     }
 
@@ -441,6 +573,10 @@ mod tests {
         let address = match name {
             "SUPABASE_URL" => "https://klmnopqrst.supabase.co/",
             "SHOPIFY_STORE_DOMAIN" => "one.myshopify.com",
+            "PINECONE_INDEX_HOST" => "index-a1b2.svc.aped-4627-b74a.pinecone.io",
+            "DATABRICKS_HOST" => "https://dbc-a1b2c3d4-e5f6.cloud.databricks.com",
+            "JIRA_URL" => "https://one.atlassian.net",
+            "GRAFANA_URL" => "https://one.grafana.net",
             _ => return None,
         };
         Some(address.to_owned())
