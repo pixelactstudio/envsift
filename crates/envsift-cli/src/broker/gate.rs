@@ -112,7 +112,7 @@ pub fn release(
     let mut entry = new_entry(ctx, request, &scrubber);
     entry.variables = loaded.names();
 
-    let needs = Needs::new(&policy, request.env, &ctx.root, &loaded);
+    let needs = Needs::new(&policy, request.env, &loaded);
     if let Some(what) = &needs.denied {
         return Err(refuse(ctx, entry, Outcome::Denied, denied(what)));
     }
@@ -205,10 +205,10 @@ struct Needs {
 }
 
 impl Needs {
-    fn new(policy: &Policy, env: &str, root: &Path, loaded: &EnvValues) -> Self {
+    fn new(policy: &Policy, env: &str, loaded: &EnvValues) -> Self {
         let mut needs = Self::default();
         let mut envs = vec![env.to_owned()];
-        envs.extend(values::linked_envs(root, loaded));
+        envs.extend(values::linked_envs(loaded));
         for env in envs {
             match policy.allow(&env) {
                 Allow::Auto => {}
@@ -401,12 +401,13 @@ mod tests {
                 })
                 .collect(),
             files: Vec::new(),
+            root: ".".into(),
         }
     }
 
     fn needs(policy: &str, env: &str, pairs: &[(&str, &str)]) -> Needs {
         let policy = Policy::parse(policy).unwrap();
-        Needs::new(&policy, env, Path::new("."), &values(env, pairs))
+        Needs::new(&policy, env, &values(env, pairs))
     }
 
     fn live_key() -> String {
@@ -475,7 +476,8 @@ mod tests {
         std::os::unix::fs::symlink(".env.production", link).unwrap();
         let mut loaded = values("development", &[("A", "1")]);
         loaded.files = vec![".env.local".into()];
-        let found = Needs::new(&Policy::default(), "development", dir.path(), &loaded);
+        loaded.root = dir.path().into();
+        let found = Needs::new(&Policy::default(), "development", &loaded);
         assert_eq!(found.grants, ["production"]);
     }
 

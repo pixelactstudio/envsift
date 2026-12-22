@@ -7,8 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use envsift_core::envfiles::{self, EnvFile, environment_of};
-use envsift_core::frameworks::{self, Framework};
+use envsift_core::envfiles::{EnvFile, environment_of};
 use envsift_core::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name};
 use envsift_core::workspace::Workspace;
@@ -82,6 +81,8 @@ pub struct EnvValues {
     pub variables: Vec<Variable>,
     /// Env files the values were read from, highest precedence first. Empty in team mode.
     pub files: Vec<String>,
+    /// The folder that the paths of files start from.
+    pub root: PathBuf,
 }
 
 impl EnvValues {
@@ -168,46 +169,30 @@ fn from_team(env: &str, values: team_env::Values) -> EnvValues {
         source: Source::Team,
         variables: by_name.into_values().collect(),
         files: Vec::new(),
+        root: PathBuf::new(),
     }
 }
 
-/// Loads `env` from the env files in the project root, in the load order of the detected
-/// framework (see [`load_order`]). An environment without a file of its own is an error: loading
-/// `.env` instead would run a production command with development values.
+/// Loads `env` from the env files that the app around `root` loads (see [`load_order`]). An
+/// environment without a file of its own is an error: loading `.env` instead would run a
+/// production command with development values.
 pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
-    let files = discover(root)?;
-    let candidates: Vec<&EnvFile> = files
-        .iter()
-        .filter(|file| file.directory().is_empty() && !file.is_example())
-        .collect();
-    let detected = frameworks::detect(root);
-    let framework = frameworks::primary(&detected);
-    let order = load_order(framework, env);
+    let mut workspace =
+        Workspace::discover(root).map_err(|error| failed("env_files", error.to_string()))?;
+    let here = folder_in(&workspace, root);
     let canonical = canonical_env(env);
-    // `.env.prod` and `production.env` belong to `production` too, although no framework lists
-    // them. Only Cloudflare's tools read `.dev.vars`.
-    let mut loaded: Vec<&EnvFile> = candidates
-        .iter()
-        .copied()
-        .filter(|file| file.environment == canonical && !order.contains(&file.path))
-        .filter(|file| !file.path.starts_with(".dev.vars"))
-        .collect();
-    // A plain `.dev.vars` holds development values.
-    let order = order.iter();
-    let order = order.filter(|path| canonical == DEFAULT_ENV || *path != ".dev.vars");
-    loaded.extend(order.filter_map(|path| {
-        let mut files = candidates.iter().copied();
-        files.find(|file| file.path == *path)
-    }));
+    // A script that builds with `.env.production` must not bring it into development.
+    let belongs = |file: &EnvFile| {
+        matches!(file.environment.as_str(), "default" | "local") || file.environment == canonical
+    };
+    let (files, others) = std::mem::take(&mut workspace.env_files)
+        .into_iter()
+        .filter(|file| !file.is_example())
+        .partition(belongs);
+    workspace.env_files = files;
+    let loaded = load_order(&workspace, &here, env);
     if canonical != DEFAULT_ENV && !loaded.iter().any(|file| file.environment == canonical) {
-        return Err(missing_env(root, env, &candidates));
-    }
-    let alone = framework.and_then(|framework| {
-        let mut files = loaded.iter();
-        files.position(|file| framework.loads_alone(&file.path))
-    });
-    if let Some(last) = alone {
-        loaded.truncate(last + 1);
+        return Err(missing_env(root, env, &here, &workspace, &others));
     }
 
     let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();
@@ -229,12 +214,86 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
         source: Source::Files,
         variables: by_name.into_values().collect(),
         files: loaded.iter().map(|file| file.path.clone()).collect(),
+        root: workspace.root.clone(),
     })
 }
 
-fn missing_env(root: &Path, env: &str, files: &[&EnvFile]) -> CliError {
-    let mut known: BTreeSet<String> = files
+/// `folder` as env files name it: relative to the root of the workspace, empty for the root.
+fn folder_in(workspace: &Workspace, folder: &Path) -> String {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder = real(folder);
+    let below = folder.strip_prefix(real(&workspace.root)).unwrap_or(&folder);
+    let parts = below.iter().map(|part| part.to_string_lossy());
+    parts.collect::<Vec<_>>().join("/")
+}
+
+/// Env files that make up `env` in the folder `here`, highest precedence first: what the app
+/// around it loads in that mode, whether its framework, its code or a script does it.
+///
+/// Files of that environment which the framework does not know, such as `.env.prod`, count too:
+/// whoever names an environment means them. A folder that has env files but no app gets its own.
+fn load_order<'a>(workspace: &'a Workspace, here: &str, env: &str) -> Vec<&'a EnvFile> {
+    let in_folder = |folder: &str| {
+        let files = workspace.env_files.iter();
+        let files = files.filter(|file| file.directory() == folder);
+        files.collect::<Vec<_>>()
+    };
+    let app = workspace
+        .app_for_path(here)
+        .filter(|app| app.dir == here || in_folder(here).is_empty());
+    let own = in_folder(app.map_or(here, |app| app.dir.as_str()));
+    let framework = app.and_then(|app| app.framework);
+    let framework = framework.filter(|framework| !framework.load_order.is_empty());
+    let listed = framework.map(|framework| framework.files_for(env));
+    let listed = listed.unwrap_or_default();
+    let canonical = canonical_env(env);
+
+    // Only Cloudflare's tools read `.dev.vars`.
+    let is_extra = |file: &&&EnvFile| {
+        let name = file.file_name();
+        let is_listed = listed.iter().any(|known| known == name);
+        file.environment == canonical && !is_listed && !name.starts_with(".dev.vars")
+    };
+    let mut found: Vec<&EnvFile> = own.iter().filter(is_extra).copied().collect();
+    found.sort_by_key(|file| !file.file_name().ends_with(".local"));
+    if framework.is_some_and(|framework| framework.exclusive) && !found.is_empty() {
+        found.truncate(1);
+        return found;
+    }
+    let named = |name: &str| own.iter().copied().find(|file| file.file_name() == name);
+    if framework.is_none() && canonical == DEFAULT_ENV {
+        found.extend(named(".env.local"));
+    }
+    if let Some(app) = app {
+        let loaded = workspace.env_files_of(app, Some(env));
+        found.extend(
+            loaded
+                .iter()
+                .filter_map(|file| workspace.env_file(&file.path)),
+        );
+    }
+    if !listed.iter().any(|name| name == ".env") {
+        found.extend(named(".env"));
+    }
+    let mut seen = BTreeSet::new();
+    found.retain(|file| seen.insert(&file.path));
+    found
+}
+
+fn missing_env(
+    root: &Path,
+    env: &str,
+    here: &str,
+    workspace: &Workspace,
+    others: &[EnvFile],
+) -> CliError {
+    let app = workspace.app_for_path(here);
+    let app = app.map_or(here, |app| app.dir.as_str());
+    let mut known: BTreeSet<String> = workspace
+        .env_files
         .iter()
+        .chain(others)
+        .filter(|file| file.directory() == here || file.directory() == app)
         .map(|file| match file.environment.as_str() {
             "default" | "local" => DEFAULT_ENV.to_owned(),
             other => other.to_owned(),
@@ -256,12 +315,12 @@ fn missing_env(root: &Path, env: &str, files: &[&EnvFile]) -> CliError {
 
 /// Other environments that the loaded files really belong to, because `.env.local` can be a link
 /// to `.env.production`.
-pub fn linked_envs(root: &Path, values: &EnvValues) -> Vec<String> {
+pub fn linked_envs(values: &EnvValues) -> Vec<String> {
     let own = canonical_env(&values.env);
     let linked: BTreeSet<String> = values
         .files
         .iter()
-        .filter_map(|file| std::fs::canonicalize(root.join(file)).ok())
+        .filter_map(|file| std::fs::canonicalize(values.root.join(file)).ok())
         .filter_map(|target| {
             let name = target.file_name()?.to_str()?;
             Some(environment_of(name))
@@ -270,34 +329,6 @@ pub fn linked_envs(root: &Path, values: &EnvValues) -> Vec<String> {
         .filter(|env| team::is_valid_env_name(env))
         .collect();
     linked.into_iter().collect()
-}
-
-/// Env files that make up `env`, highest precedence first: the framework's load order for that
-/// mode, with `.env.<env>.local` and `.env.<env>` added in front and `.env` at the end when the
-/// framework does not list them (for example the generic framework only loads `.env`).
-pub fn load_order(framework: Option<&Framework>, env: &str) -> Vec<String> {
-    let mut order: Vec<String> = Vec::new();
-    if let Some(framework) = framework {
-        for (template, path) in framework.load_order.iter().zip(framework.files_for(env)) {
-            let skipped = env == "test" && framework.skip_in_test.contains(template);
-            if !skipped && !order.contains(&path) {
-                order.push(path);
-            }
-        }
-    }
-    let mut front: Vec<String> = [format!(".env.{env}.local"), format!(".env.{env}")]
-        .into_iter()
-        .filter(|path| !order.contains(path))
-        .collect();
-    front.append(&mut order);
-    if !front.iter().any(|path| path == ".env") {
-        front.push(".env".to_owned());
-    }
-    front
-}
-
-fn discover(root: &Path) -> Result<Vec<EnvFile>, CliError> {
-    envfiles::discover(root).map_err(|error| failed("env_files", error.to_string()))
 }
 
 /// The one scrubber for every command that runs something: the secrets in `loaded`, in every env
@@ -459,16 +490,50 @@ mod tests {
         }
     }
 
+    /// Writes files with `NAME=<path>` in them, and packages with these dependencies.
+    fn project(files: &[&str], packages: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        let write = |path: &str, text: &str| {
+            let full = dir.path().join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        };
+        for path in files {
+            write(path, &format!("NAME={path}\n"));
+        }
+        for (path, package) in packages {
+            write(path, package);
+        }
+        dir
+    }
+
     #[test]
     fn adds_env_specific_files_to_the_generic_order() {
-        let generic = frameworks::framework("generic");
+        let names = [
+            ".env",
+            ".env.development.local",
+            ".env.local",
+            ".env.production",
+            ".env.production.local",
+        ];
+        let dir = project(&names, &[]);
+        let files = |env| from_files(dir.path(), env).unwrap().files;
         assert_eq!(
-            load_order(generic, "production"),
+            files("production"),
             [".env.production.local", ".env.production", ".env"]
         );
-        let next = frameworks::framework("next");
+        // Without a framework nobody knows whether `.env.local` is loaded. It is there for a
+        // reason.
         assert_eq!(
-            load_order(next, "development"),
+            files("development"),
+            [".env.development.local", ".env.local", ".env"]
+        );
+        let next = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+        fs::write(dir.path().join("package.json"), next).unwrap();
+        fs::write(dir.path().join(".env.development"), "A=1\n").unwrap();
+        assert_eq!(
+            files("development"),
             [
                 ".env.development.local",
                 ".env.local",
@@ -476,6 +541,55 @@ mod tests {
                 ".env"
             ]
         );
+    }
+
+    #[test]
+    fn an_app_of_a_repository_gets_the_files_it_loads() {
+        let next = r#"{ "name": "web", "dependencies": { "next": "16.0.0" } }"#;
+        let api = r#"{ "name": "api", "scripts": {
+            "dev": "dotenv -e ../../.env -- tsx index.ts",
+            "deploy": "dotenv -e .env.production -- ship"
+        } }"#;
+        let dir = project(
+            &[
+                ".env",
+                "apps/web/.env.local",
+                "apps/web/.env.production",
+                "apps/api/.env",
+                "apps/api/.env.production",
+                "tools/seed/.env.local",
+            ],
+            &[
+                ("package.json", r#"{ "workspaces": ["apps/*"] }"#),
+                ("apps/web/package.json", next),
+                ("apps/api/package.json", api),
+                ("apps/web/src/index.ts", ""),
+            ],
+        );
+        let files = |folder: &str, env| {
+            let values = from_files(&dir.path().join(folder), env).unwrap();
+            values.files
+        };
+        assert_eq!(files("", "development"), [".env"]);
+        assert_eq!(files("apps/web", "development"), ["apps/web/.env.local"]);
+        // Below the app, too.
+        let below = files("apps/web/src", "development");
+        assert_eq!(below, ["apps/web/.env.local"]);
+        assert_eq!(
+            files("apps/web", "production"),
+            ["apps/web/.env.local", "apps/web/.env.production"]
+        );
+        // The script that deploys does not bring production values into development.
+        let api = files("apps/api", "development");
+        assert_eq!(api.len(), 2, "{api:?}");
+        assert!(api.contains(&".env".to_owned()), "{api:?}");
+        assert!(api.contains(&"apps/api/.env".to_owned()), "{api:?}");
+        // A folder without an app.
+        let seed = files("tools/seed", "development");
+        assert_eq!(seed, ["tools/seed/.env.local"]);
+        let error = from_files(&dir.path().join("tools/seed"), "production");
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("found: development)"), "{error}");
     }
 
     #[test]
@@ -580,8 +694,9 @@ mod tests {
             source: Source::Files,
             variables: Vec::new(),
             files: vec![".env.local".into()],
+            root: root.to_path_buf(),
         };
-        assert_eq!(linked_envs(root, &values), ["production"]);
+        assert_eq!(linked_envs(&values), ["production"]);
     }
 
     #[test]
