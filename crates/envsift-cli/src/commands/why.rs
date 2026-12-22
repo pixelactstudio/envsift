@@ -1,440 +1,1352 @@
-//! `envsift why`: explain where a value comes from, or why it is undefined.
+//! `envsift why`: where each app gets a variable from, or why it does not get it.
 //!
-//! Values are only ever shown masked (`sk_t••••abc`).
+//! Shows names, files and what values look like. Values, also parts of them, are never shown.
 
-use std::collections::BTreeSet;
-use std::env;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
-use envsift_core::envfiles::{EnvFile, discover};
-use envsift_core::findings::is_secret_like;
-use envsift_core::frameworks::{self, Candidate, CandidateStatus, Framework, Resolution};
-use envsift_core::redact::mask;
+use envsift_core::automatic;
+use envsift_core::envfiles::EnvFile;
+use envsift_core::expand::Syntax;
+use envsift_core::findings::{is_public_secret, is_secret_like};
+use envsift_core::inventory::{Inventory, Mention, Place, Scope};
+use envsift_core::parser::{Entry, is_env_name};
 use envsift_core::rules::{known_var, rules};
-use envsift_core::scanner::{ScanOptions, Usage, UsageContext, scan};
+use envsift_core::scanner::UsageContext;
 use envsift_core::shape::{KeyMode, Shape, ShapeKind, shape};
-use envsift_core::suggest::suggestions;
+use envsift_core::suggest::{levenshtein, suggestions};
+use envsift_core::workspace::{App, AppEnvFile, LoadReason};
 use serde::Serialize;
 
-use super::scan::{columns, env_files_error, scan_error};
+use super::project::{AppArg, Project, label};
+use super::scan::context;
 use super::{CommandResult, Context};
+use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
+use crate::ui::{
+    Callout, Column, Page, Pairs, Table, Text, Tone, badge, dim, good, link, location, mark,
+    marked, more, next_step, plural, prompt, strong, warn,
+};
+
+/// Modes that decide which env files a framework loads.
+const MODES: &[&str] = &["development", "production", "test"];
+
+/// Default mode of frameworks that pick no env files by mode, as the rules write it.
+const NO_MODE: &str = "unset";
+
+/// Places listed one by one. More are counted per package.
+const PLACES: usize = 6;
+
+/// Packages listed when a variable is used in many places.
+const PACKAGES: usize = 8;
 
 /// Arguments for `envsift why`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct WhyArgs {
-    /// Variable to explain.
+    /// Variables to explain. Without one you pick it from a list.
     #[arg(value_name = "VAR")]
-    pub variable: String,
+    pub variables: Vec<String>,
 
-    /// Mode that picks the env files, for example `production` or `test`. Defaults to the
-    /// framework's development mode.
+    /// Mode that picks the env files, for example `production` or `test`. Without it, the mode
+    /// of local development.
     #[arg(long, value_name = "MODE")]
     pub mode: Option<String>,
+
+    /// List every place that reads the variable.
+    #[arg(long)]
+    pub details: bool,
+
+    #[command(flatten)]
+    pub app: AppArg,
+}
+
+/// Whether a variable has a value where it is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    /// Every app that reads it gets a value.
+    Set,
+    /// Some apps that read it do not get a value.
+    Partly,
+    /// No app gets a value.
+    Missing,
+    /// The system, a platform or a tool sets it, not the project.
+    Automatic,
+    /// No code, env file or template has the name.
+    Unknown,
 }
 
 /// What happened to one env file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum FileStatus {
-    /// Loaded and its value is used.
-    Wins,
-    /// Loaded, but a file with higher precedence or the shell wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case", tag = "status")]
+pub enum FileStatus {
+    /// The app uses this value.
+    Used,
+    /// The app loads the file, but a file above it or the shell wins.
     Overridden,
-    /// Loaded, without this variable.
+    /// The app loads the file, which does not have the variable.
     Unset,
-    /// The file does not exist.
-    Missing,
-    /// The framework skips the file in this mode.
-    Skipped,
-    /// The file exists but is not loaded.
+    /// The app loads the file in other modes only.
+    OtherMode {
+        /// These modes.
+        modes: Vec<String>,
+    },
+    /// Only other apps load the file.
+    OtherApp {
+        /// Folders of these apps.
+        apps: Vec<String>,
+    },
+    /// No app loads the file.
     NotLoaded,
 }
 
-impl FileStatus {
-    /// Whether the file is loaded and sets the variable.
-    fn sets_value(self) -> bool {
-        matches!(self, Self::Wins | Self::Overridden)
+/// One env file, seen from one app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLine {
+    /// Path relative to the root, as the app opens it.
+    pub file: String,
+    /// The real file, when `file` is a link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_to: Option<String>,
+    /// What happened to it.
+    #[serde(flatten)]
+    pub status: FileStatus,
+    /// Why the app loads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<LoadReason>,
+    /// Line of the assignment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// What the value looks like.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
+}
+
+/// The variable in the shell that runs envsift.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShellValue {
+    /// What the value looks like.
+    pub shape: Shape,
+    /// Whether it wins over env files.
+    pub wins: bool,
+}
+
+/// Where one app gets the variable from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppAnswer {
+    /// Folder of the app, `.` for the root.
+    pub app: String,
+    /// Package name, else the folder name.
+    pub name: String,
+    /// Framework id, for example `next`.
+    pub framework: Option<String>,
+    /// Display name of the framework.
+    pub framework_name: Option<String>,
+    /// Mode that picked the env files, if the framework has modes.
+    pub mode: Option<String>,
+    /// Whether code reads the variable in the app itself (`true`), only in a package the app
+    /// depends on (`false`), or nowhere (`null`).
+    pub direct: Option<bool>,
+    /// `shell`, the path of an env file, or `null` when the app gets no value.
+    pub source: Option<String>,
+    /// Line in the env file.
+    pub line: Option<usize>,
+    /// What the app gets, with `$VAR` filled in when its framework does that.
+    pub shape: Option<Shape>,
+    /// The shell's value, if it has one.
+    pub shell: Option<ShellValue>,
+    /// Env files the app loads, highest precedence first, then other files that set it.
+    pub files: Vec<FileLine>,
+    /// What to know and what to do.
+    pub hints: Vec<Hint>,
+}
+
+/// A fact about the value that people should know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hint {
+    /// Whether this is probably a mistake.
+    pub warning: bool,
+    /// The message. Code is in backticks.
+    pub text: String,
+}
+
+impl Hint {
+    fn warning(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            warning: true,
+            text,
+        }
     }
 
-    fn text(self) -> &'static str {
-        match self {
-            Self::Wins => "wins",
-            Self::Overridden => "overridden",
-            Self::Unset => "does not set it",
-            Self::Missing => "missing",
-            Self::Skipped => "skipped",
-            Self::NotLoaded => "not loaded",
+    fn note(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            warning: false,
+            text,
         }
     }
 }
 
-/// One env file in the explanation.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FileLine {
-    file: String,
-    status: FileStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    masked: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    shape: Option<Shape>,
+/// How often one package mentions the variable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PackageUse {
+    /// Folder of the package, `.` for the root.
+    pub package: String,
+    /// The app itself, tests or CI.
+    pub scope: Scope,
+    /// Every place.
+    pub places: Vec<UsePlace>,
 }
 
-/// The shell value, masked.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ShellValue {
-    masked: String,
-    wins: bool,
+/// One place that mentions the variable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsePlace {
+    /// File relative to the root.
+    pub file: String,
+    /// 1-based line.
+    pub line: usize,
+    /// Where the code runs.
+    pub context: UsageContext,
 }
 
 /// What envsift knows about a common variable.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Known {
-    description: String,
+pub struct Known {
+    /// What it is for.
+    pub description: String,
+    /// Who it belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<String>,
+    pub provider: Option<String>,
+    /// Where to read more or to get a value.
     #[serde(skip_serializing_if = "Option::is_none")]
-    docs_url: Option<String>,
+    pub docs_url: Option<String>,
 }
 
-/// The whole explanation, printed as text or JSON.
-#[derive(Debug, Clone, Serialize)]
+/// Everything about one variable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Explanation {
-    variable: String,
-    framework: String,
-    framework_name: String,
-    mode: String,
-    defined: bool,
-    source: Option<String>,
-    shell: Option<ShellValue>,
-    files: Vec<FileLine>,
-    usages: Vec<Usage>,
-    public_prefix: Option<String>,
-    secret_like: bool,
-    hints: Vec<String>,
-    suggestions: Vec<String>,
-    known: Option<Known>,
+pub struct Explanation {
+    /// Variable name.
+    pub variable: String,
+    /// The answer in one word.
+    pub verdict: Verdict,
+    /// Who sets it, when that is the system, a platform or a tool.
+    pub set_by: Option<&'static str>,
+    /// Names that were probably meant.
+    pub suggestions: Vec<String>,
+    /// The apps that read it, or the one that was asked about.
+    pub apps: Vec<AppAnswer>,
+    /// Apps that get a value, when the ones above do not.
+    pub other_apps: Vec<AppPlace>,
+    /// Code and config that mentions it, the most important first.
+    pub used_in: Vec<PackageUse>,
+    /// A place in the code with the name, when nothing reads it in a way envsift knows.
+    pub named_in: Option<Place>,
+    /// Where the code stops when it is not set.
+    pub needed_by: Option<Place>,
+    /// Templates that list it.
+    pub documented_in: Vec<Place>,
+    /// Prefix that makes a framework send it to the browser.
+    pub public_prefix: Option<String>,
+    /// Whether it looks like a secret.
+    pub secret_like: bool,
+    /// What envsift knows about it.
+    pub known: Option<Known>,
+}
+
+/// An app and the assignment it uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppPlace {
+    /// Folder of the app, `.` for the root.
+    pub app: String,
+    /// The assignment.
+    #[serde(flatten)]
+    pub place: Place,
+}
+
+/// The `--json` output.
+#[derive(Debug, Clone, Serialize)]
+pub struct Why {
+    /// The folder that paths are relative to.
+    pub root: PathBuf,
+    /// One explanation per variable that was asked about.
+    pub variables: Vec<Explanation>,
 }
 
 /// Runs `envsift why`.
 pub fn run(ctx: &Context, args: &WhyArgs) -> CommandResult {
-    let name = args.variable.as_str();
-    let files = discover(&ctx.root).map_err(env_files_error)?;
-    let detected = frameworks::detect(&ctx.root);
-    let Some(framework) = frameworks::primary(&detected) else {
-        return Err(CliError::Usage("framework rules are missing".to_owned()));
-    };
-    let resolution = frameworks::resolve_with(framework, &files, name, args.mode.as_deref());
-    let scanned = scan(&ctx.root, &ScanOptions::default()).map_err(scan_error)?;
-    let shell = env::var(name).ok();
-    let explanation = explain(&resolution, &files, &scanned.usages, shell.as_deref());
-    if ctx.output.is_json() {
-        ctx.output.json(&explanation)?;
-    } else {
-        ctx.output.line(&render(&explanation));
+    if args.variables.is_empty() && !prompt::interactive() {
+        return Err(CliError::Usage("`envsift why` needs a variable".to_owned())
+            .next_step("name one, such as `envsift why DATABASE_URL`")
+            .usage("envsift why <VAR>..."));
     }
-    if explanation.defined {
+    let project = Project::read(ctx, &args.app)?;
+    let picked = if args.variables.is_empty() {
+        vec![pick(&project)?]
+    } else {
+        args.variables.clone()
+    };
+    let why = collect(&project, &picked, args.mode.as_deref(), &process_env);
+    if ctx.output.is_json() {
+        ctx.output.json(&why)?;
+    } else {
+        ctx.output.page(&page(&why, &project, args));
+    }
+    let is_fine = |it: &Explanation| match it.verdict {
+        Verdict::Set | Verdict::Automatic => true,
+        // An app may never run the code of a shared package.
+        Verdict::Partly => it
+            .apps
+            .iter()
+            .all(|app| app.source.is_some() || app.direct == Some(false)),
+        Verdict::Missing | Verdict::Unknown => false,
+    };
+    if why.variables.iter().all(is_fine) {
         Ok(ExitStatus::Success)
     } else {
         Ok(ExitStatus::Findings)
     }
 }
 
-fn explain(
-    resolution: &Resolution,
-    files: &[EnvFile],
-    usages: &[Usage],
-    shell: Option<&str>,
-) -> Explanation {
-    let framework = resolution.framework;
-    let name = resolution.variable.as_str();
-    let shell_wins = shell.is_some() && framework.shell_wins;
-    let winner = resolution.winner().map(|candidate| candidate.file.clone());
-    let to_line = |candidate: &Candidate| file_line(name, candidate, winner.as_deref(), shell_wins);
-    let lines: Vec<FileLine> = resolution
-        .candidates
-        .iter()
-        .chain(&resolution.others)
-        .map(to_line)
-        .collect();
-    let usages: Vec<Usage> = usages
-        .iter()
-        .filter(|usage| usage.variable == name)
-        .cloned()
-        .collect();
-    let rules = rules();
-    let core_prefix = rules
-        .public_prefix(name)
-        .map(|prefix| prefix.prefix.as_str());
-    let framework_prefix = framework.public_prefix(name);
-    let public_prefix = framework_prefix.or(core_prefix).map(str::to_owned);
-    let secret_like = rules.is_secret_name(name)
-        || files
-            .iter()
-            .filter_map(|file| file.document.get(name))
-            .any(|entry| is_secret_like(name, &entry.value));
-    let source = if shell_wins {
-        Some("shell".to_owned())
-    } else {
-        winner
+/// Asks which variable to explain. Typing filters the list.
+fn pick(project: &Project) -> Result<String, CliError> {
+    let inventory = &project.inventory;
+    let is_wanted = |name: &str| {
+        inventory.scope(name) == Some(Scope::App)
+            && project.app().is_none_or(|app| {
+                let mut mentions = inventory.mentions(name);
+                mentions.any(|mention| inventory.runs(app, mention.package))
+            })
     };
-    let mut explanation = Explanation {
+    let mut names: Vec<String> = inventory
+        .names()
+        .filter(|name| is_wanted(name))
+        .map(str::to_owned)
+        .collect();
+    if names.is_empty() {
+        let files = inventory.workspace.env_files.iter();
+        let set = files.flat_map(|file| file.document.keys());
+        names.extend(set.map(str::to_owned));
+        names.sort_unstable();
+        names.dedup();
+    }
+    if names.is_empty() {
+        return Err(CliError::failed("no_variables", "there are no env variables here")
+            .why("no code mentions one, and there is no env file"));
+    }
+    prompt::select("Which variable?", names)
+}
+
+/// Explains `names` for the app the user looks at, or for every app that reads them. `shell`
+/// returns the value of a variable that is set in the shell.
+pub fn collect(
+    project: &Project,
+    names: &[String],
+    mode: Option<&str>,
+    shell: &dyn Fn(&str) -> Option<String>,
+) -> Why {
+    let names = names.iter();
+    Why {
+        root: project.inventory.workspace.root.clone(),
+        variables: names
+            .map(|name| explain(project, name, mode, shell))
+            .collect(),
+    }
+}
+
+fn explain(
+    project: &Project,
+    name: &str,
+    mode: Option<&str>,
+    shell: &dyn Fn(&str) -> Option<String>,
+) -> Explanation {
+    let inventory = &project.inventory;
+    let workspace = &inventory.workspace;
+    let mut asked: Vec<(&App, Option<bool>)> = inventory
+        .readers(name)
+        .into_iter()
+        .map(|reader| (reader.app, Some(reader.direct)))
+        .collect();
+    let loads = |app: &App| {
+        let mut files = app.env_files.iter();
+        files.any(|file| assignment(inventory, &file.path, name).is_some())
+    };
+    if let Some(app) = project.app() {
+        let direct = asked.iter().find(|(reader, _)| reader.dir == app.dir);
+        asked = vec![(app, direct.and_then(|(_, direct)| *direct))];
+    } else if asked.is_empty() {
+        let apps = workspace.apps.iter();
+        asked.extend(apps.filter(|app| loads(app)).map(|app| (app, None)));
+    }
+
+    let apps: Vec<AppAnswer> = asked
+        .iter()
+        .map(|(app, direct)| answer(inventory, app, *direct, name, mode, shell))
+        .collect();
+    let has_value = |app: &AppAnswer| app.source.is_some();
+    let other_apps = if apps.iter().any(has_value) {
+        Vec::new()
+    } else {
+        other_apps(inventory, &asked, name)
+    };
+    let set_in = inventory.set_in(name);
+    let documented_in = templates_with(inventory, name);
+    let is_known_here =
+        inventory.mentions_name(name) || !set_in.is_empty() || !documented_in.is_empty();
+    let named_in = (!inventory.mentions_name(name))
+        .then(|| inventory.named_in_code(name))
+        .flatten();
+    let set_by = automatic::set_by(name);
+    let verdict = if !apps.is_empty() && apps.iter().all(has_value) {
+        Verdict::Set
+    } else if apps.iter().any(has_value) {
+        Verdict::Partly
+    } else if set_by.is_some() {
+        Verdict::Automatic
+    } else if is_known_here || named_in.is_some() {
+        Verdict::Missing
+    } else {
+        Verdict::Unknown
+    };
+
+    let needs = inventory.needs(&BTreeSet::from([name.to_owned()]));
+    let needed_by = needs.into_values().find(|need| need.required);
+    let public_prefix = asked
+        .iter()
+        .find_map(|(app, _)| app.framework?.public_prefix(name))
+        .or_else(|| rules().public_prefix(name).map(|it| it.prefix.as_str()));
+    let mut files = workspace.env_files.iter();
+    let secret_like = rules().is_secret_name(name)
+        || files.any(|file| {
+            let entry = file.document.get(name);
+            entry.is_some_and(|entry| is_secret_like(name, &entry.value))
+        });
+    let suggestions = match verdict {
+        Verdict::Missing | Verdict::Unknown => similar_names(inventory, name),
+        _ => Vec::new(),
+    };
+    Explanation {
         variable: name.to_owned(),
-        framework: framework.id.clone(),
-        framework_name: framework.name.clone(),
-        mode: resolution.mode.clone(),
-        defined: source.is_some(),
-        source,
-        shell: shell.map(|value| ShellValue {
-            masked: masked(value),
-            wins: framework.shell_wins,
+        verdict,
+        set_by,
+        suggestions,
+        apps,
+        other_apps,
+        used_in: used_in(project, name),
+        named_in,
+        needed_by: needed_by.map(|need| Place {
+            file: need.file,
+            line: need.line,
         }),
-        files: lines,
-        usages,
-        public_prefix,
+        documented_in,
+        public_prefix: public_prefix.map(str::to_owned),
         secret_like,
-        hints: Vec::new(),
-        suggestions: Vec::new(),
         known: known_var(name).map(|known| Known {
             description: known.description.clone(),
             provider: known.provider.clone(),
             docs_url: known.docs_url.clone(),
         }),
-    };
-    explanation.hints = hints(framework, &explanation);
-    if !explanation.defined {
-        explanation.suggestions = similar_names(name, files, &explanation.usages);
-    }
-    explanation
-}
-
-fn file_line(
-    name: &str,
-    candidate: &Candidate,
-    winner: Option<&str>,
-    shell_wins: bool,
-) -> FileLine {
-    let entry = candidate.entry.as_ref();
-    let is_winner = winner == Some(candidate.file.as_str());
-    let (status, reason) = match &candidate.status {
-        CandidateStatus::Loaded if entry.is_none() => (FileStatus::Unset, None),
-        CandidateStatus::Loaded if is_winner && !shell_wins => (FileStatus::Wins, None),
-        CandidateStatus::Loaded => (FileStatus::Overridden, None),
-        CandidateStatus::Missing => (FileStatus::Missing, None),
-        CandidateStatus::Skipped(reason) => (FileStatus::Skipped, Some(reason.clone())),
-        CandidateStatus::NotLoaded(reason) => (FileStatus::NotLoaded, Some(reason.clone())),
-    };
-    FileLine {
-        file: candidate.file.clone(),
-        status,
-        reason,
-        line: entry.map(|entry| entry.line),
-        masked: entry.map(|entry| masked(&entry.value)),
-        shape: entry.map(|entry| shape(name, &entry.value)),
     }
 }
 
-fn masked(value: &str) -> String {
-    if value.is_empty() {
-        "(empty)".to_owned()
-    } else {
-        mask(value)
-    }
+/// The assignment of `name` in the env file at `path`.
+fn assignment<'a>(inventory: &'a Inventory, path: &str, name: &str) -> Option<&'a Entry> {
+    inventory.workspace.env_file(path)?.document.get(name)
 }
 
-/// Names from env files and code that look like a misspelling of the variable.
-fn similar_names(name: &str, files: &[EnvFile], usages: &[Usage]) -> Vec<String> {
-    let mut names: BTreeSet<&str> = files.iter().flat_map(|file| file.document.keys()).collect();
-    let used = usages.iter().map(|usage| usage.variable.as_str());
-    names.extend(used);
-    names.remove(name);
-    suggestions(name, names, 3)
-        .into_iter()
-        .map(str::to_owned)
+fn templates_with(inventory: &Inventory, name: &str) -> Vec<Place> {
+    let files = inventory.workspace.env_files.iter();
+    files
+        .filter(|file| file.is_example() && !file.is_link())
+        .filter_map(|file| {
+            let line = file.document.get(name)?.line;
+            let file = file.path.clone();
+            Some(Place { file, line })
+        })
         .collect()
 }
 
-fn hints(framework: &Framework, explanation: &Explanation) -> Vec<String> {
-    let name = explanation.variable.as_str();
-    let mut hints = Vec::new();
-    let from_file = explanation
-        .files
-        .iter()
-        .any(|file| file.status.sets_value());
-    let defined_elsewhere: Vec<&str> = explanation
-        .files
-        .iter()
-        .filter(|file| file.status == FileStatus::NotLoaded)
-        .filter(|file| file.line.is_some())
-        .map(|file| file.file.as_str())
-        .collect();
-    if from_file {
-        hints.push(framework.restart_hint.clone());
+/// Apps outside the answer that get a value.
+fn other_apps(
+    inventory: &Inventory,
+    asked: &[(&App, Option<bool>)],
+    name: &str,
+) -> Vec<AppPlace> {
+    let is_asked = |app: &App| asked.iter().any(|(it, _)| it.dir == app.dir);
+    let apps = inventory.workspace.apps.iter();
+    apps.filter(|app| app.is_app && !is_asked(app))
+        .filter_map(|app| {
+            let mut files = app.env_files.iter();
+            files.find_map(|file| {
+                let entry = assignment(inventory, &file.path, name)?;
+                Some(AppPlace {
+                    app: label(app).to_owned(),
+                    place: Place {
+                        file: file.real_path().to_owned(),
+                        line: entry.line,
+                    },
+                })
+            })
+        })
+        .collect()
+}
+
+/// Names that were probably meant. When the code reads the name it is right, so then only an
+/// assignment that nothing reads can be the misspelled one.
+fn similar_names(inventory: &Inventory, name: &str) -> Vec<String> {
+    let files = inventory.workspace.env_files.iter();
+    let set = files.flat_map(|file| file.document.keys());
+    let similar: Vec<&str> = if inventory.mentions_name(name) {
+        let most = (name.len() / 8).clamp(1, 2);
+        let is_read = |it: &str| inventory.mentions_name(it) || automatic::is_read_by_libraries(it);
+        set.filter(|it| !is_read(it) && levenshtein(it, name) <= most)
+            .collect()
+    } else {
+        suggestions(name, set.chain(inventory.names()), 6)
+    };
+    let mut names: Vec<String> = Vec::new();
+    for similar in similar {
+        if names.len() < 3 && !names.iter().any(|known| known == similar) {
+            names.push(similar.to_owned());
+        }
     }
-    let public = explanation.public_prefix.is_some();
-    if let Some(rebuild) = framework.rebuild_hint.as_ref().filter(|_| public) {
-        hints.push(rebuild.clone());
+    names
+}
+
+/// Mentions by package: the app that is looked at first, then other apps, then shared packages,
+/// each with the most places first. Tests and CI come last.
+fn used_in(project: &Project, name: &str) -> Vec<PackageUse> {
+    let mut packages: BTreeMap<(Scope, &str), Vec<Mention<'_>>> = BTreeMap::new();
+    for mention in project.inventory.mentions(name) {
+        let key = (mention.scope, label(mention.package));
+        packages.entry(key).or_default().push(mention);
     }
-    if public && explanation.secret_like {
-        hints.push(format!(
-            "{name} is bundled into client code, so anyone can read it: move it to server code \
-             and rotate it."
-        ));
+    let mut packages: Vec<_> = packages.into_iter().collect();
+    packages.sort_by_key(|((scope, package), mentions)| {
+        let is_here = project.app().is_some_and(|app| label(app) == *package);
+        let is_app = mentions.iter().any(|mention| mention.package.is_app);
+        (*scope, !is_here, !is_app, Reverse(mentions.len()))
+    });
+    packages
+        .into_iter()
+        .map(|((scope, package), mentions)| PackageUse {
+            package: package.to_owned(),
+            scope,
+            places: mentions
+                .into_iter()
+                .map(|mention| UsePlace {
+                    file: mention.usage.file.clone(),
+                    line: mention.usage.line,
+                    context: mention.usage.context,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// What `app` gets for `name`, and from which file.
+fn answer(
+    inventory: &Inventory,
+    app: &App,
+    direct: Option<bool>,
+    name: &str,
+    mode: Option<&str>,
+    shell: &dyn Fn(&str) -> Option<String>,
+) -> AppAnswer {
+    let workspace = &inventory.workspace;
+    let loaded = workspace.env_files_of(app, mode);
+    let shell_wins = app.framework.is_none_or(|framework| framework.shell_wins);
+    let shell_value = shell(name).map(|value| ShellValue {
+        shape: shape(name, &value),
+        wins: shell_wins,
+    });
+    let from_shell = shell_value.as_ref().is_some_and(|_| shell_wins);
+    let mut files: Vec<FileLine> = Vec::new();
+    let mut winner: Option<(&AppEnvFile, &Entry)> = None;
+    for file in &loaded {
+        let entry = assignment(inventory, &file.path, name);
+        let status = match entry {
+            None => FileStatus::Unset,
+            Some(entry) if winner.is_none() => {
+                winner = Some((file, entry));
+                if from_shell {
+                    FileStatus::Overridden
+                } else {
+                    FileStatus::Used
+                }
+            }
+            Some(_) => FileStatus::Overridden,
+        };
+        files.push(FileLine {
+            file: file.path.clone(),
+            link_to: file.link_to.clone(),
+            status,
+            reason: Some(file.reason.clone()),
+            line: entry.map(|entry| entry.line),
+            shape: entry.map(|entry| shape(name, &entry.value)),
+        });
     }
-    let client_reads = explanation
-        .usages
-        .iter()
-        .any(|usage| usage.context == UsageContext::Client);
-    let prefix = framework.public_prefixes.first();
-    if let Some(prefix) = prefix.filter(|_| client_reads && !public) {
-        let hint = if explanation.secret_like {
+    files.extend(files_not_loaded(inventory, app, &loaded, name));
+
+    let (source, line) = match winner {
+        _ if from_shell => (Some("shell".to_owned()), None),
+        Some((file, entry)) => (Some(file.real_path().to_owned()), Some(entry.line)),
+        None => match &shell_value {
+            Some(_) => (Some("shell".to_owned()), None),
+            None => (None, None),
+        },
+    };
+    let is_shell = source.as_deref() == Some("shell");
+    let shape = if is_shell {
+        shell_value.as_ref().map(|value| value.shape.clone())
+    } else if winner.is_some() {
+        let mut values = workspace.values_of(app, mode, shell).into_iter();
+        let value = values.find(|(key, _)| key == name);
+        value.map(|(_, value)| shape(name, &value))
+    } else {
+        None
+    };
+    let default_mode = default_mode(app);
+    let mut answer = AppAnswer {
+        app: label(app).to_owned(),
+        name: app.name.clone(),
+        framework: app.framework.map(|framework| framework.id.clone()),
+        framework_name: app.framework.map(|framework| framework.name.clone()),
+        mode: mode.or(default_mode).map(str::to_owned),
+        direct,
+        source,
+        line,
+        shape,
+        shell: shell_value,
+        files,
+        hints: Vec::new(),
+    };
+    let subject = Subject {
+        inventory,
+        app,
+        name,
+        winner: winner.filter(|_| !is_shell),
+        shell,
+    };
+    answer.hints = subject.hints(&answer);
+    answer
+}
+
+/// The mode an app is in when nobody names one. `None` when its framework has no modes.
+fn default_mode(app: &App) -> Option<&str> {
+    let mode = app.framework?.default_mode.as_str();
+    Some(mode).filter(|mode| *mode != NO_MODE)
+}
+
+/// Env files with the variable that the app does not load in this mode.
+fn files_not_loaded(
+    inventory: &Inventory,
+    app: &App,
+    loaded: &[AppEnvFile],
+    name: &str,
+) -> Vec<FileLine> {
+    let workspace = &inventory.workspace;
+    let has = |files: &[AppEnvFile], path: &str| files.iter().any(|it| it.real_path() == path);
+    let is_loaded = |file: &EnvFile| has(loaded, &file.path);
+    let mut modes: BTreeSet<&str> = MODES.iter().copied().collect();
+    modes.extend(default_mode(app));
+    let mut lines = Vec::new();
+    for file in &workspace.env_files {
+        if file.is_example() || file.is_link() || is_loaded(file) {
+            continue;
+        }
+        let Some(entry) = file.document.get(name) else {
+            continue;
+        };
+        let modes: Vec<String> = modes
+            .iter()
+            .filter(|mode| has(&workspace.env_files_of(app, Some(mode)), &file.path))
+            .map(|mode| (*mode).to_owned())
+            .collect();
+        let others = workspace.apps.iter();
+        let others = others.filter(|it| it.is_app && has(&it.env_files, &file.path));
+        let others: Vec<String> = others.map(|app| label(app).to_owned()).collect();
+        let status = if !modes.is_empty() {
+            FileStatus::OtherMode { modes }
+        } else if !others.is_empty() {
+            FileStatus::OtherApp { apps: others }
+        } else {
+            FileStatus::NotLoaded
+        };
+        lines.push(FileLine {
+            file: file.path.clone(),
+            link_to: None,
+            status,
+            reason: None,
+            line: Some(entry.line),
+            shape: Some(shape(name, &entry.value)),
+        });
+    }
+    // Files of this app in another mode say more than files of other apps.
+    lines.sort_by_key(|line| match line.status {
+        FileStatus::OtherMode { .. } => 0,
+        FileStatus::OtherApp { .. } => 1,
+        _ => 2,
+    });
+    lines
+}
+
+/// What [`answer`] knows when it looks for mistakes.
+struct Subject<'a> {
+    inventory: &'a Inventory,
+    app: &'a App,
+    name: &'a str,
+    /// The assignment the app uses, unless the shell wins.
+    winner: Option<(&'a AppEnvFile, &'a Entry)>,
+    shell: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl Subject<'_> {
+    fn hints(&self, answer: &AppAnswer) -> Vec<Hint> {
+        let mut hints = Vec::new();
+        self.value_hints(answer, &mut hints);
+        self.browser_hints(answer, &mut hints);
+        if let Some(framework) = self.app.framework.filter(|_| self.winner.is_some()) {
+            hints.push(Hint::note(&framework.restart_hint));
+            let rebuild = framework.rebuild_hint.as_ref();
+            let is_public = framework.public_prefix(self.name).is_some();
+            hints.extend(rebuild.filter(|_| is_public).map(Hint::note));
+        }
+        hints
+    }
+
+    /// Mistakes in the assignment that wins.
+    fn value_hints(&self, answer: &AppAnswer, hints: &mut Vec<Hint>) {
+        let name = self.name;
+        let first_file = answer.files.iter().find(|file| file.line.is_some());
+        if answer.source.as_deref() == Some("shell") {
+            let overridden = first_file.filter(|file| file.status == FileStatus::Overridden);
+            if let Some(file) = overridden {
+                hints.push(Hint::warning(format!(
+                    "Your shell sets {name}, so changing it in `{}` does nothing. Run \
+                     `unset {name}` to use the file.",
+                    file.file
+                )));
+            }
+        }
+        if automatic::set_by(name) == Some("Node tools") && first_file.is_some() {
+            hints.push(Hint::warning(format!(
+                "Leave {name} out of env files. The dev server, the build and the test runner \
+                 each set the right value."
+            )));
+        }
+        let Some((file, entry)) = self.winner else {
+            return;
+        };
+        let path = file.real_path();
+        if entry.value.is_empty() {
+            let mut lines = answer.files.iter();
+            let hidden = lines.find(|line| {
+                let kind = line.shape.as_ref().map(|shape| shape.kind);
+                line.status == FileStatus::Overridden && kind != Some(ShapeKind::Empty)
+            });
+            hints.push(Hint::warning(match hidden {
+                Some(hidden) => format!(
+                    "The empty line in `{path}` hides the value in `{}`. Remove the line or fill \
+                     it in.",
+                    hidden.file
+                ),
+                None => format!(
+                    "`{path}` has the name but no value, so the app gets an empty string."
+                ),
+            }));
+        }
+        let Some(document) = self.inventory.workspace.env_file(path) else {
+            return;
+        };
+        let document = &document.document;
+        let count = document.entries.iter().filter(|it| it.key == name).count();
+        if count > 1 {
+            hints.push(Hint::warning(format!(
+                "`{path}` sets it {count} times. The last one, on line {}, wins.",
+                entry.line
+            )));
+        }
+        let mut issues = document.issues.iter();
+        if issues.any(|it| it.line == entry.line && it.message.contains("stops at #")) {
+            hints.push(Hint::warning(format!(
+                "The value on line {} of `{path}` stops at the first `#`. Put it in quotes to \
+                 keep the rest.",
+                entry.line
+            )));
+        }
+        self.expansion_hints(path, entry, hints);
+    }
+
+    /// `$VAR` in the value.
+    fn expansion_hints(&self, path: &str, entry: &Entry, hints: &mut Vec<Hint>) {
+        let names = references(&entry.value);
+        let framework = self.app.framework;
+        let syntax = framework.and_then(|framework| framework.expand);
+        let is_literal = syntax == Some(Syntax::Compose) && entry.quote == Some('\'');
+        if names.is_empty() || is_literal {
+            return;
+        }
+        let variables = self.inventory.workspace.variables_of(self.app, None);
+        let has_value = |name: &str| {
+            (self.shell)(name).is_some() || variables.iter().any(|it| it.entry.key == name)
+        };
+        // The text after a `$` can be a piece of a password, so only names that are variables of
+        // the app are shown.
+        let known = names.iter().map(|(name, _)| *name);
+        let known: Vec<&str> = known.filter(|name| has_value(name)).collect();
+        let tool = framework.map_or("the app", |framework| framework.name.as_str());
+        if syntax.is_none() {
+            if let Some(name) = known.first() {
+                hints.push(Hint::warning(format!(
+                    "The value has `${name}` in it, but {tool} does not fill that in: the app \
+                     gets the text as it is."
+                )));
+            }
+            return;
+        }
+        if !known.is_empty() {
+            let known = known.join(", ");
+            let text = format!("{tool} fills in {known} from the other variables.");
+            hints.push(Hint::note(text));
+        }
+        let is_dropped = |(name, has_default): &(&str, bool)| !has_default && !has_value(name);
+        if names.iter().any(is_dropped) {
+            hints.push(Hint::warning(format!(
+                "Line {} of `{path}` has a `$` with a name behind it that is not set, so {tool} \
+                 drops that part. Write `\\$` for a plain dollar sign.",
+                entry.line
+            )));
+        }
+    }
+
+    /// Browser code that reads the variable, and secrets that reach the browser.
+    fn browser_hints(&self, answer: &AppAnswer, hints: &mut Vec<Hint>) {
+        let Some(framework) = self.app.framework else {
+            return;
+        };
+        let name = self.name;
+        let is_public = framework.public_prefix(name).is_some();
+        let files = answer.files.iter();
+        let entries = files.filter_map(|file| assignment(self.inventory, &file.file, name));
+        let mut values = entries
+            .map(|entry| entry.value.as_str())
+            .filter(|value| !value.is_empty())
+            .peekable();
+        // Keys such as `pk_live_...` are made for the browser, whatever their name says.
+        let is_secret = if values.peek().is_some() {
+            values.any(|value| is_public_secret(name, value))
+        } else {
+            rules().is_secret_name(name)
+        };
+        if is_public && is_secret {
+            hints.push(Hint::warning(format!(
+                "{name} goes into the browser bundle, where everyone can read it. Move it to \
+                 server code under a name without the prefix, then replace the key."
+            )));
+        }
+        let mut mentions = self.inventory.mentions(name);
+        let in_browser = mentions.find(|mention| {
+            mention.usage.context == UsageContext::Client
+                && mention.scope == Scope::App
+                && self.inventory.runs(self.app, mention.package)
+        });
+        let prefix = framework.public_prefixes.first();
+        let (Some(mention), Some(prefix)) = (in_browser, prefix.filter(|_| !is_public)) else {
+            return;
+        };
+        let place = format!("`{}:{}`", mention.usage.file, mention.usage.line);
+        hints.push(Hint::warning(if is_secret {
             format!(
-                "{name} is read in client code, where {} leaves it undefined. Read it on the \
-                 server and pass only what the page needs.",
+                "Browser code reads it in {place}, where {} leaves it undefined. Read it on the \
+                 server and pass on only what the page needs.",
                 framework.name
             )
         } else {
-            format!("Client code only sees {prefix} variables: rename it to {prefix}{name}.")
-        };
-        hints.push(hint);
+            format!(
+                "Browser code reads it in {place}, but {} only sends names that start with \
+                 {prefix} there. Rename it to {prefix}{name}.",
+                framework.name
+            )
+        }));
     }
-    if !explanation.defined && !defined_elsewhere.is_empty() {
-        let mode = &explanation.mode;
-        hints.push(format!(
-            "It is set in {}, which {} does not load in mode {mode}. Pass --mode to check \
-             another mode.",
-            defined_elsewhere.join(", "),
-            framework.name
-        ));
-    }
-    if !explanation.defined && defined_elsewhere.is_empty() {
-        hints.push(format!("Add {name}= to .env or .env.local, then restart."));
-    }
-    if let Some(docs) = &framework.docs_url {
-        hints.push(format!("Docs: {docs}"));
-    }
-    hints
 }
 
-fn render(explanation: &Explanation) -> String {
-    let name = &explanation.variable;
-    let mut text = String::new();
-    let winner = explanation
-        .files
-        .iter()
-        .find(|file| file.status == FileStatus::Wins);
-    match (&explanation.source, winner) {
-        (Some(source), _) if source == "shell" => {
-            let _ = writeln!(text, "✓ {name} comes from the shell");
+/// Names behind a `$` in a value, and whether they come with a default: `${PORT:-3000}`.
+fn references(value: &str) -> Vec<(&str, bool)> {
+    let mut found = Vec::new();
+    for (at, _) in value.match_indices('$') {
+        if value[..at].ends_with(['\\', '$']) {
+            continue;
         }
-        (Some(_), Some(file)) => {
-            let line = file.line.unwrap_or(1);
-            let _ = writeln!(text, "✓ {name} comes from {}:{line}", file.file);
-        }
-        _ => {
-            let _ = writeln!(text, "✗ {name} is not set");
+        let rest = &value[at + 1..];
+        let braced = rest.strip_prefix('{');
+        let rest = braced.unwrap_or(rest);
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+        let (name, rest) = rest.split_at(end.unwrap_or(rest.len()));
+        if is_env_name(name) {
+            let has_default = braced.is_some() && rest.starts_with([':', '-', '+', '?']);
+            found.push((name, has_default));
         }
     }
-    let framework = &explanation.framework_name;
-    let _ = writeln!(text, "  {framework}, mode {}", explanation.mode);
+    found
+}
 
-    let _ = writeln!(text, "\nEnv files, highest precedence first");
-    let rows: Vec<[String; 3]> = explanation.files.iter().map(file_row).collect();
-    text.push_str(&indent(&columns(&rows)));
-
-    let _ = writeln!(text, "\nShell");
-    let shell = match &explanation.shell {
-        None => "not set".to_owned(),
-        Some(shell) if shell.wins => format!("set to {}, wins over env files", shell.masked),
-        Some(shell) => format!("set to {}, env files win", shell.masked),
-    };
-    let _ = writeln!(text, "  {shell}");
-
-    let _ = writeln!(text, "\nUsed in");
-    if explanation.usages.is_empty() {
-        let _ = writeln!(text, "  nothing in the code or config mentions it");
+/// The file to add a missing variable to: the private file the app loads first, else the one its
+/// framework would load.
+fn file_to_edit(inventory: &Inventory, app: &App) -> String {
+    let workspace = &inventory.workspace;
+    let mut loaded = app.env_files.iter();
+    let private = loaded.find(|file| {
+        let file = workspace.env_file(file.real_path());
+        file.is_some_and(|file| file.gitignored || !file.tracked)
+    });
+    if let Some(file) = private {
+        return file.real_path().to_owned();
+    }
+    let order = app.framework.map_or(&[][..], |it| it.load_order.as_slice());
+    let name = [".env.local", ".dev.vars"]
+        .into_iter()
+        .find(|name| order.iter().any(|file| file == name))
+        .unwrap_or(".env");
+    if app.dir.is_empty() {
+        name.to_owned()
     } else {
-        let rows: Vec<[String; 2]> = explanation
-            .usages
+        format!("{}/{name}", app.dir)
+    }
+}
+
+fn page(why: &Why, project: &Project, args: &WhyArgs) -> Page {
+    let mut page = Page::new();
+    for explanation in &why.variables {
+        page.end_section();
+        let view = View {
+            it: explanation,
+            root: &why.root,
+            project,
+            details: args.details,
+        };
+        view.add_to(&mut page);
+    }
+    page
+}
+
+/// One explanation on its way to the terminal.
+struct View<'a> {
+    it: &'a Explanation,
+    root: &'a Path,
+    project: &'a Project,
+    details: bool,
+}
+
+impl View<'_> {
+    fn add_to(&self, page: &mut Page) {
+        self.headline(page);
+        let apps: &[AppAnswer] = match self.it.verdict {
+            // The files of the project have nothing to say about it.
+            Verdict::Automatic | Verdict::Unknown => &[],
+            _ => &self.it.apps,
+        };
+        if let [app] = apps {
+            let facts = self.facts(app);
+            if !facts.is_empty() {
+                page.line(facts);
+            }
+        }
+        self.hints(true, page);
+        match apps {
+            [] => {}
+            [app] => self.one_app(app, page),
+            apps => self.many_apps(apps, page),
+        }
+        self.places(page);
+        self.hints(false, page);
+        self.about(page);
+    }
+
+    /// The answer, and what to do when there is none.
+    fn headline(&self, page: &mut Page) {
+        let it = self.it;
+        let name = &it.variable;
+        let count = it.apps.len();
+        let with_value = it.apps.iter().filter(|app| app.source.is_some()).count();
+        match it.verdict {
+            Verdict::Set => {
+                let from = match it.apps.as_slice() {
+                    [app] => Text::from(" comes from ") + self.source(app),
+                    _ => Text::from(format!(" is set for all {count} apps that read it")),
+                };
+                page.line(mark(Tone::Good) + " " + strong(name) + from);
+            }
+            Verdict::Partly => {
+                let text = format!(" is set for {with_value} of {count} apps that read it");
+                page.line(mark(Tone::Warn) + " " + strong(name) + text);
+            }
+            Verdict::Automatic => {
+                let who = it.set_by.unwrap_or("the system");
+                let callout = Callout::new(Tone::Info, &format!("{name} is set by {who}"));
+                page.add(callout.detail("It does not belong in an env file."));
+            }
+            Verdict::Missing | Verdict::Unknown => page.add(self.not_set()),
+        }
+    }
+
+    fn not_set(&self) -> Callout {
+        let it = self.it;
+        let name = &it.variable;
+        let title = match it.verdict {
+            Verdict::Unknown => format!("There is no {name} in this project"),
+            _ => format!("{name} is not set"),
+        };
+        let mut callout = Callout::new(Tone::Bad, &title);
+        if let [first, others @ ..] = it.suggestions.as_slice() {
+            let is_read = it.used_in.iter().any(|package| package.scope == Scope::App);
+            if is_read {
+                let places = self.project.inventory.set_in(first);
+                let first_place = places.first();
+                let file = first_place.map_or("an env file", |place| place.file.as_str());
+                let text =
+                    format!("`{file}` has `{first}`, which nothing reads. A typing mistake?");
+                return callout.detail(marked(&text));
+            }
+            let mut question = Text::from("Did you mean ") + strong(first);
+            for other in others {
+                question += " or ";
+                question += strong(other);
+            }
+            let command = format!("envsift why {first}");
+            return callout.detail(question + "?").next_step(&command, "");
+        }
+        if it.verdict == Verdict::Unknown {
+            return callout.detail("No code, env file or example file has this name.");
+        }
+        let app = match it.apps.as_slice() {
+            [app] => self.project.inventory.workspace.app(&app.app),
+            _ => None,
+        };
+        if let Some(place) = it.other_apps.first() {
+            let own = app.map(|app| file_to_edit(&self.project.inventory, app));
+            let mut text = format!("`{}` gets it from `{}`.", place.app, place.place.file);
+            if let Some(own) = own {
+                let _ = write!(
+                    text,
+                    " This app does not load that file: add it to `{own}` too."
+                );
+            }
+            callout = callout.detail(marked(&text));
+        } else if let Some(app) = app {
+            let file = file_to_edit(&self.project.inventory, app);
+            let text = format!("Add `{name}=` to `{file}`, then restart the app.");
+            callout = callout.detail(marked(&text));
+        }
+        if let Some(place) = &it.needed_by {
+            let place = location(self.root, &place.file, place.line);
+            callout = callout.detail(Text::from("The app does not start without it: ") + place);
+        }
+        if let Some(place) = it.documented_in.first() {
+            let listed = Text::from("Described in ");
+            callout = callout.detail(listed + location(self.root, &place.file, place.line));
+        }
+        callout
+    }
+
+    fn source(&self, app: &AppAnswer) -> Text {
+        match (app.source.as_deref(), app.line) {
+            (Some(file), Some(line)) => location(self.root, file, line),
+            (Some(_), None) => Text::from("your shell"),
+            (None, _) => warn("not set"),
+        }
+    }
+
+    /// `apps/web · Next.js · development mode`.
+    fn facts(&self, app: &AppAnswer) -> Text {
+        let mut facts = Vec::new();
+        if self.project.has_many() {
+            facts.push(app.app.clone());
+        }
+        facts.extend(app.framework_name.clone());
+        facts.extend(app.mode.as_ref().map(|mode| format!("{mode} mode")));
+        dim(facts.join(" · "))
+    }
+
+    /// The files of one app in the order it reads them.
+    fn one_app(&self, app: &AppAnswer, page: &mut Page) {
+        let (unset, lines): (Vec<&FileLine>, Vec<&FileLine>) = app
+            .files
             .iter()
-            .map(|usage| {
-                let location = format!("{}:{}", usage.file, usage.line);
-                [location, usage.context.as_str().to_owned()]
-            })
-            .collect();
-        text.push_str(&indent(&columns(&rows)));
+            .partition(|file| file.status == FileStatus::Unset);
+        if app.files.is_empty() {
+            page.section("Env files", "");
+            page.line(dim("This app loads no env file."));
+        } else {
+            page.section("Env files", "the first one with the variable wins");
+        }
+        let mut table = Table::new([
+            Column::new("").path(),
+            Column::new("").shorten().optional(),
+            Column::new("").shorten(),
+        ]);
+        for file in lines {
+            let tone = match file.status {
+                FileStatus::Used => Tone::Good,
+                FileStatus::Overridden => Tone::Warn,
+                _ => Tone::Dim,
+            };
+            let place = location(self.root, &file.file, file.line.unwrap_or(1));
+            let looks = file.shape.as_ref().map(describe).unwrap_or_default();
+            table.row([mark(tone) + " " + place, looks, status_text(file)]);
+        }
+        page.add(table);
+        if !unset.is_empty() {
+            page.line(not_in(&unset));
+        }
+        if let Some(shell) = &app.shell {
+            let text = if shell.wins {
+                " has it too, and wins over env files: "
+            } else {
+                " has it too, but env files win: "
+            };
+            page.line(mark(Tone::Warn) + " your shell" + text + describe(&shell.shape));
+        }
+        page.end_section();
     }
 
-    if !explanation.hints.is_empty() {
-        let _ = writeln!(text, "\nHints");
-        for hint in &explanation.hints {
-            let _ = writeln!(text, "  - {hint}");
+    /// Which app gets it from where.
+    fn many_apps(&self, apps: &[AppAnswer], page: &mut Page) {
+        let mut table = Table::new([
+            Column::new("App"),
+            Column::new("Comes from").path(),
+            Column::new("Value").shorten().optional(),
+        ]);
+        for app in apps {
+            let looks = match (&app.shape, app.direct) {
+                (Some(shape), _) => describe(shape),
+                (None, Some(false)) => dim("read only in shared packages"),
+                (None, _) => Text::new(),
+            };
+            table.row([strong(&app.app), self.source(app), looks]);
+        }
+        page.add(table);
+    }
+
+    /// Who reads it: each place when there are few, else a count per package.
+    fn places(&self, page: &mut Page) {
+        let it = self.it;
+        if it.used_in.is_empty() {
+            if let Some(place) = &it.named_in {
+                page.section("Read by", "");
+                let place = location(self.root, &place.file, place.line);
+                page.line(place + dim("  names it, for example in a schema"));
+                page.end_section();
+            } else if it.verdict != Verdict::Unknown {
+                page.section("Read by", "");
+                let text = if automatic::is_read_by_libraries(&it.variable) {
+                    "No code here mentions it. A library may read it by itself."
+                } else {
+                    "Nothing in the code or config mentions it."
+                };
+                page.line(dim(text));
+                page.end_section();
+            }
+            return;
+        }
+        let total: usize = it.used_in.iter().map(|package| package.places.len()).sum();
+        let packages = plural(it.used_in.len(), "package");
+        let note = if it.used_in.len() > 1 {
+            format!("{} in {packages}", plural(total, "place"))
+        } else {
+            plural(total, "place")
+        };
+        page.section("Read by", &note);
+        if self.details || total <= PLACES {
+            page.add(self.every_place());
+        } else {
+            page.add(self.per_package());
+        }
+        page.end_section();
+    }
+
+    fn every_place(&self) -> Table {
+        let mut table = Table::new([Column::new("").path(), Column::new("")]);
+        for package in &self.it.used_in {
+            for place in &package.places {
+                let file = location(self.root, &place.file, place.line);
+                table.row([file, kind(package.scope, place.context)]);
+            }
+        }
+        table
+    }
+
+    fn per_package(&self) -> Table {
+        let mut table = Table::new([
+            Column::new("Package"),
+            Column::new("Uses").right(),
+            Column::new("First place").path(),
+            Column::new("Runs in").optional(),
+        ]);
+        for package in self.it.used_in.iter().take(PACKAGES) {
+            let Some(first) = package.places.first() else {
+                continue;
+            };
+            let name = if package.package == "." {
+                "(root)"
+            } else {
+                &package.package
+            };
+            table.row([
+                strong(name),
+                package.places.len().into(),
+                location(self.root, &first.file, first.line),
+                kind(package.scope, first.context),
+            ]);
+        }
+        let left = self.it.used_in.len().saturating_sub(PACKAGES);
+        if left > 0 {
+            table.footer(more(left, "add --details"));
+        } else {
+            table.footer(dim("Every place: add --details"));
+        }
+        table
+    }
+
+    /// Warnings or notes of every app, each one once.
+    fn hints(&self, warnings: bool, page: &mut Page) {
+        let apps = &self.it.apps;
+        let mut hints: Vec<(&Hint, Vec<&str>)> = Vec::new();
+        for app in apps {
+            for hint in app.hints.iter().filter(|hint| hint.warning == warnings) {
+                match hints.iter_mut().find(|(known, _)| *known == hint) {
+                    Some((_, apps)) => apps.push(app.app.as_str()),
+                    None => hints.push((hint, vec![app.app.as_str()])),
+                }
+            }
+        }
+        if apps.len() > 1 && !warnings {
+            // The facts about each framework belong to the answer for one app.
+            let command = format!("envsift why {} --app {}", self.it.variable, apps[0].app);
+            page.add(next_step(&command, "every file of one app"));
+            return;
+        }
+        let tone = if warnings { Tone::Warn } else { Tone::Dim };
+        let mut list = Pairs::new();
+        for (hint, affected) in hints {
+            let mut text = marked(&hint.text);
+            if affected.len() < apps.len() {
+                text = text + dim(format!(" ({})", affected.join(", ")));
+            }
+            list.entry(mark(tone), text);
+        }
+        if !list.is_empty() {
+            page.add(list);
         }
     }
-    if !explanation.suggestions.is_empty() {
-        let names = explanation.suggestions.join(" or ");
-        let _ = writeln!(text, "\n? Did you mean {names}?");
-    }
-    if let Some(known) = &explanation.known {
-        let _ = writeln!(text, "\nAbout\n  {}", known.description);
-        if let Some(docs) = &known.docs_url {
-            let _ = writeln!(text, "  {docs}");
+
+    fn about(&self, page: &mut Page) {
+        let Some(known) = &self.it.known else {
+            return;
+        };
+        let mut pairs = Pairs::new();
+        pairs.row("About", known.description.as_str());
+        if let Some(url) = &known.docs_url {
+            pairs.row("Docs", link(url, url));
         }
+        page.add(pairs);
     }
-    text.trim_end().to_owned()
 }
 
-fn file_row(file: &FileLine) -> [String; 3] {
-    let marker = match file.status {
-        FileStatus::Wins => "✓",
-        FileStatus::Overridden => "!",
-        FileStatus::NotLoaded if file.line.is_some() => "!",
-        _ => " ",
-    };
-    let location = match file.line {
-        Some(line) => format!("{marker} {}:{line}", file.file),
-        None => format!("{marker} {}", file.file),
-    };
-    let value = match (&file.masked, &file.shape) {
-        (Some(masked), Some(shape)) if shape.kind == ShapeKind::Empty => masked.clone(),
-        (Some(masked), Some(shape)) => format!("{masked} ({})", describe(shape)),
-        _ => String::new(),
-    };
-    let status = match &file.reason {
-        Some(reason) => format!("{}: {reason}", file.status.text()),
-        None => file.status.text().to_owned(),
-    };
-    [location, value, status]
+fn kind(scope: Scope, runs_in: UsageContext) -> Text {
+    match scope {
+        Scope::App => context(runs_in),
+        Scope::Test => dim("test"),
+        Scope::Ci => dim("CI"),
+    }
 }
 
-/// `secret, Stripe test` or `postgres-url`.
-fn describe(shape: &Shape) -> String {
-    let mut text = shape.kind.as_str().to_owned();
+fn status_text(file: &FileLine) -> Text {
+    let reason = file.reason.as_ref().and_then(reason_text);
+    let status = match &file.status {
+        FileStatus::Used => good("used"),
+        FileStatus::Overridden => warn("overridden"),
+        FileStatus::Unset => dim("not in it"),
+        FileStatus::OtherMode { modes } => {
+            return dim(format!("only in {} mode", modes.join(" and ")));
+        }
+        FileStatus::OtherApp { apps } => match apps.as_slice() {
+            [app] => return dim(format!("only loaded by {app}")),
+            _ => return dim(format!("only loaded by {}", plural(apps.len(), "other app"))),
+        },
+        FileStatus::NotLoaded => return dim("no app loads it"),
+    };
+    match reason {
+        Some(reason) => status + dim(format!(", {reason}")),
+        None => status,
+    }
+}
+
+/// Why an app loads a file, when it is not simply what its framework does.
+fn reason_text(reason: &LoadReason) -> Option<String> {
+    match reason {
+        LoadReason::Framework => None,
+        LoadReason::Code { file } => Some(format!("loaded in {file}")),
+        LoadReason::Script { script, .. } => Some(format!("loaded by script {script}")),
+        LoadReason::Compose { service, .. } => Some(format!("loaded for service {service}")),
+        LoadReason::Workspace => Some("loaded for every app".to_owned()),
+    }
+}
+
+/// `Not in .env.local, .env` for the files an app loads that do not have the variable.
+fn not_in(files: &[&FileLine]) -> Text {
+    let names: Vec<&str> = files.iter().map(|file| file.file.as_str()).collect();
+    let listed = names.iter().take(4).copied().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(4) {
+        0 => dim(format!("Also loaded, without it: {listed}")),
+        left => dim(format!("Also loaded, without it: {listed} and {left} more")),
+    }
+}
+
+/// What a value looks like: `Stripe live key`, `Postgres URL on localhost`, `text, 12 long`.
+fn describe(shape: &Shape) -> Text {
+    let on_host = |what: &str| match &shape.host {
+        Some(host) => format!("{what} on {host}"),
+        None => what.to_owned(),
+    };
+    let long = |what: &str| format!("{what}, {} long", shape.length);
     if let Some(provider) = &shape.provider {
-        let _ = write!(text, ", {provider}");
-        match shape.mode {
-            Some(KeyMode::Live) => text.push_str(" live"),
-            Some(KeyMode::Test) => text.push_str(" test"),
-            None => {}
-        }
+        let key = Text::from(format!("{provider} key"));
+        return match shape.mode {
+            Some(KeyMode::Live) => key + " " + badge(Tone::Warn, "live"),
+            Some(KeyMode::Test) => key + " " + badge(Tone::Info, "test"),
+            None => key,
+        };
     }
-    text
-}
-
-fn indent(text: &str) -> String {
-    text.lines().fold(String::new(), |mut out, line| {
-        let _ = writeln!(out, "  {line}");
-        out
-    })
+    match shape.kind {
+        ShapeKind::Empty => warn("empty"),
+        ShapeKind::Url => on_host("URL").into(),
+        ShapeKind::PostgresUrl => on_host("Postgres URL").into(),
+        ShapeKind::MysqlUrl => on_host("MySQL URL").into(),
+        ShapeKind::RedisUrl => on_host("Redis URL").into(),
+        ShapeKind::MongoUrl => on_host("MongoDB URL").into(),
+        ShapeKind::Jwt => match &shape.expires_at {
+            Some(time) => format!("JWT until {}", time.get(..10).unwrap_or(time)).into(),
+            None => "JWT".into(),
+        },
+        ShapeKind::PemPrivateKey => "private key".into(),
+        ShapeKind::PemCertificate => "certificate".into(),
+        ShapeKind::Json => "JSON".into(),
+        ShapeKind::Uuid => "UUID".into(),
+        ShapeKind::Boolean => "true or false".into(),
+        ShapeKind::Number => "number".into(),
+        ShapeKind::Email => "email address".into(),
+        ShapeKind::Secret => long("secret").into(),
+        ShapeKind::Base64 | ShapeKind::Hex | ShapeKind::Text => long("text").into(),
+    }
 }
 
 #[cfg(test)]
@@ -442,21 +1354,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn describes_shapes() {
-        let key = format!("sk_test_{}", "a".repeat(20));
-        let stripe = shape("STRIPE_SECRET_KEY", &key);
-        assert_eq!(describe(&stripe), "secret, Stripe test");
-        assert_eq!(describe(&shape("PORT", "3000")), "number");
+    fn finds_names_behind_a_dollar_sign() {
+        assert_eq!(references("plain text, 5$").len(), 0);
+        let url = "http://$HOST:${PORT:-3000}/${PATH_PREFIX}";
+        let expected = [("HOST", false), ("PORT", true), ("PATH_PREFIX", false)];
+        assert_eq!(references(url), expected);
+        // Escaped, and not a name.
+        assert_eq!(references(r"pa\$WORD $$ESCAPED $1").len(), 0);
     }
 
     #[test]
-    fn masks_values() {
-        assert_eq!(masked(""), "(empty)");
-        assert_eq!(masked("short"), "••••");
-    }
-
-    #[test]
-    fn indents_lines() {
-        assert_eq!(indent("a\nb\n"), "  a\n  b\n");
+    fn describes_values_without_showing_them() {
+        let looks = |name: &str, value: &str| {
+            let mut page = Page::new();
+            page.line(describe(&shape(name, value)));
+            page.to_plain(80).trim_end().to_owned()
+        };
+        assert_eq!(looks("PORT", ""), "empty");
+        assert_eq!(looks("PORT", "3000"), "number");
+        assert_eq!(looks("DEBUG", "true"), "true or false");
+        let url = "postgres://app:hunter2@localhost:5432/app";
+        assert_eq!(looks("DATABASE_URL", url), "Postgres URL on localhost");
+        assert_eq!(looks("GREETING", "hello world"), "text, 11 long");
+        let key = format!("sk_live_{}", "FAKE".repeat(6));
+        assert_eq!(looks("STRIPE_SECRET_KEY", &key), "Stripe key [live]");
     }
 }

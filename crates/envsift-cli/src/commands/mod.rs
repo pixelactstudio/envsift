@@ -19,6 +19,7 @@ pub mod mask;
 pub mod mcp;
 pub mod open;
 pub mod panic;
+pub mod project;
 pub mod report;
 pub mod scan;
 pub mod send;

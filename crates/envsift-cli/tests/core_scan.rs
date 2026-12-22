@@ -7,12 +7,12 @@ mod core_common;
 use std::collections::BTreeSet;
 
 use core_common::{assert_no_values, envsift, fixture, stdout};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Variable names in `scan --json` output.
 fn scanned_names(project: &str) -> BTreeSet<String> {
     let project = fixture(project);
-    let text = stdout(envsift(&project).args(["scan", "--json"]), 0);
+    let text = stdout(envsift(&project).args(["scan", "--all", "--json"]), 0);
     let output: Value = serde_json::from_str(&text).unwrap();
     output["variables"]
         .as_array()
@@ -61,7 +61,33 @@ fn suggests_what_to_run_next_on_stderr() {
 fn prints_json_for_the_vite_app() {
     let project = fixture("vite-app");
     let text = stdout(envsift(&project).args(["scan", "--json"]), 0);
-    insta::assert_snapshot!("vite_app_json", text.trim_end());
+    assert_no_values(&text);
+    let mut output: Value = serde_json::from_str(&text).unwrap();
+    let token = &output["variables"][0];
+    assert_eq!(token["name"], "API_TOKEN");
+    assert_eq!(token["status"], "set");
+    let source = json!([
+        { "app": ".", "direct": true, "source": { "file": ".env", "line": 4 } },
+    ]);
+    assert_eq!(token["apps"], source);
+    let example = json!([{ "file": ".env.example", "line": 4 }]);
+    assert_eq!(token["documentedIn"], example);
+    assert_eq!(output["variables"][2]["status"], "missing");
+    let app = json!([
+        { "app": ".", "name": "vite-app", "framework": "Vite", "isApp": true },
+    ]);
+    assert_eq!(output["apps"], app);
+
+    // Names, contexts and usages, as they were before there were apps.
+    let old = ["name", "contexts", "usages"];
+    for variable in output["variables"].as_array_mut().unwrap() {
+        let fields = variable.as_object_mut().unwrap();
+        fields.retain(|name, _| old.contains(&name.as_str()));
+    }
+    let fields = output.as_object_mut().unwrap();
+    fields.retain(|name, _| ["filesScanned", "variables"].contains(&name.as_str()));
+    let pretty = serde_json::to_string_pretty(&output).unwrap();
+    insta::assert_snapshot!("vite_app_json", pretty);
 }
 
 #[test]
@@ -118,6 +144,58 @@ fn finds_variables_in_every_fixture() {
     for (project, expected) in cases {
         assert_eq!(scanned_names(project), set(expected), "{project}");
     }
+}
+
+#[test]
+fn hides_names_that_only_tests_and_ci_use() {
+    let project = fixture("next-app");
+    let workflow = "jobs:\n  test:\n    steps:\n      - run: npm publish\n        env:\n          \
+                    REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}\n";
+    project.write(".github/workflows/release.yml", workflow);
+    project.write("lib/db.test.ts", "const url = process.env.TEST_DB_URL;\n");
+
+    let text = stdout(envsift(&project).arg("scan"), 0);
+    assert!(!text.contains("REGISTRY_TOKEN"), "{text}");
+    assert!(!text.contains("TEST_DB_URL"), "{text}");
+    let hidden = "2 only in tests or CI";
+    assert!(text.contains(hidden), "{text}");
+    let json = stdout(envsift(&project).args(["scan", "--json"]), 0);
+    let output: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(output["hidden"], json!({ "tests": 1, "ci": 1 }));
+
+    let text = stdout(envsift(&project).args(["scan", "--all"]), 0);
+    assert!(text.contains("\nTests  1 variable\n"), "{text}");
+    assert!(text.contains("\nCI  1 variable\n"), "{text}");
+}
+
+#[test]
+fn filters_by_name_and_by_what_is_wrong() {
+    let project = fixture("next-app");
+    let names = |args: &[&str]| -> Vec<String> {
+        let json = stdout(envsift(&project).arg("scan").args(args).arg("--json"), 0);
+        let output: Value = serde_json::from_str(&json).unwrap();
+        let variables = output["variables"].as_array().unwrap().iter();
+        variables
+            .map(|variable| variable["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let stripe = ["NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", "STRIPE_SECRET_KEY"];
+    assert_eq!(names(&["stripe"]), stripe);
+    assert_eq!(names(&["STRIPE_*"]), ["STRIPE_SECRET_KEY"]);
+    assert_eq!(names(&["--client"]), stripe);
+    assert_eq!(names(&["--missing"]), ["BUILD_ID"]);
+    assert_eq!(names(&["--undocumented"]), ["BUILD_ID", "JWT_SIGNING_KEY"]);
+    assert_eq!(names(&["--unused"]), ["NEXT_PUBLIC_ADMIN_SECRET"]);
+    assert_eq!(names(&["STRIPE_*", "--missing"]), [""; 0]);
+}
+
+#[test]
+fn says_so_when_a_filter_leaves_nothing() {
+    let project = fixture("next-app");
+    let text = stdout(envsift(&project).args(["scan", "STRIPE_SECERT_KEY"]), 0);
+    let title = "No variable matches `STRIPE_SECERT_KEY`";
+    assert!(text.contains(title), "{text}");
+    assert!(text.contains("STRIPE_SECRET_KEY"), "{text}");
 }
 
 #[test]
