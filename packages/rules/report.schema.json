@@ -125,14 +125,7 @@
           "public": { "type": "boolean" },
           "secretLike": { "type": "boolean" },
           "status": {
-            "enum": [
-              "set",
-              "partly",
-              "missing",
-              "automatic",
-              "unset",
-              "unused"
-            ]
+            "enum": ["set", "partly", "missing", "automatic", "unset", "unused"]
           },
           "apps": {
             "type": "array",

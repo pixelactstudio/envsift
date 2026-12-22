@@ -147,7 +147,11 @@ pub struct Fix {
 
 impl Fix {
     fn new(kind: FixKind, title: String, file: &str) -> Self {
-        let changed_file = if kind == FixKind::Git { GITIGNORE } else { file };
+        let changed_file = if kind == FixKind::Git {
+            GITIGNORE
+        } else {
+            file
+        };
         Self {
             kind,
             title,

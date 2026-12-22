@@ -1,13 +1,14 @@
 //! Masking values for display.
 //!
 //! envsift never prints a full value. [`mask`] keeps at most the first four and last three
-//! characters of long values so people can tell two keys apart, and hides short values entirely.
+//! characters of long values so people can tell two keys apart, and hides values under twenty
+//! characters entirely: seven characters of a password that long would give most of it away.
 
 /// The marker that replaces the hidden part of a value.
 pub const MASK: &str = "••••";
 
 /// Values shorter than this are hidden completely.
-const MIN_REVEAL_LEN: usize = 12;
+const MIN_REVEAL_LEN: usize = 20;
 
 /// Masks a value for display, for example `sk_l••••9F2`.
 ///
@@ -28,15 +29,15 @@ mod tests {
 
     #[test]
     fn masks_long_values() {
-        assert_eq!(mask("abcdefghijklmnop9F2"), "abcd••••9F2");
-        assert_eq!(mask("abcdefghijkl"), "abcd••••jkl");
+        assert_eq!(mask("abcdefghijklmnopq9F2"), "abcd••••9F2");
+        assert_eq!(mask("abcdefghijklmnopqrst"), "abcd••••rst");
     }
 
     #[test]
     fn hides_short_values() {
         assert_eq!(mask(""), MASK);
         assert_eq!(mask("3000"), MASK);
-        assert_eq!(mask("abcdefghijk"), MASK);
+        assert_eq!(mask("abcdefghijklmnop9F2"), MASK);
     }
 
     #[test]

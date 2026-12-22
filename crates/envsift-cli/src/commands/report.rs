@@ -23,6 +23,7 @@ use tiny_http::{Header, Request, Response, Server};
 use super::exposed::{new_fingerprinter, scan_options};
 use super::project::{AppArg, Project};
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ops;
@@ -88,6 +89,8 @@ pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
     let project = Project::read(ctx, &args.app)?;
     let mut options = Options::default();
     if args.machine {
+        // The report names every place a secret lies on this machine.
+        refuse_agents("add the secrets of this machine to a report")?;
         // One salt for the project and the machine scan, so equal values get equal fingerprints.
         let fingerprinter = new_fingerprinter()?;
         let places = scan_options(&ctx.root, &[], None, true)?;

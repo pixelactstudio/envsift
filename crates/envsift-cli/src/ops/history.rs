@@ -7,18 +7,23 @@ use std::collections::{BTreeMap, HashSet};
 
 use envsift_core::parser::parse;
 use envsift_core::quote::quote_name;
-use envsift_core::redact::mask;
 use envsift_core::rules::{Severity, rules};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::detect::{Detection, classify_entry, plausible_credential};
+use super::exposed::masked;
 use super::git::{Git, nul_fields};
 use super::staged::is_blocked_env_path;
 use crate::error::CliError;
 
-/// Pathspec for every env file at any depth.
-const ENV_PATHSPEC: &str = ":(glob)**/.env*";
+/// Pathspecs for every env file at any depth: `.env.local`, `docker.env`, `.dev.vars`.
+const ENV_PATHSPECS: &[&str] = &[
+    ":(glob)**/.env*",
+    ":(glob)**/.dev.vars*",
+    ":(glob)**/*.env",
+    ":(glob)**/*.env.*",
+];
 
 /// One commit that touched an env file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -81,23 +86,24 @@ struct Commit {
 /// Finds env files in the history of every ref. With `file`, only that path is searched (and
 /// templates are not filtered out).
 pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<CommittedFile>, CliError> {
-    let pathspec = match file {
-        Some(path) => format!(":(literal){path}"),
-        None => ENV_PATHSPEC.to_owned(),
-    };
-    let log = git.text(&[
+    let literal = file.map(|path| format!(":(literal){path}"));
+    let pathspecs = literal
+        .as_deref()
+        .map_or_else(|| ENV_PATHSPECS.to_vec(), |literal| vec![literal]);
+    let mut args = vec![
         "log",
         "--all",
         "--no-renames",
         "--format=%H%x00%an%x00%aI%x00%s",
         "--",
-        &pathspec,
-    ])?;
+    ];
+    args.extend(&pathspecs);
+    let log = git.text(&args)?;
     let commits = parse_log(&log);
     let mut files: BTreeMap<String, CommittedFile> = BTreeMap::new();
     let mut blobs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for commit in &commits {
-        let output = git.bytes(&[
+        let mut args = vec![
             "diff-tree",
             "-r",
             "-z",
@@ -107,8 +113,9 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
             "--name-status",
             &commit.sha,
             "--",
-            &pathspec,
-        ])?;
+        ];
+        args.extend(&pathspecs);
+        let output = git.bytes(&args)?;
         for (status, path) in parse_name_status(&nul_fields(&output)) {
             if file.is_none() && !is_blocked_env_path(&path) {
                 continue;
@@ -153,7 +160,7 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
         let bytes = git.bytes(&["cat-file", "blob", id])?;
         let text = String::from_utf8_lossy(&bytes);
         for (variable, detection, value) in secrets_in_env(&text) {
-            let masked = mask(&value);
+            let shown = masked(&detection, &value);
             let entry = leaks.entry(variable.clone());
             let leak = entry.or_insert_with(|| Leak {
                 variable,
@@ -163,8 +170,8 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
                 revoke_url: detection.revoke_url.clone(),
                 masked: Vec::new(),
             });
-            if !leak.masked.contains(&masked) {
-                leak.masked.push(masked);
+            if !leak.masked.contains(&shown) {
+                leak.masked.push(shown);
             }
         }
     }
@@ -231,17 +238,38 @@ fn parse_name_status(fields: &[String]) -> Vec<(&'static str, String)> {
 pub fn filter_repo_command(paths: &[String]) -> Option<String> {
     let mut command = "git filter-repo --invert-paths".to_owned();
     for path in paths {
-        let quoted = quote_name(path)?;
-        if path.starts_with(['-', ':']) {
-            // It compares paths as git writes them, so without the `./`.
-            command.push_str(" --path=");
-            command.push_str(&quoted.replacen("./", "", 1));
-        } else {
-            command.push_str(" --path ");
-            command.push_str(&quoted);
-        }
+        command.push(' ');
+        command.push_str(&option("--path", path)?);
     }
     Some(command)
+}
+
+/// BFG alternative (matches file names, not paths). `None` like above.
+pub fn bfg_command(paths: &[String]) -> Option<String> {
+    let mut names: Vec<&str> = paths
+        .iter()
+        .map(|path| path.rsplit('/').next().unwrap_or(path))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let pattern = if names.len() == 1 {
+        names[0].to_owned()
+    } else {
+        format!("{{{}}}", names.join(","))
+    };
+    let files = option("--delete-files", &pattern)?;
+    Some(format!("bfg {files}"))
+}
+
+/// An option with a name from the repository. Both tools compare names as git writes them, so
+/// one that looks like an option comes after a `=` and not with `./` in front.
+fn option(option: &str, name: &str) -> Option<String> {
+    let quoted = quote_name(name)?;
+    Some(if name.starts_with(['-', ':']) {
+        format!("{option}={}", quoted.replacen("./", "", 1))
+    } else {
+        format!("{option} {quoted}")
+    })
 }
 
 #[cfg(test)]
@@ -269,19 +297,27 @@ mod tests {
     }
 
     #[test]
-    fn builds_the_purge_command() {
-        let command = |paths: &[&str]| {
+    fn builds_purge_commands() {
+        let commands = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
-            filter_repo_command(&paths)
+            (filter_repo_command(&paths), bfg_command(&paths))
         };
         let quote = if cfg!(windows) { '"' } else { '\'' };
         let expected = format!(
             "git filter-repo --invert-paths --path .env --path {quote}apps/x y/.env.local{quote}"
         );
-        assert_eq!(command(&[".env", "apps/x y/.env.local"]), Some(expected));
-        let expected = "git filter-repo --invert-paths --path=-rf/.env";
-        assert_eq!(command(&["-rf/.env"]).as_deref(), Some(expected));
-        assert_eq!(command(&[".env", "new\nline/.env"]), None);
+        let bfg = format!("bfg --delete-files {quote}{{.env,.env.local}}{quote}");
+        let expected = (Some(expected), Some(bfg));
+        assert_eq!(commands(&[".env", "apps/x y/.env.local"]), expected);
+
+        let (filter, bfg) = commands(&["-rf/-x.env"]);
+        let expected = "git filter-repo --invert-paths --path=-rf/-x.env";
+        assert_eq!(filter.as_deref(), Some(expected));
+        assert_eq!(bfg.as_deref(), Some("bfg --delete-files=-x.env"));
+
+        let (filter, bfg) = commands(&["new\nline/.env"]);
+        assert_eq!(filter, None);
+        assert_eq!(bfg.as_deref(), Some("bfg --delete-files .env"));
     }
 
     #[test]

@@ -1,0 +1,31 @@
+{
+  "name": "a private key without quotes",
+  "input": "A=1\nPRIVATE_KEY=-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n-----END PRIVATE KEY-----\nB=2",
+  "expected": {
+    "entries": [
+      {
+        "key": "A",
+        "value": "1",
+        "line": 1
+      },
+      {
+        "key": "PRIVATE_KEY",
+        "value": "-----BEGIN PRIVATE KEY-----",
+        "line": 2
+      },
+      {
+        "key": "B",
+        "value": "2",
+        "line": 6
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 2,
+        "key": "PRIVATE_KEY"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

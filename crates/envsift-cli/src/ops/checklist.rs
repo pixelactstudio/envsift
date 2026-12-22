@@ -103,14 +103,8 @@ impl Checklist {
 
     /// Writes the checklist and makes sure git ignores it.
     pub fn save(&self, root: &Path) -> Result<(), CliError> {
-        let path = root.join(STATE_PATH);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| CliError::io("could not create .envsift", error))?;
-        }
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(&path, format!("{json}\n"))
-            .map_err(|error| CliError::io("could not write the panic checklist", error))?;
+        write_public(&root.join(STATE_PATH), format!("{json}\n").as_bytes())?;
         ensure_ignored(root)
     }
 }

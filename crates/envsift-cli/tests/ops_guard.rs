@@ -8,6 +8,7 @@ mod ops_common;
 use std::fs;
 use std::path::Path;
 
+use envsift_crypto::encoding::b64url_encode;
 use ops_common::{Sandbox, run, stripe_live, stripe_test, write};
 
 const BEGIN: &str = "# >>> envsift guard >>>";
@@ -81,12 +82,31 @@ fn prints_lefthook_config_instead_of_writing_files() {
 fn pre_commit_blocks_a_staged_env_file() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("app");
-    write(&repo.join(".env"), "DATABASE_URL=postgres://db/app\n");
+    let env = format!("DB_PASSWORD={}\n", password());
+    write(&repo.join(".env"), &env);
     sandbox.git(&repo, &["add", ".env"]);
     let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
     let expected = ".env: env file with real values";
     assert!(stderr.contains(expected), "{stderr}");
     assert!(stderr.contains("git commit --no-verify"), "{stderr}");
+    assert!(!stderr.contains(&password()), "{stderr}");
+}
+
+/// Env files are judged by what they hold: settings and encrypted values may be committed.
+#[test]
+fn pre_commit_lets_env_files_without_secrets_through() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(
+        &repo.join(".env"),
+        "PORT=3000\nDATABASE_URL=postgres://db/app\n",
+    );
+    let locked = "DOTENV_PUBLIC_KEY_PRODUCTION=03a1\nAPI_SECRET=encrypted:BDqDBJiC4iuf\n";
+    write(&repo.join(".env.production"), locked);
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    assert!(stderr.contains(".env: env file, check"), "{stderr}");
+    assert!(!stderr.contains(".env.production"), "{stderr}");
 }
 
 #[test]
@@ -141,4 +161,289 @@ fn post_merge_lists_variables_missing_locally() {
     let args = ["run", "post-checkout", "abc", "def", "0"];
     let (_, quiet) = guard(&sandbox, &repo, &args, 0);
     assert_eq!(quiet, "");
+}
+
+/// Made up, and nothing a provider rule knows.
+fn password() -> String {
+    ["Vd8!pLq2", "+xWm5rTz"].concat()
+}
+
+/// The paths of the findings in a JSON list, sorted.
+fn paths(findings: &serde_json::Value) -> Vec<&str> {
+    let findings = findings.as_array().unwrap();
+    let mut paths: Vec<&str> = findings
+        .iter()
+        .map(|finding| finding["path"].as_str().unwrap())
+        .collect();
+    paths.sort_unstable();
+    paths
+}
+
+fn commit_all(sandbox: &Sandbox, repo: &Path, message: &str) {
+    sandbox.git(repo, &["add", "-A"]);
+    sandbox.git(repo, &["commit", "-q", "-m", message]);
+}
+
+/// Sets what an agent sets for the commands it runs.
+fn mark_as_agent(command: &mut std::process::Command) {
+    command
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+}
+
+/// Made up, and nothing a provider rule knows.
+fn generated() -> String {
+    ["q7Rk2mXw", "9PzL4vNs", "T6hYb3Jd"].concat()
+}
+
+#[test]
+fn pre_commit_blocks_secrets_without_a_provider_format() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let secret = generated();
+    let google = format!("AIza{}", "Sy7a9".repeat(7));
+    let header = b64url_encode(br#"{"alg":"HS256"}"#);
+    let payload = b64url_encode(br#"{"sub":"42"}"#);
+    let token = format!("{header}.{payload}.c2lnbmF0dXJlMDAw");
+    let url = format!("postgres://app:{secret}@db.acme.io/app");
+    let files = [
+        ("src/db.ts", format!("export const url = \"{url}\";\n")),
+        ("src/maps.ts", format!("export const key = \"{google}\";\n")),
+        ("src/auth.ts", format!("export const s = \"{token}\";\n")),
+        ("deploy/prod.yaml", format!("API_SECRET: {secret}\n")),
+    ];
+    for (path, text) in &files {
+        write(&repo.join(path), text);
+    }
+    sandbox.git(&repo, &["add", "-A"]);
+    let (stdout, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    for (path, _) in &files {
+        let at = format!("{path}:1:");
+        assert!(stderr.contains(&at), "{at}: {stderr}");
+    }
+    for value in [&secret, &google, &token] {
+        assert!(!stderr.contains(value) && !stdout.contains(value));
+    }
+    // A generated value behind a secret-looking name is only a warning.
+    let (stdout, _) = guard(&sandbox, &repo, &["scan", "--json"], 1);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        paths(&report["blocked"]),
+        ["src/auth.ts", "src/db.ts", "src/maps.ts"]
+    );
+    assert_eq!(paths(&report["warnings"]), ["deploy/prod.yaml"]);
+}
+
+#[test]
+fn pre_commit_blocks_a_value_pasted_from_a_local_env_file() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let password = password();
+    write(&repo.join(".gitignore"), ".env\n");
+    write(&repo.join(".env"), &format!("DB_PASSWORD={password}\n"));
+    let code = format!("connect(\"{password}\");\n");
+    write(&repo.join("src").join("db.ts"), &code);
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("src/db.ts:1:"), "{stderr}");
+    assert!(stderr.contains("copy of DB_PASSWORD in .env"), "{stderr}");
+    assert!(!stderr.contains(&password));
+}
+
+/// A provider key in a test only warns, unless it is the real one from an env file.
+#[test]
+fn pre_commit_blocks_a_local_key_copied_into_a_test() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let key = stripe_live();
+    let env = format!("STRIPE_SECRET_KEY={key}\n");
+    let code = format!("const key = \"{key}\";\n");
+    write(&repo.join(".gitignore"), ".env\n");
+    write(&repo.join(".env"), &env);
+    write(&repo.join("test").join("pay.ts"), &code);
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("test/pay.ts:1:"), "{stderr}");
+    assert!(
+        stderr.contains("copy of STRIPE_SECRET_KEY in .env"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&key), "{stderr}");
+}
+
+#[test]
+fn pre_commit_warns_about_what_it_is_not_sure_of() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let compose = "services:\n  db:\n    environment:\n      \
+                   POSTGRES_PASSWORD: Winter2024pass\n";
+    write(&repo.join("docker-compose.yml"), compose);
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    assert!(stderr.contains("Worth a look"), "{stderr}");
+    assert!(stderr.contains("docker-compose.yml:4:"), "{stderr}");
+    assert!(!stderr.contains("Winter2024pass"), "{stderr}");
+}
+
+#[test]
+fn pre_commit_looks_only_at_added_lines() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let line = format!("const a = \"{}\";\n", stripe_live());
+    let file = repo.join("config.js");
+    write(&file, &line);
+    sandbox.git(&repo, &["add", "config.js"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "old"]);
+    write(&file, &format!("{line}const b = 1;\n"));
+    sandbox.git(&repo, &["add", "config.js"]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+}
+
+#[test]
+fn fake_keys_from_the_proxy_are_not_leaks() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let fake = envsift_proxy::fake_for(None, &stripe_live()).unwrap();
+    let env = format!("STRIPE_SECRET_KEY={fake}\n");
+    write(&repo.join("docs").join("setup.sh"), &env);
+    sandbox.git(&repo, &["add", "-A"]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    guard(&sandbox, &repo, &["scan"], 0);
+}
+
+#[test]
+fn scan_checks_every_file_git_would_keep() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let (stdout, _) = guard(&sandbox, &repo, &["scan"], 0);
+    assert!(stdout.contains("No secrets found"), "{stdout}");
+
+    let key = stripe_live();
+    let source = format!("const key = \"{key}\";\n");
+    write(&repo.join("src").join("pay.ts"), &source);
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "pay"]);
+    write(&repo.join(".gitignore"), "ignored/\n");
+    write(&repo.join("ignored").join("pay.ts"), &source);
+    let (stdout, _) = guard(&sandbox, &repo, &["scan", "--json"], 1);
+    assert!(!stdout.contains(&key), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let blocked = report["blocked"].as_array().unwrap();
+    assert_eq!(blocked.len(), 1, "{stdout}");
+    assert_eq!(blocked[0]["path"], "src/pay.ts");
+    assert_eq!(blocked[0]["line"], 1);
+
+    guard(&sandbox, &repo, &["scan", "src/pay.ts"], 1);
+}
+
+#[test]
+fn settings_of_env_files_are_not_secrets() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let model = "claude-3-5-sonnet-20241022";
+    let env = format!("ANTHROPIC_MODEL={model}\nCACHE_KEY=acme-shop-v1\n");
+    write(&repo.join(".gitignore"), ".env\n");
+    write(&repo.join(".env"), &env);
+    let code = format!("const model = \"{model}\";\nconst key = \"acme-shop-v1\";\n");
+    write(&repo.join("src").join("ai.ts"), &code);
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    assert_eq!(stderr, "");
+}
+
+#[test]
+fn a_merge_reports_only_what_it_adds() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let app = repo.join("app.js");
+    write(&app, "const a = 1;\n");
+    commit_all(&sandbox, &repo, "base");
+    sandbox.git(&repo, &["checkout", "-q", "-b", "other"]);
+    let leak = format!("const key = \"{}\";\n", stripe_live());
+    write(&repo.join("leak.js"), &leak);
+    commit_all(&sandbox, &repo, "leak");
+    sandbox.git(&repo, &["checkout", "-q", "-"]);
+    write(&app, "const a = 2;\n");
+    commit_all(&sandbox, &repo, "change");
+    sandbox.git(&repo, &["merge", "-q", "--no-commit", "--no-ff", "other"]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+
+    write(&app, &format!("const a = 2;\n{leak}"));
+    sandbox.git(&repo, &["add", "app.js"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("app.js:2:"), "{stderr}");
+    assert!(!stderr.contains("leak.js"), "{stderr}");
+}
+
+#[test]
+fn a_linked_worktree_reads_the_env_file_of_the_main_one() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join(".gitignore"), ".env\n");
+    commit_all(&sandbox, &repo, "base");
+    let env = format!("DB_PASSWORD={}\n", password());
+    write(&repo.join(".env"), &env);
+    let linked = sandbox.work.join("linked");
+    let path = linked.to_str().unwrap();
+    sandbox.git(&repo, &["worktree", "add", "-q", "-b", "feature", path]);
+    let code = format!("connect(\"{}\");\n", password());
+    write(&linked.join("db.ts"), &code);
+    sandbox.git(&linked, &["add", "db.ts"]);
+    let (_, stderr) = guard(&sandbox, &linked, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("copy of DB_PASSWORD in "), "{stderr}");
+    assert!(!stderr.contains(&password()), "{stderr}");
+}
+
+#[test]
+fn reads_utf16_and_names_files_it_does_not_check() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let script = format!("$env:STRIPE_KEY = \"{}\"\r\n", stripe_live());
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(script.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(repo.join("deploy.ps1"), bytes).unwrap();
+    fs::write(repo.join("dump.sql"), vec![b'a'; 11 * 1024 * 1024]).unwrap();
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("deploy.ps1:1:"), "{stderr}");
+    assert!(stderr.contains("dump.sql"), "{stderr}");
+    let (stdout, _) = guard(&sandbox, &repo, &["scan", "--json"], 1);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["skipped"][0], "dump.sql", "{stdout}");
+    assert_eq!(report["filesChecked"], 1, "{stdout}");
+}
+
+#[test]
+fn allow_lets_one_value_through_and_only_that_one() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let pay = repo.join("src").join("pay.ts");
+    write(&pay, &format!("const key = \"{}\";\n", stripe_live()));
+    sandbox.git(&repo, &["add", "-A"]);
+
+    let mut command = sandbox.envsift(&repo);
+    command.args(["guard", "allow", "src/pay.ts"]);
+    mark_as_agent(&mut command);
+    let (_, stderr) = run(&mut command, 3);
+    assert!(stderr.contains("a person has to do this"), "{stderr}");
+    assert!(!repo.join(".guard-allow").exists());
+    let mut command = sandbox.envsift(&repo);
+    command.args(["guard", "run", "pre-commit"]);
+    mark_as_agent(&mut command);
+    let (_, stderr) = run(&mut command, 1);
+    assert!(!stderr.contains("--no-verify"), "{stderr}");
+
+    let args = ["allow", "src/pay.ts:1", "--reason", "a key for the demo"];
+    guard(&sandbox, &repo, &args, 0);
+    let list = fs::read_to_string(repo.join(".guard-allow")).unwrap();
+    assert!(list.contains("src/pay.ts\tstripe-live-secret\t"), "{list}");
+    assert!(!list.contains(&stripe_live()), "{list}");
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    let (stdout, _) = guard(&sandbox, &repo, &["scan"], 0);
+    assert!(stdout.contains("1 finding let through"), "{stdout}");
+
+    // Another value in the same place is reported again.
+    write(&pay, &format!("const key = \"{}x\";\n", stripe_live()));
+    guard(&sandbox, &repo, &["scan"], 1);
+    guard(&sandbox, &repo, &["allow", "missing.ts"], 2);
 }

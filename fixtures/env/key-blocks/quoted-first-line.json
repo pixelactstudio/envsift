@@ -1,0 +1,26 @@
+{
+  "name": "a quote that closes on the first line of a key",
+  "input": "A_KEY=\"-----BEGIN PRIVATE KEY-----\"\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n-----END PRIVATE KEY-----\nB=2",
+  "expected": {
+    "entries": [
+      {
+        "key": "A_KEY",
+        "value": "-----BEGIN PRIVATE KEY-----",
+        "line": 1
+      },
+      {
+        "key": "B",
+        "value": "2",
+        "line": 5
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 1,
+        "key": "A_KEY"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

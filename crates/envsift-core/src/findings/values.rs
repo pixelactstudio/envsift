@@ -138,12 +138,7 @@ fn leak(name: &str, value: &str) -> Option<Leak> {
 
 /// What is wrong with one value: a placeholder, a live key in development, an expired token or a
 /// secret that reaches the browser.
-pub(super) fn value_findings(
-    file: &EnvFile,
-    entry: &Entry,
-    now: i64,
-    findings: &mut Vec<Finding>,
-) {
+pub(super) fn value_findings(file: &EnvFile, entry: &Entry, now: i64, findings: &mut Vec<Finding>) {
     let name = entry.key.as_str();
     let value = entry.value.as_str();
     let path = file.path.as_str();

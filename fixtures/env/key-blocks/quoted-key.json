@@ -1,0 +1,25 @@
+{
+  "name": "a key in quotes is one value",
+  "input": "A_KEY=\"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n-----END PRIVATE KEY-----\"\nB_KEY='-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\\n-----END PRIVATE KEY-----'\nC=3",
+  "expected": {
+    "entries": [
+      {
+        "key": "A_KEY",
+        "value": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n-----END PRIVATE KEY-----",
+        "line": 1
+      },
+      {
+        "key": "B_KEY",
+        "value": "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\\n-----END PRIVATE KEY-----",
+        "line": 5
+      },
+      {
+        "key": "C",
+        "value": "3",
+        "line": 6
+      }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

@@ -690,6 +690,21 @@ mod tests {
     }
 
     #[test]
+    fn provider_rules_win_over_shared_shapes() {
+        // Clerk uses Stripe's prefixes, so the variable name decides.
+        let key = expand("sk_live_<a*40>");
+        let clerk = rules().provider_rule("CLERK_SECRET_KEY", &key).unwrap();
+        assert_eq!(clerk.id, "clerk-live-secret-key");
+        let stripe = rules().provider_rule("STRIPE_SECRET_KEY", &key).unwrap();
+        assert_eq!(stripe.id, "stripe-live-secret");
+
+        let url = expand("postgresql://app:npg_<a*12>@ep-demo.example.test/db");
+        let found = detect_secrets(&url);
+        let ids: Vec<&str> = found.iter().map(|found| found.rule.id.as_str()).collect();
+        assert_eq!(ids, vec!["neon-database-password"]);
+    }
+
+    #[test]
     fn named_rules_only_apply_to_their_variable() {
         let value = expand("<A*24>");
         assert_eq!(detect_named("OTHER", &value).len(), 0);

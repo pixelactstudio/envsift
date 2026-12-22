@@ -168,4 +168,13 @@ mod tests {
             "export B=\"${A} x\"\nC='one\ntwo'\nA=3\n"
         );
     }
+
+    #[test]
+    fn takes_a_key_without_quotes_as_a_whole() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let key = format!("KEY={begin}\r\nMIIE\r\ndGFpbA==\r\n{end}");
+        let text = format!("A=1\r\n{key} # May\r\nB=2\r\n");
+        let picked = assignments(&text, &["KEY".to_owned()]);
+        assert_eq!(*picked, key + "\n");
+    }
 }

@@ -235,7 +235,13 @@ mod tests {
 
     #[test]
     fn gives_up_on_a_broken_file() {
-        for text in ["", "[]", "{", r#"{"globalEnv": ["A""#, r#"{"globalEnv" "A"}"#] {
+        for text in [
+            "",
+            "[]",
+            "{",
+            r#"{"globalEnv": ["A""#,
+            r#"{"globalEnv" "A"}"#,
+        ] {
             assert_eq!(add(text, &["globalEnv"], &names(&["B"])), None, "{text}");
         }
     }

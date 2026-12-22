@@ -207,17 +207,27 @@ impl<'a> Facts<'a> {
     fn file_findings(&self, file: &EnvFile, findings: &mut Vec<Finding>) {
         let path = file.path.as_str();
         for issue in &file.document.issues {
-            if issue.severity == parser::Severity::Error {
-                let title = format!("Line {} of {path} cannot be parsed", issue.line);
-                let fix = "Use KEY=value, quote values that contain spaces or #, and close quotes.";
-                let finding = Finding::new(
-                    FindingKind::InvalidLine,
-                    Severity::Medium,
-                    title,
-                    issue.message.clone(),
-                );
-                findings.push(finding.file(path).line(issue.line).fix(fix));
+            if issue.severity != parser::Severity::Error {
+                continue;
             }
+            let new = |title: String, fix: &str| {
+                let (kind, detail) = (FindingKind::InvalidLine, issue.message.clone());
+                let finding = Finding::new(kind, Severity::Medium, title, detail);
+                finding.file(path).line(issue.line).fix(fix)
+            };
+            let mut keys = file.document.key_texts.iter();
+            let key = keys.find(|text| text.line == issue.line);
+            findings.push(match key.and_then(|text| text.key.as_deref()) {
+                Some(name) => new(
+                    format!("{name} in {path} is a key without quotes"),
+                    "Put a double quote before -----BEGIN and one behind the END line.",
+                )
+                .variable(name),
+                None => new(
+                    format!("Line {} of {path} cannot be parsed", issue.line),
+                    "Use KEY=value, quote values that contain spaces or #, and close quotes.",
+                ),
+            });
         }
         for key in &file.document.duplicate_keys {
             let entries = &file.document.entries;
@@ -477,8 +487,8 @@ impl<'a> Facts<'a> {
 
     fn turbo_findings(&self, findings: &mut Vec<Finding>) {
         for (name, fact) in &self.names {
-            let is_wanted = automatic::set_by(name).is_none()
-                && self.inventory.is_read(name, &fact.readers);
+            let is_wanted =
+                automatic::set_by(name).is_none() && self.inventory.is_read(name, &fact.readers);
             if !is_wanted {
                 continue;
             }
@@ -719,6 +729,24 @@ mod tests {
     const NEEDS_KEY: &str = "z.object({\n  API_KEY: z.string(),\n}).parse(process.env);\n";
 
     #[test]
+    fn says_that_a_key_needs_quotes() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let text = format!("A=1\nTLS_KEY={begin}\nMIIE\ndGFpbA==\n{end}\nB=2\n");
+        let (_dir, inventory) = inventory_of(&[(".env", &text)]);
+        let found = findings(&inventory, None);
+        let is_broken = |finding: &&Finding| finding.kind == FindingKind::InvalidLine;
+        let broken: Vec<&Finding> = found.iter().filter(is_broken).collect();
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0].id, "invalid-line:.env:TLS_KEY:2");
+        assert_eq!(broken[0].title, "TLS_KEY in .env is a key without quotes");
+        assert!(broken[0].fix.as_ref().unwrap().contains("quote"));
+        assert_eq!(broken[0].command, None);
+        let shown = serde_json::to_string(&found).unwrap();
+        assert!(!shown.contains("MIIE"), "{shown}");
+        assert!(!shown.contains("dGFpbA"), "{shown}");
+    }
+
+    #[test]
     fn a_fresh_clone_is_not_a_list_of_problems() {
         let files = [(".env.example", "API_KEY=\n"), ("src/env.ts", NEEDS_KEY)];
         let (dir, inventory) = inventory_of(&files);
@@ -740,7 +768,10 @@ mod tests {
     fn the_folder_of_an_app_is_quoted_in_a_command() {
         let package = r#"{"name": "x", "scripts": {"start": "node index.js"}}"#;
         let (_dir, inventory) = inventory_of(&[
-            ("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#),
+            (
+                "package.json",
+                r#"{"name": "acme", "workspaces": ["apps/*"]}"#,
+            ),
             ("apps/a b/package.json", package),
             ("apps/a b/.env", "OTHER=1\n"),
             ("apps/a b/env.ts", NEEDS_KEY),
@@ -760,7 +791,10 @@ mod tests {
                 "package.json",
                 r#"{"name": "acme", "workspaces": ["apps/*", "packages/*"]}"#,
             ),
-            ("turbo.json", r#"{"globalEnv": ["DATABASE_URL", "API_KEY"]}"#),
+            (
+                "turbo.json",
+                r#"{"globalEnv": ["DATABASE_URL", "API_KEY"]}"#,
+            ),
             (
                 "apps/web/package.json",
                 r#"{"name": "web", "scripts": {"start": "next start"},

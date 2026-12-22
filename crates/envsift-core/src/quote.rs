@@ -90,7 +90,13 @@ mod tests {
 
     #[test]
     fn there_is_no_command_with_characters_nobody_sees() {
-        for name in ["new\nline", "a\rb", "a\u{1b}[2Kb", "a\u{202e}b", "a\u{200b}"] {
+        for name in [
+            "new\nline",
+            "a\rb",
+            "a\u{1b}[2Kb",
+            "a\u{202e}b",
+            "a\u{200b}",
+        ] {
             assert_eq!(quote_name(name), None, "{name:?}");
         }
     }

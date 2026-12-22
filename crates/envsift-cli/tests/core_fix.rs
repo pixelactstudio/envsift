@@ -135,7 +135,10 @@ fn a_dry_run_changes_nothing() {
     assert!(!text.contains(&token), "{text}");
     assert!(text.contains("+ STRIPE_SECRET_KEY="), "{text}");
     assert!(text.contains("- WEB_ORGIN=…"), "{text}");
-    assert!(text.contains("$ git rm --cached -- apps/api/.env"), "{text}");
+    assert!(
+        text.contains("$ git rm --cached -- apps/api/.env"),
+        "{text}"
+    );
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{line}");
     }
