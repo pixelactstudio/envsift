@@ -222,7 +222,10 @@ fn knows_which_library_reads_a_file() {
         ("shop/requirements.txt", "django\npython-dotenv\n"),
         ("blog/manage.py", ""),
         ("blog/requirements.txt", "django\ndjango-environ\n"),
-        ("blog/compose.yaml", "services:\n  db:\n    env_file: db.env\n"),
+        (
+            "blog/compose.yaml",
+            "services:\n  db:\n    env_file: db.env\n",
+        ),
         ("blog/db.env", "A=1\n"),
     ]);
     let loader = |app: &str, path: &str| workspace.app(app).unwrap().loader(path);

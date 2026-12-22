@@ -217,7 +217,9 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
     }
 
     let app = app_around(&workspace, &here);
-    let files = loaded.iter().map(|file| (file.path.as_str(), &file.document));
+    let files = loaded
+        .iter()
+        .map(|file| (file.path.as_str(), &file.document));
     let mut values = values_for_command(app, &files.collect::<Vec<_>>());
     let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();
     for file in &loaded {
@@ -707,9 +709,19 @@ mod tests {
             ("package.json", npm("next"), "abc", "pg://db/x"),
             ("package.json", npm("vite"), "abc", "pg://db/x"),
             ("package.json", npm("dotenv"), "abc", "pg://${ENVSIFT_A}/x"),
-            ("requirements.txt", "python-dotenv\n".into(), "abc#def", "pg://db/x"),
+            (
+                "requirements.txt",
+                "python-dotenv\n".into(),
+                "abc#def",
+                "pg://db/x",
+            ),
             ("go.mod", go, "abc#def", "pg://db/x"),
-            ("compose.yaml", "services: {}\n".into(), "abc#def", "pg://db/x"),
+            (
+                "compose.yaml",
+                "services: {}\n".into(),
+                "abc#def",
+                "pg://db/x",
+            ),
             ("README.md", String::new(), "abc", "pg://${ENVSIFT_A}/x"),
         ];
         for (manifest, content, password, url) in cases {
@@ -717,7 +729,11 @@ mod tests {
             fs::write(dir.path().join(".env"), text).unwrap();
             fs::write(dir.path().join(manifest), &content).unwrap();
             let loaded = from_files(dir.path(), "development").unwrap();
-            let values: Vec<&str> = loaded.variables.iter().map(|it| it.value.as_str()).collect();
+            let values: Vec<&str> = loaded
+                .variables
+                .iter()
+                .map(|it| it.value.as_str())
+                .collect();
             assert_eq!(values, ["db", password, url], "{manifest} {content}");
             // Only where nobody knows the loader.
             let unclear = loaded.unclear();

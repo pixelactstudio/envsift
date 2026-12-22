@@ -91,7 +91,11 @@ impl App {
         if file_name(path).starts_with(".dev.vars") {
             return Some(Loader::Dotenv);
         }
-        let mut loads = self.loads.iter().filter(|load| load.path == path).peekable();
+        let mut loads = self
+            .loads
+            .iter()
+            .filter(|load| load.path == path)
+            .peekable();
         let is_compose = |load: &Load| matches!(load.reason, LoadReason::Compose { .. });
         if !self.has_in_load_order(path) && loads.peek().is_some() && loads.all(is_compose) {
             return Some(Loader::Compose);
@@ -190,7 +194,11 @@ pub fn values_in(app: Option<&App>, files: &[(&str, &Document)], shell: Shell<'_
     let mut found = Values::new();
     for (loader, files) in groups {
         let values = loader::values(loader, &files, shell);
-        found.extend(values.into_iter().filter(|(name, _)| winners[name.as_str()] == loader));
+        found.extend(
+            values
+                .into_iter()
+                .filter(|(name, _)| winners[name.as_str()] == loader),
+        );
     }
     found
 }

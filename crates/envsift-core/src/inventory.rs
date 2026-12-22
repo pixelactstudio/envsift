@@ -449,9 +449,7 @@ fn named_in_code(root: &Path, files: &[String], names: &[&str]) -> BTreeMap<Stri
         for hit in search.find_overlapping_iter(&bytes) {
             let before = hit.start().checked_sub(1).and_then(|at| bytes.get(at));
             if !is_part(before) && !is_part(bytes.get(hit.end())) {
-                first
-                    .entry(hit.pattern().as_usize())
-                    .or_insert(hit.start());
+                first.entry(hit.pattern().as_usize()).or_insert(hit.start());
             }
         }
         if first.is_empty() {

@@ -247,7 +247,8 @@ impl Loader {
         if matches!(self, Self::PythonDotenv | Self::Phpdotenv) || is_digit && !takes_digit {
             return 0;
         }
-        text.find(|c: char| !self.has_in_name(c)).unwrap_or(text.len())
+        text.find(|c: char| !self.has_in_name(c))
+            .unwrap_or(text.len())
     }
 
     /// The length of the name behind a `${`.
@@ -448,8 +449,8 @@ impl<'a> Expander<'a> {
         let (text, quote) = self.loader.split(entry);
         let value = match self.loader {
             Loader::Dotenv => Zeroizing::new(text.to_owned()),
-            Loader::Next => self.from_the_end(text),
-            Loader::DotenvExpand | Loader::Vite | Loader::Wrangler => self.from_the_start(text),
+            Loader::Next => self.by_last_reference(text),
+            Loader::DotenvExpand | Loader::Vite | Loader::Wrangler => self.by_first_reference(text),
             loader => self.text(&loader.without_escapes(text, quote), quote),
         };
         self.done.insert(key, Some(value.clone()));
@@ -484,7 +485,7 @@ impl<'a> Expander<'a> {
     }
 
     /// dotenv-expand 10 puts the value of the last reference into the text, and starts again.
-    fn from_the_end(&mut self, text: &str) -> Zeroizing<String> {
+    fn by_last_reference(&mut self, text: &str) -> Zeroizing<String> {
         let mut result = Zeroizing::new(text.to_owned());
         let mut steps = 0;
         while let Some((written, name, default)) = last_reference(&result) {
@@ -507,7 +508,7 @@ impl<'a> Expander<'a> {
     }
 
     /// dotenv-expand 12 puts the value of the first reference into the text, and starts again.
-    fn from_the_start(&mut self, text: &str) -> Zeroizing<String> {
+    fn by_first_reference(&mut self, text: &str) -> Zeroizing<String> {
         let mut result = Zeroizing::new(text.to_owned());
         let mut seen: Vec<Zeroizing<String>> = Vec::new();
         while let Some((written, inside)) = first_reference(&result) {
@@ -745,7 +746,11 @@ mod tests {
                             differs.insert(*loader);
                         }
                         let is_known = case.differs.contains(loader);
-                        assert!(is_same || is_known, "{loader:?}: {:?} {case:?}", found[name]);
+                        assert!(
+                            is_same || is_known,
+                            "{loader:?}: {:?} {case:?}",
+                            found[name]
+                        );
                     }
                 }
             }
@@ -763,7 +768,13 @@ mod tests {
     #[test]
     fn values_that_refer_to_themselves_end() {
         for loader in ALL {
-            for text in ["V=x$V", "V=1$B\nB=2$V", "V=${V:-$V}", "V=$V$V", "V=${B}\nB=$V$V"] {
+            for text in [
+                "V=x$V",
+                "V=1$B\nB=2$V",
+                "V=${V:-$V}",
+                "V=$V$V",
+                "V=${B}\nB=$V$V",
+            ] {
                 assert!(value(loader, text).len() < 1000, "{loader:?} {text}");
             }
         }
@@ -805,7 +816,9 @@ mod tests {
         };
         let text = "V=$A-${B}-${C:-c}-\\$D";
         let found = |names: &[(&str, bool)]| {
-            let names = names.iter().map(|(name, drops)| ((*name).to_owned(), *drops));
+            let names = names
+                .iter()
+                .map(|(name, drops)| ((*name).to_owned(), *drops));
             names.collect::<Vec<_>>()
         };
         let none = found(&[]);

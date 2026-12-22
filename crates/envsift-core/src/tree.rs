@@ -435,7 +435,10 @@ mod tests {
         ("repo/node_modules/pkg/index.js", ""),
         ("repo/.env.d/f.js", ""),
         ("repo/.env.d/.env", ""),
-        ("repo/sub/.gitignore", "!private.js\n!only-here.js\n*.js\n!h.js\n"),
+        (
+            "repo/sub/.gitignore",
+            "!private.js\n!only-here.js\n*.js\n!h.js\n",
+        ),
         ("repo/sub/g.js", ""),
         ("repo/sub/h.js", ""),
         ("repo/sub/private.js", ""),
