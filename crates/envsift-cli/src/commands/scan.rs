@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use clap::Args;
 use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
-use envsift_core::inventory::{AppSource, Inventory, Mention, Place, Status};
+use envsift_core::inventory::{AppSource, Mention, Place, Status};
 use envsift_core::quote::quote_name;
 use envsift_core::scanner::{Scope, Unreadable, Usage, UsageContext};
 use envsift_core::suggest::suggestions;
@@ -30,6 +30,12 @@ pub(super) const FRESH_CLONE: &str = "there is no env file here yet, this makes 
 /// Files that could not be read and are listed by name.
 const UNREADABLE: usize = 5;
 
+/// With more variables than this the page is a summary, unless somebody asks for all of them.
+const FULL: usize = 40;
+
+/// Variables of each group in the summary.
+const LISTED: usize = 10;
+
 /// Arguments for `envsift scan`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct ScanArgs {
@@ -37,7 +43,7 @@ pub struct ScanArgs {
     #[arg(value_name = "NAME")]
     pub names: Vec<String>,
 
-    /// Only what code reads and needs, but nothing sets.
+    /// Only what the code does not start without, and nothing sets.
     #[arg(long)]
     pub missing: bool,
 
@@ -53,7 +59,7 @@ pub struct ScanArgs {
     #[arg(long)]
     pub client: bool,
 
-    /// Also names that only tests or CI workflows use.
+    /// List every variable, also names that only tests, scripts or CI workflows use.
     #[arg(long)]
     pub all: bool,
 
@@ -66,7 +72,7 @@ pub struct ScanArgs {
 }
 
 impl ScanArgs {
-    /// Whether the arguments leave something out, besides tests and CI.
+    /// Whether the arguments leave something out, besides tests, scripts and CI.
     fn is_filtered(&self) -> bool {
         self.missing || self.unused || self.undocumented || self.client || !self.names.is_empty()
     }
@@ -94,7 +100,10 @@ pub struct Scan {
     pub apps: Vec<ScannedApp>,
     /// Variables sorted by name.
     pub variables: Vec<ScannedVariable>,
-    /// Names left out because only tests or CI use them.
+    /// How many variables there are, whatever the arguments leave out: those that code of the apps
+    /// mentions, and those that only env files and templates have.
+    pub total: usize,
+    /// Names left out because only tests, scripts or CI use them.
     pub hidden: Hidden,
     /// Files and folders with code that could not be read, so names in them are missing.
     pub unreadable: Vec<Unreadable>,
@@ -103,12 +112,17 @@ pub struct Scan {
 /// How many names were left out, by who uses them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Hidden {
+    /// Only used by scripts that people start by hand.
+    pub scripts: usize,
     /// Only used by tests.
     pub tests: usize,
     /// Only used by CI workflows.
     pub ci: usize,
     /// Without a value, but optional. Only `--missing` leaves these out.
     pub optional: usize,
+    /// Without a value, and the code does not say whether it needs one. Only `--missing` leaves
+    /// these out.
+    pub unclear: usize,
 }
 
 /// An app or package with code that reads variables.
@@ -152,7 +166,12 @@ pub struct ScannedVariable {
     /// Where the code stops when it is not set. Only looked up for variables without a value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needed_by: Option<Place>,
-    /// The most important code that mentions it: the app, tests or CI.
+    /// The apps that do not start without it and get no value. Empty: it is not missing.
+    pub missing_in: Vec<String>,
+    /// A package that may read it by itself, when nothing here does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maybe_read_by: Option<String>,
+    /// The most important code that mentions it: the app, scripts, tests or CI.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
     /// Where the code that mentions it runs, without repeats.
@@ -162,9 +181,28 @@ pub struct ScannedVariable {
 }
 
 impl ScannedVariable {
-    /// Whether an app goes without a value that it may need.
+    /// Whether an app does not start because it has no value.
     fn is_missing(&self) -> bool {
-        self.status.lacks_a_value() && !self.optional
+        !self.missing_in.is_empty()
+    }
+
+    /// Whether an app goes without a value, and the code does not say what that means.
+    fn is_unclear(&self) -> bool {
+        self.status.lacks_a_value() && !self.optional && !self.is_missing()
+    }
+
+    /// Whether the code of `app` reads it, gets no value and does not say what that means.
+    fn is_unclear_in(&self, app: &str) -> bool {
+        let is_read = !matches!(
+            self.status,
+            Status::Automatic | Status::Unset | Status::Unused
+        );
+        let mut apps = self.apps.iter();
+        is_read
+            && !self.optional
+            && !self.in_shell
+            && !self.missing_in.iter().any(|it| it == app)
+            && apps.any(|it| it.app == app && it.source.is_none())
     }
 }
 
@@ -177,8 +215,11 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     let is_empty = scan.variables.is_empty() && args.is_filtered();
+    let is_long = scan.variables.len() > FULL;
     let mut page = if is_empty {
         nothing_left(&project, args, scan.hidden)
+    } else if is_long && !args.is_filtered() && !args.all && !args.details {
+        overview(&scan, &unused(&project, args), args)
     } else {
         page(&scan, args)
     };
@@ -190,7 +231,7 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     let mut variables = scan.variables.iter();
-    let lacks_values = variables.any(ScannedVariable::is_missing);
+    let lacks_values = variables.any(|it| it.is_missing() || it.is_unclear());
     if lacks_values && project.inventory.is_fresh_clone() {
         ctx.output.next_step("envsift setup", FRESH_CLONE);
         return Ok(ExitStatus::Success);
@@ -216,22 +257,25 @@ pub fn collect(project: &Project, args: &ScanArgs, in_shell: &dyn Fn(&str) -> bo
     if args.unused {
         variables.extend(unused(project, args));
     } else {
-        for name in inventory.names().filter(|name| args.matches(name)) {
-            let Some(variable) = describe(project, name, in_shell(name)) else {
-                continue;
+        let names = inventory.names().filter(|name| args.matches(name));
+        variables.extend(names.filter_map(|name| describe(project, name, in_shell(name))));
+        add_needs(project, &mut variables);
+        variables.retain(|variable| {
+            if !args.keeps(variable) {
+                return false;
+            }
+            let count = match variable.scope {
+                Some(Scope::Script) if !args.all => &mut hidden.scripts,
+                Some(Scope::Test) if !args.all => &mut hidden.tests,
+                Some(Scope::Ci) if !args.all => &mut hidden.ci,
+                _ if args.missing && variable.optional => &mut hidden.optional,
+                _ if args.missing && !variable.is_missing() => &mut hidden.unclear,
+                _ => return true,
             };
-            if !args.keeps(&variable) {
-                continue;
-            }
-            match variable.scope {
-                Some(Scope::Test) if !args.all => hidden.tests += 1,
-                Some(Scope::Ci) if !args.all => hidden.ci += 1,
-                _ if args.missing && variable.optional => hidden.optional += 1,
-                _ => variables.push(variable),
-            }
-        }
+            *count += 1;
+            false
+        });
     }
-    add_needs(inventory, &mut variables);
     let readers: BTreeSet<&str> = variables
         .iter()
         .flat_map(|variable| variable.apps.iter().map(|reader| reader.app.as_str()))
@@ -245,6 +289,7 @@ pub fn collect(project: &Project, args: &ScanArgs, in_shell: &dyn Fn(&str) -> bo
         files_scanned: inventory.files_scanned,
         apps: apps.map(ScannedApp::from).collect(),
         variables,
+        total: inventory.variables(project.app()).len(),
         hidden,
         unreadable: unreadable.cloned().collect(),
     }
@@ -261,16 +306,20 @@ impl From<&App> for ScannedApp {
     }
 }
 
-/// Says where the code stops without the variables that have no value.
-fn add_needs(inventory: &Inventory, variables: &mut [ScannedVariable]) {
+/// Says where the code stops without the variables that have no value, and in which apps.
+fn add_needs(project: &Project, variables: &mut [ScannedVariable]) {
     let open = variables.iter().filter(|it| it.status.lacks_a_value());
     let open: BTreeSet<String> = open.map(|it| it.name.clone()).collect();
     if open.is_empty() {
         return;
     }
+    let inventory = &project.inventory;
     let mut needs = inventory.needs(&open);
     for variable in variables {
         let need = needs.remove(&variable.name).filter(|need| need.required);
+        let readers = project.readers(&variable.name);
+        let apps = inventory.missing_in(&variable.name, &readers, need.as_ref());
+        variable.missing_in = apps.into_iter().map(|app| label(app).to_owned()).collect();
         variable.needed_by = need.map(|need| Place {
             file: need.file,
             line: need.line,
@@ -320,6 +369,8 @@ fn describe(project: &Project, name: &str, in_shell: bool) -> Option<ScannedVari
         documented: !inventory.is_undocumented(name, &readers),
         optional: inventory.is_optional(name),
         needed_by: None,
+        missing_in: Vec::new(),
+        maybe_read_by: None,
         scope: Some(scope),
         contexts,
         usages: mentions
@@ -359,6 +410,8 @@ fn unused(project: &Project, args: &ScanArgs) -> Vec<ScannedVariable> {
             documented_in,
             optional: false,
             needed_by: None,
+            missing_in: Vec::new(),
+            maybe_read_by: inventory.may_be_read_by(name).map(str::to_owned),
             scope: None,
             contexts: Vec::new(),
             usages: Vec::new(),
@@ -405,7 +458,7 @@ fn nothing_left(project: &Project, args: &ScanArgs, hidden: Hidden) -> Page {
         return page;
     }
     let title = if args.missing {
-        "Everything the code needs has a value"
+        "Nothing that the code needs to start is missing"
     } else if args.unused {
         "Nothing in your env files is unused"
     } else if args.undocumented {
@@ -420,11 +473,17 @@ fn nothing_left(project: &Project, args: &ScanArgs, hidden: Hidden) -> Page {
     page
 }
 
-/// Says how many names `--missing` leaves out because the code can do without them.
+/// Says how many names without a value `--missing` leaves out, and why.
 fn not_shown(hidden: Hidden) -> Option<Text> {
-    let count = plural(hidden.optional, "variable");
-    let text = format!("Not shown: {count}, not set but optional");
-    (hidden.optional > 0).then(|| dim(text))
+    let kinds = [
+        (hidden.optional, "not set but optional"),
+        (hidden.unclear, "not set, and maybe not needed"),
+    ];
+    let kinds = kinds.iter().filter(|(count, _)| *count > 0);
+    let kinds: Vec<String> = kinds
+        .map(|(count, what)| format!("{}, {what}", plural(*count, "variable")))
+        .collect();
+    (!kinds.is_empty()).then(|| dim(format!("Not shown: {}", kinds.join("; "))))
 }
 
 /// Says which files are missing from the result.
@@ -471,7 +530,7 @@ fn page(scan: &Scan, args: &ScanArgs) -> Page {
         }
         page.end_section();
     }
-    page.add(total(scan));
+    page.add(total(scan, args));
     if let Some(line) = not_shown(scan.hidden) {
         page.line(line);
     }
@@ -482,7 +541,96 @@ fn page(scan: &Scan, args: &ScanArgs) -> Page {
     page
 }
 
-/// Variables that belong together: read by one app, shared by several, or only in tests or CI.
+/// The page for a repository with many variables: the apps with their numbers, and the names that
+/// need attention.
+fn overview(scan: &Scan, unused: &[ScannedVariable], args: &ScanArgs) -> Page {
+    let mut page = Page::new();
+    let (apps, others): (Vec<_>, Vec<_>) = scan.apps.iter().partition(|app| app.is_app);
+    let mut note = plural(apps.len(), "app");
+    if !others.is_empty() {
+        note = format!("{note}, {}", plural(others.len(), "other package"));
+    }
+    page.section("Apps", &note);
+    let mut table = Table::new([
+        Column::new("App").path(),
+        Column::new("").shorten().optional(),
+        Column::new("Variables").right(),
+        Column::new("Missing").right(),
+        Column::new("Not set").right(),
+    ]);
+    for app in apps.into_iter().chain(others) {
+        let count = |is_wanted: &dyn Fn(&ScannedVariable) -> bool| {
+            scan.variables.iter().filter(|it| is_wanted(it)).count()
+        };
+        let number = |count: usize, tone: fn(String) -> Text| match count {
+            0 => dim("-"),
+            count => tone(count.to_string()),
+        };
+        let missing = count(&|it| it.missing_in.contains(&app.app));
+        table.row([
+            strong(title(app)),
+            dim(kind(app)),
+            count(&|it| it.apps.iter().any(|reader| reader.app == app.app)).into(),
+            number(missing, bad),
+            number(count(&|it| it.is_unclear_in(&app.app)), Text::from),
+        ]);
+    }
+    page.add(table);
+    if scan.variables.iter().any(ScannedVariable::is_unclear) {
+        let text = "Not set: code reads it, and does not say whether it needs it.";
+        page.line(dim(text));
+    }
+
+    let command = |flag: &str| Some(format!("{} {flag}", command(args)?));
+    let missing = pick(scan, ScannedVariable::is_missing);
+    let undocumented = pick(scan, |variable| !variable.documented);
+    let unused: Vec<&ScannedVariable> = unused.iter().collect();
+    for (title, note, variables, flag) in [
+        ("Missing", "the code stops without it", missing, "--missing"),
+        (
+            "In no example file",
+            "code reads it, and people do not know",
+            undocumented,
+            "--undocumented",
+        ),
+        ("Unused", "no code here reads it", unused, "--unused"),
+    ] {
+        if variables.is_empty() {
+            continue;
+        }
+        page.section(title, &format!("{}, {note}", variables.len()));
+        let mut table = Table::new([Column::new(""), Column::new("").path()]);
+        for variable in variables.iter().take(LISTED) {
+            table.row([strong(&variable.name), reason(variable, scan)]);
+        }
+        let left = variables.len().saturating_sub(LISTED);
+        if left > 0 {
+            let command = command(flag).unwrap_or_else(|| format!("add {flag}"));
+            table.footer(more(left, &command));
+        }
+        page.add(table);
+    }
+    page.end_section();
+    page.add(total(scan, args));
+    if let Some(command) = command("--all") {
+        page.add(next_step(&command, "every variable"));
+    }
+    page
+}
+
+/// Where to look for a variable that needs attention.
+fn reason(variable: &ScannedVariable, scan: &Scan) -> Text {
+    let first = variable.usages.first();
+    let read = first.map(|first| location(&scan.root, &first.file, first.line));
+    match (&variable.needed_by, read) {
+        (Some(place), _) if variable.is_missing() => location(&scan.root, &place.file, place.line),
+        (_, Some(read)) => read,
+        (_, None) => origin(variable, scan),
+    }
+}
+
+/// Variables that belong together: read by one app, shared by several, or only in scripts, tests
+/// or CI.
 struct Group<'a> {
     title: String,
     note: String,
@@ -503,7 +651,11 @@ fn groups(scan: &Scan) -> Vec<Group<'_>> {
         variables: shared,
     });
     groups.extend(libraries.into_iter().map(|app| group_of(scan, app)));
-    for (title, scope) in [("Tests", Scope::Test), ("CI", Scope::Ci)] {
+    for (title, scope) in [
+        ("Scripts", Scope::Script),
+        ("Tests", Scope::Test),
+        ("CI", Scope::Ci),
+    ] {
         let variables = pick(scan, |variable| {
             variable.apps.is_empty() && variable.scope == Some(scope)
         });
@@ -531,19 +683,26 @@ fn group_of<'a>(scan: &'a Scan, app: &ScannedApp) -> Group<'a> {
         [only] => only.app == app.app,
         _ => false,
     });
-    let is_root = app.app == ".";
-    let title = if is_root { &app.name } else { &app.app };
-    let kind = match app.framework.as_deref() {
-        Some(framework) => framework,
-        None if app.is_app => "app",
-        None if is_root => "root of the repository",
-        None => "library that no app here uses",
-    };
     Group {
-        title: title.clone(),
-        note: format!("{kind} · {}", summary(&variables)),
+        title: title(app).to_owned(),
+        note: format!("{} · {}", kind(app), summary(&variables)),
         is_shared: false,
         variables,
+    }
+}
+
+/// The folder of an app, or the name of the project for its root.
+fn title(app: &ScannedApp) -> &str {
+    if app.app == "." { &app.name } else { &app.app }
+}
+
+/// What kind of package an app is.
+fn kind(app: &ScannedApp) -> &str {
+    match app.framework.as_deref() {
+        Some(framework) => framework,
+        None if app.is_app => "app",
+        None if app.app == "." => "root of the repository",
+        None => "library that no app here uses",
     }
 }
 
@@ -552,14 +711,17 @@ fn pick(scan: &Scan, is_wanted: impl Fn(&ScannedVariable) -> bool) -> Vec<&Scann
     variables.filter(|variable| is_wanted(variable)).collect()
 }
 
-/// `12 variables, 3 not set`.
+/// `12 variables, 1 missing, 3 not set`.
 fn summary(variables: &[&ScannedVariable]) -> String {
-    let count = plural(variables.len(), "variable");
-    let missing = variables.iter().filter(|variable| variable.is_missing());
-    match missing.count() {
-        0 => count,
-        missing => format!("{count}, {missing} not set"),
+    let mut text = plural(variables.len(), "variable");
+    let missing = variables.iter().filter(|it| it.is_missing()).count();
+    let unclear = variables.iter().filter(|it| it.is_unclear()).count();
+    for (count, what) in [(missing, "missing"), (unclear, "not set")] {
+        if count > 0 {
+            text = format!("{text}, {count} {what}");
+        }
     }
+    text
 }
 
 impl Group<'_> {
@@ -633,21 +795,34 @@ fn origin(variable: &ScannedVariable, scan: &Scan) -> Text {
         Status::Missing => match variable.set_in.first() {
             _ if variable.optional => dim("not set, optional"),
             Some(place) => warn(format!("only in {}", place.file)),
-            None if variable.needed_by.is_some() => bad("not set, needed"),
+            None if variable.is_missing() => bad("missing"),
             None => warn("not set"),
         },
         Status::Automatic => dim(format!("by {}", variable.set_by.unwrap_or_default())),
         Status::Unset => dim("-"),
         Status::Unused => {
             let all = variable.set_in.iter().chain(&variable.documented_in);
-            places(all.collect())
+            let all = places(all.collect());
+            match &variable.maybe_read_by {
+                Some(package) => all + dim(format!("  maybe read by {package}")),
+                None => all,
+            }
         }
     }
 }
 
-/// `7 variables, 8 mentions in 6 files · 2 client, 5 server`.
-fn total(scan: &Scan) -> Text {
-    let variables = strong(plural(scan.variables.len(), "variable"));
+/// `7 variables, 8 mentions in 6 files · 2 client, 5 server`. Without a filter it counts all of
+/// them: `9 variables, 2 of them only in env files, 8 mentions in 6 files`.
+fn total(scan: &Scan, args: &ScanArgs) -> Text {
+    let listed = scan.variables.len();
+    let is_all = !args.is_filtered() && !args.all;
+    let only_in_files = scan.total.saturating_sub(listed);
+    let variables = if is_all && only_in_files > 0 {
+        let rest = format!(", {only_in_files} of them only in env files");
+        strong(plural(scan.total, "variable")) + rest
+    } else {
+        strong(plural(listed, "variable"))
+    };
     let mentions = scan.variables.iter().map(|variable| variable.usages.len());
     let mentions: usize = mentions.sum();
     if mentions == 0 {
@@ -665,16 +840,9 @@ fn total(scan: &Scan) -> Text {
 /// Counts of what deserves a look, with the command that lists it.
 fn more_to_see(scan: &Scan, args: &ScanArgs) -> Pairs {
     let mut pairs = Pairs::new();
-    let mut command = "envsift scan".to_owned();
-    let names = args.names.iter().map(|name| (" ", name));
-    let app = args.app.app.iter().map(|app| (" --app ", app));
-    for (before, word) in names.chain(app) {
-        let Some(word) = quote_name(word) else {
-            return pairs;
-        };
-        command.push_str(before);
-        command.push_str(&word);
-    }
+    let Some(command) = command(args) else {
+        return pairs;
+    };
     let mut add = |count: usize, what: &str, flag: &str| {
         if count > 0 {
             let command = next_step(&format!("{command} {flag}"), "");
@@ -684,13 +852,29 @@ fn more_to_see(scan: &Scan, args: &ScanArgs) -> Pairs {
     let variables = || scan.variables.iter();
     if !args.is_filtered() {
         let missing = variables().filter(|variable| variable.is_missing());
-        add(missing.count(), "read but not set", "--missing");
+        add(missing.count(), "missing", "--missing");
         let undocumented = variables().filter(|variable| !variable.documented);
         add(undocumented.count(), "in no example file", "--undocumented");
     }
-    let Hidden { tests, ci, .. } = scan.hidden;
-    add(tests + ci, "only in tests or CI", "--all");
+    let Hidden {
+        scripts, tests, ci, ..
+    } = scan.hidden;
+    let hidden = scripts + tests + ci;
+    add(hidden, "only in tests, scripts or CI", "--all");
     pairs
+}
+
+/// `envsift scan` with the names and the app that were asked for. `None` when one of them is not
+/// safe to copy.
+fn command(args: &ScanArgs) -> Option<String> {
+    let mut command = "envsift scan".to_owned();
+    let names = args.names.iter().map(|name| (" ", name));
+    let app = args.app.app.iter().map(|app| (" --app ", app));
+    for (before, word) in names.chain(app) {
+        command.push_str(before);
+        command.push_str(&quote_name(word)?);
+    }
+    Some(command)
 }
 
 /// One row per usage of a variable.

@@ -819,6 +819,35 @@ pub(super) fn names(group: Group, text: &str) -> Vec<String> {
     hits.into_iter().map(|hit| hit.name).collect()
 }
 
+/// `import { a } from "name"`, `export * from "./path"`, `require("name")` and `import("name")`.
+/// Not the imports of types, which are gone when the code runs.
+static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r"(?m)^[ \t]*(?:import|export)\s+(?P<type>type\s+)?[\w$*{},\s]+?\bfrom\s*",
+        r#"["'](?P<from>[^"'\s]+)["']"#,
+        r#"|^[ \t]*import\s*["'](?P<plain>[^"'\s]+)["']"#,
+        r#"|\b(?:import|require)\s*\(\s*["'](?P<call>[^"'\s]+)["']"#,
+    ))
+});
+
+/// What a file imports: names of packages, and paths that start with a dot.
+pub(super) fn imports(language: Language, text: &str) -> Vec<String> {
+    if !language.is_javascript_like() {
+        return Vec::new();
+    }
+    let found = IMPORT.captures_iter(text).filter(|found| {
+        let start = found.get(0).map_or(0, |all| all.start());
+        let line = text[..start].rfind('\n').map_or(0, |at| at + 1);
+        found.name("type").is_none() && !text[line..start].contains("//")
+    });
+    let names = found.filter_map(|found| {
+        let mut names = ["from", "plain", "call"].into_iter();
+        let name = names.find_map(|name| found.name(name))?;
+        Some(name.as_str().to_owned())
+    });
+    names.collect()
+}
+
 /// Context that every mention in a file shares, when the file decides it.
 fn file_context(language: Language, path: &str, text: &str) -> Option<UsageContext> {
     let lower = path.to_ascii_lowercase();
@@ -1133,6 +1162,27 @@ mod tests {
             .into_iter()
             .map(|(name, ..)| name)
             .collect()
+    }
+
+    #[test]
+    fn finds_what_a_file_imports() {
+        let text = "\
+import a, { b } from \"@acme/a\";
+import {
+  c,
+} from './c'
+import type { T } from \"@acme/types\";
+export type Foo = { a: string }
+export * from \"../d\";
+import \"@acme/e/setup\"
+// import f from \"@acme/f\";
+const g = require('@acme/g'); // require('@acme/h')
+const i = lazy(() => import(\"./i\"));
+const text = \"from 'nowhere'\";
+";
+        let expected = ["@acme/a", "./c", "../d", "@acme/e/setup", "@acme/g", "./i"];
+        assert_eq!(imports(Language::TypeScript, text), expected);
+        assert_eq!(imports(Language::Python, "import a\n"), [""; 0]);
     }
 
     #[test]

@@ -193,6 +193,50 @@ fn why_says_when_turbo_drops_a_variable_of_the_shell() {
 }
 
 #[test]
+fn why_names_the_file_that_setup_writes() {
+    let project = monorepo();
+    std::fs::remove_file(project.root.join(".env")).unwrap();
+    let mut command = envsift(&project);
+    command.env_remove("WEB_ORIGIN").args(["why", "WEB_ORIGIN"]);
+    let text = stdout(&mut command, 1);
+    // `apps/web` loads the one at the root, so nothing reads `apps/web/.env.local` first.
+    assert!(text.contains("Add `WEB_ORIGIN=` to `.env`,"), "{text}");
+    let mut command = envsift(&project);
+    let output = command.args(["setup", "--app", "web", "--dry-run"]).output();
+    let text = String::from_utf8(output.unwrap().stdout).unwrap();
+    assert!(text.contains(".env"), "{text}");
+    assert!(!text.contains("apps/web/.env"), "{text}");
+}
+
+#[test]
+fn a_library_gets_no_env_file() {
+    let project = monorepo();
+    project.write("packages/jobs/package.json", r#"{ "name": "@acme/jobs" }"#);
+    let code = "const queue = process.env.JOBS_QUEUE;\n";
+    project.write("packages/jobs/index.js", code);
+    let ask = || {
+        let mut command = envsift(&project);
+        command.env_remove("JOBS_QUEUE").args(["why", "JOBS_QUEUE"]);
+        stdout(&mut command, 1)
+    };
+    let text = ask();
+    let line = "`packages/jobs` is a library, and no app here is known to use it.";
+    assert!(text.contains(line), "{text}");
+    assert!(!text.contains("Add `"), "{text}");
+
+    // The import is enough, also when no manifest names the package.
+    let code = "import { jobs } from \"@acme/jobs\";\n";
+    project.write("apps/web/lib/jobs.ts", code);
+    let text = ask();
+    assert!(text.contains("Add `JOBS_QUEUE=` to `.env`"), "{text}");
+    let mut command = envsift(&project);
+    let args = ["why", "JOBS_QUEUE", "--app", "packages/jobs"];
+    let text = stdout(command.env_remove("JOBS_QUEUE").args(args), 1);
+    let line = "so the apps that use it have to set the variable: `apps/web`.";
+    assert!(text.contains(line), "{text}");
+}
+
+#[test]
 fn a_library_is_not_an_app_without_a_value() {
     let project = monorepo();
     // No app depends on it, so nothing says who runs its code.

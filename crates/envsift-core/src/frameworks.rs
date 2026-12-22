@@ -9,11 +9,13 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::envfiles::{EnvFile, EnvFilesError, discover};
 use crate::loader::Loader;
 use crate::parser::Entry;
+use crate::schema::constant_regex;
 
 /// Raw `packages/rules/frameworks.json`.
 pub const FRAMEWORKS_JSON: &str = include_str!("../../../packages/rules/frameworks.json");
@@ -220,6 +222,38 @@ impl Manifests {
             || detect.gem.iter().any(|name| has_gem(&self.gemfile, name))
             || detect.files.iter().any(|file| root.join(file).is_file())
     }
+}
+
+/// `"name>=1"`, `name==1`, `name = "^1"` and `gem "name"` at the start of a line.
+static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"(?m)^\s*(?:gem\s+)?["']?([A-Za-z0-9][\w.-]*)(?:\[[^\]\n]*\])?"#,
+        r#"\s*(?:[=<>!~]=|[<>]|["']|=\s*["'{]|$)"#,
+    ))
+});
+
+/// The packages that the manifests in `folder` ask for, with the version when it is an npm one.
+pub(crate) fn dependencies(folder: &Path) -> Vec<(String, String)> {
+    let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
+    let json: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
+    let sections = NPM_SECTIONS.iter().filter_map(|section| json.get(section)?.as_object());
+    let npm = sections.flatten().map(|(name, version)| {
+        let version = version.as_str().unwrap_or_default();
+        (name.clone(), version.to_owned())
+    });
+    let mut found: Vec<(String, String)> = npm.collect();
+    let mut others = json_keys(&read("composer.json"), &["require", "require-dev"]);
+    for file in PYTHON_MANIFESTS.iter().chain(&["Gemfile"]) {
+        let text = read(file);
+        let names = REQUIREMENT.captures_iter(&text).filter_map(|it| it.get(1));
+        others.extend(names.map(|name| name.as_str().to_owned()));
+    }
+    // `github.com/acme/tool` without the host.
+    let go_mod = read("go.mod");
+    let modules = go_mod.split_whitespace().filter_map(|it| it.split_once('/'));
+    others.extend(modules.map(|(_, name)| name.to_owned()));
+    found.extend(others.into_iter().map(|name| (name, String::new())));
+    found
 }
 
 fn any_in(names: &[String], found: &BTreeSet<String>) -> bool {
@@ -452,6 +486,27 @@ mod tests {
         let package = r#"{"dependencies":{"next":"15.0.0","@t3-oss/env-nextjs":"0.11"}}"#;
         write(root, "package.json", package);
         assert_eq!(ids(root), ["next", "t3-env"]);
+    }
+
+    #[test]
+    fn lists_what_a_project_depends_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let package = r#"{"devDependencies":{"ai":"^7.0.1"}}"#;
+        write(root, "package.json", package);
+        let python = "[project]\ndependencies = [\n  \"logfire[fastapi]>=4\",\n  \"oci\",\n]\n";
+        write(root, "pyproject.toml", python);
+        let requirements = "# not this\nstripe==12.0\nredis\n";
+        write(root, "requirements.txt", requirements);
+        let modules = "module x\n\nrequire github.com/resend/resend-go v2.1.0\n";
+        write(root, "go.mod", modules);
+        let found = dependencies(root);
+        assert_eq!(found[0], ("ai".to_owned(), "^7.0.1".to_owned()));
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        for name in ["logfire", "oci", "stripe", "redis", "resend/resend-go"] {
+            assert!(names.contains(&name), "{name}: {names:?}");
+        }
+        assert!(!names.contains(&"not"), "{names:?}");
     }
 
     #[test]

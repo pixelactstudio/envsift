@@ -285,6 +285,40 @@ fn leaves_a_file_alone_that_changed_since_the_plan() {
     assert_eq!(project.read("apps/web/.env"), expected);
 }
 
+#[test]
+fn many_names_or_a_guess_are_not_added_without_a_person() {
+    let project = Project::empty();
+    project.write(
+        "package.json",
+        r#"{ "name": "acme", "dependencies": { "stripe": "20" } }"#,
+    );
+    let code = |count: usize| -> String {
+        let names = (0..count).map(|number| format!("process.env.KEY_{number};\n"));
+        names.collect()
+    };
+    let example = "STRIPE_OLD_PRICE=\nOLD=\n";
+    project.write(".env.example", example);
+    project.write("app.js", &code(11));
+    let (root, fixes) = planned(&project, &[FixKind::Example, FixKind::Stale]);
+    let [many, stale] = fixes.as_slice() else {
+        panic!("{:?}", titles(&fixes));
+    };
+    assert_eq!((many.names.len(), many.is_safe), (11, false));
+    assert!(many.warning.is_some());
+    // `stripe` may read the other one by itself.
+    assert_eq!(stale.names, ["OLD"]);
+    let output = project.envsift().args(["fix", "--yes"]).output().unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(project.read(".env.example"), example);
+
+    project.write("app.js", &code(10));
+    let (_, fixes) = planned(&project, &[FixKind::Example]);
+    assert!(fixes[0].is_safe);
+    assert_eq!(fixes[0].warning, None);
+    apply(&root, &fixes[0]).unwrap();
+    assert!(project.read(".env.example").contains("KEY_9=\n"));
+}
+
 /// Moves a file out of the project and leaves a link to it. Returns where it is now.
 #[cfg(unix)]
 fn link_out(project: &Project, file: &str) -> PathBuf {

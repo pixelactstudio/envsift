@@ -5,6 +5,7 @@
 //! mentioned. [`Inventory`] puts the two together. Code in a shared package runs in every app that
 //! depends on the package, so each of those apps counts as a [`Reader`].
 
+mod imports;
 mod status;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -20,6 +21,7 @@ pub use self::status::{AppSource, CONFIG_LANGUAGES, Misspelled, Status, Unread};
 use crate::automatic;
 use crate::comments::{Syntax, blank_comments};
 use crate::envfiles::{EnvFile, EnvFilesError};
+use crate::frameworks::dependencies;
 use crate::needs::{self, Need, runs_at_start};
 use crate::parser::parse;
 use crate::scanner::{
@@ -104,6 +106,8 @@ pub struct Inventory {
     needs: OnceLock<BTreeMap<String, Need>>,
     /// The answer of [`Inventory::unread`], which has to search the whole code.
     unread: OnceLock<BTreeMap<String, Vec<Place>>>,
+    /// The packages from elsewhere that the manifests ask for, with their versions.
+    dependencies: OnceLock<Vec<(String, String)>>,
 }
 
 impl Inventory {
@@ -116,7 +120,8 @@ impl Inventory {
     }
 
     /// Joins a workspace with a scan of its root.
-    pub fn new(workspace: Workspace, scanned: ScanResult) -> Self {
+    pub fn new(mut workspace: Workspace, scanned: ScanResult) -> Self {
+        imports::follow(&mut workspace, &scanned.imports);
         let positions = positions(&workspace.apps);
         let owners = scanned
             .usages
@@ -135,6 +140,7 @@ impl Inventory {
             sources: status::sources(&workspace),
             needs: OnceLock::new(),
             unread: OnceLock::new(),
+            dependencies: OnceLock::new(),
             workspace,
             usages: scanned.usages,
             files_scanned: scanned.files_scanned,
@@ -169,6 +175,23 @@ impl Inventory {
         })
     }
 
+    /// The names that count as variables of `app`, or of the repository: an env file or a template
+    /// about it has them, or code of an app mentions them. Every number of variables comes from
+    /// here. Names that only tests, scripts or CI use are not among them.
+    pub fn variables(&self, app: Option<&App>) -> BTreeSet<&str> {
+        let files = self.workspace.env_files.iter();
+        let files = files.filter(|file| app.is_none_or(|app| self.concerns(app, &file.path)));
+        let mut names: BTreeSet<&str> = files.flat_map(|file| file.document.keys()).collect();
+        names.extend(self.names().filter(|name| {
+            self.mentions(name).any(|mention| {
+                // Without what only code of other apps mentions.
+                let is_here = app.is_none_or(|app| self.runs(app, mention.package));
+                mention.scope == Scope::App && is_here
+            })
+        }));
+        names
+    }
+
     /// The most important kind of code that mentions `name`. `None` when nothing does.
     pub fn scope(&self, name: &str) -> Option<Scope> {
         let positions = self.by_name.get(name)?;
@@ -176,7 +199,8 @@ impl Inventory {
         scopes.min()
     }
 
-    /// The apps that run code which reads `name`, sorted by folder. Tests and CI do not count.
+    /// The apps that run code which reads `name`, sorted by folder. Tests, scripts and CI do not
+    /// count.
     pub fn readers(&self, name: &str) -> Vec<Reader<'_>> {
         // Position of the app -> whether its own code reads the name.
         let mut found: BTreeMap<usize, bool> = BTreeMap::new();
@@ -211,12 +235,19 @@ impl Inventory {
         turbo.runs(&app.dir) && turbo.lists(&app.dir, name).is_none()
     }
 
-    /// The templates that list `name` for `app`: those in its folder and in the folders above.
+    /// The templates that list `name` for `app`: those in its folder, also further down, as in
+    /// `docker/envs/middleware.env.example`, and in the folders above.
     pub fn documented_in(&self, app: &App, name: &str) -> Vec<Place> {
+        let is_own = |file: &EnvFile| {
+            let owner = self.workspace.app_for_path(&file.path);
+            owner.is_some_and(|owner| owner.dir == app.dir)
+        };
         let templates = self.workspace.env_files.iter();
         templates
-            .filter(|file| file.is_example() && is_above(file.directory(), &app.dir))
-            .filter_map(|file| place_in(file, name))
+            .filter(|file| file.is_example())
+            .filter_map(|file| Some((file, place_in(file, name)?)))
+            .filter(|(file, _)| is_above(file.directory(), &app.dir) || is_own(file))
+            .map(|(_, place)| place)
             .collect()
     }
 
@@ -286,6 +317,7 @@ impl Inventory {
     /// with every place that lists them. Names that a system or a library reads by itself are not
     /// among them, and neither is a name that appears anywhere in the code, for example in a
     /// schema that the scanner does not understand. Files that only containers get are left out.
+    /// About some of them only [`Inventory::may_be_read_by`] knows more.
     pub fn unread(&self) -> Unread<'_> {
         let unread = self.unread.get_or_init(|| {
             let found = self.find_unread().into_iter();
@@ -299,15 +331,44 @@ impl Inventory {
             .collect()
     }
 
+    /// A package that the project depends on and that `name` is called after, for a name that
+    /// nothing here reads. The package may read it by itself, as many do, so nobody can say that
+    /// it is useless.
+    pub fn may_be_read_by(&self, name: &str) -> Option<&str> {
+        let mut packages = self.dependencies().iter();
+        let package = packages.find(|(package, _)| automatic::is_named_like(package, name));
+        package.map(|(package, _)| package.as_str())
+    }
+
+    /// The packages from elsewhere that the manifests of the repository ask for.
+    fn dependencies(&self) -> &[(String, String)] {
+        self.dependencies.get_or_init(|| {
+            let apps = &self.workspace.apps;
+            let root = &self.workspace.root;
+            let all = apps.iter().flat_map(|app| dependencies(&root.join(&app.dir)));
+            let own: BTreeSet<&str> = apps.iter().map(|app| app.name.as_str()).collect();
+            let mut found: Vec<_> = all.filter(|(it, _)| !own.contains(it.as_str())).collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        })
+    }
+
     fn find_unread(&self) -> Unread<'_> {
         let mut unread = Unread::new();
+        let packages = self.dependencies();
+        let is_for_package = |name: &str| {
+            let mut packages = packages.iter();
+            packages.any(|(package, version)| automatic::is_read_by(package, version, name))
+        };
         let files = self.workspace.env_files.iter();
         for file in files.filter(|file| !file.is_link() && !self.is_for_containers(file)) {
             for entry in file.document.unique_entries() {
                 let name = entry.key.as_str();
                 let is_explained = self.mentions_name(name)
                     || automatic::set_by(name).is_some()
-                    || automatic::is_read_by_libraries(name);
+                    || automatic::is_read_by_libraries(name)
+                    || is_for_package(name);
                 if !is_explained {
                     unread.entry(name).or_default().push(Place {
                         file: file.path.clone(),
@@ -789,6 +850,32 @@ mod tests {
         assert_eq!(inventory.unread(), BTreeMap::from(expected));
         let image = inventory.named_in_code("IMAGE_TAG");
         assert_eq!(image, Some(place("Makefile", 2)));
+    }
+
+    #[test]
+    fn a_name_that_a_package_reads_is_not_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| fs::write(dir.path().join(path), text).unwrap();
+        write(
+            "package.json",
+            r#"{"name": "acme", "dependencies": {"ai": "^7.0.1", "stripe": "20"}}"#,
+        );
+        write("app.js", "process.env.API_KEY;\n");
+        write(
+            ".env.example",
+            "API_KEY=\nAI_GATEWAY_API_KEY=\nSTRIPE_OLD_PRICE=\nACME_OLD=\n",
+        );
+        let inventory = Inventory::read(dir.path()).unwrap();
+        let unread: Vec<&str> = inventory.unread().into_keys().collect();
+        assert_eq!(unread, ["ACME_OLD", "STRIPE_OLD_PRICE"]);
+        // Nobody knows about this one, and the project itself is no package that reads.
+        assert_eq!(inventory.may_be_read_by("STRIPE_OLD_PRICE"), Some("stripe"));
+        assert_eq!(inventory.may_be_read_by("ACME_OLD"), None);
+
+        write("package.json", r#"{"dependencies": {"ai": "^4.3.1"}}"#);
+        let inventory = Inventory::read(dir.path()).unwrap();
+        assert!(inventory.unread().contains_key("AI_GATEWAY_API_KEY"));
+        assert_eq!(inventory.may_be_read_by("AI_GATEWAY_API_KEY"), Some("ai"));
     }
 
     #[test]

@@ -361,18 +361,23 @@ impl<'a> Repository<'a> {
     pub(super) fn read(ctx: &'a Context, args: &'a SetupArgs) -> Result<Self, CliError> {
         let workspace =
             Workspace::discover(&ctx.root).map_err(|error| CliError::Usage(error.to_string()))?;
+        Ok(Self::of(ctx, args, workspace))
+    }
+
+    /// A repository that was read already.
+    pub(super) fn of(ctx: &'a Context, args: &'a SetupArgs, workspace: Workspace) -> Self {
         let mut outline = workspace.clone();
         for file in &mut outline.env_files {
             file.document = Document::default();
         }
         let full = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        Ok(Self {
+        Self {
             here: relative(&full(&workspace.root), &full(&ctx.root)),
             ctx,
             args,
             workspace,
             outline,
-        })
+        }
     }
 
     pub(super) fn path(&self, relative: &str) -> PathBuf {

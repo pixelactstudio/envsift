@@ -192,7 +192,7 @@ pub(super) fn value_findings(file: &EnvFile, entry: &Entry, now: i64, findings: 
     };
     if let Some(severity) = severity.filter(|_| shape.mode == Some(KeyMode::Live)) {
         let provider = shape.provider.as_deref().unwrap_or("provider");
-        let title = format!("Live {provider} key in {path}");
+        let title = format!("Live {provider} key in {path}: {name}");
         let detail = format!(
             "{name} holds a live key, and development loads this file. A mistake there touches \
              real data."
@@ -289,6 +289,14 @@ mod tests {
         assert_eq!(findings(".env.local", &text), [(live, Severity::High)]);
         assert_eq!(findings(".env", &text), [(live, Severity::Medium)]);
         assert_eq!(findings(".env.production", &text).len(), 0);
+
+        let file = env_file(".env", &text);
+        let mut found = Vec::new();
+        for entry in file.document.unique_entries() {
+            value_findings(&file, entry, NOW, &mut found);
+        }
+        let title = "Live Stripe key in .env: STRIPE_SECRET_KEY";
+        assert_eq!(found[0].title, title);
     }
 
     #[test]

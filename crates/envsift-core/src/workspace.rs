@@ -680,7 +680,7 @@ fn file_name(path: &str) -> &str {
 }
 
 /// Folder of a relative path, `""` for the root.
-fn folder_of(path: &str) -> &str {
+pub(crate) fn folder_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
@@ -705,7 +705,7 @@ pub(crate) fn join(folder: &str, path: &str) -> String {
 }
 
 /// The same for a path from the user's files: `None` when it leaves the root.
-fn resolve(folder: &str, path: &str) -> Option<String> {
+pub(crate) fn resolve(folder: &str, path: &str) -> Option<String> {
     let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
     for part in path.split(['/', '\\']) {
         match part {

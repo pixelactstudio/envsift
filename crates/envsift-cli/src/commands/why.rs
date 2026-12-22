@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use super::project::{AppArg, Project, label};
 use super::scan::{FRESH_CLONE, context};
+use super::setup::file_of_new;
 use super::{CommandResult, Context};
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
@@ -201,7 +202,7 @@ impl Hint {
 pub struct PackageUse {
     /// Folder of the package, `.` for the root.
     pub package: String,
-    /// The app itself, tests or CI.
+    /// The app itself, scripts, tests or CI.
     pub scope: Scope,
     /// Every place.
     pub places: Vec<UsePlace>,
@@ -942,19 +943,39 @@ impl Subject<'_> {
             return;
         };
         let place = format!("`{}:{}`", mention.usage.file, mention.usage.line);
-        hints.push(Hint::warning(if is_secret {
-            format!(
-                "Browser code reads it in {place}, where {} leaves it undefined. Read it on the \
-                 server and pass on only what the page needs.",
-                framework.name
-            )
+        let framework = &framework.name;
+        hints.push(if rules().public_prefix(name).is_some() {
+            // Only its prefix, which is the one of another framework, speaks of the browser.
+            Hint::note(format!(
+                "By default {framework} only sends names that start with {prefix} to the browser. \
+                 Code there has {name} only when the project passes it on."
+            ))
+        } else if is_secret {
+            Hint::warning(format!(
+                "Browser code reads it in {place}, where {framework} leaves it undefined. Read it \
+                 on the server and pass on only what the page needs."
+            ))
+        } else if self.is_read_on_server() {
+            Hint::note(format!(
+                "Browser code reads it in {place}, where {framework} leaves it undefined unless \
+                 the server passes it on. By default only names that start with {prefix} get there."
+            ))
         } else {
-            format!(
-                "Browser code reads it in {place}, but {} only sends names that start with \
-                 {prefix} there. Rename it to {prefix}{name}.",
-                framework.name
-            )
-        }));
+            Hint::warning(format!(
+                "Browser code reads it in {place}, but {framework} only sends names that start \
+                 with {prefix} there. Rename it to {prefix}{name}."
+            ))
+        });
+    }
+
+    /// Whether code that the app runs on the server reads the variable. Then another name would
+    /// take it away from there.
+    fn is_read_on_server(&self) -> bool {
+        self.inventory.mentions(self.name).any(|mention| {
+            mention.usage.context == UsageContext::Server
+                && mention.scope == Scope::App
+                && self.inventory.runs(self.app, mention.package)
+        })
     }
 }
 
@@ -999,34 +1020,36 @@ fn references(value: &str) -> Vec<&str> {
     found
 }
 
-/// The file to add a missing variable to: the private file the app loads first, else the one its
-/// framework would load. `None` when nothing in the app reads env files.
-fn file_to_edit(inventory: &Inventory, app: &App) -> Option<String> {
-    let workspace = &inventory.workspace;
-    let mut loaded = app.env_files.iter();
-    let private = loaded.find(|file| {
-        let file = workspace.env_file(file.real_path());
-        file.is_some_and(|file| file.gitignored || !file.tracked)
-    });
-    if let Some(file) = private {
-        return Some(file.real_path().to_owned());
+/// Whether nobody starts `app` by itself, so that it has no env file of its own.
+fn is_library(app: &App) -> bool {
+    !app.is_app && !app.dir.is_empty()
+}
+
+/// The file to add a missing variable to, and whether it is in git. `None` for a library, which
+/// gets its values from the app that runs it, and when nothing in the app reads env files.
+fn file_to_edit(inventory: &Inventory, app: &App) -> Option<(String, bool)> {
+    let loads_none = app.env_files.is_empty()
+        && app.file_elsewhere().is_none()
+        && app.framework.is_some_and(|it| it.load_order.is_empty());
+    (!is_library(app) && !loads_none).then(|| file_of_new(&inventory.workspace, app))
+}
+
+/// Who has to set a variable that only a library reads.
+fn who_sets_it(inventory: &Inventory, library: &App) -> String {
+    let apps = inventory.workspace.apps.iter();
+    let apps = apps.filter(|app| app.is_app && inventory.runs(app, library));
+    let apps: Vec<String> = apps.map(|app| format!("`{}`", label(app))).collect();
+    let name = label(library);
+    if apps.is_empty() {
+        return format!(
+            "`{name}` is a library, and no app here is known to use it. Whatever runs its code has \
+             to set the variable."
+        );
     }
-    if let Some(file) = app.file_elsewhere() {
-        return Some(file.to_owned());
-    }
-    if app.env_files.is_empty() && app.framework.is_some_and(|it| it.load_order.is_empty()) {
-        return None;
-    }
-    let order = app.framework.map_or(&[][..], |it| it.load_order.as_slice());
-    let name = [".env.local", ".dev.vars"]
-        .into_iter()
-        .find(|name| order.iter().any(|file| file == name))
-        .unwrap_or(".env");
-    Some(if app.dir.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{}/{name}", app.dir)
-    })
+    format!(
+        "`{name}` is a library, so the apps that use it have to set the variable: {}.",
+        apps.join(", ")
+    )
 }
 
 fn page(why: &Why, project: &Project, args: &WhyArgs) -> Page {
@@ -1147,23 +1170,28 @@ impl View<'_> {
             [app] => self.project.inventory.workspace.app(&app.app),
             _ => None,
         };
-        if let Some(place) = it.other_apps.first() {
-            let own = app.and_then(|app| file_to_edit(&self.project.inventory, app));
+        let own = app.and_then(|app| file_to_edit(&self.project.inventory, app));
+        if let Some(app) = app.filter(|app| is_library(app)) {
+            callout = callout.detail(marked(&who_sets_it(&self.project.inventory, app)));
+        } else if let Some(place) = it.other_apps.first() {
             let mut text = format!("`{}` gets it from `{}`.", place.app, place.place.file);
-            if let Some(own) = own {
+            if let Some((own, _)) = own {
                 let _ = write!(
                     text,
                     " This app does not load that file: add it to `{own}` too."
                 );
             }
             callout = callout.detail(marked(&text));
-        } else if let Some(file) = app.and_then(|it| file_to_edit(&self.project.inventory, it)) {
+        } else if let Some((file, is_in_git)) = own {
             let add = if is_optional {
                 "If you need it, add"
             } else {
                 "Add"
             };
-            let text = format!("{add} `{name}=` to `{file}`, then restart the app.");
+            let mut text = format!("{add} `{name}=` to `{file}`, then restart the app.");
+            if is_in_git && it.secret_like {
+                text += " That file is in git, so the value of a secret belongs somewhere else.";
+            }
             callout = callout.detail(marked(&text));
         }
         if let Some(place) = &it.optional_by {
@@ -1217,7 +1245,9 @@ impl View<'_> {
             let inventory = &self.project.inventory;
             let owner = inventory.workspace.app(&app.app);
             let could_load = owner.is_some_and(|it| file_to_edit(inventory, it).is_some());
-            page.line(dim(if could_load {
+            page.line(dim(if owner.is_some_and(is_library) {
+                "A library gets its values from the app that runs it."
+            } else if could_load {
                 "None of the env files that this app loads exists yet."
             } else {
                 "This app loads no env file."
@@ -1404,6 +1434,7 @@ impl View<'_> {
 fn kind(scope: Scope, runs_in: UsageContext) -> Text {
     match scope {
         Scope::App => context(runs_in),
+        Scope::Script => dim("script"),
         Scope::Test => dim("test"),
         Scope::Ci => dim("CI"),
     }
