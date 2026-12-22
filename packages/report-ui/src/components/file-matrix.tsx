@@ -1,5 +1,10 @@
+import { useDeferredValue, useId, useState } from "react"
+import type { RefObject } from "react"
+
 import type { VariableSummary } from "../derive"
+import { plural } from "../format"
 import type { EnvFile, Variable } from "../report"
+import { SearchIcon } from "./icons"
 import { EmptyState } from "./ui"
 
 const GROUP_LETTERS = "ABCDEFGH"
@@ -69,22 +74,74 @@ function MatrixCellView({ cell, file }: { cell: MatrixCell; file: EnvFile }) {
   )
 }
 
+/** Folder and file name on two lines, so long paths keep their name. */
+function FilePath({ path }: { path: string }) {
+  const slash = path.lastIndexOf("/")
+  return (
+    <>
+      {slash >= 0 ? (
+        <span className="esr-dir">{path.slice(0, slash + 1)}</span>
+      ) : null}
+      <code>{path.slice(slash + 1)}</code>
+    </>
+  )
+}
+
 export function FileMatrix({
   summaries,
   envFiles,
+  searchRef,
 }: {
   summaries: readonly VariableSummary[]
   envFiles: readonly EnvFile[]
+  searchRef?: RefObject<HTMLInputElement | null>
 }) {
+  const [search, setSearch] = useState("")
+  const [differing, setDiffering] = useState(false)
+  const needle = useDeferredValue(search).trim().toLowerCase()
+  const searchId = useId()
+
   if (envFiles.length === 0 || summaries.length === 0) {
     return <EmptyState>No env files to compare.</EmptyState>
   }
-  const rows = [...summaries].sort((left, right) =>
-    left.variable.name.localeCompare(right.variable.name)
-  )
+  const rows = summaries
+    .filter(
+      (summary) =>
+        summary.variable.name.toLowerCase().includes(needle) &&
+        (!differing || summary.distinctValues > 1)
+    )
+    .sort((left, right) =>
+      left.variable.name.localeCompare(right.variable.name)
+    )
 
   return (
-    <div>
+    <div className="esr-variables">
+      <h2 className="esr-sr-only">Files</h2>
+      <div className="esr-toolbar esr-no-print">
+        <label className="esr-search" htmlFor={searchId}>
+          <SearchIcon />
+          <span className="esr-sr-only">Search variables</span>
+          <input
+            ref={searchRef}
+            id={searchId}
+            type="search"
+            placeholder="Search names"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <kbd aria-hidden="true">/</kbd>
+        </label>
+        <label className="esr-check">
+          <input
+            type="checkbox"
+            checked={differing}
+            onChange={(event) => setDiffering(event.target.checked)}
+          />
+          Only different values
+        </label>
+      </div>
       <ul className="esr-legend">
         <li>
           <span className="esr-cell-swatch" data-group="0" />
@@ -99,14 +156,22 @@ export function FileMatrix({
           <span>Not defined</span>
         </li>
       </ul>
-      <div className="esr-table-wrap">
+      <p className="esr-muted esr-result-count" aria-live="polite">
+        Showing {rows.length} of {plural(summaries.length, "variable")}
+      </p>
+      <div
+        className="esr-table-wrap"
+        role="region"
+        aria-label="Variables by env file"
+        tabIndex={0}
+      >
         <table className="esr-table esr-matrix">
           <thead>
             <tr>
               <th scope="col">Variable</th>
               {envFiles.map((file) => (
                 <th key={file.path} scope="col" title={file.path}>
-                  <code>{file.path}</code>
+                  <FilePath path={file.path} />
                 </th>
               ))}
               <th scope="col">Reads</th>

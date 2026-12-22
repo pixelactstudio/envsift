@@ -2,13 +2,13 @@ import { useEffect, useId, useMemo, useRef, useState } from "react"
 import type { KeyboardEvent as ReactKeyboardEvent } from "react"
 
 import { reportStats, summarizeVariables } from "../derive"
-import { DEFAULT_QUERY } from "../filters"
-import type { VariableQuery } from "../filters"
+import { DEFAULT_FINDING_QUERY, DEFAULT_QUERY } from "../filters"
+import type { FindingQuery, VariableFilter, VariableQuery } from "../filters"
 import { formatDate, plural } from "../format"
 import { reportToMarkdown } from "../markdown"
-import type { Report } from "../report"
+import type { Report, Severity } from "../report"
 import { FileMatrix } from "./file-matrix"
-import { FindingsList } from "./findings-list"
+import { FindingsPanel } from "./findings-list"
 import { KeyboardIcon, MoonIcon, PrintIcon, ShieldIcon, SunIcon } from "./icons"
 import { MachineSection } from "./machine-section"
 import { Overview } from "./overview"
@@ -48,9 +48,12 @@ export const TAB_LABELS: Record<ReportTab, string> = {
   machine: "Machine",
 }
 
+/** Sections with a search field, which "/" focuses. */
+const SEARCHABLE: readonly ReportTab[] = ["variables", "findings", "matrix"]
+
 const SHORTCUTS = [
   ["1 to 6", "Switch section"],
-  ["/", "Search variables"],
+  ["/", "Search"],
   ["Up, Down", "Move between variables"],
   ["Enter", "Expand a variable"],
   ["t", "Toggle theme"],
@@ -95,6 +98,9 @@ export function ReportView({
   const [tab, setTab] = useState<ReportTab>(initialTab)
   const [localTheme, setLocalTheme] = useState<ReportTheme>(preferredTheme)
   const [query, setQuery] = useState<VariableQuery>(DEFAULT_QUERY)
+  const [findingQuery, setFindingQuery] = useState<FindingQuery>(
+    DEFAULT_FINDING_QUERY
+  )
   const [showHelp, setShowHelp] = useState(false)
   const [printing, setPrinting] = useState(false)
   const [focusSearch, setFocusSearch] = useState(false)
@@ -125,13 +131,29 @@ export function ReportView({
     toggleThemeRef.current = toggleTheme
   })
 
+  // Jumping from a control that disappears keeps keyboard focus on the tabs.
+  function openTab(next: ReportTab) {
+    setTab(next)
+    document.getElementById(`${baseId}-tab-${next}`)?.focus()
+  }
+
   function openVariable(name: string) {
     setQuery({ ...DEFAULT_QUERY, search: name })
-    setTab("variables")
+    openTab("variables")
+  }
+
+  function openVariables(filter?: VariableFilter) {
+    setQuery({ ...DEFAULT_QUERY, filters: filter ? [filter] : [] })
+    openTab("variables")
+  }
+
+  function openFindings(severity?: Severity) {
+    setFindingQuery({ search: "", severities: severity ? [severity] : [] })
+    openTab("findings")
   }
 
   useEffect(() => {
-    if (!focusSearch || activeTab !== "variables") return
+    if (!focusSearch || !SEARCHABLE.includes(activeTab)) return
     searchRef.current?.focus()
     searchRef.current?.select()
     setFocusSearch(false)
@@ -154,7 +176,9 @@ export function ReportView({
       if (event.altKey || isTyping(event.target)) return
       if (event.key === "/") {
         event.preventDefault()
-        setTab("variables")
+        setTab((current) =>
+          SEARCHABLE.includes(current) ? current : "variables"
+        )
         setFocusSearch(true)
       } else if (event.key === "?") {
         setShowHelp((open) => !open)
@@ -195,7 +219,9 @@ export function ReportView({
           <Overview
             report={report}
             stats={stats}
-            onOpenFindings={() => setTab("findings")}
+            onOpenFindings={openFindings}
+            onOpenVariables={openVariables}
+            onOpenFiles={() => openTab("matrix")}
           />
         )
       case "variables":
@@ -210,13 +236,23 @@ export function ReportView({
         )
       case "findings":
         return (
-          <FindingsList
+          <FindingsPanel
             findings={report.findings}
+            query={findingQuery}
+            onQueryChange={setFindingQuery}
+            searchRef={searchRef}
+            expanded={printing}
             onSelectVariable={openVariable}
           />
         )
       case "matrix":
-        return <FileMatrix summaries={summaries} envFiles={report.envFiles} />
+        return (
+          <FileMatrix
+            summaries={summaries}
+            envFiles={report.envFiles}
+            searchRef={searchRef}
+          />
+        )
       case "trace":
         return report.trace ? (
           <TraceSection report={report} trace={report.trace} />
@@ -256,7 +292,7 @@ export function ReportView({
           </button>
           <button
             type="button"
-            className="esr-icon-button"
+            className="esr-icon-button esr-shortcuts-button"
             onClick={() => setShowHelp((open) => !open)}
             aria-label="Keyboard shortcuts"
             aria-expanded={showHelp}
