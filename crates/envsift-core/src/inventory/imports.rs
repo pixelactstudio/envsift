@@ -21,7 +21,7 @@ const ASSETS: &[&str] = &[
 ];
 
 /// The code of libraries that apps import. What the manifest of an app names is not in here.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Imported {
     /// For each file the apps that run it, as positions in the workspace.
     pub files: HashMap<String, BTreeSet<usize>>,

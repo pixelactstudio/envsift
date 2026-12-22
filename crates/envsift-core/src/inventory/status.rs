@@ -162,9 +162,8 @@ impl Inventory {
         };
         let is_direct = readers.iter().any(|reader| reader.direct);
         let readers = readers.iter().filter(|it| it.direct == is_direct);
-        let lacks_it = |app: &&'a App| {
-            self.runs_code(app, package, file) && self.source(app, name).is_none()
-        };
+        let lacks_it =
+            |app: &&'a App| self.runs_code(app, package, file) && self.source(app, name).is_none();
         let apps = readers.map(|reader| reader.app);
         apps.filter(lacks_it).collect()
     }

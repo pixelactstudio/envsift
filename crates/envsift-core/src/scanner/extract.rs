@@ -820,33 +820,46 @@ pub(super) fn names(group: Group, text: &str) -> Vec<String> {
     hits.into_iter().map(|hit| hit.name).collect()
 }
 
-/// `import { a } from "name"`, `export * from "./path"`, `require("name")` and `import("name")`.
-/// Not the imports of types, which are gone when the code runs.
+/// `from "name"`, `import "name"`, `import("name")` and `require("name")`. The words come first,
+/// so the search is fast: it runs over every file.
 static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
-        r"(?m)^[ \t]*(?:import|export)\s+(?P<type>type\s+)?[\w$*{},\s]+?\bfrom\s*",
-        r#"["'](?P<from>[^"'\s]+)["']"#,
-        r#"|^[ \t]*import\s*["'](?P<plain>[^"'\s]+)["']"#,
-        r#"|\b(?:import|require)\s*\(\s*["'](?P<call>[^"'\s]+)["']"#,
+        r#"\b(?:(?P<from>from)\s*|import\s*(?:\(\s*)?|require\s*\(\s*)"#,
+        r#"["'](?P<name>[^"'\s]+)["']"#,
     ))
 });
 
-/// What a file imports: names of packages, and paths that start with a dot.
+/// What a file imports: names of packages, and paths that start with a dot. Not the imports of
+/// types, which are gone when the code runs.
 pub(super) fn imports(language: Language, text: &str) -> Vec<String> {
     if !language.is_javascript_like() {
         return Vec::new();
     }
-    let found = IMPORT.captures_iter(text).filter(|found| {
-        let start = found.get(0).map_or(0, |all| all.start());
-        let line = text[..start].rfind('\n').map_or(0, |at| at + 1);
-        found.name("type").is_none() && !text[line..start].contains("//")
+    let found = IMPORT.captures_iter(text).filter_map(|found| {
+        let before = &text[..found.get(0)?.start()];
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        let is_import = found.name("from").is_none() || imports_code(before);
+        let name = found.name("name")?.as_str();
+        (is_import && !line.contains("//")).then(|| name.to_owned())
     });
-    let names = found.filter_map(|found| {
-        let mut names = ["from", "plain", "call"].into_iter();
-        let name = names.find_map(|name| found.name(name))?;
-        Some(name.as_str().to_owned())
+    found.collect()
+}
+
+/// Whether the text before `from` starts an import or export of more than types: `import { a }`.
+fn imports_code(before: &str) -> bool {
+    let is_in_clause = |c: char| c.is_alphanumeric() || "_$*{}, \t\r\n".contains(c);
+    let start = before.trim_end_matches(is_in_clause).len();
+    let mut lines = before[start..].lines().rev().map(str::trim_start);
+    let what = lines.find_map(|line| {
+        let what = line.strip_prefix("import");
+        let what = what.or_else(|| line.strip_prefix("export"))?;
+        what.starts_with([' ', '{', '*']).then_some(what)
     });
-    names.collect()
+    // `import type from "a"` has a default import with this name.
+    what.is_some_and(|what| {
+        let types = what.trim_start().strip_prefix("type ");
+        types.is_none_or(|types| types.trim().is_empty())
+    })
 }
 
 /// Context that every mention in a file shares, when the file decides it.
