@@ -51,9 +51,10 @@ pub fn confirm(question: &str, yes: bool) -> Result<bool, CliError> {
 
 /// Asks to pick one or more options, and returns their positions.
 pub fn choose(question: &str, options: Vec<String>) -> Result<Vec<usize>, CliError> {
+    let help = prompt::shown("space: pick · enter: go on · type to search");
     let answer = MultiSelect::new(question, options)
         .with_page_size(ROWS)
-        .with_help_message("space: pick · enter: go on · type to search")
+        .with_help_message(&help)
         .with_validator(is_picked)
         .with_formatter(&|picked| format!("{} picked", picked.len()))
         .raw_prompt();

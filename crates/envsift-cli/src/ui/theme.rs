@@ -116,7 +116,8 @@ impl Theme {
         ascii(sign).filter(|_| self.is_ascii).unwrap_or(sign)
     }
 
-    fn readable(self, text: &str) -> String {
+    /// Text as this terminal shows it.
+    pub(super) fn readable(self, text: &str) -> String {
         if !self.is_ascii {
             return text.to_owned();
         }
@@ -379,6 +380,8 @@ mod tests {
         let piped = page.render(Theme::detect(false, false, &locale), 60);
         assert_eq!(piped, page.to_plain(60));
         assert_eq!(shown.lines().count(), piped.lines().count());
+        let help = Theme::detect(false, true, &locale).readable("↑↓ to move · esc: skip");
+        assert_eq!(help, "^v to move . esc: skip");
     }
 
     #[test]

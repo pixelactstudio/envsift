@@ -5,7 +5,8 @@
 //! [`CliError::next_step`](crate::error::CliError::next_step).
 //!
 //! For validation or suggestions build an `inquire` prompt directly. It has the same look, and
-//! [`answer`] turns its result into ours.
+//! [`answer`] turns its result into ours. `inquire` prints texts as they are, so help lines and
+//! options with signs in them go through [`shown`].
 
 use std::fmt::Display;
 use std::io::{self, IsTerminal};
@@ -32,7 +33,13 @@ pub fn confirm(question: &str, default: bool) -> Result<bool, CliError> {
 /// Asks to pick one option. Typing filters the list.
 pub fn select<T: Display>(question: &str, options: Vec<T>) -> Result<T, CliError> {
     ready(question)?;
-    answer(Select::new(question, options).prompt())
+    // The words of `inquire`, whose arrows do not arrive in every terminal.
+    let help = shown("↑↓ to move, enter to select, type to filter");
+    answer(
+        Select::new(question, options)
+            .with_help_message(&help)
+            .prompt(),
+    )
 }
 
 /// Asks for a line of text. Enter picks `default`, if there is one.
@@ -52,6 +59,11 @@ pub fn hidden(question: &str) -> Result<Zeroizing<String>, CliError> {
         .without_confirmation()
         .with_display_mode(PasswordDisplayMode::Hidden);
     answer(prompt.prompt()).map(Zeroizing::new)
+}
+
+/// The text of a prompt as this terminal shows it.
+pub fn shown(text: &str) -> String {
+    Theme::stderr().readable(text)
 }
 
 /// Turns the result of an `inquire` prompt into ours. Esc and Ctrl-C become the error kind
