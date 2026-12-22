@@ -14,7 +14,7 @@ use crate::ops::git::Git;
 use crate::ops::history::{self, CommittedFile, Reach};
 use crate::output::Output;
 use crate::share::prompt::interactive;
-use crate::ui::{Page, Text, dim, plural, strong};
+use crate::ui::{Page, dim, plural, strong};
 
 /// Commits listed for one file.
 const LISTED_COMMITS: usize = 10;
@@ -265,7 +265,7 @@ fn file_page(files: &[CommittedFile]) -> Page {
                     None => String::new(),
                 };
                 let what = format!("  {}  {masked}{used}", leak.label);
-                page.line(Text::from("  ") + variable + what);
+                page.item("  ", variable + what);
             }
         }
         if file.unread > 0 {
@@ -362,7 +362,10 @@ fn print_checklist(output: Output, checklist: &Checklist) {
     let note = format!("{pending} left, saved in {STATE_PATH}");
     page.section("Rotation checklist", &note);
     for item in &checklist.items {
-        page.line(checklist_line(item));
+        // The box, then what wraps below itself.
+        let line = checklist_line(item);
+        let (checkbox, text) = line.split_at(4);
+        page.item(checkbox, text);
     }
     if pending > 0 {
         let how = "Tick one off once it is rotated: envsift panic done <VARIABLE>";

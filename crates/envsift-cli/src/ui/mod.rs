@@ -170,6 +170,17 @@ impl Page {
         self.last = Last::Line;
     }
 
+    /// Adds a line behind a sign such as `✗ `, like [`line`](Self::line): what wraps stays below
+    /// the text, not below the sign.
+    pub fn item(&mut self, sign: impl Into<Text>, text: impl Into<Text>) {
+        let block = blocks::Item {
+            sign: sign.into(),
+            text: text.into(),
+        };
+        self.push(self.last == Last::Block, block);
+        self.last = Last::Line;
+    }
+
     /// Whether nothing was added.
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()

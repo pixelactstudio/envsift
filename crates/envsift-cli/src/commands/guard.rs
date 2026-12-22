@@ -614,7 +614,7 @@ fn issues(checked: &Checked, top: &Path) -> Page {
         }
         page.section(title, &plural(issues.len(), "finding"));
         for issue in issues.iter().take(LISTED) {
-            page.line(describe(issue, tone, top));
+            page.item(mark(tone) + " ", describe(issue, top));
         }
         if issues.len() > LISTED {
             let hidden = issues.len() - LISTED;
@@ -625,7 +625,7 @@ fn issues(checked: &Checked, top: &Path) -> Page {
     page
 }
 
-fn describe(issue: &Issue, tone: Tone, top: &Path) -> Text {
+fn describe(issue: &Issue, top: &Path) -> Text {
     let place = match issue.line {
         // No link for an older commit or a message: it would not lead to that line.
         Some(line) if issue.commit.is_none() && top.join(&issue.path).is_file() => {
@@ -634,7 +634,7 @@ fn describe(issue: &Issue, tone: Tone, top: &Path) -> Text {
         Some(line) => Text::from(format!("{}:{line}", issue.path)),
         None => Text::from(&issue.path),
     };
-    let mut text = mark(tone) + " " + place + ": " + issue.label.as_str();
+    let mut text = place + ": " + issue.label.as_str();
     if let Some(masked) = &issue.masked {
         text += format!(" ({masked})");
     }
@@ -773,7 +773,7 @@ mod tests {
         };
         let line = |issue: &Issue| {
             let mut page = Page::new();
-            page.line(describe(issue, Tone::Bad, Path::new("/repo")));
+            page.item(mark(Tone::Bad) + " ", describe(issue, Path::new("/repo")));
             page.to_plain(80)
         };
         assert_eq!(line(&issue), "✗ .env: env file with real values\n");

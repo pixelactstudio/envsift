@@ -63,6 +63,20 @@ impl Block for Pairs {
     }
 }
 
+/// A line behind its sign, for [`Page::item`](super::Page::item).
+pub(super) struct Item {
+    pub(super) sign: Text,
+    pub(super) text: Text,
+}
+
+impl Block for Item {
+    fn lines(&self, width: usize) -> Vec<Text> {
+        let column = self.sign.width();
+        let text = self.text.lines(inset(width, column));
+        hang(&self.sign, &spaces(column), text)
+    }
+}
+
 /// Things inside other things:
 ///
 /// ```text
@@ -278,6 +292,15 @@ mod tests {
         assert_eq!(plain(&callout, 80), expected);
         let empty = Callout::new(Tone::Dim, "Nothing here");
         assert_eq!(plain(&empty, 80), ["┃ Nothing here"]);
+    }
+
+    #[test]
+    fn keeps_wrapped_lines_below_the_text_of_an_item() {
+        let item = Item {
+            sign: "✗ ".into(),
+            text: "one two three".into(),
+        };
+        assert_eq!(plain(&item, 9), ["✗ one two", "  three"]);
     }
 
     #[test]
