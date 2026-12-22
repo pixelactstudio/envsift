@@ -204,6 +204,14 @@ impl Turbo {
         self.package(dir).is_some()
     }
 
+    /// Whether any list for the package in `dir` has a name. A project without one does not use
+    /// the lists.
+    pub fn has_lists(&self, dir: &str) -> bool {
+        let lists = self.package(dir).into_iter().flat_map(|it| &it.lists);
+        let mut parts = lists.flat_map(|list| &list.parts);
+        parts.any(|(_, names)| !names.is_empty())
+    }
+
     /// Whether the package runs in turbo's loose mode, where tasks get every variable and lists
     /// only matter for the cache.
     pub fn is_loose(&self, dir: &str) -> bool {

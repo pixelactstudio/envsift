@@ -451,7 +451,7 @@ impl Rules {
 }
 
 /// Whether `segment` appears in `name` bounded by `_` or the ends of the name.
-fn contains_segment(name: &str, segment: &str) -> bool {
+pub(crate) fn contains_segment(name: &str, segment: &str) -> bool {
     name.match_indices(segment).any(|(start, _)| {
         let end = start + segment.len();
         let before_ok = start == 0 || name.as_bytes()[start - 1] == b'_';

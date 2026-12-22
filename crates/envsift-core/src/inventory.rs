@@ -5,6 +5,8 @@
 //! mentioned. [`Inventory`] puts the two together. Code in a shared package runs in every app that
 //! depends on the package, so each of those apps counts as a [`Reader`].
 
+mod status;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
@@ -12,8 +14,9 @@ use std::sync::{Mutex, PoisonError};
 
 use aho_corasick::AhoCorasick;
 use ignore::{WalkBuilder, WalkState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+pub use self::status::{AppSource, Misspelled, Status, Unread};
 use crate::automatic;
 use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::needs::{self, Need};
@@ -29,7 +32,7 @@ use crate::workspace::{App, Workspace};
 const TEAM_FOLDER: &str = ".envsift";
 
 /// A place in a file of the repository.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Place {
     /// Path relative to the root of the workspace, with `/` separators.
     pub file: String,
@@ -90,6 +93,8 @@ pub struct Inventory {
     by_name: BTreeMap<String, Vec<usize>>,
     /// For each package the apps that run its code, as positions in `workspace.apps`.
     runs_in: Vec<Vec<usize>>,
+    /// For each app the assignment it gets for each name.
+    sources: Vec<BTreeMap<String, Place>>,
 }
 
 impl Inventory {
@@ -122,6 +127,7 @@ impl Inventory {
         Self {
             team: team_names(&workspace),
             turbo: Turbo::read(&workspace),
+            sources: status::sources(&workspace),
             workspace,
             usages: scanned.usages,
             files_scanned: scanned.files_scanned,
@@ -242,12 +248,27 @@ impl Inventory {
             .collect()
     }
 
+    /// Whether there is a template but no env file with values yet.
+    pub fn is_fresh_clone(&self) -> bool {
+        let files = &self.workspace.env_files;
+        !files.is_empty() && files.iter().all(EnvFile::is_example)
+    }
+
+    /// Templates that list `name`, sorted by path and without links.
+    pub fn listed_in(&self, name: &str) -> Vec<Place> {
+        let files = self.workspace.env_files.iter();
+        files
+            .filter(|file| file.is_example() && !file.is_link())
+            .filter_map(|file| place_in(file, name))
+            .collect()
+    }
+
     /// Names that an env file or a template has but that nothing in the repository seems to read,
     /// with every place that lists them. Names that a system or a library reads by itself are not
     /// among them, and neither is a name that appears anywhere in the code, for example in a
     /// schema that the scanner does not understand. Files that only containers get are left out.
-    pub fn unread(&self) -> BTreeMap<&str, Vec<Place>> {
-        let mut unread: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
+    pub fn unread(&self) -> Unread<'_> {
+        let mut unread = Unread::new();
         let files = self.workspace.env_files.iter();
         for file in files.filter(|file| !file.is_link() && !self.is_for_containers(file)) {
             for entry in file.document.unique_entries() {
@@ -293,7 +314,7 @@ impl Inventory {
     }
 
     /// Which of the names are used by another value, as in `URL=http://$HOST`.
-    fn references_in_env_files(&self, names: &BTreeMap<&str, Vec<Place>>) -> BTreeSet<String> {
+    fn references_in_env_files(&self, names: &Unread<'_>) -> BTreeSet<String> {
         let files = self.workspace.env_files.iter();
         let entries = files.flat_map(|file| &file.document.entries);
         let with_reference = entries.filter(|entry| entry.value.contains('$'));
@@ -303,6 +324,11 @@ impl Inventory {
             .map(str::to_owned)
             .collect()
     }
+}
+
+/// How an app is written in output and after `--app`: its folder, `.` for the root.
+pub fn label(app: &App) -> &str {
+    if app.dir.is_empty() { "." } else { &app.dir }
 }
 
 /// The package a file belongs to: the closest one above it. The first one is the root.
@@ -579,10 +605,25 @@ mod tests {
 
     #[test]
     fn knows_what_turbo_does_not_list() {
-        let (_dir, inventory) = inventory();
+        let (dir, inventory) = inventory();
         let web = inventory.workspace.app("apps/web").unwrap();
         assert!(!inventory.is_missing_in_turbo(web, "DATABASE_URL"));
         assert!(inventory.is_missing_in_turbo(web, "WEB_KEY"));
+
+        let missing = |inventory: &Inventory| {
+            let readers = inventory.readers("WEB_KEY");
+            inventory.not_in_turbo("WEB_KEY", &readers).len()
+        };
+        assert_eq!(missing(&inventory), 1);
+        for config in [
+            // Nobody lists names here, or turbo passes all of them on.
+            r#"{"tasks": {"build": {"outputs": ["dist/**"]}}}"#,
+            r#"{"envMode": "loose", "globalEnv": ["DATABASE_URL"]}"#,
+        ] {
+            fs::write(dir.path().join("turbo.json"), config).unwrap();
+            let inventory = Inventory::read(dir.path()).unwrap();
+            assert_eq!(missing(&inventory), 0, "{config}");
+        }
     }
 
     #[test]
