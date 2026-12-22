@@ -1,6 +1,6 @@
 //! Hook files embedded in the binary, and the environment that loads them into a child.
 //!
-//! The Node.js hook goes into `NODE_OPTIONS` (`--import <file URL>?trace=..&root=..`), the
+//! The Node.js hook goes into `NODE_OPTIONS` (`--import <file URL>?<trace file>,<root>`), the
 //! Python hook into `PYTHONPATH` (as `sitecustomize.py`) and, on Linux, the native shim into
 //! `LD_PRELOAD`.
 
@@ -186,25 +186,38 @@ where
 
 /// `--import <hook URL>`. The query carries the paths to processes started with a filtered
 /// environment: Turborepo's strict mode keeps `NODE_OPTIONS` and drops the trace variables.
+/// A comma separates them because `&` would end the command for `cmd.exe` in a script that
+/// expands `%NODE_OPTIONS%`.
 fn node_flag(hook: &Path, trace_file: &Path, root: &Path) -> String {
-    let mut flag = format!("--import {}?trace=", file_url(hook));
+    let mut flag = format!("--import {}?", file_url(hook));
     percent_encode(&trace_file.to_string_lossy(), &mut flag);
-    flag.push_str("&root=");
+    flag.push(',');
     percent_encode(&root.to_string_lossy(), &mut flag);
     flag
 }
 
-/// Appends the hook's flag to `NODE_OPTIONS`, once.
+/// Appends the hook's flag to `NODE_OPTIONS`, in place of an outer `envsift trace`'s: that
+/// hook would load first and keep this one from starting.
 fn node_options(existing: Option<OsString>, flag: &str) -> OsString {
-    match existing.filter(|value| !value.is_empty()) {
-        Some(value) if value.to_string_lossy().contains(flag) => value,
-        Some(mut value) => {
-            value.push(" ");
-            value.push(flag);
-            value
+    let mut value = existing.unwrap_or_default();
+    let text = value.to_string_lossy().into_owned();
+    let hook = format!("/{NODE_HOOK_FILE}?");
+    if text.contains(&hook) {
+        let mut kept: Vec<&str> = Vec::new();
+        for word in text.split(' ') {
+            if !word.contains(&hook) {
+                kept.push(word);
+            } else if kept.last() == Some(&"--import") {
+                kept.pop();
+            }
         }
-        None => OsString::from(flag),
+        value = kept.join(" ").into();
     }
+    if !value.is_empty() {
+        value.push(" ");
+    }
+    value.push(flag);
+    value
 }
 
 /// Puts the Python hook directory first on `PYTHONPATH`.
@@ -274,7 +287,7 @@ mod tests {
         let trace = Path::new("/my app/t+r.jsonl");
         let flag = node_flag(hook, trace, Path::new("/my app"));
         let expected = "--import file:///cache/envsift-trace.mjs\
-                        ?trace=/my%20app/t%2Br.jsonl&root=/my%20app";
+                        ?/my%20app/t%2Br.jsonl,/my%20app";
         assert_eq!(flag, expected);
         assert_eq!(node_options(None, &flag), expected);
         let existing = OsString::from("--max-old-space-size=64");
@@ -282,6 +295,10 @@ mod tests {
         let appended = format!("--max-old-space-size=64 {flag}");
         assert_eq!(combined, appended.as_str());
         assert_eq!(node_options(Some(combined.clone()), &flag), combined);
+        let inner = node_flag(hook, Path::new("/inner.jsonl"), Path::new("/my app"));
+        let nested = node_options(Some(combined), &inner);
+        let replaced = format!("--max-old-space-size=64 {inner}");
+        assert_eq!(nested, replaced.as_str());
     }
 
     #[test]

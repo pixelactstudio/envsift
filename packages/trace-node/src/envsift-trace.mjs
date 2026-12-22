@@ -1,7 +1,7 @@
 // EnvSift trace hook for Node.js.
 //
 // `envsift trace` loads this file with
-// NODE_OPTIONS="--import <file URL>?trace=<file>&root=<project>". The query
+// NODE_OPTIONS="--import <file URL>?<trace file>,<project root>". The query
 // survives tools that start tasks with a filtered environment (Turborepo keeps
 // NODE_OPTIONS but drops other variables); ENVSIFT_TRACE_FILE and
 // ENVSIFT_TRACE_ROOT are the fallback.
@@ -29,11 +29,15 @@ const STACK_LIMIT = 20
 const INSTALLED = Symbol.for("envsift.trace.installed")
 const HOOK_URL = import.meta.url
 const HOOK_FILE = fileURLToPath(HOOK_URL)
-const HOOK_PARAMS = new URL(HOOK_URL).searchParams
+// `?<trace file>,<project root>`, each percent-encoded.
+const [QUERY_TRACE, QUERY_ROOT] = new URL(HOOK_URL).search
+  .slice(1)
+  .split(",")
+  .map(decodeURIComponent)
 const { openSync, realpathSync, writeSync } = fs
 const originalReadFileSync = fs.readFileSync
 const ROOT = realPath(
-  HOOK_PARAMS.get("root") || process.env[TRACE_ROOT_ENV] || process.cwd()
+  QUERY_ROOT || process.env[TRACE_ROOT_ENV] || process.cwd()
 )
 
 // Property names that runtimes and libraries probe on any object. They only
@@ -149,8 +153,13 @@ function describeFile(file) {
 }
 
 // Which part of Node.js sits between `process.env` and the code that called it.
+// A child process or a worker that gets the environment is a `spawn`.
 function internalFrame(file, via) {
-  if (via === "spawn" || file.includes("child_process")) {
+  if (
+    via === "spawn" ||
+    file.includes("child_process") ||
+    file.includes("internal/worker")
+  ) {
     return "spawn"
   }
   return via ?? (file.includes("internal/modules/") ? "modules" : "node")
@@ -332,6 +341,7 @@ export function createEnvProxy(target, recorder, findCaller = captureCaller) {
   function partOfListing(trap, caller) {
     return (
       listing !== null &&
+      listing.via === caller.via &&
       listing.by === caller.by &&
       listing.file === caller.file &&
       listing.line === caller.line &&
@@ -528,7 +538,7 @@ export function install(traceFile) {
   return state
 }
 
-const traceFile = HOOK_PARAMS.get("trace") || process.env[TRACE_FILE_ENV]
+const traceFile = QUERY_TRACE || process.env[TRACE_FILE_ENV]
 if (traceFile) {
   try {
     install(traceFile)

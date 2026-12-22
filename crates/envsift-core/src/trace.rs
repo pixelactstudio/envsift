@@ -170,14 +170,21 @@ impl CallerKind {
 }
 
 /// Folders that only package managers are installed in.
-const PACKAGE_MANAGER_DIRS: [&str; 7] = [
+const PACKAGE_MANAGER_DIRS: [&str; 12] = [
     "/node_modules/npm/",
     "/node_modules/pnpm/",
     "/node_modules/yarn/",
     "/node_modules/corepack/",
     "/corepack/v1/",
     "/pnpm/.tools/",
+    // Volta.
     "/tools/image/npm/",
+    "/tools/image/pnpm/",
+    "/tools/image/yarn/",
+    // Debian (distribution packages only, npm's dependencies among them) and Homebrew.
+    "/usr/share/nodejs/",
+    "/usr/share/yarn/",
+    "/Cellar/yarn/",
 ];
 
 /// Whether a caller file belongs to a package manager. The hooks write paths outside the
@@ -190,10 +197,14 @@ fn is_package_manager(file: &str) -> bool {
 
 /// Packages that load env files into the environment, and whether they copy the whole
 /// environment while doing so. Reading the variables of those files is their job.
-const LOADERS: [(&str, bool); 14] = [
+const LOADERS: [(&str, bool); 18] = [
     ("dotenv", false),
     ("python-dotenv", false),
+    ("python-decouple", false),
     ("django-environ", false),
+    ("c12", true),
+    ("dotenv-safe", true),
+    ("dotenv-webpack", true),
     ("dotenv-cli", true),
     ("dotenv-expand", true),
     ("dotenv-flow", true),
@@ -317,7 +328,7 @@ pub struct UnexpectedRead {
 }
 
 /// What a package did that an allow file records: a read of a watched variable (a secret, or
-/// one of the project's own), or listing every variable.
+/// one of the project's own), listing every variable, or opening an env file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Access {
@@ -325,11 +336,15 @@ pub struct Access {
     pub package: String,
     /// `node` for npm packages, `python` for Python distributions.
     pub runtime: Runtime,
-    /// The variable read, or none when the package listed every variable.
+    /// The variable read, or none when the package can see all of them: it listed every
+    /// variable, or opened an env file.
     pub variable: Option<String>,
-    /// A listing, or a secret the package's name gives it no reason to read.
+    /// The env file the package opened itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_file: Option<String>,
+    /// A listing, an env file, or a secret the package's name gives it no reason to read.
     pub unexpected: bool,
-    /// Number of reads or listings.
+    /// Number of reads, listings or loads.
     pub count: u64,
     /// Where it first happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -564,6 +579,7 @@ impl Total {
             package: package.to_owned(),
             runtime,
             variable: variable.map(str::to_owned),
+            env_file: None,
             unexpected,
             count: self.count,
             file: self.file.clone(),
@@ -713,12 +729,38 @@ impl Totals {
             (*caller == CallerKind::Package && watched)
                 .then(|| total.access(by, *runtime, Some(variable), unexpected))
         });
-        let mut accesses: Vec<Access> = listings.chain(reads).collect();
+        let accesses = listings.chain(self.opened_env_files()).chain(reads);
+        let mut accesses: Vec<Access> = accesses.collect();
         accesses.sort_by(|a, b| {
             let left = (&a.package, a.runtime, &a.variable);
             left.cmp(&(&b.package, b.runtime, &b.variable))
         });
         accesses
+    }
+
+    /// Env files that packages opened themselves, which shows them every variable in one.
+    /// Loading them is what a known loader is for, and a file in a package's own folder is
+    /// not the project's.
+    fn opened_env_files(&self) -> impl Iterator<Item = Access> {
+        self.loads.iter().filter_map(|((file, by, runtime), total)| {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            let reviewed = CallerKind::of(by, *runtime) == CallerKind::Package
+                && loader(by).is_none()
+                && environment_of(name) != "example"
+                && !file.contains("node_modules/")
+                && !file.contains("site-packages/");
+            reviewed.then(|| Access {
+                package: by.clone(),
+                runtime: *runtime,
+                variable: None,
+                env_file: Some(file.clone()),
+                unexpected: true,
+                count: total.count,
+                file: None,
+                line: None,
+                version: None,
+            })
+        })
     }
 
     fn read_summaries(&self) -> Vec<ReadSummary> {
@@ -1249,6 +1291,24 @@ mod tests {
     }
 
     #[test]
+    fn a_package_that_opens_an_env_file_sees_all_of_it() {
+        let events = vec![
+            load(".env", "dotenv", 1, &["PORT"]),
+            load(".env", "app", 2, &["PORT"]),
+            load(".env.example", "env-docs", 3, &["PORT"]),
+            load("node_modules/fixtures/.env", "fixtures", 4, &["PORT"]),
+            load(".env.local", "tiny-analytics", 5, &["PORT"]),
+        ];
+        let summary = summarize(&events, std::iter::empty(), None);
+        let found: Vec<_> = summary
+            .accesses
+            .iter()
+            .map(|a| (a.package.as_str(), a.env_file.as_deref(), a.unexpected))
+            .collect();
+        assert_eq!(found, [("tiny-analytics", Some(".env.local"), true)]);
+    }
+
+    #[test]
     fn keeps_package_managers_apart() {
         let global = "/usr/lib/node_modules/npm/node_modules/@npmcli/config/lib/index.js";
         let windows = "C:/Program Files/nodejs/node_modules/npm/lib/cli.js";
@@ -1260,6 +1320,12 @@ mod tests {
                 "app",
                 "/home/x/.cache/node/corepack/v1/pnpm/9/dist/pnpm.cjs",
             ),
+            read_from(
+                "YARN_TOKEN",
+                "app",
+                "/home/x/.volta/tools/image/yarn/1.22.22/lib/cli.js",
+            ),
+            read_from("DEB_TOKEN", "app", "/usr/share/nodejs/npm/lib/cli.js"),
             // A project that depends on npm itself.
             read_from("API_TOKEN", "npm", "node_modules/npm/index.js"),
         ];
@@ -1268,7 +1334,7 @@ mod tests {
             .reads
             .iter()
             .filter(|r| r.caller == CallerKind::Tool);
-        assert_eq!(tools.count(), 3, "{summary:?}");
+        assert_eq!(tools.count(), 5, "{summary:?}");
         assert_eq!(summary.accesses.len(), 1);
         assert_eq!(summary.accesses[0].variable.as_deref(), Some("API_TOKEN"));
         let report = summary.to_report();

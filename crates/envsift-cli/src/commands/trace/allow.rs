@@ -16,7 +16,7 @@ use crate::error::CliError;
 /// Where the allow file lives unless a path is given.
 pub const DEFAULT_ALLOW_FILE: &str = ".envsift/packages.toml";
 
-/// Entry that lets a package list every variable, and so read any of them.
+/// Entry that lets a package see every variable: list them, or open an env file.
 const ANY: &str = "*";
 
 /// Version of the file format.
@@ -24,7 +24,7 @@ const VERSION: u32 = 1;
 
 const HEADER: &str = "\
 # Which package may read which variable. `envsift trace --check` fails on anything
-# else; `--save` adds what a run did. \"*\" lets a package list them all.
+# else; `--save` adds what a run did. \"*\" lets a package see them all.
 # Saving rewrites this file, so comments are not kept.
 ";
 
@@ -158,6 +158,7 @@ mod tests {
             package: package.to_owned(),
             runtime: Runtime::Node,
             variable: variable.map(str::to_owned),
+            env_file: None,
             unexpected: false,
             count: 1,
             file: None,

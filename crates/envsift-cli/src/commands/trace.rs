@@ -12,12 +12,11 @@ mod hooks;
 mod print;
 mod versions;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anstream::eprintln;
 use clap::Args;
 use envsift_core::envfiles;
 use envsift_core::trace::{self, Access, TraceSummary};
@@ -35,9 +34,11 @@ const NATIVE_DISABLED: &str = "Native tracing is off (ENVSIFT_TRACE_LIB is empty
 const NATIVE_UNSUPPORTED: &str = "Native tracing needs Linux; tracing Node.js and Python only.";
 
 /// A check or a save of a run without a hooked process would say nothing is wrong.
-const NOTHING_TRACED: &str = "nothing was traced, so no package could be checked. The hooks \
-                              need a Node.js or Python process besides the package manager; \
-                              some task runners drop PYTHONPATH.";
+const NOTHING_TRACED: &str = "nothing was traced, so no package could be checked";
+const NOTHING_TRACED_WHY: &str = "The hooks need a Node.js or Python process besides the package \
+                                  manager, and some task runners drop PYTHONPATH.";
+const NOTHING_TRACED_NEXT: &str =
+    "trace the command that starts your app, such as `node app.js`";
 
 /// Arguments for `envsift trace`.
 #[derive(Debug, Clone, Args)]
@@ -128,9 +129,8 @@ pub fn run(ctx: &Context, args: &TraceArgs) -> CommandResult {
 /// Runs the command under the hooks and sums up what it did, applying the allow file. The
 /// command's output passes through; with `--json` its standard output goes to standard error.
 pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
-    let output = ctx.output;
     let allow_path = ctx.root.join(allow_name(args));
-    let mut allow = read_allow_file(output, args, &allow_path)?;
+    let mut allow = read_allow_file(ctx, args, &allow_path)?;
 
     let trace_file = absolute(&ctx.root.join(&args.out))?;
     if let Err(error) = fs::write(&trace_file, b"") {
@@ -142,11 +142,12 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
         Ok(log) => log,
         Err(error) => return Err(CliError::io("could not read the trace file", error)),
     };
-    let (defined, documented) = env_names(&ctx.root);
-    let defined = defined.iter().map(String::as_str).collect();
-    let documented = documented.iter().map(String::as_str).collect();
+    let names = env_names(&ctx.root);
+    let defined = names.defined.iter().map(String::as_str).collect();
+    let documented = names.documented.iter().map(String::as_str).collect();
     let mut summary = trace::summarize_project(&log.events, &defined, &documented, None);
     summary.skipped_lines = log.skipped;
+    keep_expanded(&mut summary.unused, &names.expands);
     for access in &mut summary.accesses {
         access.version = versions::find(&ctx.root, access);
     }
@@ -158,7 +159,7 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
         .then(|| allow_name(args).display().to_string());
     let check = allow
         .as_ref()
-        .filter(|_| args.check.is_some())
+        .filter(|_| args.check.is_some() && traced)
         .map(|allow| {
             let denied = summary.accesses.iter().filter(|a| !allow.allows(a));
             Check {
@@ -224,7 +225,7 @@ fn allow_name(args: &TraceArgs) -> &Path {
 /// Reads the allow file before the command runs, so a missing or broken one fails fast. A
 /// plain run only uses the file to leave out what was accepted, and warns when it cannot.
 fn read_allow_file(
-    output: Output,
+    ctx: &Context,
     args: &TraceArgs,
     path: &Path,
 ) -> Result<Option<AllowFile>, CliError> {
@@ -232,11 +233,12 @@ fn read_allow_file(
     if args.check.is_some() {
         return match found? {
             Some(file) => Ok(Some(file)),
-            None => Err(CliError::Usage(format!(
-                "there is no {} to check against; create it with \
-                 `envsift trace --save -- <command>`",
-                allow_name(args).display()
-            ))),
+            None => {
+                let file = allow_name(args).display();
+                let message = format!("there is no {file} to check against");
+                let create = format!("create it with `{}`", suggest(ctx, args, "--save"));
+                Err(CliError::Usage(message).next_step(create))
+            }
         };
     }
     if args.save.is_some() {
@@ -245,7 +247,7 @@ fn read_allow_file(
     match found {
         Ok(file) => Ok(file),
         Err(error) => {
-            output.warn(&error.to_string());
+            ctx.output.warn(&error.to_string());
             Ok(None)
         }
     }
@@ -267,33 +269,34 @@ fn save(allow: &mut AllowFile, path: &Path, accesses: &[Access]) -> Result<Saved
     Ok(Saved { added })
 }
 
-/// Prints the result: JSON on stdout, or text on stderr.
+/// Prints the result: JSON on stdout, or a page on stderr, which leaves stdout to the command.
 fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliError> {
     let output = ctx.output;
     if output.is_json() {
         return output.json(data);
     }
-    let file = args.check.as_deref().or(args.save.as_deref());
-    let file = file.filter(|file| *file != Path::new(DEFAULT_ALLOW_FILE));
-    let again = |flag| print::command_line(flag, &ctx.root, file, &args.command);
     let view = print::View {
+        root: ctx.root.clone(),
         trace_file: args.out.display().to_string(),
         allow_file: allow_name(args).display().to_string(),
-        save: again("--save"),
-        check: again("--check"),
+        save: suggest(ctx, args, "--save"),
+        check: suggest(ctx, args, "--check"),
+        verbose: output.is_verbose(),
     };
-    let lines = if output.is_quiet() {
+    let page = if output.is_quiet() {
         print::failures(data, &view)
     } else {
-        print::render(data, &view)
+        print::page(data, &view)
     };
-    for line in lines {
-        eprintln!("{line}");
-    }
-    for line in print::noise(&data.summary) {
-        output.detail(&line);
-    }
+    output.stderr_page(&page);
     Ok(())
+}
+
+/// The command that runs this again with `flag`.
+fn suggest(ctx: &Context, args: &TraceArgs, flag: &str) -> String {
+    let file = args.check.as_deref().or(args.save.as_deref());
+    let file = file.filter(|file| *file != Path::new(DEFAULT_ALLOW_FILE));
+    print::command_line(flag, &ctx.root, file, &args.command)
 }
 
 /// The command's exit code wins; then a run that could not be checked, then violations.
@@ -303,10 +306,9 @@ fn status(args: &TraceArgs, data: &TraceData) -> CommandResult {
     }
     let must_trace = args.check.is_some() || args.save.is_some();
     if must_trace && data.summary.hooked == 0 {
-        return Err(CliError::Failed {
-            kind: "trace_empty",
-            message: NOTHING_TRACED.to_owned(),
-        });
+        let error = CliError::failed("trace_empty", NOTHING_TRACED);
+        let error = error.why(NOTHING_TRACED_WHY);
+        return Err(error.next_step(NOTHING_TRACED_NEXT));
     }
     let failed = |check: &Check| !check.violations.is_empty();
     if data.check.as_ref().is_some_and(failed) {
@@ -345,19 +347,56 @@ fn note_native(output: Output, native: &Native) {
     }
 }
 
-/// Names in the project's env files: those defined, and those only templates document.
-fn env_names(root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut defined = BTreeSet::new();
-    let mut documented = BTreeSet::new();
+/// What the project's env files say about names.
+#[derive(Debug, Default)]
+struct EnvNames {
+    /// Defined in an env file.
+    defined: BTreeSet<String>,
+    /// Documented in a template such as `.env.example`.
+    documented: BTreeSet<String>,
+    /// The names that a defined name's value expands, as in `URL=postgres://${DB_USER}@db`.
+    expands: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn env_names(root: &Path) -> EnvNames {
+    let mut names = EnvNames::default();
     for file in envfiles::discover(root).unwrap_or_default() {
-        let names = if file.is_example() {
-            &mut documented
-        } else {
-            &mut defined
-        };
-        names.extend(file.document.keys().into_iter().map(str::to_owned));
+        if file.is_example() {
+            let keys = file.document.keys().into_iter().map(str::to_owned);
+            names.documented.extend(keys);
+            continue;
+        }
+        for entry in &file.document.entries {
+            names.defined.insert(entry.key.clone());
+            let expands = names.expands.entry(entry.key.clone()).or_default();
+            expands.extend(expanded(&entry.value).map(str::to_owned));
+        }
     }
-    (defined, documented)
+    names
+}
+
+/// The names a value expands: `$NAME` and `${NAME}`, those in defaults included.
+fn expanded(value: &str) -> impl Iterator<Item = &str> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    value.split('$').skip(1).filter_map(move |rest| {
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
+        let name = rest.split(|c| !word(c)).next().unwrap_or_default();
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+/// Takes out of `unused` the names that a used variable's value expands: code that reads the
+/// whole URL needs the parts it is built from.
+fn keep_expanded(unused: &mut Vec<String>, expands: &BTreeMap<String, BTreeSet<String>>) {
+    let needed = |unused: &[String]| {
+        unused.iter().position(|name| {
+            let mut users = expands.iter().filter(|(_, names)| names.contains(name));
+            users.any(|(user, _)| !unused.contains(user))
+        })
+    };
+    while let Some(index) = needed(unused) {
+        unused.remove(index);
+    }
 }
 
 #[cfg(test)]
@@ -377,10 +416,22 @@ mod tests {
         fs::write(root.join("apps/web/.env.local"), "C=3\n").unwrap();
         fs::write(root.join(".env.example"), "EXAMPLE=\n").unwrap();
         fs::write(root.join(".envrc"), "export D=4\n").unwrap();
-        let (defined, documented) = env_names(root);
-        assert_eq!(defined, set(["A", "B", "C"]));
-        assert_eq!(documented, set(["EXAMPLE"]));
-        assert_eq!(env_names(&root.join("missing")), (set([]), set([])));
+        let names = env_names(root);
+        assert_eq!(names.defined, set(["A", "B", "C"]));
+        assert_eq!(names.documented, set(["EXAMPLE"]));
+        let missing = env_names(&root.join("missing"));
+        assert_eq!(missing.defined, set([]));
+    }
+
+    #[test]
+    fn keeps_the_parts_of_a_used_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = "DB_USER=a\nDB_HOST=b\nOLD=$DB_USER\n\
+                   DB_URL=postgres://${DB_USER}@${HOST:-$DB_HOST}\n";
+        fs::write(dir.path().join(".env"), env).unwrap();
+        let mut unused = ["DB_HOST", "DB_USER", "OLD"].map(str::to_owned).to_vec();
+        keep_expanded(&mut unused, &env_names(dir.path()).expands);
+        assert_eq!(unused, ["OLD"]);
     }
 
     #[test]

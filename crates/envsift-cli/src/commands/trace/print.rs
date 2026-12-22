@@ -1,32 +1,24 @@
-//! Human-readable trace output. What needs a look comes first: a failed check, or packages
-//! that can see secrets. Then what loaded and who read what. Runtime and package manager noise
-//! is counted, and listed only with `--verbose`.
+//! What `envsift trace` shows. What needs a look comes first: a failed check, or packages that
+//! can see secrets. Then what loaded and who read what. What runtimes and package managers read
+//! for themselves is counted, and listed only with `--verbose`.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use envsift_core::trace::{
     Access, CallerKind, CallerSummary, TraceSummary, is_env_loader, is_sensitive_name,
 };
-use owo_colors::OwoColorize;
 
 use super::{Check, Saved, TraceData};
+use crate::ui::{Callout, Page, Pairs, Text, Tone, dim, location, mark, next_step, strong};
 
 /// Names shown per list before "and N more".
 const MAX_NAMES: usize = 8;
 
-/// Lines are wrapped to fit this many columns.
-const WIDTH: usize = 80;
-
-/// Longest caller name the reads table makes room for.
-const MAX_LABEL: usize = 24;
-
-/// Shown when the hooks recorded nothing.
-const NOTHING_RECORDED: &str = "No env access was recorded. envsift traces Node.js, Python \
-                                and, on Linux, native programs.";
-
 /// What the renderer needs besides the data.
 pub struct View {
+    /// The project root, which file locations are relative to.
+    pub root: PathBuf,
     /// The trace file as the user named it.
     pub trace_file: String,
     /// The allow file as the user named it.
@@ -35,6 +27,8 @@ pub struct View {
     pub save: String,
     /// The command that checks a run against the allow file.
     pub check: String,
+    /// Whether to list what is otherwise only counted.
+    pub verbose: bool,
 }
 
 /// `envsift trace <flag> [FILE] -- <command>`, ready to paste.
@@ -63,144 +57,151 @@ fn quote(word: &str) -> String {
     }
 }
 
-/// Renders the result as lines of text, with colored marks.
-pub fn render(data: &TraceData, view: &View) -> Vec<String> {
+/// The whole result.
+pub fn page(data: &TraceData, view: &View) -> Page {
     let summary = &data.summary;
-    let mut lines = Vec::new();
+    let mut page = Page::new();
     if summary.events == 0 && summary.hooked == 0 {
-        lines.push(NOTHING_RECORDED.to_owned());
+        let callout = Callout::new(Tone::Dim, "No env access was recorded");
+        let detail = "envsift traces Node.js, Python and, on Linux, native programs.";
+        page.add(callout.detail(detail));
     } else {
-        let verdict = verdict(data, view);
-        if !verdict.is_empty() {
-            lines.extend(verdict);
-            lines.push(String::new());
-        }
-        lines.push(headline(summary));
-        loads(summary, &mut lines);
-        reads(summary, &mut lines);
-        changes(summary, &mut lines);
-        if !summary.unused.is_empty() {
-            let unused = capped(&summary.unused);
-            lines.extend(wrapped("Never read in this run: ", &unused));
-        }
-        let hidden = noise_names(summary).len();
-        if hidden > 0 {
-            let variables = plural(hidden, "variable", "variables");
-            lines.push(format!(
-                "Also {variables} read by Node.js, package managers and native code \
-                 (--verbose)."
-            ));
-        }
+        verdict(data, view, &mut page);
+        page.end_section();
+        page.line(headline(summary));
+        loads(summary, &mut page);
+        reads(summary, &mut page);
+        page.end_section();
+        rest(summary, view.verbose, &mut page);
     }
     if summary.skipped_lines > 0 {
         let skipped = summary.skipped_lines;
-        lines.push(format!("Skipped {skipped} unreadable trace lines."));
+        page.line(format!("Skipped {skipped} unreadable trace lines."));
     }
     let trace_file = &view.trace_file;
-    lines.push(format!("Trace saved to {trace_file}."));
-    lines.push(format!(
-        "Add it to a report: envsift report --trace {trace_file}"
-    ));
-    lines
+    page.line(dim(format!("Trace saved to {trace_file}.")));
+    let report = format!("envsift report --trace {}", quote(trace_file));
+    page.line(next_step(&report, "add it to a report"));
+    page
 }
 
 /// The part that `--quiet` still shows: what failed a check.
-pub fn failures(data: &TraceData, view: &View) -> Vec<String> {
+pub fn failures(data: &TraceData, view: &View) -> Page {
+    let mut page = Page::new();
     let failed = |check: &&Check| data.summary.hooked > 0 && !check.violations.is_empty();
-    match data.check.as_ref().filter(failed) {
-        Some(check) => check_lines(check, view),
-        None => Vec::new(),
+    if let Some(check) = data.check.as_ref().filter(failed) {
+        checked(check, view, &mut page);
     }
+    page
 }
 
-/// The most important lines: how the check or the save went, or what needs a look.
-fn verdict(data: &TraceData, view: &View) -> Vec<String> {
+/// The most important part: how the check or the save went, or what needs a look.
+fn verdict(data: &TraceData, view: &View, page: &mut Page) {
+    // Without a hook nothing was checked; saying "nothing new" would be wrong.
     if data.summary.hooked == 0 {
-        // Without a hook nothing was checked; saying "nothing new" would be wrong.
-        return Vec::new();
+        return;
     }
     if let Some(check) = &data.check {
-        return check_lines(check, view);
-    }
-    if let Some(saved) = &data.saved {
-        return saved_lines(saved, view);
-    }
-    if data.needs_review.is_empty() {
+        checked(check, view, page);
+    } else if let Some(saved) = &data.saved {
+        added(saved, view, page);
+    } else if data.needs_review.is_empty() {
         let text = if data.allow_file.is_some() {
-            format!("Nothing new since {}.", view.allow_file)
+            format!(" Nothing new since {}.", view.allow_file)
         } else {
-            "No package read a secret it should not need.".to_owned()
+            " No package read a secret it should not need.".to_owned()
         };
-        return vec![format!("{} {text}", "✓".green())];
+        page.line(mark(Tone::Good) + text);
+    } else {
+        let packages: BTreeSet<_> = data
+            .needs_review
+            .iter()
+            .map(|access| (access.runtime, access.package.as_str()))
+            .collect();
+        let packages = plural(packages.len(), "package", "packages");
+        let title = format!("{packages} can see secrets");
+        let detail = "Check that this is expected:";
+        let mut callout = Callout::new(Tone::Warn, &title).detail(detail);
+        for entry in entries(&data.needs_review, &view.root) {
+            callout = callout.detail(entry);
+        }
+        page.add(callout.next_step(&view.save, "accept it"));
     }
-    let packages: BTreeSet<_> = data
-        .needs_review
-        .iter()
-        .map(|access| (access.runtime, access.package.as_str()))
-        .collect();
-    let packages = plural(packages.len(), "package", "packages");
-    let mut lines = vec![format!(
-        "{} {packages} can see secrets. Check that this is expected:",
-        "!".yellow()
-    )];
-    lines.extend(access_lines(&data.needs_review));
-    lines.push(format!("  To accept it: {}", view.save));
-    lines
 }
 
-fn check_lines(check: &Check, view: &View) -> Vec<String> {
+fn checked(check: &Check, view: &View, page: &mut Page) {
     let file = &view.allow_file;
     if check.violations.is_empty() {
-        let mut lines = vec![format!("{} Nothing new since {file}.", "✓".green())];
+        page.line(mark(Tone::Good) + format!(" Nothing new since {file}."));
         if check.unused_entries > 0 {
-            let entries = plural(check.unused_entries, "entry", "entries");
-            lines.push(format!("  {entries} there did not happen in this run."));
+            let unused = plural(check.unused_entries, "entry", "entries");
+            page.line(format!("  {unused} there did not happen in this run."));
         }
-        return lines;
+        return;
     }
-    let mut lines = vec![format!("{} New since {file}:", "✗".red())];
-    lines.extend(access_lines(&check.violations));
-    lines.push(format!("  If it is expected: {}", view.save));
-    lines
+    let mut callout = Callout::new(Tone::Bad, &format!("New since {file}"));
+    for entry in entries(&check.violations, &view.root) {
+        callout = callout.detail(entry);
+    }
+    page.add(callout.next_step(&view.save, "if it is expected"));
 }
 
-fn saved_lines(saved: &Saved, view: &View) -> Vec<String> {
+fn added(saved: &Saved, view: &View, page: &mut Page) {
     let file = &view.allow_file;
     if saved.added.is_empty() {
-        let text = format!("{file} already allows everything packages did.");
-        return vec![format!("{} {text}", "✓".green())];
+        let text = format!(" {file} already allows everything packages did.");
+        page.line(mark(Tone::Good) + text);
+        return;
     }
-    let mut lines = vec![format!("{} Added to {file}:", "✓".green())];
-    lines.extend(access_lines(&saved.added));
-    lines.push(format!("  Check it in CI: {}", view.check));
-    lines
+    let mut callout = Callout::new(Tone::Good, &format!("Added to {file}"));
+    for entry in entries(&saved.added, &view.root) {
+        callout = callout.detail(entry);
+    }
+    page.add(callout.next_step(&view.check, "check it in CI"));
 }
 
-/// One entry per package: what it did, and where it did it first.
-fn access_lines(accesses: &[Access]) -> Vec<String> {
-    let mut lines = Vec::new();
+/// One entry per package: what it can see, and where it first did.
+fn entries(accesses: &[Access], root: &Path) -> Vec<Text> {
     let same_package = |a: &Access, b: &Access| a.runtime == b.runtime && a.package == b.package;
+    let mut entries = Vec::new();
     for group in accesses.chunk_by(same_package) {
         let Some(first) = group.first() else {
             continue;
         };
-        let name = match &first.version {
-            Some(version) => format!("{}@{version}", first.package),
-            None => first.package.clone(),
+        let mut entry = match &first.version {
+            Some(version) => strong(format!("{}@{version}", first.package)),
+            None => strong(&first.package),
         };
-        // Listing sorts first, and covers every read.
-        if first.variable.is_none() {
-            lines.push(format!("  {name} lists every variable"));
-        } else {
-            let variables: Vec<String> = group.iter().filter_map(|a| a.variable.clone()).collect();
-            lines.extend(wrapped(&format!("  {name} reads "), &variables));
+        entry += format!(" {}", deeds(group));
+        let found = group.iter().find_map(|a| Some((a.file.as_deref()?, a.line)));
+        if let Some((file, line)) = found {
+            entry += "\n  ";
+            entry += match line {
+                Some(line) => location(root, file, line as usize),
+                None => Text::from(file),
+            };
         }
-        if let Some(file) = &first.file {
-            let line = first.line.map(|line| format!(":{line}"));
-            lines.push(format!("    {file}{}", line.unwrap_or_default()));
-        }
+        entries.push(entry);
     }
-    lines
+    entries
+}
+
+/// What a package's accesses add up to. Listing and opening an env file cover every read.
+fn deeds(group: &[Access]) -> String {
+    let mut deeds = Vec::new();
+    let lists = |a: &Access| a.variable.is_none() && a.env_file.is_none();
+    if group.iter().any(lists) {
+        deeds.push("lists every variable".to_owned());
+    }
+    let files: Vec<&str> = group.iter().filter_map(|a| a.env_file.as_deref()).collect();
+    if !files.is_empty() {
+        deeds.push(format!("opens {}", files.join(", ")));
+    }
+    if deeds.is_empty() {
+        let names: Vec<&str> = group.iter().filter_map(|a| a.variable.as_deref()).collect();
+        deeds.push(format!("reads {}", names.join(", ")));
+    }
+    deeds.join(" and ")
 }
 
 fn headline(summary: &TraceSummary) -> String {
@@ -221,25 +222,26 @@ fn headline(summary: &TraceSummary) -> String {
     format!("Traced {processes} ({runtimes}): {variables} read.")
 }
 
-fn loads(summary: &TraceSummary, lines: &mut Vec<String>) {
+fn loads(summary: &TraceSummary, page: &mut Page) {
     if summary.loads.is_empty() {
         return;
     }
-    lines.push("Env files loaded:".bold().to_string());
+    let mut pairs = Pairs::new();
     for load in &summary.loads {
-        let file = &load.file;
-        let loader = &load.loader;
         let variables = plural(load.variables, "variable", "variables");
-        lines.push(format!("  {file} by {loader} ({variables})"));
+        let mut value = Text::from(format!("by {} ({variables})", load.loader));
         if !load.overrides.is_empty() {
-            let overrides = capped(&load.overrides);
-            lines.extend(wrapped("    overrides ", &overrides));
+            let overrides = capped(&load.overrides).join(", ");
+            value += dim(format!("\noverrides {overrides}"));
         }
+        pairs.entry(load.file.as_str(), value);
     }
+    page.section("Env files loaded", "");
+    page.add(pairs);
 }
 
 /// Who read what: the app, its packages, and native programs that read secrets.
-fn reads(summary: &TraceSummary, lines: &mut Vec<String>) {
+fn reads(summary: &TraceSummary, page: &mut Page) {
     let mut rows: Vec<(String, Vec<String>)> = Vec::new();
     for caller in &summary.callers {
         match caller.caller {
@@ -272,12 +274,12 @@ fn reads(summary: &TraceSummary, lines: &mut Vec<String>) {
     if rows.is_empty() {
         return;
     }
-    lines.push("Reads:".bold().to_string());
-    let widest = rows.iter().map(|(label, _)| label.chars().count()).max();
-    let width = widest.unwrap_or(0).min(MAX_LABEL);
+    let mut pairs = Pairs::new();
     for (label, items) in &rows {
-        lines.extend(wrapped(&format!("  {label:<width$}  "), items));
+        pairs.entry(label.as_str(), items.join(", "));
     }
+    page.section("Reads", "");
+    page.add(pairs);
 }
 
 /// A package's variables, or just their number for a loader doing its job.
@@ -289,8 +291,10 @@ fn package_reads(caller: &CallerSummary) -> Vec<String> {
     capped(&caller.variables)
 }
 
-/// Variables the app and its packages set or removed; loaders do that by design.
-fn changes(summary: &TraceSummary, lines: &mut Vec<String>) {
+/// Writes, names nothing read, and what was left out: counted, or listed with `--verbose`.
+fn rest(summary: &TraceSummary, verbose: bool, page: &mut Page) {
+    let mut pairs = Pairs::new();
+    // Loaders set variables by design.
     let changed: Vec<String> = summary
         .writes
         .iter()
@@ -299,7 +303,24 @@ fn changes(summary: &TraceSummary, lines: &mut Vec<String>) {
         .map(|write| format!("{} by {}", write.variable, write.by))
         .collect();
     if !changed.is_empty() {
-        lines.extend(wrapped("Set or deleted: ", &capped(&changed)));
+        pairs.row("Set or deleted", capped(&changed).join(", "));
+    }
+    if !summary.unused.is_empty() {
+        pairs.row("Never read in this run", capped(&summary.unused).join(", "));
+    }
+    if !pairs.is_empty() {
+        page.add(pairs);
+    }
+    let hidden = noise_names(summary).len();
+    if hidden > 0 {
+        let variables = plural(hidden, "variable", "variables");
+        let how = if verbose { ":" } else { " (--verbose)." };
+        page.line(format!(
+            "Also {variables} read by runtimes, package managers and native code{how}"
+        ));
+    }
+    if verbose {
+        noise(summary, page);
     }
 }
 
@@ -317,9 +338,9 @@ fn noise_names(summary: &TraceSummary) -> BTreeSet<&str> {
     names
 }
 
-/// The details `--verbose` adds: what the noise was, and who passed env to child processes.
-pub fn noise(summary: &TraceSummary) -> Vec<String> {
-    let mut lines = Vec::new();
+/// What `--verbose` adds: who read the noise, and who passed env to a child process or worker.
+fn noise(summary: &TraceSummary, page: &mut Page) {
+    let mut pairs = Pairs::new();
     for caller in &summary.callers {
         let kind = match caller.caller {
             CallerKind::Tool => "package manager",
@@ -327,42 +348,19 @@ pub fn noise(summary: &TraceSummary) -> Vec<String> {
             CallerKind::Program => "native",
             CallerKind::App | CallerKind::Package => continue,
         };
-        let head = format!("{} ({kind}): ", caller.by);
-        lines.extend(wrapped(&head, &caller.variables));
+        let label = format!("{} ({kind})", caller.by);
+        pairs.row(&label, caller.variables.join(", "));
+    }
+    if !pairs.is_empty() {
+        page.add(pairs);
     }
     if !summary.spawns.is_empty() {
-        let spawns: Vec<String> = summary.spawns.iter().map(|s| s.by.clone()).collect();
-        lines.extend(wrapped(
-            "Passed every variable to a child process: ",
-            &spawns,
+        let spawns: Vec<&str> = summary.spawns.iter().map(|s| s.by.as_str()).collect();
+        let spawns = spawns.join(", ");
+        page.line(format!(
+            "Passed every variable to a child process or worker: {spawns}"
         ));
     }
-    lines
-}
-
-/// `head`, then `items` separated by commas, wrapped under the first item.
-fn wrapped(head: &str, items: &[String]) -> Vec<String> {
-    let indent = head.chars().count().min(WIDTH / 2);
-    let mut lines = Vec::new();
-    let mut line = head.to_owned();
-    let mut empty = true;
-    for (index, item) in items.iter().enumerate() {
-        let comma = if index + 1 < items.len() { "," } else { "" };
-        let length = line.chars().count() + item.chars().count() + comma.len() + 1;
-        if !empty && length > WIDTH {
-            lines.push(line);
-            line = " ".repeat(indent);
-            empty = true;
-        }
-        if !empty {
-            line.push(' ');
-        }
-        line.push_str(item);
-        line.push_str(comma);
-        empty = false;
-    }
-    lines.push(line);
-    lines
 }
 
 /// The first [`MAX_NAMES`] items, then how many more there are.
@@ -406,19 +404,13 @@ mod tests {
 
     fn view() -> View {
         View {
+            root: PathBuf::from("."),
             trace_file: "trace.jsonl".to_owned(),
             allow_file: ".envsift/packages.toml".to_owned(),
             save: "envsift trace --save -- node app.js".to_owned(),
             check: "envsift trace --check -- node app.js".to_owned(),
+            verbose: false,
         }
-    }
-
-    fn plain(lines: &[String]) -> String {
-        let lines: Vec<String> = lines
-            .iter()
-            .map(|line| anstream::adapter::strip_str(line).to_string())
-            .collect();
-        lines.join("\n")
     }
 
     fn sample() -> Vec<TraceEvent> {
@@ -437,28 +429,32 @@ mod tests {
 
     #[test]
     fn puts_what_needs_a_look_first() {
-        let lines = render(&data(&sample(), &["PORT", "UNUSED"]), &view());
-        let text = plain(&lines);
-        let start = "! 1 package can see secrets. Check that this is expected:\n  \
-                     fake-pkg reads API_TOKEN\n    node_modules/fake-pkg/index.js:3\n  \
-                     To accept it: envsift trace --save -- node app.js\n";
+        let text = page(&data(&sample(), &["PORT", "UNUSED"]), &view()).to_plain(80);
+        let start = "┃ ! 1 package can see secrets\n\
+                     ┃ Check that this is expected:\n\
+                     ┃ fake-pkg reads API_TOKEN\n\
+                     ┃   node_modules/fake-pkg/index.js:3\n\
+                     ┃ → envsift trace --save -- node app.js  accept it\n";
         assert!(text.starts_with(start), "{text}");
         assert!(text.contains("Traced 2 processes (node, python): 2 variables read."));
-        assert!(text.contains("  .env by dotenv (1 variable)"), "{text}");
+        assert!(text.contains("  .env  by dotenv (1 variable)"), "{text}");
         assert!(text.contains("  app       PORT"), "{text}");
         assert!(text.contains("  fake-pkg  API_TOKEN"), "{text}");
         assert!(
             text.contains("1 variable while loading env files"),
             "{text}"
         );
-        assert!(text.contains("Set or deleted: FOO by app"), "{text}");
-        assert!(text.contains("Never read in this run: UNUSED"), "{text}");
-        assert!(text.contains("Also 1 variable read by Node.js"), "{text}");
+        assert!(text.contains("FOO by app"), "{text}");
+        assert!(text.contains("Never read in this run  UNUSED"), "{text}");
+        assert!(text.contains("Also 1 variable read by runtimes"), "{text}");
+        assert!(!text.contains("LANG"), "{text}");
         assert!(text.contains("envsift report --trace trace.jsonl"));
-        assert_eq!(
-            noise(&data(&sample(), &[]).summary),
-            ["node (runtime): LANG"]
-        );
+        let verbose = View {
+            verbose: true,
+            ..view()
+        };
+        let text = page(&data(&sample(), &[]), &verbose).to_plain(80);
+        assert!(text.contains("node (runtime)  LANG"), "{text}");
     }
 
     #[test]
@@ -468,55 +464,60 @@ mod tests {
             violations: Vec::new(),
             unused_entries: 2,
         });
-        let text = plain(&render(&data, &view()));
+        let text = page(&data, &view()).to_plain(80);
         let start = "✓ Nothing new since .envsift/packages.toml.\n  \
                      2 entries there did not happen in this run.\n";
         assert!(text.starts_with(start), "{text}");
-        assert_eq!(failures(&data, &view()).len(), 0);
+        assert!(failures(&data, &view()).is_empty());
     }
 
     #[test]
     fn explains_a_failed_check() {
         let mut data = data(&sample(), &[]);
-        let access = Access {
+        let listing = Access {
             version: Some("4.3.4".to_owned()),
             variable: None,
             ..data.summary.accesses[0].clone()
         };
+        let opened = Access {
+            env_file: Some(".env".to_owned()),
+            ..listing.clone()
+        };
         data.check = Some(Check {
-            violations: vec![access],
+            violations: vec![listing, opened],
             unused_entries: 0,
         });
-        let text = plain(&failures(&data, &view()));
+        let text = failures(&data, &view()).to_plain(80);
         assert_eq!(
             text,
-            "✗ New since .envsift/packages.toml:\n  fake-pkg@4.3.4 lists every variable\n    \
-             node_modules/fake-pkg/index.js:3\n  \
-             If it is expected: envsift trace --save -- node app.js"
+            "┃ ✗ New since .envsift/packages.toml\n\
+             ┃ fake-pkg@4.3.4 lists every variable and opens .env\n\
+             ┃   node_modules/fake-pkg/index.js:3\n\
+             ┃ → envsift trace --save -- node app.js  if it is expected\n"
         );
     }
 
     #[test]
     fn renders_an_empty_trace() {
-        let text = render(&data(&[], &[]), &view());
-        assert_eq!(text[0], NOTHING_RECORDED);
+        let text = page(&data(&[], &[]), &view()).to_plain(80);
+        assert!(text.contains("No env access was recorded"), "{text}");
     }
 
     #[test]
-    fn wraps_and_shortens_long_lists() {
-        let list: Vec<String> = (0..10)
-            .map(|n| format!("A_LONG_VARIABLE_NAME_{n}"))
+    fn fits_80_columns() {
+        let reads: Vec<TraceEvent> = (0..12)
+            .map(|n| {
+                let line = format!(
+                    "{{\"t\":\"read\",\"var\":\"A_LONG_SECRET_TOKEN_{n:02}\",\
+                     \"by\":\"some-package\",\"runtime\":\"node\"}}"
+                );
+                event(&line)
+            })
             .collect();
-        let lines = wrapped("  some-package reads ", &list);
-        assert!(lines.len() > 1);
-        assert!(lines.iter().all(|line| line.len() <= WIDTH), "{lines:?}");
-        assert!(
-            lines[1].starts_with("                     A_LONG"),
-            "{lines:?}"
-        );
-        let short: Vec<String> = (0..10).map(|n| format!("V{n}")).collect();
-        assert_eq!(capped(&short).last().unwrap(), "and 2 more");
-        assert_eq!(plural(1, "file", "files"), "1 file");
+        let text = page(&data(&reads, &[]), &view()).to_plain(80);
+        let wide = |line: &str| Text::from(line).width() > 80;
+        assert!(!text.lines().any(wide), "{text}");
+        assert!(text.contains("and 4 more"), "{text}");
     }
 
     #[test]

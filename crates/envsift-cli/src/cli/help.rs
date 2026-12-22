@@ -85,7 +85,11 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     ),
     (
         "trace",
-        &[("envsift trace -- npm run dev", "who reads what at runtime")],
+        &[
+            ("envsift trace -- npm run dev", "who reads what at runtime"),
+            ("envsift trace --save -- npm test", "allow what it saw"),
+            ("envsift trace --check -- npm test", "fail CI on anything new"),
+        ],
     ),
     (
         "send",

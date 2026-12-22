@@ -7,7 +7,9 @@ use envsift_core::trace::{Access, Runtime};
 
 /// The version of the package behind `access`, when it can be told from its file.
 pub fn find(root: &Path, access: &Access) -> Option<String> {
-    let file = access.file.as_deref()?;
+    // An env file the package opened has no code location: try where npm would put it.
+    let usual = format!("node_modules/{}/", access.package);
+    let file = access.file.as_deref().unwrap_or(&usual);
     match access.runtime {
         Runtime::Node => node(root, &access.package, file),
         Runtime::Python => python(root, &access.package, file),
@@ -53,6 +55,7 @@ mod tests {
             package: package.to_owned(),
             runtime,
             variable: None,
+            env_file: None,
             unexpected: true,
             count: 1,
             file: Some(file.to_owned()),
@@ -80,5 +83,12 @@ mod tests {
         assert_eq!(found.as_deref(), Some("4.5"));
         let missing = access(Runtime::Node, "absent", "node_modules/absent/a.js");
         assert_eq!(find(root, &missing), None);
+        let opened = Access {
+            file: None,
+            ..access(Runtime::Node, "plain", "")
+        };
+        fs::create_dir_all(root.join("node_modules/plain")).unwrap();
+        fs::write(root.join("node_modules/plain/package.json"), manifest).unwrap();
+        assert_eq!(find(root, &opened).as_deref(), Some("1.2.3"));
     }
 }

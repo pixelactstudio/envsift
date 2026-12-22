@@ -122,6 +122,11 @@ fn traces_node() {
     let unexpected = &summary["unexpectedReads"][0];
     assert_eq!(unexpected["variable"], "STRIPE_SECRET_KEY", "{summary:#}");
     assert_eq!(unexpected["by"], "fake-pkg");
+    // It opened `.env` itself, so it has seen all of it.
+    let accesses = summary["accesses"].as_array().unwrap();
+    let opened = accesses.iter().find(|access| access["envFile"] == ".env");
+    let opened = opened.unwrap_or_else(|| panic!("no env file in {summary:#}"));
+    assert_eq!(opened["package"], "fake-pkg");
 
     let load = &summary["loads"][0];
     assert_eq!(load["file"], ".env", "{summary:#}");
@@ -338,8 +343,10 @@ def load_dotenv():
                 os.environ[name] = value
 ";
 
-/// A client that, like `requests`, asks the standard library for proxies and temp folders.
-const PYTHON_CLIENT: &str = "import os
+/// A client that, like `requests`, asks the standard library for proxies, temp folders and a
+/// shared library, which `ctypes` looks for with a copy of the environment.
+const PYTHON_CLIENT: &str = "import ctypes.util
+import os
 import tempfile
 import urllib.request
 
@@ -347,6 +354,7 @@ import urllib.request
 def send():
     urllib.request.getproxies()
     tempfile.gettempdir()
+    ctypes.util.find_library(\"envsift_missing\")
     return os.environ.get(\"DEMO_API_TOKEN\")
 ";
 
@@ -367,10 +375,9 @@ fn keeps_python_library_reads_out_of_packages() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
-    write(
-        &root.join(".env"),
-        "DEMO_API_TOKEN=placeholder\nDEMO_UNUSED=1\n",
-    );
+    // `getproxies` reads the proxy setting after it has listed every name.
+    let env_file = "DEMO_API_TOKEN=placeholder\nDEMO_UNUSED=1\nHTTPS_PROXY=http://127.0.0.1:9\n";
+    write(&root.join(".env"), env_file);
     write(&root.join("app.py"), PYTHON_WATCHED_APP);
     let site = home.path().join("site-packages");
     write(&site.join("dotenv/__init__.py"), PYTHON_LOADER);
@@ -397,6 +404,38 @@ fn keeps_python_library_reads_out_of_packages() {
     assert!(!listings.iter().any(by_code), "{summary:#}");
     assert_eq!(summary["spawns"][0]["by"], "app", "{summary:#}");
     assert_eq!(names(&summary["unused"]), ["DEMO_UNUSED"]);
+}
+
+#[test]
+fn names_the_distribution_that_installed_a_file_of_a_shared_package() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(
+        &root.join("app.py"),
+        "import sharedns.alpha\nimport sharedns.beta\n",
+    );
+    let site = home.path().join("site-packages");
+    let parts = [("alpha", "ALPHA_API_TOKEN"), ("beta", "BETA_API_TOKEN")];
+    for (part, variable) in parts {
+        let read = format!("import os\n\nos.environ.get(\"{variable}\")\n");
+        write(&site.join(format!("sharedns/{part}.py")), &read);
+        let info = site.join(format!("sharedns_{part}-1.0.dist-info"));
+        write(&info.join("METADATA"), &format!("Name: sharedns-{part}\n"));
+        write(&info.join("RECORD"), &format!("sharedns/{part}.py,,\n"));
+        write(&info.join("top_level.txt"), "sharedns\n");
+    }
+
+    let summary = summary(
+        envsift(&home, root)
+            .env("PYTHONPATH", &site)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(["trace", "--json", "--", "python3", "app.py"]),
+    );
+    for (part, variable) in parts {
+        let package = format!("sharedns-{part}");
+        assert_eq!(variables_of(&summary, &package), [variable]);
+    }
 }
 
 #[cfg(target_os = "linux")]

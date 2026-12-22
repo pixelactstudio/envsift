@@ -29,8 +29,8 @@ _MAX_DEPTH = 40
 # Standard library modules that read the environment for their own needs.
 _OWN_READS = frozenset(
     (
-        "asyncio getpass gettext http importlib locale logging multiprocessing "
-        "platform shutil site ssl subprocess sysconfig tempfile urllib warnings "
+        "asyncio ctypes getpass gettext http importlib locale logging multiprocessing "
+        "platform shutil site ssl subprocess sysconfig tempfile urllib uuid warnings "
         "webbrowser zoneinfo"
     ).split()
 )
@@ -90,8 +90,9 @@ def _install(trace_file):
             item["n"] = count
         return item
 
-    def distribution(top):
-        name = top.split(".")[0]
+    def distribution(parts):
+        """The distribution that installed a file, given its path in site-packages."""
+        name = parts[0].split(".")[0]
         if state["packages"] is None:
             try:
                 from importlib.metadata import packages_distributions
@@ -99,8 +100,17 @@ def _install(trace_file):
                 state["packages"] = packages_distributions()
             except Exception:
                 state["packages"] = {}
-        names = state["packages"].get(name)
-        return names[0] if names else name
+        names = sorted(set(state["packages"].get(name) or ()))
+        if len(names) < 2:
+            return names[0] if names else name
+        # A shared namespace such as `google` or `azure`: ask who owns this file.
+        from importlib.metadata import files
+
+        wanted = "/".join(parts).lower()
+        for candidate in names:
+            if any(str(path).lower() == wanted for path in files(candidate) or ()):
+                return candidate
+        return names[0]
 
     def compute_owner(filename):
         if not filename or filename.startswith("<frozen"):
@@ -114,7 +124,7 @@ def _install(trace_file):
         for marker in ("site-packages", "dist-packages"):
             if marker in parts:
                 index = len(parts) - 1 - parts[::-1].index(marker)
-                return distribution(parts[index + 1]) if index + 1 < len(parts) else None
+                return distribution(parts[index + 1 :]) if index + 1 < len(parts) else None
         if path.startswith(stdlib_dir + os.sep):
             return None
         return "app"
@@ -151,7 +161,7 @@ def _install(trace_file):
         """The code that touched the environment, as (by, file, line).
 
         Also the standard library frame that did the access itself, as
-        (module, function), and whether ``subprocess`` was on the way.
+        (module, function, line), and whether ``subprocess`` was on the way.
         """
         frame = sys._getframe(1)
         direct = None
@@ -166,7 +176,7 @@ def _install(trace_file):
                 return caller, direct, spawn
             module = stdlib_module(code.co_filename)
             if module is not None:
-                direct = direct or (module, code.co_name)
+                direct = direct or (module, code.co_name, frame.f_lineno)
                 spawn = spawn or module == "subprocess"
             frame = frame.f_back
         return ("python", None, None), direct, spawn
@@ -174,7 +184,7 @@ def _install(trace_file):
     def reads_for_itself(direct):
         if direct is None:
             return False
-        return direct[0] in _OWN_READS or direct in _OWN_FUNCTIONS
+        return direct[0] in _OWN_READS or direct[:2] in _OWN_FUNCTIONS
 
     def guarded(action):
         if getattr(local, "busy", False):
@@ -198,11 +208,12 @@ def _install(trace_file):
                 what = "spawn"
             elif reads_for_itself(direct):
                 caller = ("python", None, None)
-            # `dict(os.environ)` reads every name right after listing them.
-            if what == "read" and caller == state["listing"]:
+            # `dict(os.environ)` reads every name right after listing them, on the same line.
+            site = (caller, direct)
+            if what == "read" and site == state["listing"]:
                 return
             if what in ("enumerate", "spawn"):
-                state["listing"] = caller
+                state["listing"] = site
             key = (what, name, caller[0])
             entry = seen.get(key)
             if entry is not None:

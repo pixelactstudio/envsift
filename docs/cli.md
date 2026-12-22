@@ -437,10 +437,10 @@ turns native tracing off). The trace holds names, callers and file paths, never 
 
 Afterwards it prints a summary to stderr, most important first:
 
-- packages that can see secrets: they listed every variable, or read a secret their name gives
-  them no reason to read;
+- packages that can see secrets: they listed every variable, opened an env file themselves, or
+  read a secret their name gives them no reason to read;
 - env files loaded, and what your app and each package read;
-- variables in your env files that nothing read.
+- variables in your env files that nothing read, directly or as `${NAME}` in a value that was.
 
 Env loaders (dotenv, `@next/env`, Vite, python-dotenv, pydantic-settings and others) are
 expected to read the variables of the files they load, so that is not reported. What Node.js,
@@ -478,22 +478,23 @@ version = 1
 
 [npm]
 "@prisma/client" = ["DATABASE_URL"]
-debug = ["*"] # may list every variable
+debug = ["*"] # may see every variable: list them, or open an env file
 
 [python]
 boto3 = ["AWS_SECRET_ACCESS_KEY"]
 ```
 
 Only what is worth reviewing is recorded: secrets (well-known ones, and names like `*_TOKEN`),
-your own variables from env files and `.env.example`, and listing the whole environment.
-Public variables and plain settings such as `NODE_ENV` and `PORT` are left out. `--save` adds
-and never removes, so delete the entries you no longer want. A failed check names the package,
-version, file and line, and the command that accepts it.
+your own variables from env files and `.env.example`, listing the whole environment, and
+opening an env file. Public variables and plain settings such as `NODE_ENV` and `PORT` are left
+out. `--save` adds and never removes, so delete the entries you no longer want. A failed check
+names the package, version, file and line, and the command that accepts it.
 
 Not checked yet: code a bundler copies into your app's own output counts as your app; what a
-package passes to a program it starts is not looked at; native programs and package managers
-are not packages; Bun and Deno are not traced; and Turborepo's strict mode drops `PYTHONPATH`,
-so Python tasks under it are not traced.
+package passes to a program it starts is not looked at; printing `process.env` with
+`console.log` or `util.inspect` is not seen; native programs and package managers are not
+packages; Bun and Deno are not traced; and Turborepo's strict mode drops `PYTHONPATH`, so
+Python tasks under it are not traced. `structuredClone(process.env)` fails under the trace.
 
 ## Protect this machine and repository
 

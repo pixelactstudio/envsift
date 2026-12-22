@@ -64,6 +64,17 @@ impl Output {
         self.quiet
     }
 
+    /// Whether the user asked for details.
+    pub fn is_verbose(self) -> bool {
+        self.verbose
+    }
+
+    /// Prints a page to stderr, for a command whose stdout belongs to a program it runs. The
+    /// caller decides what `--quiet` leaves in it.
+    pub fn stderr_page(self, page: &Page) {
+        write_stderr(&page.render(Theme::stderr(), ui::stderr_width()));
+    }
+
     /// Prints the result of a command to stdout.
     pub fn page(self, page: &Page) {
         if !self.quiet {

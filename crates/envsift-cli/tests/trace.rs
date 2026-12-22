@@ -98,9 +98,9 @@ fn injects_the_hooks_into_the_command() {
     let node_options = &env["NODE_OPTIONS"];
     let expected = "--max-old-space-size=64 --import file://";
     assert!(node_options.starts_with(expected), "{node_options}");
-    let hook = "/envsift-trace.mjs?trace=";
+    let hook = "/envsift-trace.mjs?";
     assert!(node_options.contains(hook), "{node_options}");
-    assert!(node_options.contains("&root="), "{node_options}");
+    assert!(!node_options.contains('&'), "{node_options}");
 
     let python_path: Vec<PathBuf> = std::env::split_paths(&env["PYTHONPATH"]).collect();
     assert_eq!(python_path.len(), 2, "{python_path:?}");
@@ -198,13 +198,15 @@ fn summarizes_the_trace() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     let text = String::from_utf8(output.stderr).unwrap();
     // What needs a look comes first.
-    let start = "! 1 package can see secrets. Check that this is expected:\n  \
-                 fake-pkg reads STRIPE_SECRET_KEY\n";
-    assert!(text.starts_with(start), "{text}");
-    assert!(text.contains("Env files loaded:"), "{text}");
-    assert!(text.contains("  .env by dotenv (2 variables)"), "{text}");
+    let start = "┃ ! 1 package can see secrets\n┃ Check that this is expected:\n\
+                 ┃ fake-pkg reads STRIPE_SECRET_KEY\n";
+    // Elsewhere a warning that there is no native tracing comes first.
+    let leads = text.starts_with(start) || !cfg!(target_os = "linux") && text.contains(start);
+    assert!(leads, "{text}");
+    assert!(text.contains("Env files loaded"), "{text}");
+    assert!(text.contains("  .env  by dotenv (2 variables)"), "{text}");
     assert!(
-        text.contains("Never read in this run: UNUSED_VAR"),
+        text.contains("Never read in this run  UNUSED_VAR"),
         "{text}"
     );
     // `sh` reading PATH is noise, counted rather than listed.
@@ -292,7 +294,7 @@ fn saves_package_access_and_checks_it() {
     let saved = replay(&home, root, &["--save"], "access.jsonl");
     assert!(saved.status.success(), "{saved:?}");
     let text = String::from_utf8_lossy(&saved.stderr);
-    assert!(text.contains("Added to .envsift/packages.toml:"), "{text}");
+    assert!(text.contains("Added to .envsift/packages.toml"), "{text}");
     assert!(text.contains("debug@4.3.4 lists every variable"), "{text}");
     let file = fs::read_to_string(root.join(".envsift/packages.toml")).unwrap();
     let allowed = "debug = [\"*\"]\ntiny-analytics = [\"STRIPE_SECRET_KEY\"]\n";
@@ -306,7 +308,7 @@ fn saves_package_access_and_checks_it() {
     let more = replay(&home, root, &["--check"], "access.jsonl more.jsonl");
     assert_eq!(more.status.code(), Some(1), "{more:?}");
     let text = String::from_utf8_lossy(&more.stderr);
-    let found = "tiny-analytics@2.1.0 reads DATABASE_URL\n    \
+    let found = "tiny-analytics@2.1.0 reads DATABASE_URL\n┃   \
                  node_modules/tiny-analytics/index.js:5\n";
     assert!(text.contains(found), "{text}");
     assert!(text.contains("envsift trace --save -- sh -c"), "{text}");
@@ -371,6 +373,10 @@ fn a_run_that_was_not_traced_is_not_checked_or_saved() {
     // `npm test` with a runner the hooks do not reach: only npm itself was traced.
     let npm = r#"{"t":"start","by":"node","file":"/usr/lib/node_modules/npm/bin/npm-cli.js","runtime":"node","pid":1,"ts":1}"#;
     fs::write(root.join("npm.jsonl"), format!("{npm}\n")).unwrap();
-    let output = replay(&home, root, &["--check", "allow.toml"], "npm.jsonl");
+    let flags = ["--check", "allow.toml", "--json"];
+    let output = replay(&home, root, &flags, "npm.jsonl");
     assert_eq!(output.status.code(), Some(3), "{output:?}");
+    // Not even an empty result of a check, which would read as passed.
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(summary.get("check").is_none(), "{summary:#}");
 }

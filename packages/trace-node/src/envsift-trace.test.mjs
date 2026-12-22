@@ -63,6 +63,8 @@ describe("callerFromSites", () => {
     const spawn = site("node:child_process", 600)
     const spawned = callerFromSites([loader, spawn, app])
     expect(spawned).toMatchObject({ by: "app", via: "spawn" })
+    const worker = site("node:internal/worker", 200)
+    expect(callerFromSites([worker, app])).toMatchObject({ via: "spawn" })
     expect(callerFromSites([loader])).toEqual({ by: "node" })
   })
 })
@@ -183,6 +185,19 @@ describe("createEnvProxy", () => {
     expect(events).toEqual([
       ["spawn", undefined, "esbuild"],
       ["read", "ENVSIFT_TEST_A", "node"],
+    ])
+  })
+
+  it("keeps a check right after a spawn on the same line", () => {
+    // Minified code: one line for everything.
+    let caller = { by: "tiny", via: "spawn", file: "min.js", line: 1 }
+    const { events, proxy } = traced(() => caller)
+    Object.keys(proxy)
+    caller = { by: "tiny", file: "min.js", line: 1 }
+    expect("ENVSIFT_TEST_B" in proxy).toBe(false)
+    expect(events).toEqual([
+      ["spawn", undefined, "tiny"],
+      ["read", "ENVSIFT_TEST_B", "tiny"],
     ])
   })
 
@@ -384,8 +399,7 @@ describe("envsift-trace.mjs in a Node.js process", () => {
     inTempDir(files, (dir) => {
       const traceFile = path.join(dir, "trace.jsonl")
       const hook = new URL(HOOK_URL)
-      hook.searchParams.set("trace", traceFile)
-      hook.searchParams.set("root", dir)
+      hook.search = `?${encodeURIComponent(traceFile)},${encodeURIComponent(dir)}`
       const env = { NODE_OPTIONS: `--import ${hook.href}` }
       const result = spawnSync(process.execPath, ["main.mjs"], {
         cwd: dir,
