@@ -1,8 +1,8 @@
 //! Running a child process with its stdout and stderr piped through a [`Scrubber`].
 //!
-//! [`run_streaming`] (exec, mask, trace) copies scrubbed output to envsift's own stdout and stderr as
-//! it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed
-//! output up to a limit, gives the child no stdin and stops it after a timeout.
+//! [`run_streaming`] (exec, mask, trace) copies scrubbed output to envsift's own stdout and
+//! stderr as it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed output up
+//! to a limit, gives the child no stdin and stops it after a timeout.
 //!
 //! The scrubber holds back bytes that may be the start of a secret. When a command pauses, for
 //! example at a prompt, a few held-back bytes are shown after [`PAUSE`].
