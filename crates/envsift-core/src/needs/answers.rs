@@ -134,8 +134,7 @@ static IF: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `!X`, `!!X`.
-static NOT: LazyLock<Regex> =
-    LazyLock::new(|| constant_regex(concat!(r"!\s*", path!(), name!())));
+static NOT: LazyLock<Regex> = LazyLock::new(|| constant_regex(concat!(r"!\s*", path!(), name!())));
 
 /// `X && ...`.
 static AND: LazyLock<Regex> =
@@ -152,9 +151,8 @@ static LAST: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `X ? a : b`. `X?: string` is a type.
-static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
-    constant_regex(concat!(path!(), name!(), r"\s*\)?\s*\?\s*[^\s.?:,)=]"))
-});
+static CHOICE: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(concat!(path!(), name!(), r"\s*\)?\s*\?\s*[^\s.?:,)=]")));
 
 /// `X !== undefined`, `X is None`, `X != ""`.
 static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
@@ -205,9 +203,8 @@ static OUTER: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
-    constant_regex(r"\b(?:if|elif|unless|LookupEnv|let\s+(?:Ok|Some))\b")
-});
+static CONDITION: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r"\b(?:if|elif|unless|LookupEnv|let\s+(?:Ok|Some))\b"));
 
 static STOP: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
