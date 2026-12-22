@@ -3,9 +3,9 @@
 //! Every call goes through the `git` binary so it honours the user's config, worktrees and the
 //! index a hook runs against (`GIT_INDEX_FILE`). Output that holds paths is read with `-z`.
 
-use std::io::Write;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
 
 use crate::error::CliError;
@@ -100,6 +100,50 @@ impl Git {
         Ok((output.stdout, unopened))
     }
 
+    /// Hands the stdout of a command to `read` as it comes, for output too large to hold.
+    pub fn stream<T>(
+        &self,
+        args: &[&str],
+        read: impl FnOnce(BufReader<ChildStdout>) -> io::Result<T>,
+    ) -> Result<T, CliError> {
+        let unread = |error| CliError::io("could not read the output of git", error);
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| CliError::io("could not run git", error))?;
+        let result = match child.stdout.take() {
+            Some(stdout) => read(BufReader::new(stdout)),
+            None => Err(io::ErrorKind::BrokenPipe.into()),
+        };
+        let output = child.wait_with_output().map_err(unread)?;
+        if output.status.success() {
+            return result.map_err(unread);
+        }
+        Err(failure(args, &output.stderr))
+    }
+
+    /// Starts reading blobs: one process for any number of them.
+    pub fn blobs(&self) -> Result<Blobs, CliError> {
+        let started = |error| CliError::io("could not run git", error);
+        let mut child = self
+            .command(&["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(started)?;
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(started(io::ErrorKind::BrokenPipe.into()));
+        };
+        Ok(Blobs {
+            child,
+            input,
+            output: BufReader::new(output),
+        })
+    }
+
     /// Stdout of a successful command as text.
     pub fn text(&self, args: &[&str]) -> Result<String, CliError> {
         let bytes = self.bytes(args)?;
@@ -142,6 +186,8 @@ impl Git {
             .arg(&self.dir)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
+            // It would override the `-U0` that says which lines a commit adds.
+            .env_remove("GIT_DIFF_OPTS")
             .stderr(Stdio::piped());
         command
     }
@@ -152,6 +198,52 @@ fn failure(args: &[&str], stderr: &[u8]) -> CliError {
     let reason = stderr.lines().next().unwrap_or("no message").trim();
     let command = args.first().copied().unwrap_or("git");
     failed("git", format!("git {command} failed: {reason}"))
+}
+
+/// A running `git cat-file --batch`.
+pub struct Blobs {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Blobs {
+    /// The content of the blob `id`, or `None` when it is larger than `limit` bytes.
+    pub fn read(&mut self, id: &str, limit: u64) -> Result<Option<Vec<u8>>, CliError> {
+        self.request(id, limit)
+            .map_err(|error| CliError::io("could not read a staged file", error))
+    }
+
+    fn request(&mut self, id: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        writeln!(self.input, "{id}")?;
+        self.input.flush()?;
+        // `<id> blob <size>`, then the content and a newline.
+        let mut header = String::new();
+        self.output.read_line(&mut header)?;
+        let size = header.split_whitespace().nth(2);
+        let size: u64 = size
+            .and_then(|size| size.parse().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut body = (&mut self.output).take(size);
+        let content = if size <= limit {
+            let mut content = Vec::new();
+            body.read_to_end(&mut content)?;
+            Some(content)
+        } else {
+            io::copy(&mut body, &mut io::sink())?;
+            None
+        };
+        self.output.read_exact(&mut [0])?;
+        Ok(content)
+    }
+}
+
+impl Drop for Blobs {
+    fn drop(&mut self) {
+        // It only reads, so there is nothing to let it finish.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Splits `-z` output into its non-empty fields.

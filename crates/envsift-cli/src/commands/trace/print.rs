@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use envsift_core::quote::quote;
 use envsift_core::trace::{
-    Access, CallerKind, CallerSummary, Comparison, Deed, EventKind, TraceEvent, TraceSummary,
-    is_env_loader, is_sensitive_name, package_matches_name,
+    Access, CallerKind, CallerSummary, Comparison, Deed, EventKind, Runtime, TraceEvent,
+    TraceSummary, is_env_loader, is_sensitive_name, package_matches_name,
 };
 
 use super::{Check, Saved, TraceArgs, TraceData};
@@ -62,11 +62,13 @@ pub fn page(data: &TraceData, view: &View) -> Page {
     let mut page = Page::new();
     let found = [summary.reads.len(), summary.writes.len()];
     let started = [summary.enumerations.len(), summary.spawns.len()];
+    // Before anything that could read as a clean result.
+    unseen(&summary.unseen, &mut page);
     if view.narrowed && found == [0, 0] && started == [0, 0] {
         page.add(Callout::new(Tone::Dim, "Nothing in this run matched"));
     } else if summary.events == 0 && summary.hooked == 0 {
         let callout = Callout::new(Tone::Dim, "No env access was recorded");
-        let detail = "envsift traces Node.js, Python and, on Linux, native programs.";
+        let detail = "envsift traces Node.js, Python, Deno and, on Linux, native programs.";
         page.add(callout.detail(detail));
     } else {
         verdict(data, view, &mut page);
@@ -90,6 +92,25 @@ pub fn page(data: &TraceData, view: &View) -> Page {
     let report = format!("envsift report --trace {}", quote(trace_file));
     page.line(next_step(&report, "add it to a report"));
     page
+}
+
+/// Code that ran without being watched.
+fn unseen(runtimes: &[Runtime], page: &mut Page) {
+    for runtime in runtimes {
+        let (title, why) = match runtime {
+            Runtime::Bun => (
+                "Bun ran code that envsift cannot see",
+                "`Bun.env` cannot be watched. Run that code with Node.js to trace it.",
+            ),
+            _ => (
+                "Deno ran and told nothing about what it read",
+                "Deno 2.5 or later records it, except on Windows.",
+            ),
+        };
+        let callout = Callout::new(Tone::Warn, title);
+        let callout = callout.detail("Nothing here shows what it did with your secrets.");
+        page.add(callout.detail(why));
+    }
 }
 
 /// How the command ended, when that changes what the result means.
@@ -129,10 +150,15 @@ fn first_reads(summary: &TraceSummary, root: &Path, page: &mut Page) {
     }
 }
 
+/// `file:line`, a file of a dependency named from its `node_modules` or `site-packages`:
+/// workspaces and pnpm bury those deep.
 fn place(root: &Path, file: &str, line: Option<u32>) -> Text {
+    let folders = ["node_modules/", "site-packages/"];
+    let start = folders.iter().filter_map(|folder| file.rfind(folder)).max();
+    let (above, shown) = file.split_at(start.unwrap_or(0));
     match line {
-        Some(line) => location(root, file, line as usize),
-        None => Text::from(file),
+        Some(line) => location(&root.join(above), shown, line as usize),
+        None => Text::from(shown),
     }
 }
 
@@ -142,6 +168,9 @@ pub fn unused(data: &TraceData) -> Page {
     let mut page = Page::new();
     if !data.traced {
         let text = " Nothing was traced, so no variable can be called unused.";
+        page.line(mark(Tone::Warn) + text);
+    } else if !summary.unseen.is_empty() {
+        let text = " Part of the run was not seen, so no variable can be called unused.";
         page.line(mark(Tone::Warn) + text);
     } else if let Some(by) = &summary.read_all {
         page.line(reads_all(by));
@@ -166,8 +195,13 @@ fn reads_all(by: &str) -> String {
 /// What `--compare` found.
 pub fn compared(found: &Comparison, root: &Path) -> Page {
     let mut page = Page::new();
+    unseen(&found.unseen, &mut page);
     if found.added.is_empty() && found.removed.is_empty() {
-        page.line(mark(Tone::Good) + " Both traces did the same.");
+        if found.unseen.is_empty() {
+            page.line(mark(Tone::Good) + " Both traces did the same.");
+        } else {
+            page.line("What could be seen did not change.");
+        }
         return page;
     }
     let sides = [
@@ -251,6 +285,11 @@ impl Feed {
     }
 
     fn line(&mut self, event: &TraceEvent) -> Option<Text> {
+        if event.runtime == Runtime::Bun {
+            let line = dim("envsift ") + mark(Tone::Warn) + " " + strong("bun");
+            let first = self.told.insert("bun".to_owned());
+            return first.then(|| line + " runs code that envsift cannot see");
+        }
         let by = event.by.as_str();
         let caller = CallerKind::classify(by, event.runtime, event.file.as_deref());
         let left_out = self.package.as_deref().is_some_and(|package| package != by);
@@ -319,11 +358,18 @@ fn verdict(data: &TraceData, view: &View, page: &mut Page) {
     if !data.traced {
         return;
     }
+    // A run with a part that was not seen cannot be called fine.
+    let seen = data.summary.unseen.is_empty();
     if let Some(check) = &data.check {
-        checked(check, view, page);
+        if seen || !check.violations.is_empty() {
+            checked(check, view, page);
+        }
     } else if let Some(saved) = &data.saved {
         added(saved, view, page);
     } else if data.needs_review.is_empty() {
+        if !seen {
+            return;
+        }
         let text = if data.allow_file.is_some() {
             format!(" Nothing new since {}.", view.allow_file)
         } else {
@@ -778,6 +824,30 @@ mod tests {
                         envsift ! debug lists every variable\n";
         assert_eq!(text, expected);
         assert!(feed.news(&events.map(event)).is_empty());
+    }
+
+    #[test]
+    fn never_calls_a_run_with_unseen_code_clean() {
+        let events = [
+            r#"{"t":"read","var":"PORT","by":"app","runtime":"node","pid":1}"#,
+            r#"{"t":"start","by":"bun","runtime":"bun","pid":2}"#,
+        ];
+        let data = data(&events.map(event), &["API_TOKEN"]);
+        let text = page(&data, &view()).to_plain(80);
+        assert!(text.contains("Bun ran code"), "{text}");
+        assert!(!text.contains("No package read a secret"), "{text}");
+        let never = unused(&data).to_plain(80);
+        assert!(never.contains("Part of the run was not seen"), "{never}");
+    }
+
+    #[test]
+    fn names_a_dependency_from_its_node_modules() {
+        let file = "/repo/node_modules/.pnpm/a@1/node_modules/a/index.js";
+        let mut page = Page::new();
+        page.line(place(Path::new("/repo/web"), file, Some(2)));
+        let text = page.to_plain(120);
+        assert!(text.contains("node_modules/a/index.js:2"), "{text}");
+        assert!(!text.contains(".pnpm"), "{text}");
     }
 
     #[test]

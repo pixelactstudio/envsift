@@ -1,13 +1,15 @@
 //! Checks run by the installed git hooks and by `envsift guard scan`.
 //!
-//! `pre-commit` reads the staged version of each file (`git show :path`), so what is checked is
-//! exactly what would be committed, and reports only lines the commit adds. Values of the local
-//! env files are looked for in any form. `post-merge` and `post-checkout` compare variable names
-//! in templates and team files with the local env files.
+//! `pre-commit` reads the staged version of each file from the index, so what is checked is
+//! exactly what would be committed, and reports only lines the commit adds. It runs `git` a few
+//! times, not once per file. Values of the local env files are looked for in any form.
+//! `post-merge` and `post-checkout` compare variable names in templates and team files with the
+//! local env files.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::{self, BufRead};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -454,113 +456,195 @@ fn is_media(path: &str) -> bool {
     extension.is_some_and(|extension| MEDIA.contains(&extension.as_str()) && extension != "lock")
 }
 
-/// A staged file, and the path it was renamed from.
+/// A staged file.
 struct Staged {
     path: String,
-    from: Option<String>,
+    /// The blob in the index.
+    id: String,
+    /// The numbers of the lines it adds.
+    added: Vec<Range<usize>>,
+    /// It is a commit of another repository, so there is no content to read.
+    submodule: bool,
 }
 
-fn staged_files(git: &Git) -> Result<Vec<Staged>, CliError> {
-    let args = [
-        "diff",
-        "--cached",
-        "--name-status",
-        "-z",
-        "-M",
-        "--diff-filter=ACMR",
-        "--ignore-submodules=all",
-    ];
-    let mut fields = nul_fields(&git.bytes(&args)?).into_iter();
-    let mut files = Vec::new();
-    while let Some(status) = fields.next() {
-        let from = status.starts_with(['R', 'C']).then(|| fields.next());
-        let Some(path) = fields.next() else {
-            break;
-        };
-        files.push(Staged {
-            path,
-            from: from.flatten(),
-        });
-    }
-    Ok(files)
-}
-
-/// The numbers of the lines a staged file adds to `parent`, or to HEAD.
-fn added_lines(
-    git: &Git,
-    file: &Staged,
-    parent: Option<&str>,
-) -> Result<Vec<Range<usize>>, CliError> {
-    let literal = |path: &str| format!(":(literal){path}");
-    let from = file.from.as_deref().map(literal);
-    let path = literal(&file.path);
+/// The files that differ from `parent`, or from HEAD, and the lines each adds: one `git diff`
+/// for all of them.
+fn staged_changes(git: &Git, parent: Option<&str>) -> Result<Vec<Staged>, CliError> {
     let mut args = vec!["diff", "--cached"];
     args.extend(parent);
     args.extend([
-        "-M",
-        "-U0",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        "--patch",
+        "--unified=0",
+        "--inter-hunk-context=0",
+        "--find-renames",
+        "--diff-filter=ACMRT",
+        "--ignore-submodules=all",
+        "--submodule=short",
         "--text",
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
-        "--",
     ]);
-    args.extend(from.as_deref());
-    args.push(&path);
-    let diff = git.bytes(&args)?;
-    Ok(added_ranges(&String::from_utf8_lossy(&diff)))
+    git.stream(&args, |mut diff| read_diff(&mut diff))
 }
 
-/// The new-file line ranges of the hunks of a `-U0` diff: `@@ -a,b +c,d @@`.
-fn added_ranges(diff: &str) -> Vec<Range<usize>> {
-    diff.lines()
-        .filter_map(|line| {
-            let (_, new) = line.strip_prefix("@@ -")?.split_once(" +")?;
-            let new = new.split(' ').next()?;
-            let (start, count) = new.split_once(',').unwrap_or((new, "1"));
-            let start: usize = start.parse().ok()?;
-            let count: usize = count.parse().ok()?;
-            (count > 0).then_some(start..start + count)
-        })
-        .collect()
+/// Reads `git diff --raw -z --patch`: an entry for every file, an empty field, then the patches
+/// in the same order.
+fn read_diff(diff: &mut impl BufRead) -> io::Result<Vec<Staged>> {
+    let unexpected = || {
+        let message = "git printed a diff that envsift cannot read";
+        io::Error::new(io::ErrorKind::InvalidData, message)
+    };
+    let mut files = Vec::new();
+    // The file each patch is of. A file that became a link, or the reverse, has two.
+    let mut patches = Vec::new();
+    while let Some(entry) = nul_field(diff)?.filter(|entry| !entry.is_empty()) {
+        // `:<mode> <mode> <id> <id> <status>`
+        let parts: Vec<&str> = entry.split(' ').collect();
+        let &[first, mode, _, id, status] = parts.as_slice() else {
+            return Err(unexpected());
+        };
+        if !first.starts_with(':') {
+            return Err(unexpected());
+        }
+        if status.starts_with(['R', 'C']) {
+            nul_field(diff)?;
+        }
+        let path = nul_field(diff)?.ok_or_else(unexpected)?;
+        if status == "T" {
+            patches.push(files.len());
+        }
+        patches.push(files.len());
+        files.push(Staged {
+            path,
+            id: id.to_owned(),
+            added: Vec::new(),
+            submodule: mode == SUBMODULE_MODE,
+        });
+    }
+    let mut patches = patches.into_iter();
+    let mut file = None;
+    let mut line = Vec::new();
+    while line_start(diff, &mut line)? {
+        if line.starts_with(b"diff --git ") {
+            file = Some(patches.next().ok_or_else(unexpected)?);
+        } else if let Some(added) = added_range(&String::from_utf8_lossy(&line)) {
+            let file = file.and_then(|at| files.get_mut(at));
+            file.ok_or_else(unexpected)?.added.push(added);
+        }
+    }
+    // A missing patch would hide what its file adds.
+    if patches.next().is_some() {
+        return Err(unexpected());
+    }
+    // A file that became a submodule is listed even though submodules are ignored.
+    files.retain(|file| !file.submodule);
+    Ok(files)
+}
+
+/// The next field that ends in NUL.
+fn nul_field(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut field = Vec::new();
+    if input.read_until(0, &mut field)? == 0 {
+        return Ok(None);
+    }
+    if field.last() == Some(&0) {
+        field.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(&field).into_owned()))
+}
+
+/// Reads a line and keeps only its start: with `--text`, one line of a binary file can be huge.
+fn line_start(input: &mut impl BufRead, start: &mut Vec<u8>) -> io::Result<bool> {
+    start.clear();
+    let mut read = false;
+    loop {
+        let buffer = input.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(read);
+        }
+        read = true;
+        let end = buffer.iter().position(|&byte| byte == b'\n');
+        let room = LINE_START.saturating_sub(start.len());
+        let length = end.unwrap_or(buffer.len()).min(room);
+        start.extend_from_slice(&buffer[..length]);
+        let used = end.map_or(buffer.len(), |end| end + 1);
+        input.consume(used);
+        if end.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+/// The new-file lines of a hunk header of a `-U0` diff: `@@ -a,b +c,d @@`.
+fn added_range(line: &str) -> Option<Range<usize>> {
+    let (_, new) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let new = new.split(' ').next()?;
+    let (start, count) = new.split_once(',').unwrap_or((new, "1"));
+    let start: usize = start.parse().ok()?;
+    let count: usize = count.parse().ok()?;
+    (count > 0).then_some(start..start + count)
+}
+
+/// The lines that are in both lists.
+fn both(first: &[Range<usize>], second: &[Range<usize>]) -> Vec<Range<usize>> {
+    let overlaps = first.iter().flat_map(|one| {
+        second
+            .iter()
+            .map(move |two| one.start.max(two.start)..one.end.min(two.end))
+    });
+    overlaps.filter(|overlap| !overlap.is_empty()).collect()
 }
 
 /// The other parent of a merge that is being committed.
 const MERGE_PARENT: &str = "MERGE_HEAD";
 
+/// The file mode git gives a submodule.
+const SUBMODULE_MODE: &str = "160000";
+
+/// How much of a diff line is read: enough for any hunk header.
+const LINE_START: usize = 128;
+
 /// Checks what every staged file adds. In a merge, only what differs from both parents: the
 /// rest is history of one of them.
 pub fn check_staged(git: &Git) -> Result<Checked, CliError> {
-    let mut files = staged_files(git)?;
+    let mut files = staged_changes(git, None)?;
     let mut checked = Checked::default();
-    let merging = git.optional(&["rev-parse", "-q", "--verify", MERGE_PARENT]);
-    if merging.is_some() {
-        let args = ["diff", "--cached", "--name-only", "-z", MERGE_PARENT];
-        let new: HashSet<String> = nul_fields(&git.bytes(&args)?).into_iter().collect();
-        files.retain(|file| new.contains(&file.path));
+    if git
+        .optional(&["rev-parse", "-q", "--verify", MERGE_PARENT])
+        .is_some()
+    {
+        let theirs: HashMap<String, Vec<Range<usize>>> = staged_changes(git, Some(MERGE_PARENT))?
+            .into_iter()
+            .map(|file| (file.path, file.added))
+            .collect();
+        files.retain_mut(|file| {
+            let Some(ranges) = theirs.get(&file.path) else {
+                return false;
+            };
+            file.added = both(&file.added, ranges);
+            true
+        });
     }
+    let changed: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
+    // Nothing added, as in a rename or a deletion, so nothing new to find. An env file is
+    // judged whole.
+    let staged = files.len();
+    files.retain(|file| !file.added.is_empty() || is_blocked_env_path(&file.path));
+    checked.files_checked = staged - files.len();
     if files.is_empty() {
         return Ok(checked);
     }
-    let changed: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
     let searcher = searcher(git, &changed);
     let allowed = AllowList::load(git.dir());
+    let mut blobs = git.blobs()?;
     for file in files {
-        let spec = format!(":{}", file.path);
-        let size = git.text(&["cat-file", "-s", &spec])?;
-        let size = size.trim().parse::<u64>();
-        let small = size.is_ok_and(|size| size <= MAX_CHECKED_BYTES);
-        let bytes = if small {
-            git.bytes(&["show", &spec])?
-        } else {
-            Vec::new()
-        };
-        let held = if small {
-            content(&bytes)
-        } else {
-            Content::TooLarge
-        };
         let env = is_blocked_env_path(&file.path);
+        let bytes = blobs.read(&file.id, MAX_CHECKED_BYTES)?;
+        let held = bytes.as_deref().map_or(Content::TooLarge, content);
         let text = match held {
             Content::Text(text) => text,
             Content::Binary if is_media(&file.path) => continue,
@@ -591,21 +675,8 @@ pub fn check_staged(git: &Git) -> Result<Checked, CliError> {
             }
             continue;
         }
-        if found.is_empty() {
-            continue;
-        }
-        let added = added_lines(git, &file, None)?;
-        let merged = merging
-            .as_ref()
-            .map(|_| added_lines(git, &file, Some(MERGE_PARENT)))
-            .transpose()?;
-        let within = |ranges: &[Range<usize>], line| ranges.iter().any(|r| r.contains(&line));
         for item in found {
-            let new = within(&added, item.line)
-                && merged
-                    .as_deref()
-                    .is_none_or(|ranges| within(ranges, item.line));
-            if !new {
+            if !file.added.iter().any(|added| added.contains(&item.line)) {
                 continue;
             }
             if let Some(level) = judge(&item, &file.path, line_of(&item), &text) {
@@ -866,10 +937,46 @@ mod tests {
     }
 
     #[test]
-    fn reads_added_lines_from_hunk_headers() {
-        let diff =
-            "diff --git a/x b/x\n@@ -1 +1,2 @@ fn\n+a\n+b\n@@ -9,2 +10,0 @@\n@@ -20 +21 @@\n";
-        assert_eq!(added_ranges(diff), vec![1..3, 21..22]);
+    fn reads_the_files_and_added_lines_of_a_diff() {
+        let entry = |status: &str| format!(":100644 100644 0a1 {status}b2 {status}\0");
+        let long = "x".repeat(2 * LINE_START);
+        let diff = [
+            entry("M") + "x\0",
+            entry("T") + "link\0",
+            entry("R100") + "old\0new\0",
+            "\0diff --git a/x b/x\n@@ -1 +1,2 @@ fn\n+a\n+b\n".to_owned(),
+            format!("@@ -9,2 +10,0 @@\n@@ -20 +21 @@ {long}\n+{long}\n"),
+            "diff --git a/link b/link\n@@ -1 +0,0 @@\n-x\n".to_owned(),
+            "diff --git a/link b/link\n@@ -0,0 +1 @@\n+y".to_owned(),
+            "\ndiff --git a/old b/new\nrename from old\nrename to new\n".to_owned(),
+        ]
+        .concat();
+        let files = read_diff(&mut diff.as_bytes()).unwrap();
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["x", "link", "new"]);
+        assert_eq!(files[0].id, "Mb2");
+        assert_eq!(files[0].added, vec![1..3, 21..22]);
+        assert_eq!(files[1].added.len(), 1);
+        assert_eq!(files[1].added[0], 1..2);
+        assert_eq!(files[2].added.len(), 0);
+        // A file that became a submodule has a commit, not content.
+        let diff = [
+            ":100644 160000 a1 b2 T\0x\0\0".to_owned(),
+            "diff --git a/x b/x\n@@ -1 +0,0 @@\n-x\n".to_owned(),
+            "diff --git a/x b/x\n@@ -0,0 +1 @@\n+Subproject commit b2\n".to_owned(),
+        ]
+        .concat();
+        assert_eq!(read_diff(&mut diff.as_bytes()).unwrap().len(), 0);
+        // A patch that is missing is an error, not a file that adds nothing.
+        let cut = entry("M") + "x\0\0";
+        assert!(read_diff(&mut cut.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn keeps_the_lines_new_to_both_parents() {
+        let first = [1..5, 9..12];
+        assert_eq!(both(&first, &[4..10, 20..21]), vec![4..5, 9..10]);
+        assert_eq!(both(&first, &[]).len(), 0);
     }
 
     #[test]

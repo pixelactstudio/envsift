@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::commands::Context;
 use crate::error::CliError;
+use crate::ui::prompt;
 
 /// Most links followed to find a file. The limit of Linux.
 const MAX_LINKS: usize = 40;
@@ -65,6 +66,33 @@ pub fn is_in_project(root: &Path, path: &Path) -> bool {
     let target = folder.join(name);
     let inside = target.strip_prefix(root);
     inside.is_ok_and(|inside| !inside.components().any(is_git))
+}
+
+/// Refuses to write through a link that leads out of the project in `root`: whoever made the
+/// repository chose where it leads. Some people keep one env file elsewhere and link to it, so
+/// with `can_ask` they can say that the link is theirs. Not for a path that a person typed.
+pub fn check_link(root: &Path, file: &Path, can_ask: bool) -> Result<(), CliError> {
+    if is_in_project(root, file) {
+        return Ok(());
+    }
+    let real = file.canonicalize().unwrap_or_else(|_| follow_links(file));
+    let leads = format!("{} leads to {}", shown(file), real.display());
+    if !can_ask {
+        return Err(
+            CliError::failed("outside", format!("{leads}, outside of the project"))
+                .why("a repository can have links to any file on this machine")
+                .next_step(
+                    "if the link is yours, run this in a terminal without `--yes`, or name the \
+                     file to write",
+                ),
+        );
+    }
+    let question = format!("{leads}, outside of the project. Did you make that link?");
+    if prompt::confirm(&question, false)? {
+        Ok(())
+    } else {
+        Err(CliError::failed("cancelled", "nothing was written"))
+    }
 }
 
 /// A path as people see it: relative to the folder the command runs in.

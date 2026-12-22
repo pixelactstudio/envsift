@@ -2,7 +2,9 @@
 //!
 //! Accepts a link, a `.envsift` file or a raw `.age` file. Signed payloads are checked against
 //! the sender's GitHub keys before anything is decrypted. The values go to stdout, to a file, or
-//! into an env file after a preview of what changes there.
+//! into the env files of an app after a preview of what changes there, see [`apply`].
+
+mod apply;
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -17,28 +19,22 @@ use envsift_crypto::{Error, sign, time};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::{CommandResult, Context, setup};
+use self::apply::{Written, merge_into, parts, whole_values};
+use super::setup::AppFiles;
+use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
-use crate::share::files::{is_inside, read_optional, relative, resolve, shown, write_private};
-use crate::share::merge::{self, MergePlan};
-use crate::share::prompt::{choose, confirm};
+use crate::share::files::{is_inside, relative, resolve, shown, write_private};
+use crate::share::merge::MergePlan;
+use crate::share::prompt::confirm;
 use crate::share::select::{Selection, assignments};
-use crate::share::{failed, gitignore, identities, live_keys, moment, note};
-use crate::ui::{Page, Pairs, Text, Tone, plural, prompt, strong};
-
-/// The file that `--merge` changes when it names none.
-const ENV: &str = ".env";
+use crate::share::{failed, gitignore, identities, moment, note};
+use crate::ui::{Page, Pairs, plural, prompt, strong};
 
 /// Answers to what to do with the values.
 const SHOW: &str = "Show them here";
-const NEW_ONLY: &str = "Only add the new ones";
-const CHOOSE: &str = "Choose which ones";
 const STOP: &str = "Stop, write nothing";
-
-/// Names and values.
-type Values = Vec<(String, Zeroizing<String>)>;
 
 /// Arguments for `envsift open`.
 #[derive(Debug, Clone, Args)]
@@ -59,11 +55,13 @@ pub struct OpenArgs {
     #[arg(long, value_name = "FILE", conflicts_with_all = ["merge", "app"])]
     pub write: Option<PathBuf>,
 
-    /// Preview and merge the decrypted values into FILE (default: `.env`).
-    #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = ENV)]
-    pub merge: Option<PathBuf>,
+    /// Preview and merge the decrypted values, each into the env file that your app takes it
+    /// from, or all of them into FILE.
+    #[arg(long, value_name = "FILE", num_args = 0..=1)]
+    #[allow(clippy::option_option)]
+    pub merge: Option<Option<PathBuf>>,
 
-    /// Preview and merge them into the env file of this app of a monorepo: its name or folder.
+    /// The same for another app of a monorepo: its name or folder.
     #[arg(long, value_name = "NAME", conflicts_with = "merge")]
     pub app: Option<String>,
 
@@ -77,13 +75,15 @@ pub struct OpenArgs {
 }
 
 impl OpenArgs {
-    /// What to open and the file to merge into. In `open --merge <LINK>` the parser takes the link
-    /// for the name of that file.
-    fn input_and_merge(&self) -> (String, Option<PathBuf>) {
-        match (&self.input, &self.merge) {
-            (Some(input), merge) => (input.clone(), merge.clone()),
-            (None, Some(input)) => (input.to_string_lossy().into_owned(), Some(ENV.into())),
-            (None, None) => (String::new(), None),
+    /// What to open, and the file that `--merge` names. In `open --merge <LINK>` the parser takes
+    /// the link for that name.
+    fn input_and_file(&self) -> Result<(String, Option<&Path>), CliError> {
+        let named = self.merge.as_ref().and_then(Option::as_deref);
+        match (&self.input, named) {
+            (Some(input), named) => Ok((input.clone(), named)),
+            (None, Some(input)) => Ok((input.to_string_lossy().into_owned(), None)),
+            (None, None) => Err(CliError::Usage("say what to open".into())
+                .usage("envsift open <LINK|FILE> --merge")),
         }
     }
 }
@@ -103,16 +103,10 @@ enum Place {
     Print,
     /// The text becomes this file.
     Write(PathBuf),
-    /// They are merged into this file.
-    Merge(Target),
+    /// They are merged into these files.
+    Merge(AppFiles),
     /// Nothing.
     Nowhere,
-}
-
-/// An env file and the root of its project.
-struct Target {
-    root: PathBuf,
-    file: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -134,13 +128,16 @@ struct OpenReport {
     written: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     merge: Option<MergePlan>,
+    /// The same per file, for a merge.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<Written>,
 }
 
 /// Runs `envsift open`.
 pub fn run(ctx: &Context, args: &OpenArgs) -> CommandResult {
     refuse_agents("show decrypted values")?;
-    let (input, merge) = args.input_and_merge();
-    let place = place(ctx, args, merge.as_deref())?;
+    let (input, file) = args.input_and_file()?;
+    let place = place(ctx, args, file)?;
     let payload = load_payload(ctx, &input)?;
     let signature = match &payload.header {
         Some(header) => check_header(ctx, header, &payload.age)?,
@@ -168,12 +165,17 @@ pub fn run(ctx: &Context, args: &OpenArgs) -> CommandResult {
         text: None,
         written: None,
         merge: None,
+        files: Vec::new(),
     };
     match place {
-        Place::Merge(target) => {
-            report.merge = merge_into(ctx, &target, utf8(&content)?, args.yes)?;
-            let written = report.merge.is_some();
-            report.written = written.then(|| target.file.display().to_string());
+        Place::Merge(files) => {
+            let values = whole_values(ctx, utf8(&content)?)?;
+            report.files = merge_into(ctx, &files, parts(&files, values)?, args.yes)?;
+            if let Some(first) = report.files.first() {
+                report.written = Some(first.file.clone());
+                let plans = report.files.iter().map(|written| &written.plan);
+                report.merge = Some(apply::total(plans));
+            }
         }
         Place::Write(path) => {
             if write_file(ctx, &path, &content, args.yes)? {
@@ -197,13 +199,11 @@ pub fn run(ctx: &Context, args: &OpenArgs) -> CommandResult {
 }
 
 /// Where the flags want the values, or `None` when they do not say.
-fn place(ctx: &Context, args: &OpenArgs, merge: Option<&Path>) -> Result<Option<Place>, CliError> {
-    if let Some(name) = &args.app {
-        let (root, file) = setup::env_file_of(ctx, name)?;
-        return Ok(Some(Place::Merge(Target { root, file })));
-    }
-    Ok(if let Some(path) = merge {
-        Some(Place::Merge(target(ctx, path)))
+fn place(ctx: &Context, args: &OpenArgs, file: Option<&Path>) -> Result<Option<Place>, CliError> {
+    Ok(if let Some(file) = file {
+        Some(Place::Merge(AppFiles::named(ctx, file)))
+    } else if args.merge.is_some() || args.app.is_some() {
+        Some(Place::Merge(AppFiles::of(ctx, args.app.as_deref())?))
     } else if let Some(path) = &args.write {
         Some(Place::Write(resolve(ctx, path)))
     } else {
@@ -211,40 +211,31 @@ fn place(ctx: &Context, args: &OpenArgs, merge: Option<&Path>) -> Result<Option<
     })
 }
 
-fn target(ctx: &Context, path: &Path) -> Target {
-    Target {
-        root: ctx.root.clone(),
-        file: resolve(ctx, path),
-    }
-}
-
 /// Asks what to do with variables, when there is a person who would otherwise see them on the
 /// screen. Everything else is printed.
 fn ask_place(ctx: &Context, content: &[u8]) -> Result<Place, CliError> {
-    let values = std::str::from_utf8(content).map_or_else(|_| Vec::new(), values_of);
+    let text = std::str::from_utf8(content).unwrap_or_default();
+    let values = parse(text).into_pairs();
     let has_reader = prompt::interactive() && std::io::stdout().is_terminal();
     if values.is_empty() || !has_reader || ctx.output.is_json() || ctx.output.is_quiet() {
         return Ok(Place::Print);
     }
-    let target = target(ctx, Path::new(ENV));
-    let plan = merge::plan(&read(&target.file)?, &values);
-    let merge = if plan.has_changes() {
-        format!("Merge them into {ENV} ({})", plan.summary())
-    } else {
-        format!("Compare them with {ENV}, which has them all")
-    };
+    let files = AppFiles::of(ctx, None)?;
     let count = plural(values.len(), "variable");
+    let parts = parts(&files, values)?;
+    let merge = match apply::file_names(&parts) {
+        names if names.is_empty() => {
+            "Compare them with your env files, which have them all".to_owned()
+        }
+        names => format!("Merge them into {names} ({})", apply::summary(&parts)),
+    };
     let question = format!("What do you want to do with {count}?");
     let options = vec![merge, SHOW.to_owned(), STOP.to_owned()];
     Ok(match prompt::select(&question, options)?.as_str() {
         SHOW => Place::Print,
         STOP => Place::Nowhere,
-        _ => Place::Merge(target),
+        _ => Place::Merge(files),
     })
-}
-
-fn values_of(text: &str) -> Values {
-    parse(text).into_pairs()
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, CliError> {
@@ -255,7 +246,8 @@ fn utf8(bytes: &[u8]) -> Result<&str, CliError> {
 /// Only the variables that the flags name, without the comments around them.
 fn selected(content: &[u8], select: &Selection) -> Result<Zeroizing<Vec<u8>>, CliError> {
     let text = utf8(content)?;
-    let names: Vec<String> = values_of(text).into_iter().map(|(name, _)| name).collect();
+    let document = parse(text);
+    let names: Vec<String> = document.keys().into_iter().map(str::to_owned).collect();
     if names.is_empty() {
         return Err(not_env().next_step("leave out `--only` and `--except`"));
     }
@@ -424,131 +416,4 @@ fn keep_out_of_git(ctx: &Context, root: &Path, file: &Path) -> Result<(), CliErr
         note(ctx.output, &format!("Added {name} to .gitignore"));
     }
     Ok(())
-}
-
-/// The text of an env file, empty when there is none.
-fn read(path: &Path) -> Result<Zeroizing<String>, CliError> {
-    Ok(Zeroizing::new(read_optional(path)?.unwrap_or_default()))
-}
-
-/// Shows what changes, asks, and merges. Returns the changes when it wrote.
-fn merge_into(
-    ctx: &Context,
-    target: &Target,
-    text: &str,
-    yes: bool,
-) -> Result<Option<MergePlan>, CliError> {
-    let name = shown(&target.file);
-    let mut incoming = values_of(text);
-    if incoming.is_empty() {
-        return Err(not_env().next_step("use `--print` or `--write <file>`"));
-    }
-    let plan = merge::plan(&read(&target.file)?, &incoming);
-    if !ctx.output.is_json() {
-        ctx.output.page(&preview(&plan, &name));
-    }
-    if !plan.has_changes() {
-        note(ctx.output, &format!("{name} is up to date."));
-        return Ok(None);
-    }
-    let picked = pick_changes(&plan, &name, yes)?;
-    if picked.is_empty() {
-        note(ctx.output, "Nothing written.");
-        return Ok(None);
-    }
-    incoming.retain(|(name, _)| picked.contains(name) || plan.same.contains(name));
-
-    keep_out_of_git(ctx, &target.root, &target.file)?;
-    // The file may have changed while the question was open.
-    let current = read(&target.file)?;
-    let plan = merge::plan(&current, &incoming);
-    let merged = merge::apply(&current, &incoming)?;
-    write_private(&target.file, merged.as_bytes())?;
-    if !ctx.output.is_json() {
-        let summary = plan.summary();
-        ctx.output
-            .success(&format!("Merged into {name} ({summary})"));
-    }
-    let written = incoming
-        .iter()
-        .filter(|(name, _)| picked.contains(name))
-        .map(|(name, value)| (name.as_str(), value.as_str()));
-    let live = live_keys(written);
-    if !live.is_empty() {
-        ctx.output.warn(&format!(
-            "{} works on live data. Use a test key on a developer's machine.",
-            live.join(", ")
-        ));
-    }
-    Ok(Some(plan))
-}
-
-/// The names that are new, that change and that stay, with a sign for each.
-fn preview(plan: &MergePlan, name: &str) -> Page {
-    let mut page = Page::new();
-    page.section(name, &plan.summary());
-    for (tone, sign, names) in [
-        (Tone::Good, "+ ", &plan.added),
-        (Tone::Warn, "~ ", &plan.changed),
-        (Tone::Dim, "= ", &plan.same),
-    ] {
-        if !names.is_empty() {
-            page.line(Text::toned(tone, sign) + names.join(", "));
-        }
-    }
-    page
-}
-
-/// Asks which changes to make. `yes` makes all of them.
-fn pick_changes(plan: &MergePlan, name: &str, yes: bool) -> Result<Vec<String>, CliError> {
-    let changes: Vec<String> = plan.added.iter().chain(&plan.changed).cloned().collect();
-    let question = format!("Merge into {name}?");
-    if yes || !prompt::interactive() {
-        return Ok(if confirm(&question, yes)? {
-            changes
-        } else {
-            Vec::new()
-        });
-    }
-    let mut options = vec![format!("Merge {}", plural(changes.len(), "variable"))];
-    if !plan.added.is_empty() && !plan.changed.is_empty() {
-        options.push(NEW_ONLY.to_owned());
-    }
-    if changes.len() > 1 {
-        options.push(CHOOSE.to_owned());
-    }
-    options.push(STOP.to_owned());
-    Ok(match prompt::select(&question, options)?.as_str() {
-        NEW_ONLY => plan.added.clone(),
-        CHOOSE => {
-            let is_new = |name: &String| plan.added.contains(name);
-            let rows = changes.iter().map(|name| {
-                let sign = if is_new(name) { '+' } else { '~' };
-                format!("{sign} {name}")
-            });
-            let picked = choose("Which ones do you want to merge?", rows.collect())?;
-            picked.into_iter().map(|at| changes[at].clone()).collect()
-        }
-        STOP => Vec::new(),
-        _ => changes,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn previews_every_name_with_a_sign() {
-        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-        let plan = MergePlan {
-            added: names(&["A", "B"]),
-            changed: names(&["C"]),
-            ..MergePlan::default()
-        };
-        assert_eq!(
-            preview(&plan, ".env").to_plain(80).trim_end(),
-            ".env  2 new, 1 changed, 0 same\n  + A, B\n  ~ C"
-        );
-    }
 }

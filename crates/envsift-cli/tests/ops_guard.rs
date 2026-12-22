@@ -352,6 +352,154 @@ fn settings_of_env_files_are_not_secrets() {
 }
 
 #[test]
+fn pre_commit_follows_renames() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let line = format!("const a = \"{}\";\n", stripe_live());
+    let text = format!("{line}const b = 1;\nconst c = 2;\n");
+    write(&repo.join("old.js"), &text);
+    commit_all(&sandbox, &repo, "old");
+    // Moved as it is: nothing in it is new.
+    sandbox.git(&repo, &["mv", "old.js", "new.js"]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    // Moved and edited: only the added line counts.
+    write(&repo.join("new.js"), &format!("{text}{line}"));
+    sandbox.git(&repo, &["add", "new.js"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("new.js:4:"), "{stderr}");
+    assert!(!stderr.contains("new.js:1:"), "{stderr}");
+}
+
+#[test]
+fn pre_commit_reads_the_diff_whatever_git_is_set_to() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join("app.js"), "const a = 1;\nconst b = 2;\n");
+    write(&repo.join("dep.js"), "const c = 3;\n");
+    commit_all(&sandbox, &repo, "base");
+    let settings = [
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.renames", "copies"),
+        ("diff.submodule", "log"),
+        ("diff.interHunkContext", "8"),
+        ("core.quotePath", "true"),
+    ];
+    for (name, value) in settings {
+        sandbox.git(&repo, &["config", name, value]);
+    }
+    let line = format!("const key = \"{}\";\n", stripe_live());
+    write(
+        &repo.join("app.js"),
+        &format!("const a = 1;\nconst b = 2;\n{line}"),
+    );
+    write(&repo.join("café.js"), &line);
+    write(&repo.join("empty.js"), "");
+    sandbox.git(&repo, &["add", "-A"]);
+    write(&repo.join("later.js"), &line);
+    sandbox.git(&repo, &["add", "-N", "later.js"]);
+    // A submodule that is added, and a file that becomes one, without cloning any.
+    let gitlink = "160000,0123456789012345678901234567890123456789";
+    let added = format!("{gitlink},vendor");
+    sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &added]);
+    sandbox.git(&repo, &["rm", "-q", "--cached", "dep.js"]);
+    let replaced = format!("{gitlink},dep.js");
+    sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &replaced]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("app.js:3:"), "{stderr}");
+    assert!(stderr.contains("café.js:1:"), "{stderr}");
+    assert!(!stderr.contains("later.js"), "{stderr}");
+}
+
+#[test]
+fn pre_commit_is_not_widened_by_the_environment() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let line = format!("const a = \"{}\";\n", stripe_live());
+    write(&repo.join("config.js"), &line);
+    commit_all(&sandbox, &repo, "old");
+    write(&repo.join("config.js"), &format!("{line}const b = 1;\n"));
+    sandbox.git(&repo, &["add", "config.js"]);
+    let mut command = sandbox.envsift(&repo);
+    command
+        .args(["guard", "run", "pre-commit"])
+        .env("GIT_DIFF_OPTS", "--unified=3");
+    run(&mut command, 0);
+}
+
+/// Commits through the installed hook, which finds `envsift` on PATH.
+#[cfg(unix)]
+fn commit_with_hook(sandbox: &Sandbox, repo: &Path, args: &[&str]) -> (bool, String) {
+    let envsift = Path::new(env!("CARGO_BIN_EXE_envsift"));
+    let folder = envsift.parent().unwrap().display();
+    let path = format!("{folder}:{}", std::env::var("PATH").unwrap());
+    let output = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["-c", "user.name=Test Author"])
+        .args(["-c", "user.email=author@example.com"])
+        .args(["-c", "commit.gpgsign=false", "commit", "-m", "change"])
+        .args(args)
+        .env("PATH", path)
+        .env("HOME", &sandbox.home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("ENVSIFT_HOME", &sandbox.home)
+        .env("ENVSIFT_CONFIG_DIR", sandbox.config())
+        .env("ENVSIFT_STATE_DIR", sandbox.config().join("state"))
+        .env("ENVSIFT_TELEMETRY", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status.success(), stderr)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_hook_checks_what_commit_a_and_commit_path_commit() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join("app.js"), "const a = 1;\n");
+    commit_all(&sandbox, &repo, "base");
+    guard(&sandbox, &repo, &["install"], 0);
+    let changed = format!("const a = 1;\nconst key = \"{}\";\n", stripe_live());
+    write(&repo.join("app.js"), &changed);
+    // Nothing is staged: git gives the hook an index of its own.
+    for args in [["-a"], ["app.js"]] {
+        let (committed, stderr) = commit_with_hook(&sandbox, &repo, &args);
+        assert!(!committed, "{stderr}");
+        assert!(stderr.contains("app.js:2:"), "{stderr}");
+    }
+}
+
+#[test]
+fn pre_commit_stops_a_commit_it_cannot_check() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join("app.js"), "const a = 1;\n");
+    sandbox.git(&repo, &["add", "app.js"]);
+    sandbox.git(&repo, &["config", "diff.algorithm", "none such"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 3);
+    assert!(stderr.contains("git commit --no-verify"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn pre_commit_checks_a_link_that_became_a_file() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let link = repo.join("link.js");
+    write(&repo.join("real.js"), "const a = 1;\n");
+    std::os::unix::fs::symlink("real.js", &link).unwrap();
+    commit_all(&sandbox, &repo, "link");
+    fs::remove_file(&link).unwrap();
+    write(&link, &format!("const key = \"{}\";\n", stripe_live()));
+    sandbox.git(&repo, &["add", "link.js"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("link.js:1:"), "{stderr}");
+}
+
+#[test]
 fn a_merge_reports_only_what_it_adds() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo("app");
