@@ -47,12 +47,23 @@ pub fn run_streaming(
     program: &str,
     scrubber: &Scrubber,
 ) -> Result<Finished, CliError> {
+    run_streaming_to(command, program, scrubber, io::stdout())
+}
+
+/// [`run_streaming`] with the command's standard output going to `sink`, for a caller whose own
+/// standard output holds something else.
+pub fn run_streaming_to<W: Write + Send>(
+    command: &mut Command,
+    program: &str,
+    scrubber: &Scrubber,
+    sink: W,
+) -> Result<Finished, CliError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = child::spawn(command, program)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     thread::scope(|scope| {
-        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, io::stdout(), scrubber)));
+        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, sink, scrubber)));
         let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, io::stderr(), scrubber)));
         let code = child::wait_for(&mut child, program);
         let pumps = [out, err].into_iter().flatten();

@@ -6,7 +6,7 @@
   "description": "Node.js hook for `envsift trace`, embedded in the envsift binary.",
   "type": "module",
   "exports": {
-    ".": "./src/envsift-trace.mjs"
+    ".": "./src/envsift-trace.cjs"
   },
   "scripts": {
     "test:unit": "vp test",

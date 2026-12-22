@@ -2,7 +2,7 @@
 //! can see secrets. Then what loaded and who read what. What runtimes and package managers read
 //! for themselves is counted, and listed only with `--verbose`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use envsift_core::trace::{
@@ -69,6 +69,11 @@ pub fn page(data: &TraceData, view: &View) -> Page {
         verdict(data, view, &mut page);
         page.end_section();
         page.line(headline(summary));
+        if data.exit_code != 0 {
+            let code = data.exit_code;
+            let text = format!(" The command failed (exit code {code}): parts may not have run.");
+            page.line(mark(Tone::Warn) + text);
+        }
         loads(summary, &mut page);
         reads(summary, &mut page);
         page.end_section();
@@ -191,7 +196,8 @@ fn entries(accesses: &[Access], root: &Path) -> Vec<Text> {
 /// What a package's accesses add up to. Listing and opening an env file cover every read.
 fn deeds(group: &[Access]) -> String {
     let mut deeds = Vec::new();
-    let lists = |a: &Access| a.variable.is_none() && a.env_file.is_none();
+    let lists =
+        |a: &Access| a.variable.is_none() && a.env_file.is_none() && a.program.is_none();
     if group.iter().any(lists) {
         deeds.push("lists every variable".to_owned());
     }
@@ -199,9 +205,13 @@ fn deeds(group: &[Access]) -> String {
     if !files.is_empty() {
         deeds.push(format!("opens {}", files.join(", ")));
     }
-    if deeds.is_empty() {
-        let names: Vec<&str> = group.iter().filter_map(|a| a.variable.as_deref()).collect();
+    let names: Vec<&str> = group.iter().filter_map(|a| a.variable.as_deref()).collect();
+    if deeds.is_empty() && !names.is_empty() {
         deeds.push(format!("reads {}", names.join(", ")));
+    }
+    let programs: Vec<&str> = group.iter().filter_map(|a| a.program.as_deref()).collect();
+    if !programs.is_empty() {
+        deeds.push(format!("starts {} with secrets", programs.join(", ")));
     }
     deeds.join(" and ")
 }
@@ -313,6 +323,13 @@ fn rest(summary: &TraceSummary, verbose: bool, page: &mut Page) {
     if !pairs.is_empty() {
         page.add(pairs);
     }
+    let read_all = summary.read_all.as_deref();
+    if let Some(by) = read_all.filter(|_| !summary.loads.is_empty()) {
+        let by = if by == "app" { "your code" } else { by };
+        page.line(format!(
+            "Which variables go unused cannot be seen: {by} reads them all at once."
+        ));
+    }
     let hidden = noise_names(summary).len();
     if hidden > 0 {
         let variables = plural(hidden, "variable", "variables");
@@ -340,7 +357,7 @@ fn noise_names(summary: &TraceSummary) -> BTreeSet<&str> {
     names
 }
 
-/// What `--verbose` adds: who read the noise, and who passed env to a child process or worker.
+/// What `--verbose` adds: who read the noise, and who started which programs.
 fn noise(summary: &TraceSummary, page: &mut Page) {
     let mut pairs = Pairs::new();
     for caller in &summary.callers {
@@ -356,12 +373,19 @@ fn noise(summary: &TraceSummary, page: &mut Page) {
     if !pairs.is_empty() {
         page.add(pairs);
     }
-    if !summary.spawns.is_empty() {
-        let spawns: Vec<&str> = summary.spawns.iter().map(|s| s.by.as_str()).collect();
-        let spawns = spawns.join(", ");
-        page.line(format!(
-            "Passed every variable to a child process or worker: {spawns}"
-        ));
+    let mut started: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for spawn in &summary.spawns {
+        if let Some(program) = &spawn.program {
+            started.entry(&spawn.by).or_default().push(program);
+        }
+    }
+    if !started.is_empty() {
+        let mut pairs = Pairs::new();
+        for (by, programs) in started {
+            pairs.entry(by, programs.join(", "));
+        }
+        page.section("Programs started", "");
+        page.add(pairs);
     }
 }
 
@@ -497,6 +521,37 @@ mod tests {
              ┃   node_modules/fake-pkg/index.js:3\n\
              ┃ → envsift trace --save -- node app.js  if it is expected\n"
         );
+    }
+
+    #[test]
+    fn names_the_programs_a_package_started() {
+        let started = r#"{"t":"spawn","by":"fake-pkg","program":"sh","runtime":"node",
+            "keys":["API_TOKEN"],"file":"node_modules/fake-pkg/index.js","line":3}"#;
+        let mut data = data(&[event(started)], &[]);
+        data.exit_code = 2;
+        let text = page(&data, &view()).to_plain(80);
+        let found = "┃ fake-pkg starts sh with secrets\n\
+                     ┃   node_modules/fake-pkg/index.js:3\n";
+        assert!(text.contains(found), "{text}");
+        assert!(text.contains("The command failed (exit code 2)"), "{text}");
+        let verbose = View {
+            verbose: true,
+            ..view()
+        };
+        let text = page(&data, &verbose).to_plain(80);
+        assert!(text.contains("Programs started"), "{text}");
+        assert!(text.contains("  fake-pkg  sh"), "{text}");
+    }
+
+    #[test]
+    fn says_why_unused_variables_are_not_listed() {
+        let events = [
+            event(r#"{"t":"load","by":"app","file":".env","keys":["A"],"runtime":"python"}"#),
+            event(r#"{"t":"enumerate","by":"pydantic-settings","runtime":"python"}"#),
+        ];
+        let text = page(&data(&events, &["A"]), &view()).to_plain(80);
+        assert!(!text.contains("Never read"), "{text}");
+        assert!(text.contains("pydantic-settings reads them all"), "{text}");
     }
 
     #[test]

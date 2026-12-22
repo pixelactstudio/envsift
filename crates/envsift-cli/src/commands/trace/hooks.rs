@@ -1,11 +1,10 @@
 //! Hook files embedded in the binary, and the environment that loads them into a child.
 //!
-//! The Node.js hook goes into `NODE_OPTIONS` (`--import <file URL>?<trace file>,<root>`), the
-//! Python hook into `PYTHONPATH` (as `sitecustomize.py`) and, on Linux, the native shim into
-//! `LD_PRELOAD`.
+//! The Node.js hook goes into `NODE_OPTIONS` (`--require <stub>`, a small file that loads it with
+//! the trace file and the root), the Python hook into `PYTHONPATH` (as `sitecustomize.py`) and,
+//! on Linux, the native shim into `LD_PRELOAD`.
 
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,9 +12,9 @@ use std::path::{Path, PathBuf};
 use directories::BaseDirs;
 use envsift_core::trace::{TRACE_FILE_ENV, TRACE_ROOT_ENV};
 
-/// The Node.js hook (`packages/trace-node/src/envsift-trace.mjs`).
+/// The Node.js hook (`packages/trace-node/src/envsift-trace.cjs`).
 pub const NODE_HOOK_SOURCE: &str =
-    include_str!("../../../../../packages/trace-node/src/envsift-trace.mjs");
+    include_str!("../../../../../packages/trace-node/src/envsift-trace.cjs");
 
 /// The Python hook (`packages/trace-python/sitecustomize.py`).
 pub const PYTHON_HOOK_SOURCE: &str =
@@ -30,13 +29,15 @@ pub const TRACE_LIB_ENV: &str = "ENVSIFT_TRACE_LIB";
 /// File names of the native shim: the released name, then the name cargo would give it.
 pub const NATIVE_LIB_NAMES: [&str; 2] = ["libenvsift_trace.so", "libenvsift_trace_preload.so"];
 
-const NODE_HOOK_FILE: &str = "envsift-trace.mjs";
+const NODE_HOOK_FILE: &str = "envsift-trace.cjs";
+/// Start of a stub's file name. The hook looks for it in `NODE_OPTIONS`.
+const NODE_STUB_PREFIX: &str = "envsift-trace-";
 const PYTHON_HOOK_FILE: &str = "sitecustomize.py";
 
 /// Hook files on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledHooks {
-    /// The Node.js hook.
+    /// The stub that loads the Node.js hook.
     pub node: PathBuf,
     /// Directory holding the Python `sitecustomize.py`.
     pub python_dir: PathBuf,
@@ -71,27 +72,46 @@ where
     }
 }
 
-/// Writes the hooks to `<cache>/trace/<version>-<hash>/` unless they are already there.
-pub fn install(cache_dir: &Path) -> io::Result<InstalledHooks> {
+/// Writes the hooks to `<cache>/trace/<version>-<hash>/` unless they are already there, and the
+/// stub for a run that traces into `trace_file` in the project at `root`.
+pub fn install(cache_dir: &Path, trace_file: &Path, root: &Path) -> io::Result<InstalledHooks> {
     let version = format!("{}-{:012x}", env!("CARGO_PKG_VERSION"), assets_hash());
     let dir = std::path::absolute(cache_dir.join("trace").join(version))?;
-    let node = dir.join(NODE_HOOK_FILE);
+    write_if_changed(&dir.join(NODE_HOOK_FILE), NODE_HOOK_SOURCE)?;
+    let script = stub_script(trace_file, root)?;
+    let name = format!("{NODE_STUB_PREFIX}{:016x}.cjs", fnv([script.as_str()]));
+    let node = dir.join(name);
+    write_if_changed(&node, &script)?;
     let python_dir = dir.join("py");
-    write_if_changed(&node, NODE_HOOK_SOURCE)?;
     write_if_changed(&python_dir.join(PYTHON_HOOK_FILE), PYTHON_HOOK_SOURCE)?;
     Ok(InstalledHooks { node, python_dir })
 }
 
-/// 48-bit FNV-1a hash of the embedded hooks, so changed hooks get a fresh directory.
+/// The paths are in the stub, not in the environment: Turborepo's strict mode keeps
+/// `NODE_OPTIONS` and drops the trace variables.
+fn stub_script(trace_file: &Path, root: &Path) -> io::Result<String> {
+    let trace_file = serde_json::to_string(&trace_file.to_string_lossy())?;
+    let root = serde_json::to_string(&root.to_string_lossy())?;
+    Ok(format!(
+        "require(\"./{NODE_HOOK_FILE}\").install({trace_file}, {root}, __filename)\n"
+    ))
+}
+
+/// 48-bit hash of the embedded hooks, so changed hooks get a fresh directory.
 fn assets_hash() -> u64 {
+    fnv([NODE_HOOK_SOURCE, PYTHON_HOOK_SOURCE]) & 0xffff_ffff_ffff
+}
+
+/// FNV-1a.
+fn fnv<const N: usize>(texts: [&str; N]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for source in [NODE_HOOK_SOURCE, PYTHON_HOOK_SOURCE] {
-        for byte in source.bytes() {
+    for text in texts {
+        for byte in text.bytes() {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    hash & 0xffff_ffff_ffff
+    hash
 }
 
 fn has_contents(path: &Path, contents: &str) -> bool {
@@ -168,7 +188,7 @@ pub fn child_env<F>(
 where
     F: Fn(&str) -> Option<OsString>,
 {
-    let flag = node_flag(&hooks.node, trace_file, root);
+    let flag = node_flag(&hooks.node);
     let node_options = node_options(lookup("NODE_OPTIONS"), &flag);
     let python_path = python_path(lookup("PYTHONPATH"), &hooks.python_dir);
     let mut vars = vec![
@@ -184,16 +204,24 @@ where
     vars
 }
 
-/// `--import <hook URL>`. The query carries the paths to processes started with a filtered
-/// environment: Turborepo's strict mode keeps `NODE_OPTIONS` and drops the trace variables.
-/// A comma separates them because `&` would end the command for `cmd.exe` in a script that
-/// expands `%NODE_OPTIONS%`.
-fn node_flag(hook: &Path, trace_file: &Path, root: &Path) -> String {
-    let mut flag = format!("--import {}?", file_url(hook));
-    percent_encode(&trace_file.to_string_lossy(), &mut flag);
-    flag.push(',');
-    percent_encode(&root.to_string_lossy(), &mut flag);
-    flag
+/// `--require=<stub>`, which every Node.js version from 16 on takes in `NODE_OPTIONS`.
+fn node_flag(stub: &Path) -> String {
+    format!("--require={}", node_quoted(&stub.to_string_lossy()))
+}
+
+/// A path the way `NODE_OPTIONS` needs it: quoted only when it has to be, since some tools split
+/// the variable themselves and do not know quotes.
+fn node_quoted(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.replace('\\', "\\\\")
+    };
+    if path.contains([' ', '"', '\\']) {
+        format!("\"{}\"", path.replace('"', "\\\""))
+    } else {
+        path
+    }
 }
 
 /// Appends the hook's flag to `NODE_OPTIONS`, in place of an outer `envsift trace`'s: that
@@ -201,16 +229,11 @@ fn node_flag(hook: &Path, trace_file: &Path, root: &Path) -> String {
 fn node_options(existing: Option<OsString>, flag: &str) -> OsString {
     let mut value = existing.unwrap_or_default();
     let text = value.to_string_lossy().into_owned();
-    let hook = format!("/{NODE_HOOK_FILE}?");
-    if text.contains(&hook) {
-        let mut kept: Vec<&str> = Vec::new();
-        for word in text.split(' ') {
-            if !word.contains(&hook) {
-                kept.push(word);
-            } else if kept.last() == Some(&"--import") {
-                kept.pop();
-            }
-        }
+    if text.contains(NODE_STUB_PREFIX) {
+        let kept: Vec<&str> = option_words(&text)
+            .into_iter()
+            .filter(|word| !loads_a_stub(word))
+            .collect();
         value = kept.join(" ").into();
     }
     if !value.is_empty() {
@@ -218,6 +241,37 @@ fn node_options(existing: Option<OsString>, flag: &str) -> OsString {
     }
     value.push(flag);
     value
+}
+
+/// Whether an option loads a stub: `--require=` as written here, or `--import=` as the hook
+/// writes it for Next.js, of an `envsift-trace-<16 hex digits>.cjs`.
+fn loads_a_stub(word: &str) -> bool {
+    let flag = word.starts_with("--require=") || word.starts_with("--import=");
+    let name = word.trim_end_matches('"').strip_suffix(".cjs");
+    let hash = name.and_then(|name| name.rsplit_once(NODE_STUB_PREFIX));
+    flag && hash.is_some_and(|(_, hash)| {
+        hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+/// `NODE_OPTIONS` split on spaces outside quotes, as Node.js reads it.
+fn option_words(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let (mut start, mut quoted, mut escaped) = (0, false, false);
+    for (index, c) in text.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ' ' if !quoted => {
+                words.push(&text[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    words.push(&text[start..]);
+    words
 }
 
 /// Puts the Python hook directory first on `PYTHONPATH`.
@@ -242,29 +296,6 @@ fn ld_preload(existing: Option<OsString>, library: &Path) -> OsString {
     value
 }
 
-/// `file://` URL for an absolute path. Everything but unreserved characters is
-/// percent-encoded, so the URL never needs quoting inside `NODE_OPTIONS`.
-pub fn file_url(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let mut url = String::from("file://");
-    if !text.starts_with('/') {
-        url.push('/');
-    }
-    percent_encode(&text, &mut url);
-    url
-}
-
-/// Appends `text`, percent-encoding all but unreserved characters, `/` and `:`.
-fn percent_encode(text: &str, out: &mut String) {
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,31 +305,33 @@ mod tests {
     }
 
     #[test]
-    fn builds_file_urls() {
-        let url = file_url(Path::new("/tmp/my cache/envsift-trace.mjs"));
-        assert_eq!(url, "file:///tmp/my%20cache/envsift-trace.mjs");
-        let url = file_url(Path::new("C:\\Users\\dev\\envsift-trace.mjs"));
-        assert_eq!(url, "file:///C:/Users/dev/envsift-trace.mjs");
+    fn quotes_paths_only_when_needed() {
+        assert_eq!(node_quoted("/c/envsift-trace-1.cjs"), "/c/envsift-trace-1.cjs");
+        assert_eq!(node_quoted("/a b/x.cjs"), "\"/a b/x.cjs\"");
+        assert_eq!(node_quoted("/a\"b/x.cjs"), "\"/a\\\"b/x.cjs\"");
+        let windows = node_quoted("C:\\x");
+        let expected = if cfg!(windows) { "C:/x" } else { "\"C:\\\\x\"" };
+        assert_eq!(windows, expected);
     }
 
     #[test]
     fn appends_the_node_hook_once() {
-        let hook = Path::new("/cache/envsift-trace.mjs");
-        let trace = Path::new("/my app/t+r.jsonl");
-        let flag = node_flag(hook, trace, Path::new("/my app"));
-        let expected = "--import file:///cache/envsift-trace.mjs\
-                        ?/my%20app/t%2Br.jsonl,/my%20app";
-        assert_eq!(flag, expected);
-        assert_eq!(node_options(None, &flag), expected);
+        let stub = Path::new("/my cache/envsift-trace-0a1b0a1b0a1b0a1b.cjs");
+        let flag = node_flag(stub);
+        assert_eq!(flag, "--require=\"/my cache/envsift-trace-0a1b0a1b0a1b0a1b.cjs\"");
+        assert_eq!(node_options(None, &flag), flag.as_str());
         let existing = OsString::from("--max-old-space-size=64");
         let combined = node_options(Some(existing), &flag);
         let appended = format!("--max-old-space-size=64 {flag}");
         assert_eq!(combined, appended.as_str());
         assert_eq!(node_options(Some(combined.clone()), &flag), combined);
-        let inner = node_flag(hook, Path::new("/inner.jsonl"), Path::new("/my app"));
-        let nested = node_options(Some(combined), &inner);
-        let replaced = format!("--max-old-space-size=64 {inner}");
-        assert_eq!(nested, replaced.as_str());
+        // An outer trace's hook goes, however it was loaded; other options stay.
+        let stale = "/a/envsift-trace-ffffffffffffffff.cjs";
+        let kept = "--require=\"/x y/dd.cjs\" --require /p/envsift-trace-demo/a.js";
+        let outer = format!("--require={stale} --import=file://{stale} {kept}");
+        let inner = node_flag(Path::new("/b/envsift-trace-eeeeeeeeeeeeeeee.cjs"));
+        let nested = node_options(Some(OsString::from(outer)), &inner);
+        assert_eq!(nested, format!("{kept} {inner}").as_str());
     }
 
     #[test]
@@ -323,12 +356,23 @@ mod tests {
     #[test]
     fn installs_hooks_once() {
         let cache = tempfile::tempdir().unwrap();
-        let hooks = install(cache.path()).unwrap();
-        assert_eq!(fs::read_to_string(&hooks.node).unwrap(), NODE_HOOK_SOURCE);
+        let (trace, root) = (Path::new("/p/a \"t\".jsonl"), Path::new("/p"));
+        let hooks = install(cache.path(), trace, root).unwrap();
+        let hook = hooks.node.with_file_name(NODE_HOOK_FILE);
+        assert_eq!(fs::read_to_string(hook).unwrap(), NODE_HOOK_SOURCE);
+        let stub = fs::read_to_string(&hooks.node).unwrap();
+        let call = concat!(
+            "require(\"./envsift-trace.cjs\").install(",
+            "\"/p/a \\\"t\\\".jsonl\", \"/p\", __filename)\n"
+        );
+        assert_eq!(stub, call);
         let python = hooks.python_dir.join(PYTHON_HOOK_FILE);
         assert_eq!(fs::read_to_string(&python).unwrap(), PYTHON_HOOK_SOURCE);
-        assert_eq!(install(cache.path()).unwrap(), hooks);
+        assert_eq!(install(cache.path(), trace, root).unwrap(), hooks);
         assert!(hooks.node.is_absolute());
+        // Another run gets its own stub.
+        let other = install(cache.path(), Path::new("/p/b.jsonl"), root).unwrap();
+        assert_ne!(other.node, hooks.node);
     }
 
     #[test]
@@ -342,7 +386,7 @@ mod tests {
     #[test]
     fn builds_the_child_env() {
         let hooks = InstalledHooks {
-            node: PathBuf::from("/cache/envsift-trace.mjs"),
+            node: PathBuf::from("/cache/envsift-trace-0.cjs"),
             python_dir: PathBuf::from("/cache/py"),
         };
         let native = Native::Library(PathBuf::from("/opt/libenvsift_trace.so"));
