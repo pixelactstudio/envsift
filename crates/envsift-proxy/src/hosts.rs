@@ -51,6 +51,15 @@ impl Target {
         })
     }
 
+    /// Host and port, as `CONNECT` names them.
+    pub fn authority(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
     /// Reads the host of an `https://` address, or a full host name by itself. The port is 443
     /// when there is none.
     pub fn from_address(address: &str) -> Option<Self> {
@@ -135,6 +144,14 @@ impl HostPattern {
     }
 }
 
+/// Whether a host is this machine or this link by its name alone, without asking DNS.
+pub fn is_local_name(host: &str) -> bool {
+    match host.parse() {
+        Ok(address) => is_local(address),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
 /// Whether an address belongs to this machine or this link: loopback, "any" and link-local
 /// addresses, which include the metadata services of cloud machines.
 pub fn is_local(address: IpAddr) -> bool {
@@ -168,6 +185,9 @@ mod tests {
             target("api.example.com:8443").to_string(),
             "api.example.com:8443"
         );
+        for authority in ["[::1]:8443", "api.example.com:443"] {
+            assert_eq!(target(authority).authority(), authority);
+        }
         for bad in [
             "",
             ".",
@@ -258,6 +278,12 @@ mod tests {
         }
         for remote in ["1.1.1.1", "10.0.0.1", "192.168.1.1", "2606:4700::1111"] {
             assert!(!is_local(remote.parse().unwrap()), "{remote}");
+        }
+        for local in ["localhost", "app.localhost", "169.254.169.254", "::1"] {
+            assert!(is_local_name(local), "{local}");
+        }
+        for remote in ["localhost.example.com", "10.0.0.1", "api.example.com"] {
+            assert!(!is_local_name(remote), "{remote}");
         }
     }
 }

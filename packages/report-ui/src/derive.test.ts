@@ -3,14 +3,22 @@ import { describe, expect, it } from "vite-plus/test"
 import {
   countBySeverity,
   groupBySeverity,
+  groupFindings,
   readsByPackage,
   reportStats,
   sortFindings,
   summarizeVariables,
 } from "./derive"
 import type { VariableSummary } from "./derive"
-import { countByFilter, DEFAULT_QUERY, filterVariables } from "./filters"
+import {
+  countByFilter,
+  DEFAULT_FINDING_QUERY,
+  DEFAULT_QUERY,
+  filterFindings,
+  filterVariables,
+} from "./filters"
 import type { VariableQuery } from "./filters"
+import type { Finding } from "./report"
 import { loadSampleReport } from "./sample"
 
 const report = loadSampleReport()
@@ -190,5 +198,93 @@ describe("filterVariables", () => {
       exposed: 1,
       client: 3,
     })
+  })
+})
+
+function finding(id: string, overrides: Partial<Finding> = {}): Finding {
+  return {
+    id,
+    severity: "medium",
+    kind: "unused",
+    title: id,
+    detail: "",
+    ...overrides,
+  }
+}
+
+describe("groupFindings", () => {
+  it("makes one group per severity and kind, most severe first", () => {
+    const groups = groupFindings(report.findings)
+    expect(groups.map((group) => group.id)).toEqual([
+      "critical-public-secret",
+      "critical-committed-env-file",
+      "high-weak-value",
+      "high-same-secret-across-envs",
+      "high-trace-unexpected-read",
+      "medium-missing-in-example",
+      "medium-expiring",
+      "low-unused",
+      "info-duplicate-key",
+    ])
+  })
+
+  it("keeps a shared fix and otherwise gives one action for the group", () => {
+    const same = groupFindings([
+      finding("a", { fix: "Delete it." }),
+      finding("b", { fix: "Delete it." }),
+    ])
+    expect(same[0]?.action).toBe("Delete it.")
+    const mixed = groupFindings([
+      finding("a", { fix: "Delete A." }),
+      finding("b", { fix: "Delete B." }),
+    ])
+    expect(mixed[0]?.action).toBe(
+      "Remove what nothing outside this project needs."
+    )
+  })
+
+  it("joins commands and builds lines for the example file", () => {
+    const committed = groupFindings(
+      ["a", "b"].map((path) =>
+        finding(path, {
+          kind: "committed-env-file",
+          command: `git rm --cached ${path}/.env`,
+        })
+      )
+    )
+    expect(committed[0]?.command).toBe("git rm --cached a/.env b/.env")
+    const missing = groupFindings(
+      ["API_URL", "PORT", "API_URL"].map((name, index) =>
+        finding(String(index), { kind: "missing-in-example", variable: name })
+      )
+    )
+    expect(missing[0]?.lines).toBe("API_URL=\nPORT=")
+    expect(missing[0]?.command).toBeUndefined()
+  })
+})
+
+describe("filterFindings", () => {
+  const ids = (search: string) =>
+    filterFindings(report.findings, { ...DEFAULT_FINDING_QUERY, search }).map(
+      (entry) => entry.variable ?? entry.file
+    )
+
+  it("searches titles, names, files and group names", () => {
+    expect(ids("mailgun")).toEqual(["LEGACY_MAILGUN_KEY"])
+    expect(ids("checkout-button")).toEqual(["NEXT_PUBLIC_STRIPE_SECRET_KEY"])
+    expect(ids("placeholder or weak")).toEqual(["JWT_SECRET"])
+    expect(ids("")).toHaveLength(10)
+  })
+
+  it("keeps any of the chosen severities", () => {
+    const chosen = filterFindings(report.findings, {
+      search: "",
+      severities: ["critical", "info"],
+    })
+    expect(chosen.map((entry) => entry.severity)).toEqual([
+      "critical",
+      "critical",
+      "info",
+    ])
   })
 })

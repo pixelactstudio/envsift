@@ -146,11 +146,33 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     group: "share",
   },
   {
-    name: "init",
-    usage: "envsift init",
+    name: "key",
+    usage: "envsift key [--force]",
     summary:
-      "Create an envsift identity for keys that cannot decrypt age files, such as hardware keys.",
-    example: "envsift init",
+      "Create your envsift key, or show it. For when your SSH key cannot decrypt age files or is not on GitHub.",
+    example: "envsift key",
+    group: "share",
+  },
+  {
+    name: "key show",
+    usage: "envsift key show",
+    summary: "Print only your public key.",
+    example: "envsift key show",
+    group: "share",
+  },
+  {
+    name: "key publish",
+    usage: "envsift key publish [-y]",
+    summary:
+      "Publish your public key as a public gist, so senders find it by your GitHub username. Asks first.",
+    example: "envsift key publish",
+    group: "share",
+  },
+  {
+    name: "key check",
+    usage: "envsift key check <user>",
+    summary: "Show the keys that a file sent to a GitHub user is encrypted to.",
+    example: "envsift key check octocat",
     group: "share",
   },
   {
@@ -330,9 +352,10 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: "setup",
-    usage: "envsift setup [--yes]",
+    usage:
+      "envsift setup [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>]",
     summary:
-      "Fill in .env from .env.example hints, compose services and team values.",
+      "Fill in .env from .env.example. Asks only for what the app needs and saves each answer; --yes exits with 1 if something is missing.",
     example: "envsift setup",
     group: "ship",
   },

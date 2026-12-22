@@ -39,6 +39,9 @@ export function ReportApp({ initial }: { initial?: ParseResult }) {
     initial && !initial.ok ? initial.error : null
   )
   const [theme, setTheme] = useState<ReportTheme>(storedTheme)
+  const [loading, setLoading] = useState(
+    () => !initial && reportDataFromHash(window.location.hash) !== undefined
+  )
 
   useEffect(() => {
     if (initial) return
@@ -49,6 +52,7 @@ export function ReportApp({ initial }: { initial?: ParseResult }) {
       if (!active) return
       if (result.ok) setReport(result.report)
       else setError(result.error)
+      setLoading(false)
     })
     return () => {
       active = false
@@ -75,6 +79,16 @@ export function ReportApp({ initial }: { initial?: ParseResult }) {
         onThemeChange={changeTheme}
         onClose={initial?.ok ? undefined : () => setReport(null)}
       />
+    )
+  }
+
+  if (loading) {
+    return (
+      <main className="esr-app-empty">
+        <p className="esr" data-theme={theme} role="status">
+          Opening the report…
+        </p>
+      </main>
     )
   }
 

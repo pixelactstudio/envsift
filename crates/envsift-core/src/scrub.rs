@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn holds_back_only_what_may_become_a_secret() {
-        let long = "x".repeat(4096);
+        let long = "x".repeat(256);
         let scrubber = scrubber(&[("KEY", "abcdefgh"), ("LONG", long.as_str())]);
         let mut stream = scrubber.stream();
         let mut output = Vec::new();

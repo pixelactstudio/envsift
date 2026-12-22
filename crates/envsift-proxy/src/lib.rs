@@ -20,7 +20,8 @@
 //!     Plan::Keep(why) => eprintln!("{}", why.explain()),
 //! }
 //! let proxy = start(config)?;
-//! command.arg("server.js").envs(proxy.child_env()).status()?;
+//! let settings = proxy.child_env(&|name| std::env::var(name).ok());
+//! command.arg("server.js").envs(settings).status()?;
 //! proxy.stop();
 //! # Ok(())
 //! # }
@@ -32,8 +33,8 @@
 //!   the proxy's memory and on its connection to the key's own host.
 //! - **Only the right host.** The address the program connects to, the name in its TLS handshake
 //!   and the `Host` of each request must agree, and the server must prove that name with a
-//!   certificate from a public authority or from the system's own list. The list is read from
-//!   fixed places: no environment variable can add an authority.
+//!   certificate from a public authority or from the machine's own list. That list is read from
+//!   places that only an administrator can change: no environment variable can add an authority.
 //! - **Nobody else picks the host.** Most hosts come from the provider rules, or from the key
 //!   itself when it names its project. Some keys do not say where they belong, such as the newer
 //!   Supabase keys and Shopify tokens, and the only hint is another variable like
@@ -44,19 +45,25 @@
 //!   wildcard, because on a domain like `*.myshopify.com` every customer has a host.
 //! - **Only the right place.** Each provider rule says where its key belongs, usually the
 //!   `Authorization` header. A fake that shows up in the text of an issue, a file name or a
-//!   deployed script stays fake, so it cannot be published in its real form.
+//!   deployed script stays fake, so it cannot be published in its real form. The same goes for
+//!   WebSocket messages: a Discord bot logs in with a field called `token`, and only there its
+//!   token becomes real.
 //! - **Only encrypted.** Real keys are not put into plain HTTP requests, except to a local
 //!   service the user named with `http://`.
 //! - **It does not come back.** An answer that repeats the real key is changed back to the fake
 //!   one, in the head and the body, also when it is percent-encoded, escaped, hex or base64.
 //!   Answers from these hosts are requested uncompressed and in one piece, so that they can be
-//!   checked; one that is compressed anyway is not passed on.
+//!   checked; one that is compressed anyway is not passed on. WebSocket messages are checked the
+//!   same way.
 //! - **Only this program.** The proxy listens on the loopback address and asks for credentials
 //!   that are made for the run. Its certificate authority also lives only as long as the run:
 //!   the keys stay in memory and the certificate is in a private folder that is removed at the
 //!   end. Nothing is added to the system's trusted certificates.
 //! - The proxy does not connect to addresses of this machine or link, such as other local
 //!   services or a cloud's metadata service, unless the host was named by the user.
+//! - A company proxy is only used when [`ProxyConfig::company_proxy`] says so. It sees the names
+//!   of hosts and, as without EnvSift, requests without encryption, but never one that may carry
+//!   a real key.
 //!
 //! # What it does not protect
 //!
@@ -67,10 +74,13 @@
 //! - Keys that are never sent. A signature (AWS, webhooks, JWT) is computed inside the program,
 //!   and databases do not speak HTTP. [`plan`] says so instead of handing out a fake that cannot
 //!   work.
-//! - A server that sends the key back in a form of its own, for example reversed or split up.
-//!   With base64, up to two characters at either end of the key can come through.
+//! - A server that sends the key back in a form of its own, for example reversed, split up, or in
+//!   data that the program unpacks itself. With base64, up to two characters at either end of the
+//!   key can come through.
 //! - Programs that ignore the proxy settings. They reach the provider with the fake key and are
-//!   turned away, which is safe but does not work.
+//!   turned away, which is safe but does not work. See [`ProxyHandle::child_env`].
+//! - Company proxies that ask for Kerberos or NTLM, or speak TLS or SOCKS themselves. They cannot
+//!   be used.
 //!
 //! # How it works
 //!
@@ -86,6 +96,7 @@
 #![forbid(unsafe_code)]
 
 mod ca;
+mod company;
 mod event;
 mod fake;
 mod hosts;
@@ -95,12 +106,13 @@ mod live;
 mod session;
 mod stream;
 mod upstream;
+mod websocket;
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{self, Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -110,6 +122,7 @@ use base64::engine::general_purpose::STANDARD;
 use rustls::pki_types::CertificateDer;
 use tempfile::TempDir;
 
+pub use crate::company::CompanyProxy;
 pub use crate::event::{Action, Event, Reason};
 pub use crate::fake::{AskedHost, FakeSecret, Plan, Unfaked, fake_for, is_fake, plan};
 pub use crate::keys::Places;
@@ -129,6 +142,12 @@ const USER: &str = "envsift";
 const DIRECT: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 const CA_FILE: &str = "ca.pem";
 const BUNDLE_FILE: &str = "bundle.pem";
+/// Makes the `ws` package for Node.js, which discord.js and OpenAI's SDK use, go through the proxy.
+///
+/// Node's proxy settings cover `fetch`, `http`, `https` and `WebSocket`. `ws` opens its connections
+/// itself. A request without its own `createConnection` uses the settings.
+const NODE_HOOK: &str = include_str!("node-hook.cjs");
+const NODE_HOOK_FILE: &str = "proxy-node-hook.cjs";
 
 /// What to start the proxy with.
 #[derive(Default)]
@@ -138,6 +157,13 @@ pub struct ProxyConfig {
     /// The only hosts the program may reach through the proxy, for example `api.example.com` or
     /// `*.example.com`. `None` allows every host. The hosts of `secrets` are not added.
     pub allow_hosts: Option<Vec<String>>,
+    /// The proxy that the network requires, once a person has agreed to use it.
+    pub company_proxy: Option<CompanyProxy>,
+    /// A folder for a small file that every Node.js process of the program loads. It stays after
+    /// the run: a process that lives longer, such as a build daemon, still starts others with the
+    /// same settings, and Node.js does not start without the file. `None`, or a folder that cannot
+    /// be written, means that the `ws` package goes around the proxy.
+    pub cache_dir: Option<PathBuf>,
     /// Told about swapped keys, keys that stayed fake and refused requests.
     pub on_event: Option<EventSink>,
     /// Stand-ins for real servers.
@@ -193,6 +219,7 @@ pub struct ProxyHandle {
     address: SocketAddr,
     token: String,
     folder: TempDir,
+    node_hook: Option<PathBuf>,
     shared: Arc<Shared>,
     accepting: Option<JoinHandle<()>>,
 }
@@ -229,7 +256,7 @@ pub fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
     let shared = Arc::new(Shared {
         keys: Keyring::new(keys)?,
         authority,
-        upstream: Upstream::new(&roots, config.testing.resolve)?,
+        upstream: Upstream::new(&roots, config.company_proxy, config.testing.resolve)?,
         allow,
         credentials: format!("Basic {credentials}"),
         on_event: config.on_event,
@@ -248,6 +275,7 @@ pub fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
         address,
         token,
         folder,
+        node_hook: config.cache_dir.and_then(|cache| node_hook(&cache).ok()),
         shared,
         accepting: Some(accepting),
     })
@@ -265,12 +293,15 @@ impl ProxyHandle {
     }
 
     /// Settings that send a program's web requests through the proxy and make it trust the
-    /// run's certificates. They come on top of the variables with the fake keys.
+    /// run's certificates. They come on top of the variables with the fake keys. `var` looks up
+    /// what the program would get without them: `NODE_OPTIONS` is added to, not replaced.
     ///
     /// Covers curl, git, Node.js (22.21, 24 and later), Bun, Deno, Python, Ruby, Cargo, and on
     /// Linux also .NET, Go and Rust programs that use the system's certificates. Go only trusts
-    /// the system's own list on macOS and Windows. Java and PHP have no such settings.
-    pub fn child_env(&self) -> Vec<(String, String)> {
+    /// the system's own list on macOS and Windows. PHP has no such settings. Java cannot be told
+    /// the password of a proxy from outside the program. Python's `aiohttp`, and with it
+    /// discord.py, only uses the proxy when the program passes it on.
+    pub fn child_env(&self, var: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
         let proxy = format!("http://{USER}:{}@{}", self.token, self.address);
         // A local service that takes a key has to be reached through the proxy.
         let mut direct = DIRECT.to_vec();
@@ -280,7 +311,15 @@ impl ProxyHandle {
         // Tools that add certificates to their own list get the authority alone. The others
         // replace their list, so theirs also has the usual authorities.
         let (own, bundle) = (file(CA_FILE), file(BUNDLE_FILE));
-        [
+        let hook = self.node_hook.as_deref().and_then(Path::to_str);
+        let node_options = hook.map(|hook| {
+            let hook = format!("--require={}", node_quoted(hook));
+            match var("NODE_OPTIONS") {
+                Some(options) => format!("{options} {hook}"),
+                None => hook,
+            }
+        });
+        let mut settings = vec![
             ("HTTPS_PROXY", proxy.as_str()),
             ("https_proxy", proxy.as_str()),
             ("HTTP_PROXY", proxy.as_str()),
@@ -297,10 +336,14 @@ impl ProxyHandle {
             ("AWS_CA_BUNDLE", bundle.as_str()),
             ("GIT_SSL_CAINFO", bundle.as_str()),
             ("CARGO_HTTP_CAINFO", bundle.as_str()),
-        ]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+        ];
+        if let Some(options) = &node_options {
+            settings.push(("NODE_OPTIONS", options.as_str()));
+        }
+        settings
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
     }
 
     /// Closes every connection, forgets the keys and removes the certificate.
@@ -370,6 +413,34 @@ fn pattern(host: &str) -> Result<HostPattern, ProxyError> {
     HostPattern::parse(host).ok_or_else(|| ProxyError::Host(host.to_owned()))
 }
 
+/// Puts the hook for Node.js into `folder`, unless it is there.
+fn node_hook(folder: &Path) -> io::Result<PathBuf> {
+    let path = path::absolute(folder)?.join(NODE_HOOK_FILE);
+    if fs::read(&path).ok().as_deref() != Some(NODE_HOOK.as_bytes()) {
+        fs::create_dir_all(folder)?;
+        // Another run may load the file at this moment, so it is replaced as a whole.
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        file.write_all(NODE_HOOK.as_bytes())?;
+        file.persist(&path)?;
+    }
+    Ok(path)
+}
+
+/// A path the way `NODE_OPTIONS` needs it. Only with quotes when it has to be, because some tools
+/// split the variable themselves and do not know them.
+fn node_quoted(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.replace('\\', "\\\\")
+    };
+    if path.contains([' ', '"', '\\']) {
+        format!("\"{}\"", path.replace('"', "\\\""))
+    } else {
+        path
+    }
+}
+
 /// A folder that only this user can open.
 fn private_folder() -> io::Result<TempDir> {
     let mut builder = tempfile::Builder::new();
@@ -429,7 +500,7 @@ mod tests {
     #[test]
     fn the_program_gets_settings_but_no_key() {
         let proxy = start_with(secret()).unwrap();
-        let env = proxy.child_env();
+        let env = proxy.child_env(&|_| None);
         let get = |name: &str| {
             let found = env.iter().find(|(known, _)| known == name);
             found.map(|(_, value)| value.as_str()).unwrap()
@@ -448,6 +519,42 @@ mod tests {
         };
         assert_eq!(count("NODE_EXTRA_CA_CERTS"), 1);
         assert!(count("SSL_CERT_FILE") > 100, "the usual authorities stay");
+    }
+
+    #[test]
+    fn node_programs_load_a_file_that_outlives_the_run() {
+        let cache = tempfile::tempdir().unwrap();
+        let options = |cache_dir: Option<PathBuf>, before: Option<&str>| {
+            let proxy = start(ProxyConfig {
+                cache_dir,
+                ..ProxyConfig::default()
+            });
+            let var = |name: &str| before.filter(|_| name == "NODE_OPTIONS").map(str::to_owned);
+            let env = proxy.unwrap().child_env(&var);
+            let mut env = env.into_iter();
+            env.find(|(name, _)| name == "NODE_OPTIONS")
+                .map(|(_, value)| value)
+        };
+        let folder = cache.path().join("en v");
+        let hook = folder.join(NODE_HOOK_FILE);
+        let flag = format!("--require={}", node_quoted(&hook.to_string_lossy()));
+        assert_eq!(options(Some(folder.clone()), None), Some(flag.clone()));
+        let both = options(Some(folder), Some("--no-warnings"));
+        assert_eq!(both, Some(format!("--no-warnings {flag}")));
+        assert_eq!(fs::read_to_string(&hook).unwrap(), NODE_HOOK);
+
+        // Without a place for it, nothing is loaded and nothing fails.
+        assert_eq!(options(None, Some("--no-warnings")), None);
+        assert_eq!(options(Some(hook), None), None);
+    }
+
+    #[test]
+    fn quotes_paths_for_node_only_when_needed() {
+        assert_eq!(node_quoted("/home/ann/x.cjs"), "/home/ann/x.cjs");
+        assert_eq!(node_quoted("/a b/x.cjs"), "\"/a b/x.cjs\"");
+        assert_eq!(node_quoted("/a\"b/x.cjs"), "\"/a\\\"b/x.cjs\"");
+        let backslash = if cfg!(windows) { "C:/x" } else { "\"C:\\\\x\"" };
+        assert_eq!(node_quoted("C:\\x"), backslash);
     }
 
     #[test]

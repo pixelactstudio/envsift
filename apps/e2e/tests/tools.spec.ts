@@ -34,7 +34,7 @@ test("validator reports invalid lines", async ({ page }) => {
 
   await page.locator("#validator-input").fill("VALID=yes\nnot valid")
 
-  await expect(page.getByText("1 errors")).toBeVisible()
+  await expect(page.getByText("1 error", { exact: true })).toBeVisible()
   await expect(page.getByText("Line 2")).toBeVisible()
 })
 

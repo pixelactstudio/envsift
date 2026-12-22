@@ -1,24 +1,23 @@
-import { formatEnv } from "@envsift/core"
+import { formatEnv, parseEnv } from "@envsift/core"
 import type { RequestField } from "@envsift/crypto"
 import knownVars from "@envsift/rules/known-vars.json"
 
-const ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$/
 const SECRET_NAME =
   /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_KEY|DSN|DATABASE_URL|_KEY$)/i
 const PUBLIC_PREFIX =
   /^(NEXT_PUBLIC_|VITE_|EXPO_PUBLIC_|PUBLIC_|REACT_APP_|NUXT_PUBLIC_|GATSBY_)/
+const CREDENTIAL_URL = /:\/\/[^/@\s]*:[^/@\s]+@/
 const MAX_HELP = 280
 
-type KnownVariable = { name: string; description?: string; secret?: boolean }
+type KnownVariable = {
+  name: string
+  description?: string
+  sensitive?: boolean
+}
 
 const KNOWN = new Map(
   (knownVars.variables as KnownVariable[]).map((item) => [item.name, item])
 )
-
-function exampleValue(raw: string) {
-  const value = raw.trim().replace(/\s+#.*$/, "")
-  return value.replace(/^(['"])(.*)\1$/, "$2")
-}
 
 /**
  * Builds request form fields from an `.env.example`: comment lines directly
@@ -27,29 +26,36 @@ function exampleValue(raw: string) {
  */
 export function requestFieldsFromExample(source: string): RequestField[] {
   const fields = new Map<string, RequestField>()
-  let comments: string[] = []
+  const lines = source.split(/\r\n?|\n/)
+  // The first line after the previous value. Lines of a multi-line value are
+  // not comments, even when they start with "#".
+  let floor = 0
 
-  for (const line of source.split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed) {
-      comments = []
-      continue
+  for (const { key: name, value, line } of parseEnv(source).entries) {
+    const comments: string[] = []
+    for (let index = line - 2; index >= floor; index -= 1) {
+      const above = lines[index]!.trim()
+      if (!above.startsWith("#")) break
+      comments.unshift(above.replace(/^#+\s?/, ""))
     }
-    if (trimmed.startsWith("#")) {
-      comments.push(trimmed.replace(/^#+\s?/, ""))
-      continue
+    // The value ends on the first line that completes it. Its newlines do not
+    // tell: "\n" in double quotes is one too.
+    floor = line
+    while (
+      floor < lines.length &&
+      parseEnv(lines.slice(line - 1, floor).join("\n")).entries[0]?.value !==
+        value
+    ) {
+      floor += 1
     }
-    const match = ASSIGNMENT.exec(line)
-    if (!match) {
-      comments = []
-      continue
-    }
-    const [, name, raw] = match
+
     const known = KNOWN.get(name)
+    // Example values of secrets must not end up in the request link.
     const secret =
-      known?.secret ?? (!PUBLIC_PREFIX.test(name) && SECRET_NAME.test(name))
+      CREDENTIAL_URL.test(value) ||
+      (known?.sensitive ??
+        (!PUBLIC_PREFIX.test(name) && SECRET_NAME.test(name)))
     const optional = comments.some((comment) => /optional/i.test(comment))
-    const value = exampleValue(raw)
     const helpParts = [
       ...comments.filter((comment) => !/^@?optional$/i.test(comment)),
       ...(comments.length || !known?.description ? [] : [known.description]),
@@ -62,7 +68,6 @@ export function requestFieldsFromExample(source: string): RequestField[] {
       secret,
       required: !optional,
     })
-    comments = []
   }
 
   return [...fields.values()]

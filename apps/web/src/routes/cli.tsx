@@ -44,7 +44,9 @@ function InstallRow({ method }: { method: InstallMethod }) {
   return (
     <li className="mb-4 flex flex-wrap items-center gap-3 border bg-muted/30 p-3">
       <span className="text-xs font-medium">{method.label}</span>
-      <code className="flex-1 font-mono text-xs">{method.command}</code>
+      <code className="min-w-0 flex-1 basis-full font-mono text-xs [overflow-wrap:anywhere] sm:basis-0">
+        {method.command}
+      </code>
       <Button
         type="button"
         variant="outline"
@@ -65,16 +67,19 @@ function InstallRow({ method }: { method: InstallMethod }) {
 
 function CommandCard({ command }: { command: CliCommand }) {
   return (
-    <article id={commandAnchor(command)} className="border bg-card p-5">
+    <article
+      id={commandAnchor(command)}
+      className="min-w-0 scroll-mt-20 border bg-card p-5"
+    >
       <h3 className="font-mono font-medium">envsift {command.name}</h3>
       <p className="mt-2 text-sm/relaxed text-muted-foreground">
         {command.summary}
       </p>
-      <pre className="mt-3 overflow-x-auto border bg-muted p-3 text-xs">
+      <pre className="mt-3 border bg-muted p-3 text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
         <code>{command.usage}</code>
       </pre>
       <p className="mt-3 text-xs text-muted-foreground">Example</p>
-      <pre className="mt-3 overflow-x-auto border bg-muted p-3 text-xs">
+      <pre className="mt-3 border bg-muted p-3 text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
         <code>$ {command.example}</code>
       </pre>
     </article>
@@ -96,8 +101,25 @@ function CliPage() {
         It runs on your machine and never uploads values.
       </p>
 
+      <nav
+        aria-label="On this page"
+        className="mt-8 flex flex-wrap gap-x-4 gap-y-2 text-sm underline-offset-3"
+      >
+        <a href="#install" className="underline">
+          Install
+        </a>
+        <a href="#global-flags" className="underline">
+          Flags and exit codes
+        </a>
+        {CLI_GROUPS.map((group) => (
+          <a key={group.id} href={`#group-${group.id}`} className="underline">
+            {group.title}
+          </a>
+        ))}
+      </nav>
+
       <div className="mt-12 space-y-8">
-        <section id="install">
+        <section id="install" className="scroll-mt-20">
           <h2 className="text-xl font-semibold">Install</h2>
           <ul className="mt-4">
             {INSTALL_METHODS.map((method) => (
@@ -106,7 +128,7 @@ function CliPage() {
           </ul>
         </section>
 
-        <section id="telemetry">
+        <section id="telemetry" className="scroll-mt-20">
           <h2 className="text-xl font-semibold">Telemetry</h2>
           <p className="mt-3 text-sm/relaxed text-muted-foreground">
             envsift sends anonymous usage events: the command name, success or
@@ -120,7 +142,7 @@ function CliPage() {
           </p>
         </section>
 
-        <section id="global-flags">
+        <section id="global-flags" className="scroll-mt-20">
           <h2 className="text-xl font-semibold">Global flags</h2>
           <p className="mt-2 text-sm/relaxed text-muted-foreground">
             Every command accepts these flags.
@@ -145,7 +167,11 @@ function CliPage() {
         </section>
 
         {CLI_GROUPS.map((group) => (
-          <section key={group.id} id={`group-${group.id}`}>
+          <section
+            key={group.id}
+            id={`group-${group.id}`}
+            className="scroll-mt-20"
+          >
             <h2 className="text-xl font-semibold">{group.title}</h2>
             <p className="mt-2 text-sm/relaxed text-muted-foreground">
               {group.description}

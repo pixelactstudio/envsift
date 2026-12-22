@@ -99,8 +99,6 @@ server.
   `envsift open`.
 - [Request](https://envsift.damnlabs.com/request): ask a teammate for the values you are
   missing; their answers are encrypted to you.
-- [Handover](https://envsift.damnlabs.com/handover): pass a project's env setup and a checklist
-  to the next person.
 
 **Check**
 
