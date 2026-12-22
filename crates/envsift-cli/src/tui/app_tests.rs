@@ -96,7 +96,8 @@ impl Driver {
 }
 
 fn shop() -> Arc<Project> {
-    let (_dir, project) = sample();
+    let (_dir, mut project) = sample();
+    project.root = "/work/shop".into();
     Arc::new(project)
 }
 
@@ -455,7 +456,7 @@ fn a_person_answers_a_question() {
         assert_eq!(driver.keys(&key.to_string()), None);
         driver.keys("3");
         let screen = driver.screen();
-        for shown in ["node refund.js", "STRIPE_SECRET_KEY", "/work/shop/apps/web"] {
+        for shown in ["node refund.js", "STRIPE_SECRET_KEY", "shop/apps/web"] {
             assert!(screen.contains(shown), "{screen}");
         }
         driver.wait(Duration::from_secs(1));
@@ -464,6 +465,30 @@ fn a_person_answers_a_question() {
         assert_eq!(effect, Some(Effect::Answer { id, decision }), "{key}");
         assert!(!driver.screen().contains("refund.js"));
     }
+}
+
+#[test]
+fn says_when_a_question_is_about_another_project() {
+    let mut driver = driver();
+    let mut request = request("k3f9a", "node app.js");
+    request.question.folder = "/work/other/apps/web".into();
+    driver.receive(happened(approvals::Event::Asked(request)));
+    driver.keys("3");
+    let screen = driver.screen();
+    let wanted = "another project  /work/other/apps/web";
+    assert!(screen.contains(wanted), "{screen}");
+}
+
+#[test]
+fn the_bottom_line_shows_only_keys_that_work() {
+    let mut driver = driver();
+    let bottom = |driver: &mut Driver| driver.screen().lines().last().unwrap().to_owned();
+    assert!(bottom(&mut driver).ends_with("q quit"));
+    driver.keys("/a");
+    assert!(!bottom(&mut driver).contains("quit"));
+    driver.press(KeyCode::Esc);
+    driver.keys(":");
+    assert_eq!(bottom(&mut driver), "↵ choose   ↑↓ move   esc close");
 }
 
 #[test]

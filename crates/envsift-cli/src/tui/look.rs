@@ -32,7 +32,7 @@ impl Look {
     fn selected(self, text: &Text) -> (Style, Line<'static>) {
         if let Some((front, back)) = self.theme.selection() {
             let row = Style::new().fg(color(front)).bg(color(back));
-            return (row, spans(self.theme.on_dark(), text));
+            return (row, spans(self.theme.on_selection(), text));
         }
         // With few colors the row is reversed. Colored words would be hard to read there.
         let mut line = spans(Theme::plain(), text);
@@ -177,28 +177,22 @@ impl<'a, 'b> Canvas<'a, 'b> {
         }
     }
 
-    /// A box with a title. Returns the area inside. `hot` marks the box that takes the keys.
-    pub fn panel(&mut self, area: Rect, title: &Text, note: &Text, hot: bool) -> Rect {
-        let border = if hot { Tone::Accent } else { Tone::Dim };
-        let mut border = self.look.style(border);
+    /// A box with a title. Returns the area inside. For the tone see [`focus`].
+    pub fn panel(&mut self, area: Rect, title: &Text, note: &Text, tone: Tone) -> Rect {
+        let style = self.look.style(tone);
         // Bold lines look broken in many fonts.
-        border = border.remove_modifier(Modifier::BOLD);
-        self.border(area, border);
+        self.border(area, style.remove_modifier(Modifier::BOLD));
         let room = usize::from(area.width).saturating_sub(6);
         if area.height > 0 && room > 0 {
-            let top = Rect {
-                x: area.x + 2,
-                width: cells(room + 2),
-                height: 1,
-                ..area
-            };
             let title = title.shorten(room);
             let left = room.saturating_sub(title.width() + 3);
             if !title.is_empty() {
-                self.text(top, 0, &(Text::from(" ") + title + " "));
+                let style = if tone == Tone::Dim { Style::new() } else { style };
+                self.on_border(area, area.x + 2, &title, style);
             }
             if !note.is_empty() && note.width() <= left {
-                self.text_right(top, 0, &(Text::from(" ") + note.clone() + " "));
+                let start = area.right() - cells(note.width() + 4);
+                self.on_border(area, start, note, Style::new());
             }
         }
         area.inner(Margin::new(2, 1))
@@ -220,6 +214,47 @@ impl<'a, 'b> Canvas<'a, 'b> {
         buffer.set_string(area.x, bottom, format!("╰{line}╯"), style);
     }
 
+    /// Writes over the top border of `area`, with a space on both sides. `style` is for words
+    /// without a color of their own.
+    fn on_border(&mut self, area: Rect, x: u16, text: &Text, style: Style) {
+        let area = Rect {
+            x,
+            width: cells(text.width() + 2),
+            height: 1,
+            ..area
+        };
+        self.clear(area);
+        self.frame.buffer_mut().set_style(area, style);
+        self.text(area, 0, &(Text::from(" ") + text.clone() + " "));
+    }
+
+    fn clear(&mut self, area: Rect) {
+        let buffer = self.frame.buffer_mut();
+        for position in area.positions() {
+            if let Some(cell) = buffer.cell_mut(position) {
+                cell.reset();
+            }
+        }
+    }
+
+    /// Takes the colors out of everything drawn so far, because something else is in front.
+    pub fn fade(&mut self) {
+        let dim = self.look.style(Tone::Dim).add_modifier;
+        for cell in &mut self.frame.buffer_mut().content {
+            cell.fg = Color::Reset;
+            cell.bg = Color::Reset;
+            cell.modifier = dim;
+        }
+    }
+
+    /// Sets the tab of the open screen off where no color can do it.
+    pub fn mark_tab(&mut self, area: Rect) {
+        if !self.look.theme.has_color() {
+            let reversed = Style::new().add_modifier(Modifier::REVERSED);
+            self.frame.buffer_mut().set_style(area, reversed);
+        }
+    }
+
     /// A box on top of everything else, in the middle of the screen.
     pub fn popup(&mut self, width: u16, height: u16, title: &Text, note: &Text) -> Rect {
         let screen = self.area();
@@ -231,13 +266,8 @@ impl<'a, 'b> Canvas<'a, 'b> {
             width,
             height,
         };
-        let buffer = self.frame.buffer_mut();
-        for position in area.positions() {
-            if let Some(cell) = buffer.cell_mut(position) {
-                cell.reset();
-            }
-        }
-        self.panel(area, title, note, true)
+        self.clear(area);
+        self.panel(area, title, note, Tone::Accent)
     }
 
     /// Shows the cursor in `area`.
@@ -356,6 +386,11 @@ pub enum Step {
     PageDown,
     First,
     Last,
+}
+
+/// The tone of a box: the one that takes the keys is set off.
+pub fn focus(is_hot: bool) -> Tone {
+    if is_hot { Tone::Accent } else { Tone::Dim }
 }
 
 /// A number of cells. Screens are never as large as the limit.

@@ -93,6 +93,13 @@
       "group": "agents"
     },
     {
+      "name": "ui",
+      "usage": "envsift ui",
+      "summary": "Open the terminal app: every app and variable, what needs attention, and the commands that agents want to run. envsift alone does the same.",
+      "example": "envsift ui",
+      "group": "understand"
+    },
+    {
       "name": "scan",
       "usage": "envsift scan [<name>...] [--missing] [--unused] [--undocumented] [--client] [--all] [--details] [--app <name|dir>]",
       "summary": "List every variable your code and config read, app by app, with the file that sets it and what is missing, unused or undocumented.",

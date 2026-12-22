@@ -123,6 +123,14 @@ impl Overlay {
         was_selected
     }
 
+    /// The keys for the bottom line, when they are not in the box.
+    pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
+        match self {
+            Self::Picker(_) => vec![("↵", "choose"), ("↑↓", "move"), ("esc", "close")],
+            Self::Edit(_) | Self::Document(_) | Self::Send(_) | Self::Help => Vec::new(),
+        }
+    }
+
     pub fn draw(&mut self, canvas: &mut Canvas<'_, '_>) {
         match self {
             Self::Edit(edit) => edit.draw(canvas),
@@ -537,7 +545,10 @@ impl Picker {
 
     fn draw(&mut self, canvas: &mut Canvas<'_, '_>) {
         let (width, _) = popup_width(canvas);
-        let height = canvas.area().height.saturating_sub(4).min(22);
+        // With a search the box keeps its size, else it is as high as the list.
+        let rows = self.project.as_ref().map_or(self.items.len(), |_| ROWS);
+        let room = canvas.area().height.saturating_sub(4).min(22);
+        let height = cells(rows + 4).min(room);
         let area = canvas.popup(width, height, &strong(self.title), &Text::new());
         canvas.text(area, 0, &accent("› "));
         let mut field = area;
@@ -697,6 +708,15 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("x", "take back what was allowed"),
         ],
     ),
+    (
+        "In the table",
+        &[
+            ("not set", "read, but nothing sets it"),
+            ("missing", "the app stops without it"),
+            ("auto", "the system or your shell"),
+            ("no", "not listed there"),
+        ],
+    ),
 ];
 
 fn draw_help(canvas: &mut Canvas<'_, '_>) {
@@ -709,14 +729,14 @@ fn draw_help(canvas: &mut Canvas<'_, '_>) {
             }
             lines.push(accent(title));
             for (key, what) in keys {
-                let gap = " ".repeat(7_usize.saturating_sub(Text::from(*key).width()));
+                let gap = " ".repeat(9_usize.saturating_sub(Text::from(*key).width()));
                 lines.push(strong(key) + gap + *what);
             }
         }
         lines
     };
     let left = column(&[0, 2]);
-    let mut right = column(&[1]);
+    let mut right = column(&[1, 3]);
     right.push(Text::new());
     right.push(dim("Hold shift to select text."));
     let height = cells(left.len().max(right.len()) + 2);

@@ -119,8 +119,9 @@ pub struct Variable {
     pub needed_by: Option<Place>,
     /// Who sets it when no env file does: the system, a platform or the shell.
     pub elsewhere: Option<&'static str>,
-    /// Whether the templates list it for the apps that read it, or do not have to.
-    pub is_documented: bool,
+    /// The template that should list it and does not. `None` when it is listed, when it does
+    /// not have to be, and when there is no template.
+    pub missing_in: Option<String>,
     /// Whether an env file or a template has it, but nothing in the repository reads it.
     pub is_unused: bool,
     pub about: Option<About>,
@@ -320,7 +321,7 @@ impl Filter {
             Self::All => true,
             Self::Missing => variable.is_missing(),
             Self::Unused => variable.is_unused,
-            Self::Undocumented => !variable.is_documented,
+            Self::Undocumented => variable.missing_in.is_some(),
             Self::Secrets => variable.secret,
         }
     }
@@ -378,8 +379,13 @@ fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Pr
         variables.add_values(workspace, position, app);
     }
     if let Some(code) = code {
-        variables.add_code(workspace, code);
+        variables.add_code(inventory, code);
         variables.add_turbo(inventory);
+        // Names that only tests or CI mention are not about the apps.
+        variables.0.retain(|_, variable| {
+            let is_in_file = !variable.set_in.is_empty() || !variable.documented_in.is_empty();
+            is_in_file || variable.scope == Some(Scope::App)
+        });
     }
 
     let apps = workspace.apps.iter().map(|app| describe(workspace, app));
@@ -465,7 +471,7 @@ impl Variables {
             documented_in: Vec::new(),
             needed_by: None,
             elsewhere: None,
-            is_documented: true,
+            missing_in: None,
             is_unused: false,
             about: known_var(name).map(|known| About {
                 description: known.description.clone(),
@@ -503,8 +509,8 @@ impl Variables {
         }
     }
 
-    fn add_code(&mut self, workspace: &Workspace, code: &Code) {
-        let positions = workspace.apps.iter().enumerate();
+    fn add_code(&mut self, inventory: &Inventory, code: &Code) {
+        let positions = inventory.workspace.apps.iter().enumerate();
         let positions: BTreeMap<&str, usize> = positions
             .map(|(position, app)| (project::label(app), position))
             .collect();
@@ -520,7 +526,12 @@ impl Variables {
             variable.needed_by.clone_from(&found.needed_by);
             let shell = found.in_shell.then_some("your shell");
             variable.elsewhere = found.set_by.or(shell);
-            variable.is_documented = found.documented || found.scope != Some(Scope::App);
+            if !found.documented && found.scope == Some(Scope::App) {
+                // Another app without a template may read it too.
+                let is_new = |file: &&str| variable.documented_in.iter().all(|it| it.file != *file);
+                let template = inventory.template_for(&found.name).filter(is_new);
+                variable.missing_in = template.map(str::to_owned);
+            }
             // Only configuration files have it, and a name in them does not have to be set.
             if found.status == Status::Unset {
                 continue;
@@ -585,7 +596,7 @@ fn problems(inventory: &Inventory, project: &Project) -> Vec<Problem> {
     for finding in &findings {
         problems.extend(from_finding(finding, project));
     }
-    problems.extend(undocumented(inventory, project));
+    problems.extend(undocumented(project));
     problems.extend(unused(project));
     problems.extend(not_read(inventory));
     problems.sort_by_key(|problem| problem.severity);
@@ -680,11 +691,12 @@ fn not_in_turbo(project: &Project) -> Vec<Problem> {
     problems
 }
 
-/// The name, or how many there are.
+/// The first name and how many more there are.
 fn title(names: &[&str]) -> String {
     match names {
         [name] => (*name).to_owned(),
-        names => plural(names.len(), "variable"),
+        [first, others @ ..] => format!("{first} +{} more", others.len()),
+        [] => String::new(),
     }
 }
 
@@ -767,11 +779,11 @@ fn lower_first(text: &str) -> String {
 }
 
 /// Names that code reads and that belong in a template, one problem per template.
-fn undocumented(inventory: &Inventory, project: &Project) -> Vec<Problem> {
+fn undocumented(project: &Project) -> Vec<Problem> {
     // Template -> names and the apps that read them.
     let mut found: BTreeMap<&str, (Vec<&str>, BTreeSet<usize>)> = BTreeMap::new();
-    for variable in project.variables.iter().filter(|it| !it.is_documented) {
-        if let Some(template) = inventory.template_for(&variable.name) {
+    for variable in &project.variables {
+        if let Some(template) = &variable.missing_in {
             let (names, apps) = found.entry(template).or_default();
             names.push(&variable.name);
             apps.extend(variable.apps.keys());
@@ -946,7 +958,7 @@ pub mod tests {
         };
         is_there("STRIPE_SECRET_KEY", &|fix| matches!(fix, Fix::Look { .. }));
         is_there("STRIPE_SECRET_KEY", &|fix| matches!(fix, Fix::Edit(_)));
-        is_there("2 variables", &|fix| {
+        is_there("NEXT_PUBLIC_API_URL +1 more", &|fix| {
             let names = ["NEXT_PUBLIC_API_URL", "SESSION_SECRET"];
             matches!(fix, Fix::Document { names: found, .. } if *found == names)
         });

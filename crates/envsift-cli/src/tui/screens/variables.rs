@@ -14,7 +14,7 @@ use super::step_for;
 use crate::tui::app::{Action, Effect, View};
 use crate::tui::fuzzy;
 use crate::tui::input::Input;
-use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill};
+use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
 use crate::tui::overlay::highlighted;
 use crate::tui::project::{Cell, Filter, InApp, Place, Project, Read, Value, Variable};
 use crate::ui::{Block, Pairs, Text, Tone, accent, bad, badge, dim, good, plural, strong, warn};
@@ -24,6 +24,9 @@ const REVEAL: Duration = Duration::from_secs(8);
 
 /// From this width on the details are next to the table instead of below it.
 const WIDE: u16 = 118;
+
+/// Columns of the details next to the table: few, so that the table has room for apps and files.
+const SIDE: (u16, u16) = (38, 64);
 
 /// Lines of the details below the table, with the border.
 const DETAILS: u16 = 9;
@@ -101,6 +104,12 @@ impl Variables {
             return true;
         }
         seconds_left(*until, now) != self.left
+    }
+
+    /// Goes back to the first row.
+    pub fn start_over(&mut self) {
+        self.selected = None;
+        self.places = None;
     }
 
     /// Selects a variable. Everything that could hide it is switched off.
@@ -360,7 +369,7 @@ impl Variables {
             return;
         }
         let (table, details) = if area.width >= WIDE {
-            let width = area.width * 2 / 5;
+            let width = (area.width - 80).clamp(SIDE.0, SIDE.1);
             let table = Rect {
                 width: area.width - width,
                 ..area
@@ -406,7 +415,7 @@ impl Variables {
         } else {
             accent(self.rows.len().to_string()) + dim(format!(" of {}", project.variables.len()))
         };
-        let inner = canvas.panel(area, &title, &note, true);
+        let inner = canvas.panel(area, &title, &note, focus(true));
         let columns = Columns::new(self, view, usize::from(inner.width).saturating_sub(2));
 
         let mut top = inner;
@@ -460,11 +469,11 @@ impl Variables {
         variable: Option<&Variable>,
     ) {
         let Some(variable) = variable else {
-            canvas.panel(area, &Text::from("Details"), &Text::new(), false);
+            canvas.panel(area, &Text::from("Details"), &Text::new(), focus(false));
             return;
         };
         let note = self.countdown();
-        let inner = canvas.panel(area, &strong(&variable.name), &note, false);
+        let inner = canvas.panel(area, &strong(&variable.name), &note, focus(false));
         let places = if area.height > DETAILS {
             PLACES.0
         } else {
@@ -501,10 +510,12 @@ impl Variables {
                 lines.push(dim(format!("{label:<LABEL$}")) + strong(line));
             }
         } else {
-            pairs.row(
-                "Value",
-                value.map_or_else(|| missing(view, variable), describe),
-            );
+            let mut shape = value.map_or_else(|| missing(view, variable), describe);
+            if value.is_some() && rules().public_prefix(&variable.name).is_some() {
+                shape += "  ";
+                shape += badge(Tone::Info, "public");
+            }
+            pairs.row("Value", shape);
         }
         if let Some(value) = value {
             let mut from = Text::from(place(&value.place));
@@ -518,7 +529,10 @@ impl Variables {
         }
         let room = width.saturating_sub(LABEL);
         pairs.row("Read by", readers(view, variable, places, room));
-        pairs.row("Listed", listed(view, variable));
+        pairs.row("Listed", listed(variable));
+        if view.project.has_turbo {
+            pairs.row("Turbo", turbo(view, variable));
+        }
         if let Some(about) = &variable.about {
             pairs.row("About", dim(&about.description));
         }
@@ -535,7 +549,7 @@ impl Variables {
     ) {
         let places = places(view, variable);
         let note = self.countdown();
-        let inner = canvas.panel(area, &strong(&variable.name), &note, true);
+        let inner = canvas.panel(area, &strong(&variable.name), &note, focus(true));
         let mut lines = self.details(view, variable, PLACES.1, usize::from(inner.width));
         // The list below says it in full.
         lines.truncate(usize::from(inner.height / 2));
@@ -663,11 +677,11 @@ fn describe(value: &Value) -> Text {
 /// The kind of a value in a word or two.
 fn kind(shape: &Shape) -> &'static str {
     match shape.kind {
-        ShapeKind::Url => "web address",
-        ShapeKind::PostgresUrl => "Postgres address",
-        ShapeKind::MysqlUrl => "MySQL address",
-        ShapeKind::RedisUrl => "Redis address",
-        ShapeKind::MongoUrl => "MongoDB address",
+        ShapeKind::Url => "URL",
+        ShapeKind::PostgresUrl => "Postgres URL",
+        ShapeKind::MysqlUrl => "MySQL URL",
+        ShapeKind::RedisUrl => "Redis URL",
+        ShapeKind::MongoUrl => "MongoDB URL",
         ShapeKind::Jwt => "JWT",
         ShapeKind::PemPrivateKey => "private key",
         ShapeKind::PemCertificate => "certificate",
@@ -701,10 +715,9 @@ fn apps(project: &Project, variable: &Variable) -> Vec<Text> {
     apps.map(|app| {
         let label = Text::from(&project.apps[*app].label);
         match variable.cell(*app) {
-            Cell::Set(_) => label,
+            Cell::Set(_) | Cell::Elsewhere => label,
             Cell::Empty => label + warn(" empty"),
             Cell::Missing => label + bad(" missing"),
-            Cell::Elsewhere => label,
             Cell::Unset | Cell::None => label + dim(" not set"),
         }
     })
@@ -728,31 +741,49 @@ fn readers(view: &View<'_>, variable: &Variable, count: usize, width: usize) -> 
     };
     let room = width.saturating_sub(more.width());
     let first = variable.uses.iter().take(count);
-    let first = first.map(|usage| Text::from(place(&usage.place)).shorten_path(room));
+    let first = first.map(|usage| {
+        let shown = place(&usage.place);
+        let shown = if usage.scope == Scope::App {
+            Text::from(shown)
+        } else {
+            dim(shown)
+        };
+        shown.shorten_path(room)
+    });
     Text::join(first, "\n") + more
 }
 
-/// Whether a template and turbo.json list it.
-fn listed(view: &View<'_>, variable: &Variable) -> Text {
-    let mut text = match variable.documented_in.first() {
+/// Which template lists it, or should.
+fn listed(variable: &Variable) -> Text {
+    if let Some(template) = &variable.missing_in {
+        return warn("! ") + "not in " + template;
+    }
+    match variable.documented_in.first() {
         Some(first) => good("✓ ") + place(first),
         None => dim("in no template"),
-    };
+    }
+}
+
+/// Whether turbo.json lets the apps have it.
+fn turbo(view: &View<'_>, variable: &Variable) -> Text {
     let apps = variable.apps.iter();
-    let mut apps = apps.filter(|(app, _)| view.app.is_none_or(|chosen| chosen == **app));
-    if view.project.has_turbo {
-        let is_hidden =
-            |(_, app): (&usize, &InApp)| app.in_turbo == Some(false) && app.read == Read::Own;
-        text += if apps.any(is_hidden) {
-            dim("  ") + warn("! not in turbo.json")
-        } else {
-            dim("  ") + good("✓ ") + "turbo.json"
-        };
+    let apps = apps.filter(|(app, in_app)| {
+        in_app.read == Read::Own && view.app.is_none_or(|chosen| chosen == **app)
+    });
+    let known: Vec<(usize, bool)> = apps
+        .filter_map(|(app, in_app)| Some((*app, in_app.in_turbo?)))
+        .collect();
+    let hidden = known.iter().filter(|(_, is_listed)| !is_listed);
+    let hidden: Vec<&str> = hidden
+        .map(|(app, _)| view.project.apps[*app].label.as_str())
+        .collect();
+    if known.is_empty() {
+        dim("does not need it")
+    } else if hidden.is_empty() {
+        good("✓ ") + "turbo.json"
+    } else {
+        warn("! ") + "turbo.json hides it from " + hidden.join(", ")
     }
-    if rules().public_prefix(&variable.name).is_some() {
-        text += dim("  public: browsers get it");
-    }
-    text
 }
 
 /// What the table shows, for its width.
@@ -824,10 +855,16 @@ impl Columns {
         if let Some(app) = view.app {
             let value = variable.apps.get(&app).and_then(|app| app.value.as_ref());
             let (what, from) = match value {
-                Some(value) => (
-                    short(value, variable.secret),
-                    Text::from(place(&value.place)).shorten_path(self.from),
-                ),
+                Some(value) => {
+                    let from = place(&value.place);
+                    // The app is in the title already.
+                    let dir = format!("{}/", view.project.apps[app].dir);
+                    let from = from.strip_prefix(&dir).unwrap_or(&from);
+                    (
+                        short(value, variable.secret),
+                        Text::from(from).shorten_path(self.from),
+                    )
+                }
                 None => (state(variable.cell(app)), Text::new()),
             };
             line += "  ";
@@ -839,8 +876,10 @@ impl Columns {
             line += "  ";
             line += fill(&state(variable.cell(*app)), APP);
         }
-        let example = if variable.documented_in.is_empty() {
-            dim("-")
+        let example = if variable.missing_in.is_some() {
+            warn("no")
+        } else if variable.documented_in.is_empty() {
+            Text::new()
         } else {
             good("✓")
         };
@@ -895,7 +934,7 @@ fn short(value: &Value, is_secret: bool) -> Text {
 /// How a variable is doing in an app, in one word.
 fn state(cell: Cell<'_>) -> Text {
     match cell {
-        Cell::None => dim("·"),
+        Cell::None => Text::new(),
         Cell::Set(value) => match value.shape.mode {
             Some(KeyMode::Live) => bad("live"),
             Some(KeyMode::Test) => good("test"),
@@ -916,7 +955,7 @@ fn in_turbo(variable: &Variable, app: Option<usize>) -> Text {
         .filter_map(|(_, in_app)| in_app.in_turbo)
         .collect();
     if states.is_empty() {
-        dim("-")
+        Text::new()
     } else if states.iter().all(|is_listed| *is_listed) {
         good("✓")
     } else {

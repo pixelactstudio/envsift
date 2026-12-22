@@ -150,28 +150,32 @@ impl Theme {
     /// because the row brings its own background. `None` with 16 colors or fewer: reverse the
     /// row there.
     pub(crate) fn selection(self) -> Option<(Color, Color)> {
-        let text = (0xff, 0xff, 0xff);
-        let row = (0x17, 0x3a, 0x2d);
+        // The cube has no green as quiet as these; the numbers are the closest ones.
+        let (indexed, colors) = if self.background == Background::Light {
+            ((16, 194), [(0x10, 0x20, 0x18), (0xd3, 0xef, 0xe0)])
+        } else {
+            ((231, 23), [(0xff, 0xff, 0xff), (0x17, 0x3a, 0x2d)])
+        };
         match self.depth {
             Depth::None | Depth::Basic => None,
-            // The cube has no dark green this quiet; 23 is the closest one.
             Depth::Indexed => Some((
-                Color::Ansi256(Ansi256Color(231)),
-                Color::Ansi256(Ansi256Color(23)),
+                Color::Ansi256(Ansi256Color(indexed.0)),
+                Color::Ansi256(Ansi256Color(indexed.1)),
             )),
-            Depth::True => Some((
-                Color::Rgb(RgbColor(text.0, text.1, text.2)),
-                Color::Rgb(RgbColor(row.0, row.1, row.2)),
-            )),
+            Depth::True => {
+                let [text, row] = colors.map(|it| Color::Rgb(RgbColor(it.0, it.1, it.2)));
+                Some((text, row))
+            }
         }
     }
 
-    /// The same colors for text on a dark background, such as [`Theme::selection`].
-    pub(crate) fn on_dark(self) -> Self {
-        Self {
-            background: Background::Dark,
-            ..self
-        }
+    /// The colors for words in a selected row, see [`Theme::selection`].
+    pub(crate) fn on_selection(self) -> Self {
+        let background = match self.background {
+            Background::Light => Background::Light,
+            Background::Unknown | Background::Dark => Background::Dark,
+        };
+        Self { background, ..self }
     }
 
     /// The pieces of a text as this terminal shows them: a badge is a colored chip, or
@@ -268,6 +272,18 @@ mod tests {
         assert_eq!(shade("15;0"), rgb(0x3d, 0xdc, 0x97));
         assert_eq!(shade("0;default;15"), rgb(0x0f, 0x7a, 0x4d));
         assert_eq!(shade("default"), rgb(0x22, 0xa0, 0x6b));
+    }
+
+    #[test]
+    fn selects_rows_in_every_terminal() {
+        let true_color = |background: &str| {
+            theme(&[("COLORTERM", "truecolor"), ("COLORFGBG", background)]).selection()
+        };
+        assert_ne!(true_color("0;15"), true_color("15;0"));
+        assert_eq!(true_color("default"), true_color("15;0"));
+        assert!(theme(&[("TERM", "xterm-256color")]).selection().is_some());
+        // Reversed there.
+        assert_eq!(theme(&[("TERM", "xterm")]).selection(), None);
     }
 
     #[test]

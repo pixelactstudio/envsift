@@ -6,6 +6,7 @@
 //! a moment, completely, in a terminal that has the keyboard. So a key that was meant for
 //! something else is not an answer.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use envsift_core::time::now_unix;
@@ -16,9 +17,10 @@ use super::step_for;
 use crate::broker::approvals::{Decision, Event, Request};
 use crate::broker::audit::{Approval, Entry, Outcome};
 use crate::broker::grants::{Grant, unix_from_iso};
+use crate::ops::home_dir;
 use crate::tui::app::{Action, Effect};
-use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill};
-use crate::ui::{Block, Pairs, Text, accent, bad, dim, good, plural, strong, warn};
+use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
+use crate::ui::{Block, Pairs, Text, Tone, accent, bad, dim, good, plural, strong, warn};
 
 /// How long `t` allows, in minutes.
 const MINUTES: u32 = 15;
@@ -71,6 +73,8 @@ pub struct Agents {
     top: usize,
     /// Whether every line of the question was visible.
     is_read: bool,
+    /// The repository on the screen. Questions and runs can be about others.
+    pub root: PathBuf,
 }
 
 impl Agents {
@@ -220,7 +224,8 @@ impl Agents {
         if self.needs_setup() {
             return dim("not set up");
         }
-        match self.entries.first() {
+        let mut entries = self.entries.iter();
+        match entries.find(|entry| Path::new(&entry.project).starts_with(&self.root)) {
             Some(entry) => dim(format!("ran {}", ago(&entry.time, now_unix()))),
             None => dim("nothing yet"),
         }
@@ -297,10 +302,25 @@ impl Agents {
         if !others.is_empty() {
             pairs.row("Linked to", warn(others.join(", ")));
         }
-        pairs.row("In", question.folder.as_str());
+        let room = width.saturating_sub(11);
+        pairs.row("In", self.folder(&question.folder).shorten_path(room));
         pairs.row("Asked", dim(ago(&request.asked_at, now_unix())));
         lines.extend(pairs.lines(width));
         lines
+    }
+
+    /// A folder as people know it: from the project on, or from their home folder.
+    fn folder(&self, folder: &str) -> Text {
+        let path = Path::new(folder);
+        if let (Some(name), Ok(inside)) = (self.root.file_name(), path.strip_prefix(&self.root)) {
+            let shown: PathBuf = [Path::new(name), inside].iter().collect();
+            let shown = shown.display().to_string().replace('\\', "/");
+            return Text::from(shown.trim_end_matches('/'));
+        }
+        let home = home_dir(None);
+        let inside = home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf()));
+        warn("another project  ")
+            + inside.map_or_else(|| folder.to_owned(), |it| format!("~/{}", it.display()))
     }
 
     fn draw_question(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect, is_focused: bool) {
@@ -308,7 +328,7 @@ impl Agents {
             1 => Text::new(),
             count => dim(format!("1 of {count}")),
         };
-        let inner = canvas.panel(area, &warn("Allow this?"), &note, true);
+        let inner = canvas.panel(area, &warn("Allow this?"), &note, Tone::Warn);
         let lines = self.question(usize::from(inner.width));
         let body = Rect {
             height: inner.height.saturating_sub(2),
@@ -343,7 +363,7 @@ impl Agents {
         };
         let is_hot = self.waiting.is_empty();
         let note = dim(plural(self.entries.len(), "run"));
-        let inner = canvas.panel(top, &Text::from("Activity"), &note, is_hot);
+        let inner = canvas.panel(top, &Text::from("Activity"), &note, focus(is_hot));
         let status = self.status();
         canvas.lines(inner, &status);
         let used = cells(status.len());
@@ -358,7 +378,8 @@ impl Agents {
         }
         let now = now_unix();
         let entries = &self.entries;
-        let draw = |row: usize, width: usize| vec![log_line(&entries[row], now, width)];
+        let root = &self.root;
+        let draw = |row: usize, width: usize| vec![log_line(&entries[row], root, now, width)];
         let rows = Rows {
             count: entries.len(),
             height: 1,
@@ -373,7 +394,7 @@ impl Agents {
             };
             let entry = &self.entries[self.list.at];
             let time = dim(ago(&entry.time, now));
-            let inner = canvas.panel(below, &strong(&entry.command), &time, false);
+            let inner = canvas.panel(below, &strong(&entry.command), &time, focus(false));
             canvas.lines(inner, &details(entry, usize::from(inner.width)));
         }
     }
@@ -416,8 +437,9 @@ fn no_runs() -> Vec<Text> {
     ]
 }
 
-/// One run: when, what came of it, the command and how many secrets were hidden.
-fn log_line(entry: &Entry, now: i64, width: usize) -> Text {
+/// One run: when, what came of it, the command, how many secrets were hidden, and the project
+/// when it is another one than `root`.
+fn log_line(entry: &Entry, root: &Path, now: i64, width: usize) -> Text {
     let result = match (entry.outcome, entry.exit_code) {
         (Outcome::Ran, Some(0)) => good("ran"),
         (Outcome::Ran, Some(code)) => warn(format!("exit {code}")),
@@ -427,12 +449,15 @@ fn log_line(entry: &Entry, now: i64, width: usize) -> Text {
     };
     let time = fill(&dim(ago(&entry.time, now)), 11);
     let line = time + fill(&result, 9) + command(entry);
-    let note = if entry.hidden > 0 {
-        dim(format!("{} hidden", entry.hidden))
-    } else {
-        Text::new()
-    };
-    ends(&line, note, width)
+    let mut notes = Vec::new();
+    if entry.hidden > 0 {
+        notes.push(dim(format!("{} hidden", entry.hidden)));
+    }
+    let project = Path::new(&entry.project);
+    if let Some(name) = project.file_name().filter(|_| !project.starts_with(root)) {
+        notes.push(dim(name.to_string_lossy()));
+    }
+    ends(&line, Text::join(notes, "  "), width)
 }
 
 fn command(entry: &Entry) -> &str {

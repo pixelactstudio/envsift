@@ -381,6 +381,7 @@ impl App {
         } else {
             project.here.filter(|_| project.apps.len() > 1)
         };
+        self.agents.root.clone_from(&project.root);
         self.project = project;
         self.has_project = true;
         self.refresh_list();
@@ -522,6 +523,9 @@ impl App {
             Action::Fix(fix) => self.fix(fix),
             Action::Choose(app) => {
                 self.focus = app;
+                if self.tab == Tab::Home {
+                    self.variables.start_over();
+                }
                 self.refresh_list();
                 None
             }
@@ -675,6 +679,9 @@ impl App {
                 .agents
                 .draw(&mut canvas, body, self.now, self.is_focused),
         }
+        if self.overlay.is_some() {
+            canvas.fade();
+        }
         self.draw_bottom(&mut canvas, bottom);
         if let Some(overlay) = &mut self.overlay {
             overlay.draw(&mut canvas);
@@ -710,6 +717,9 @@ impl App {
                 ..place
             };
             canvas.text(text, 0, &label);
+            if tab == self.tab {
+                canvas.mark_tab(place);
+            }
             canvas.hits.push((place, Hit::Tab(index)));
             x = place.right();
         }
@@ -740,21 +750,32 @@ impl App {
         } else if waiting > 0 && self.tab != Tab::Agents {
             let who = self.agents.first_caller().unwrap_or("An agent").to_owned();
             let line = ui::badge(Tone::Warn, "waiting") + " " + strong(who) + " needs your answer";
-            canvas.text(area, 0, &ends(&line, accent("3") + " look", width));
+            let key = if self.overlay.is_none() {
+                accent("3") + " look"
+            } else {
+                Text::new()
+            };
+            canvas.text(area, 0, &ends(&line, key, width));
+        } else if let Some(overlay) = &self.overlay {
+            canvas.text(area, 0, &key_line(&overlay.keys(), &[], width));
         } else {
             let keys = match self.tab {
                 Tab::Home => self.home.keys(),
                 Tab::Variables => self.variables.keys(),
                 Tab::Agents => self.agents.keys(),
             };
-            canvas.text(area, 0, &key_line(&keys, width));
+            // While somebody types, these are letters.
+            let always = if self.is_typing() { &[] } else { ALWAYS };
+            canvas.text(area, 0, &key_line(&keys, always, width));
         }
     }
 }
 
-/// The keys with what they do, as many as fit. The last ones are always there.
-fn key_line(keys: &[(&str, &str)], width: usize) -> Text {
-    let always = [(":", "more"), ("?", "help"), ("q", "quit")];
+/// Keys that work on every screen.
+const ALWAYS: &[(&str, &str)] = &[(":", "more"), ("?", "help"), ("q", "quit")];
+
+/// The keys with what they do, as many as fit, and those in `always`.
+fn key_line(keys: &[(&str, &str)], always: &[(&str, &str)], width: usize) -> Text {
     let key = |(key, what): &(&str, &str)| strong(key) + " " + dim(what);
     let end = Text::join(always.iter().map(key), "   ");
     let mut line = Text::new();

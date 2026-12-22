@@ -5,7 +5,7 @@ use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 
 use super::step_for;
 use crate::tui::app::{Action, View};
-use crate::tui::look::{Canvas, List, ListId, Rows, ends};
+use crate::tui::look::{Canvas, List, ListId, Rows, ends, focus};
 use crate::tui::project::{Cell, Filter, Fix, Problem, Project};
 use crate::ui::{Text, Tone, accent, bad, dim, good, info, mark, plural, strong, warn};
 
@@ -131,7 +131,7 @@ impl Home {
         } else {
             Text::new()
         };
-        let inner = canvas.panel(area, &Text::from("Apps"), &note, self.in_apps);
+        let inner = canvas.panel(area, &Text::from("Apps"), &note, focus(self.in_apps));
         let list = Rect {
             height: inner.height.saturating_sub(HEALTH),
             ..inner
@@ -140,13 +140,14 @@ impl Home {
         let draw = |row: usize, width: usize| {
             let line = match choices[row].and_then(|app| apps.get(app)) {
                 Some(app) => {
+                    let name = state(view.project, choices[row]) + " " + &app.label;
                     let framework = app.framework.as_ref().map_or_else(Text::new, info);
                     // A long name matters more than the framework.
-                    let room = width.saturating_sub(app.label.chars().count() + 1);
+                    let room = width.saturating_sub(name.width() + 1);
                     let framework = framework.shorten(room.min(12));
-                    ends(&Text::from(&app.label), framework, width)
+                    ends(&name, framework, width)
                 }
-                None if choices.len() > 1 => Text::from("All apps"),
+                None if choices.len() > 1 => Text::from("  All apps"),
                 None => apps.first().map_or_else(Text::new, |app| {
                     let framework = app.framework.as_deref().unwrap_or("This project");
                     Text::from(framework)
@@ -181,7 +182,7 @@ impl Home {
         } else {
             dim(problems.len().to_string())
         };
-        let inner = canvas.panel(area, &title, &note, !self.in_apps);
+        let inner = canvas.panel(area, &title, &note, focus(!self.in_apps));
         if problems.is_empty() {
             canvas.lines(inner, &nothing(view));
             return;
@@ -213,6 +214,18 @@ impl Home {
         };
         canvas.list(inner, &mut self.problems, ListId::Problems, is_hot, &rows);
     }
+}
+
+/// How an app is doing: the mark of its worst problem.
+fn state(project: &Project, app: Option<usize>) -> Text {
+    let Some(app) = app.filter(|_| project.files_scanned.is_some()) else {
+        return dim("·");
+    };
+    // The worst ones come first.
+    let mut problems = project.problems.iter();
+    let worst = problems.find(|problem| problem.apps.contains(&app));
+    let tone = worst.map(Problem::tone).filter(|tone| *tone != Tone::Dim);
+    mark(tone.unwrap_or(Tone::Good))
 }
 
 fn position(choices: &[Option<usize>], app: Option<usize>) -> usize {
