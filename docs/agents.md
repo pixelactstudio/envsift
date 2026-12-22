@@ -330,7 +330,8 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
   case they wait until you confirm it, once for every such key, with `envsift agent approve`. That
   is so for `ACME_API_KEY` with a Stripe key in it, and for a Stripe key in `ACME_STRIPE_KEY` when
   your rule is for `"ACME_*"`. Until then the key stays fake and only goes to Stripe. A rule for
-  `"*"` is for every key, and a key that EnvSift does not recognize is what its name says.
+  `"*"` is for every key, and a key that EnvSift does not recognize is what its name says. A list of
+  `commands` belongs to the name only: it does not follow a key to another name.
 
 Your own commands get real values, and so do programs that nobody can tell apart from them, such as a
 cron job or an editor. Agents are recognized by the variables they set and by their name: Claude
@@ -353,8 +354,11 @@ envsift exec --env production -- npm run migrate:status
 through the scrubber and exits with the command's exit code. A refused run exits with code 3 and
 is logged. `envsift run` is another name for it.
 
-In your own terminal, `envsift exec --raw -- <command>` leaves the output alone and connects the
-command to the terminal, for example for `psql`. Agents cannot use it.
+In a terminal the command sees a terminal too, so colors, progress and prompts work as usual. On
+Windows it does not yet. Programs that take over the whole screen, such as `htop`, need
+`envsift exec --raw -- <command>`, which leaves the output alone and connects the command to your
+terminal. So does the pager `more`, which `psql` starts unless `PAGER` names another one, such as
+`less`. Agents cannot use `--raw`.
 
 To hide secrets in the output of a command that already has its environment (a dev server, a
 deploy script), use `mask`:
@@ -464,9 +468,10 @@ time-limited human decision.
   your secrets.
 - **A command written to exfiltrate.** API keys are fake, but `run_with_env` and `exec` give the
   command the values that [cannot be](#fake-keys), such as a database address. A command that sends
-  them over the network, writes them to a file the agent then reads, or transforms them in a way the
-  scrubber does not know (encrypted, compressed, one character at a time) gets past the scrubber.
-  Review what agents run, especially with production values.
+  them over the network, writes them to a file the agent then reads or prints them to the terminal
+  itself (`/dev/tty`), or transforms them in a way the scrubber does not know (encrypted,
+  compressed, one character at a time) gets past the scrubber. Review what agents run, especially
+  with production values.
 - **Agents with full shell access, without a lock.** An agent that can run arbitrary shell commands
   can read files by other means, such as a script. Deny rules are only written for Claude Code.
 - **Your own approvals.** An approval is only as good as the look you take at the command.

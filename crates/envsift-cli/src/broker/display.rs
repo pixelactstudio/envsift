@@ -7,6 +7,8 @@ use envsift_core::quote::{is_hidden, quote};
 use envsift_core::rules::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
 
+use super::grants::unix_from_iso;
+
 /// Shown for a secret that was typed into the command.
 const HIDDEN: &str = "[hidden]";
 /// Names of variables in one line.
@@ -48,6 +50,20 @@ pub fn names(names: &[String]) -> String {
     match names.len().saturating_sub(MAX_NAMES) {
         0 => shown,
         more => format!("{shown} and {more} more"),
+    }
+}
+
+/// `3 min ago` for an RFC 3339 time.
+pub fn ago(time: &str, now: i64) -> String {
+    let Some(then) = unix_from_iso(time) else {
+        return time.to_owned();
+    };
+    match now.saturating_sub(then) {
+        ..5 => "just now".to_owned(),
+        seconds @ ..60 => format!("{seconds} s ago"),
+        seconds @ ..3600 => format!("{} min ago", seconds / 60),
+        seconds @ ..86_400 => format!("{} h ago", seconds / 3600),
+        seconds => format!("{} d ago", seconds / 86_400),
     }
 }
 

@@ -3,12 +3,9 @@
 //! The agent gets a new terminal, and envsift copies between that and the real one. The agent
 //! never holds the real terminal, so it cannot type into it or change what a question in it says.
 
-use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,12 +14,12 @@ use nix::sys::signal::Signal;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{
     OptionalActions, Termios, Winsize, tcgetattr, tcgetwinsize, tcsetattr, tcsetwinsize,
 };
 use signal_hook::consts::{SIGHUP, SIGTERM};
 
+use crate::broker::screen;
 use crate::error::CliError;
 use crate::share::child;
 
@@ -86,15 +83,7 @@ pub fn run(command: &mut Command, program: &str) -> Result<u8, CliError> {
 /// A new terminal with the settings and the size of the real one: the end for envsift, and the
 /// end for the command.
 fn open(settings: &Termios) -> io::Result<(OwnedFd, File)> {
-    let inner = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
-    grantpt(&inner)?;
-    unlockpt(&inner)?;
-    let path = ptsname(&inner, Vec::new())?;
-    let user = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(i32::try_from(OFlags::NOCTTY.bits()).unwrap_or_default())
-        .open(OsStr::from_bytes(path.to_bytes()))?;
+    let (inner, user) = screen::open()?;
     tcsetattr(&user, OptionalActions::Now, settings)?;
     // Only output that is there is read, and only as much input is written as fits.
     fcntl_setfl(&inner, fcntl_getfl(&inner)? | OFlags::NONBLOCK)?;

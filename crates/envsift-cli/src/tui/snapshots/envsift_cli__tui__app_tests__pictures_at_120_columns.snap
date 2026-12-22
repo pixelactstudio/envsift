@@ -561,9 +561,9 @@ y allow once   t allow 15 min   n deny   p pause agents   ↑↓ move   : more  
 │                                                          ││ Values                                                   │
 │                                                          ││   development  commands of agents use it without asking  │
 │                                                          ││   production   you are asked before every command        │
-│                                                          ││   keys         STRIPE_SECRET_KEY only go into requests   │
-│                                                          ││                to their service, commands get fakes      │
-│                                                          ││   secrets      SESSION_SECRET are real for every command │
+│                                                          ││   keys         STRIPE_SECRET_KEY only goes into requests │
+│                                                          ││                to its service, commands get a fake       │
+│                                                          ││   secrets      SESSION_SECRET is real for every command  │
 │                                                          ││                an agent may run                          │
 │                                                          ││                                                          │
 │                                                          ││ Next                                                     │
@@ -603,9 +603,9 @@ i set up   p pause agents   tab protection   ↑↓ move   : more   ? help   q q
 │                                                          ││ Values                                                   │
 │                                                          ││   development  commands of agents use it without asking  │
 │                                                          ││   production   you are asked before every command        │
-│                                                          ││   keys         STRIPE_SECRET_KEY only go into requests   │
-│                                                          ││                to their service, commands get fakes      │
-│                                                          ││   secrets      SESSION_SECRET are real for every command │
+│                                                          ││   keys         STRIPE_SECRET_KEY only goes into requests │
+│                                                          ││                to its service, commands get a fake       │
+│                                                          ││   secrets      SESSION_SECRET is real for every command  │
 │                                                          ││                an agent may run                          │
 │                                                          ││                                                          │
 │                                                          ││ Next                                                     │
