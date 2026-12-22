@@ -1,6 +1,6 @@
 //! Env reads in Python, also through pydantic settings classes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::UsageContext::Server;
 use super::extract::{Group, Hit, apply, first_capture, is_upper_name, patterns};
@@ -45,7 +45,8 @@ fn settings(text: &str, hits: &mut Vec<Hit>) {
     // Without what is inside strings, so that docstrings do not look like fields.
     let skeleton = blank_literals(text, Syntax::Hash);
     let lines = lines_with_offsets(&skeleton);
-    let mut classes = HashSet::from(["BaseSettings"]);
+    // Classes with settings, and the prefix their fields get.
+    let mut classes = HashMap::from([("BaseSettings", "")]);
     let mut index = 0;
     while index < lines.len() {
         let (_, line) = lines[index];
@@ -59,27 +60,33 @@ fn settings(text: &str, hits: &mut Vec<Hit>) {
             continue;
         };
         let mut bases = bases.split(',').filter_map(|base| base.trim().rsplit('.').next());
-        if !bases.any(|base| classes.contains(base)) {
+        let Some(inherited) = bases.find_map(|base| classes.get(base).copied()) else {
             continue;
-        }
-        classes.insert(class);
+        };
         let level = indent(line);
         let length = lines[index..]
             .iter()
             .take_while(|(_, line)| line.trim().is_empty() || indent(line) > level)
             .count();
-        fields(text, &lines[index..index + length], hits);
+        let prefix = fields(text, &lines[index..index + length], inherited, hits);
+        classes.insert(class, prefix);
         index += length;
     }
 }
 
-fn fields(text: &str, body: &[(usize, &str)], hits: &mut Vec<Hit>) {
+/// Adds the fields of one class and returns the prefix of their variables.
+fn fields<'a>(
+    text: &'a str,
+    body: &[(usize, &str)],
+    inherited: &'a str,
+    hits: &mut Vec<Hit>,
+) -> &'a str {
     let (Some((start, _)), Some((last, line))) = (body.first(), body.last()) else {
-        return;
+        return inherited;
     };
     let end = last + line.len();
     let prefix = first_capture(Group::EnvPrefix, &text[*start..end]);
-    let prefix = prefix.map_or("", |(prefix, _)| prefix);
+    let prefix = prefix.map_or(inherited, |(prefix, _)| prefix);
     let level = body
         .iter()
         .find(|(_, line)| !line.trim().is_empty())
@@ -113,6 +120,7 @@ fn fields(text: &str, body: &[(usize, &str)], hits: &mut Vec<Hit>) {
             hits.push(Hit::new(&name, offset + level, Server));
         }
     }
+    prefix
 }
 
 #[cfg(test)]
@@ -180,10 +188,11 @@ class Base(BaseSettings):
 class Child(Base):
     _private: int = 1
     token: str = Field(alias="TOKEN")
+    port: int = 1
 
 class Other(BaseModel):
     nothing: str
 "#;
-        assert_eq!(names(text), ["APP_HOST", "OLD_KEY", "NEW_KEY", "TOKEN"]);
+        assert_eq!(names(text), ["APP_HOST", "OLD_KEY", "NEW_KEY", "TOKEN", "APP_PORT"]);
     }
 }

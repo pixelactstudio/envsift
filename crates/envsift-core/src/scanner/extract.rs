@@ -82,6 +82,7 @@ impl Language {
             return Some(Self::GithubActions);
         }
         let language = match name.as_str() {
+            "pnpm-lock.yaml" => return None,
             "wrangler.toml" | "fly.toml" | "netlify.toml" => Self::Toml,
             "vercel.json" => Self::Vercel,
             "wrangler.json" | "wrangler.jsonc" => Self::Wrangler,
@@ -515,7 +516,8 @@ pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> 
     if !language.is_config() && !group_matches(Group::Marker, text) {
         return Vec::new();
     }
-    let text = &*blank_comments(text, language.syntax());
+    let clean = blank_comments(text, language.syntax());
+    let text: &str = &clean;
     let mut hits = Vec::new();
     match language {
         Language::JavaScript
@@ -771,7 +773,8 @@ fn github_actions(text: &str, hits: &mut Vec<Hit>) {
         }
     }
     yaml_block_names(text, "env", Build, &mut found);
-    objects(Group::ActionsInline, Language::GithubActions, text, &mut found);
+    let language = Language::GithubActions;
+    objects(Group::ActionsInline, language, text, &mut found);
     hits.extend(found.into_iter().filter(|hit| hit.name != "GITHUB_TOKEN"));
 }
 
@@ -882,6 +885,7 @@ mod tests {
             ("wrangler.toml", Some(Language::Toml)),
             ("wrangler.jsonc", Some(Language::Wrangler)),
             ("Cargo.toml", None),
+            ("pnpm-lock.yaml", None),
             ("vercel.json", Some(Language::Vercel)),
             ("package.json", None),
             (".env", None),
