@@ -412,6 +412,11 @@ pub fn bfg_command(paths: &[String]) -> Option<String> {
         .collect();
     names.sort_unstable();
     names.dedup();
+    // BFG reads a name as a pattern, so one with these would match other files too.
+    let is_pattern = |name: &&str| name.contains(['*', '?', '[', ']', '{', '}', ',']);
+    if names.iter().any(is_pattern) {
+        return None;
+    }
     let pattern = if names.len() == 1 {
         names[0].to_owned()
     } else {
@@ -486,6 +491,10 @@ mod tests {
         let (filter, bfg) = commands(&["new\nline/.env"]);
         assert_eq!(filter, None);
         assert_eq!(bfg.as_deref(), Some("bfg --delete-files .env"));
+
+        let (filter, bfg) = commands(&["a*.env"]);
+        assert!(filter.is_some());
+        assert_eq!(bfg, None);
     }
 
     #[test]

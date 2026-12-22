@@ -131,6 +131,26 @@ fn finds_env_files_that_only_a_merged_branch_or_a_stash_holds() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn quotes_a_file_name_that_a_shell_would_act_on() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    write(&repo.join("a;b $(c).env"), &env);
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "config"]);
+    let purge = "git filter-repo --invert-paths --path 'a;b $(c).env'";
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert_eq!(report["commands"][0], purge, "{stdout}");
+    let mut recover = sandbox.envsift(&repo);
+    recover.args(["panic", "--yes"]);
+    let (stdout, _) = run(&mut recover, 1);
+    for command in [purge, "bfg --delete-files 'a;b $(c).env'"] {
+        assert!(stdout.contains(command), "{stdout}");
+    }
+}
+
 #[test]
 fn names_a_file_that_was_never_committed() {
     let sandbox = Sandbox::new();
