@@ -69,6 +69,7 @@ fn reports_missing_and_extra_names_on_vercel() {
     assert_eq!(production["environment"], json!("production"));
     assert_eq!(production["missing"], json!(["STRIPE_KEY"]));
     assert_eq!(production["neededToStart"], json!([]));
+    assert_eq!(production["namedInCode"], json!([]));
     assert_eq!(production["optional"], json!(["LOG_LEVEL"]));
     assert_eq!(production["extra"], json!(["OLD_FEATURE_FLAG"]));
     let command = "vercel env add STRIPE_KEY";
@@ -200,6 +201,44 @@ fn an_app_in_another_language_is_compared_with_its_example_file() {
     let note = "No code that reads variables was found, so nothing is known to be missing";
     let text = drift(&[]);
     assert!(text.contains(note), "{text}");
+}
+
+#[test]
+fn a_name_that_the_code_only_names_is_missing_too() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=\nJWT_SECRET=\nAPI_URL=\nTEST_KEY=\n");
+    let code = "const getEnv = (key, other) => process.env[key] ?? other;\n\
+                sign(getEnv('JWT_SECRET'), getEnv('API_URL', 'http://localhost'));\n\
+                listen(process.env.PORT);\n";
+    project.write("src/server.js", code);
+    project.write("src/server.test.js", "getEnv('TEST_KEY');\n");
+    project.write(".vercel/project.json", r#"{ "projectId": "prj_shop" }"#);
+    let mut server = Server::new();
+    let envs = json!([{ "key": "PORT", "target": ["production"] }]);
+    let _mock = server
+        .mock("GET", "/v10/projects/prj_shop/env")
+        .match_query(Matcher::Any)
+        .with_body(json!({ "envs": envs }).to_string())
+        .create();
+    let drift = |args: &[&str]| {
+        let mut command = project.envsift();
+        command
+            .arg("drift")
+            .args(args)
+            .env("VERCEL_TOKEN", fake_token("vercel_"))
+            .env("ENVSIFT_VERCEL_API", server.url());
+        // Nobody knows how the name is read, and CI should still stop.
+        stdout(&mut command, 1)
+    };
+    let report: Value = serde_json::from_str(&drift(&["--json"])).unwrap();
+    let production = &report["providers"][0];
+    assert_eq!(production["missing"], json!(["JWT_SECRET"]));
+    assert_eq!(production["namedInCode"], json!(["JWT_SECRET"]));
+    assert_eq!(production["neededToStart"], json!([]));
+    assert_eq!(production["optional"], json!(["API_URL"]));
+    let text = drift(&[]);
+    let line = "Named in the code, not read in a way EnvSift knows: JWT_SECRET";
+    assert!(text.contains(line), "{text}");
 }
 
 #[test]

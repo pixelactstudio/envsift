@@ -23,6 +23,8 @@ pub struct Needed {
     pub required: BTreeSet<String>,
     /// Those of them that the app does not start without.
     pub to_start: BTreeSet<String>,
+    /// Those of them that the code only names, in a way that the scanner does not know.
+    pub named: BTreeSet<String>,
     /// Names that a template lists and that the code can do without.
     pub optional: BTreeSet<String>,
     /// Whether no code was found that reads a variable. The names are those of the example file
@@ -50,23 +52,34 @@ impl Needed {
         let reads = reads(inventory, app);
         let listed = listed(inventory, app, &own);
         let items = items(inventory, app)?;
-        let mut names: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
+        let read: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
+        let is_unread = read.is_empty();
         // An example file for several apps does not say which of them needs a name.
         let folder = example(inventory, app).map(|(folder, _)| folder);
-        let is_unread = names.is_empty();
-        if app.is_none_or(|app| folder == Some(app.dir.as_str())) {
-            if is_unread {
-                // The code can be in a language that the scanner does not know.
-                names.extend(items.iter().map(|item| item.name.as_str()));
-            } else {
-                names.extend(unseen(inventory, &items));
-            }
-        }
+        let is_own = app.is_none_or(|app| folder == Some(app.dir.as_str()));
+        let is_open = |item: &&SchemaItem| is_own && !read.contains(item.name.as_str());
+        let open: Vec<&SchemaItem> = items.iter().filter(is_open).collect();
+        let by_word = if is_unread {
+            Vec::new()
+        } else {
+            let open: Vec<&str> = open.iter().map(|item| item.name.as_str()).collect();
+            inventory.named_in_app(app, &open)
+        };
+        // Without any read the code can be in a language that the scanner does not know, so every
+        // name of the example counts. One that it calls required counts when nothing mentions it.
+        let is_said = |item: &SchemaItem| {
+            is_unread || (said(item) == Some(true) && !inventory.mentions_name(&item.name))
+        };
+        let mut names = read;
+        let from_example = open.iter().filter(|item| is_said(item));
+        names.extend(from_example.map(|item| item.name.as_str()));
+        names.extend(by_word.iter().map(|it| it.variable.as_str()));
         let wanted = names.iter().chain(&listed).map(|name| (*name).to_owned());
         let wanted: BTreeSet<String> = wanted.collect();
         let needs = needs::find(root, &reads, &inventory.files, &wanted, &others);
         names.extend(needs.keys().map(String::as_str));
-        let answered = needs::answered(root, &reads);
+        let mut answered = needs::answered(root, &reads);
+        answered.extend(needs::answered(root, &by_word));
 
         names.retain(|name| automatic::set_by(name).is_none());
         let mut needed = Self {
@@ -77,13 +90,16 @@ impl Needed {
             let item = items.iter().find(|item| item.name == name);
             let decorated = item.filter(|item| item.certainty == Certainty::Decorator);
             let is_off = decorated.is_some_and(|item| !item.required);
-            let stops = !is_off && needs.get(name).is_some_and(|need| need.required);
+            let need = needs.get(name);
+            let stops = !is_off && need.is_some_and(|need| need.required_in_production);
             // The word of the template counts more than an `if` in the code, but not more than a
             // default there.
             let is_wanted = item.and_then(said).unwrap_or(!answered.contains(name));
-            let is_wanted = is_wanted && !needs.contains_key(name);
+            let is_wanted = is_wanted && need.is_none();
             if stops {
                 needed.to_start.insert(name.to_owned());
+            } else if is_wanted && by_word.iter().any(|it| it.variable == name) {
+                needed.named.insert(name.to_owned());
             }
             if stops || (is_wanted && listed.contains(name)) {
                 needed.required.insert(name.to_owned());
@@ -164,21 +180,6 @@ fn items(inventory: &Inventory, app: Option<&App>) -> Result<Vec<SchemaItem>, Cl
         schema::parse(&fs::read_to_string(root.join(path)).unwrap_or_default())
     });
     Ok(schema.items)
-}
-
-/// Names in an example file that the scanner does not find but that the code has as a word, for
-/// example as a string. One that is required in so many words always counts.
-fn unseen<'a>(inventory: &Inventory, items: &'a [SchemaItem]) -> BTreeSet<&'a str> {
-    let is_unseen = |item: &&SchemaItem| !inventory.mentions_name(&item.name);
-    let items: Vec<&SchemaItem> = items.iter().filter(is_unseen).collect();
-    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
-    let found = inventory.all_named_in_code(&names);
-    let is_used = |item: &SchemaItem| {
-        let place = found.get(&item.name);
-        said(item) == Some(true) || place.is_some_and(|place| runs_at_start(&place.file))
-    };
-    let used = items.into_iter().filter(|&item| is_used(item));
-    used.map(|item| item.name.as_str()).collect()
 }
 
 /// The names that nothing in the repository mentions.
@@ -458,6 +459,7 @@ mod tests {
         let all = needed(&inventory, None);
         // Something may read `WORD`, and nothing in the code has `GONE`.
         assert_eq!(all.required, set(&["KEY", "SAID", "WORD"]));
+        assert_eq!(all.named, set(&["WORD"]));
         assert_eq!(all.optional, set(&["LOCAL", "SENTRY_DSN"]));
     }
 
@@ -492,6 +494,62 @@ mod tests {
         let web = needed(&inventory, Some("apps/web"));
         assert_eq!(web.required, set(&["WEB_KEY"]));
         assert!(!web.is_unread);
+    }
+
+    #[test]
+    fn names_that_only_the_getter_of_the_app_reads_count() {
+        let env = "type Env = {\n  JWT_SECRET: string;\n  API_URL: string;\n};\n\
+                   export const getEnv = (key: keyof Env, other?: string) => {\n  \
+                   const value = process.env[key] ?? other;\n  \
+                   if (value === undefined) throw new Error(key);\n  return value;\n};\n";
+        let config = "export default {\n  port: process.env.API_PORT,\n  \
+                      read: getEnv('DATABASE_READ_URL'),\n  \
+                      url: getEnv('API_URL', 'http://localhost'),\n  \
+                      secret: getEnv('JWT_SECRET'),\n};\n";
+        let (_dir, inventory) = repository(&[
+            ROOT,
+            WEB,
+            API,
+            ("apps/api/src/env.ts", env),
+            ("apps/api/src/config/app.ts", config),
+            ("apps/api/src/app.test.ts", "getEnv('TEST_KEY');\n"),
+            ("apps/api/README.md", "Set DOCS_KEY first.\n"),
+            (
+                "apps/api/.env.example",
+                "API_PORT=\nAPI_URL=\nJWT_SECRET=\n\
+                 DATABASE_READ_URL=\nTEST_KEY=\nDOCS_KEY=\nIMAGE=\nWEB_KEY=\n",
+            ),
+            // Known to the scanner, but not from code that runs in the API.
+            (
+                "compose.yaml",
+                "services:\n  api:\n    image: ${IMAGE}\n    environment:\n      \
+                 JWT_SECRET: ${JWT_SECRET}\n",
+            ),
+            (
+                "apps/web/index.js",
+                "use(process.env.JWT_SECRET, getEnv('WEB_KEY'));\n",
+            ),
+        ]);
+        let api = needed(&inventory, Some("apps/api"));
+        let required = ["API_PORT", "DATABASE_READ_URL", "JWT_SECRET"];
+        assert_eq!(api.required, set(&required));
+        assert_eq!(api.named, set(&required[1..]));
+        assert_eq!(api.to_start, set(&[]));
+        assert_eq!(api.optional, set(&["API_URL"]));
+    }
+
+    #[test]
+    fn a_deployed_app_needs_what_its_schema_asks_for_in_production() {
+        let schema = "createEnv({\n  server: {\n    AUTH_SECRET:\n      \
+                      process.env.NODE_ENV === 'production'\n        ? z.string()\n        \
+                      : z.string().optional(),\n    REGION: z.string().optional(),\n  },\n});\n";
+        let example = "AUTH_SECRET=\nREGION=\n";
+        let files = [("env.ts", schema), (".env.example", example)];
+        let (_dir, inventory) = repository(&files);
+        let all = needed(&inventory, None);
+        assert_eq!(all.to_start, set(&["AUTH_SECRET"]));
+        assert_eq!(all.required, set(&["AUTH_SECRET"]));
+        assert_eq!(all.optional, set(&["REGION"]));
     }
 
     #[test]

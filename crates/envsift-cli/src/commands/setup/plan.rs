@@ -1211,6 +1211,7 @@ mod tests {
         let need = |required| Need {
             variable: "A".into(),
             required,
+            required_in_production: required,
             file: "env.ts".into(),
             line: 3,
         };

@@ -10,19 +10,23 @@ mod status;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use aho_corasick::AhoCorasick;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 pub use self::status::{AppSource, CONFIG_LANGUAGES, Misspelled, Status, Unread};
 use crate::automatic;
+use crate::comments::{Syntax, blank_comments};
 use crate::envfiles::{EnvFile, EnvFilesError};
-use crate::needs::{self, Need};
+use crate::needs::{self, Need, runs_at_start};
 use crate::parser::parse;
 use crate::scanner::{
-    MAX_FILE_BYTES, ScanError, ScanOptions, ScanResult, Scope, Unreadable, Usage, read, read_code,
+    Language, MAX_FILE_BYTES, ScanError, ScanOptions, ScanResult, Scope, Unreadable, Usage,
+    UsageContext, read, read_code,
 };
+use crate::schema::constant_regex;
 use crate::tree::in_parallel;
 use crate::turbo::Turbo;
 use crate::workspace::{App, Workspace};
@@ -113,12 +117,7 @@ impl Inventory {
 
     /// Joins a workspace with a scan of its root.
     pub fn new(workspace: Workspace, scanned: ScanResult) -> Self {
-        let positions: HashMap<&str, usize> = workspace
-            .apps
-            .iter()
-            .enumerate()
-            .map(|(position, app)| (app.dir.as_str(), position))
-            .collect();
+        let positions = positions(&workspace.apps);
         let owners = scanned
             .usages
             .iter()
@@ -368,6 +367,63 @@ impl Inventory {
         named_in_code(&self.workspace.root, &self.files, names)
     }
 
+    /// Every place where the code that runs in `app`, or in any app for `None`, has one of the
+    /// names as a word: `getEnv("NAME")` with a function of the app itself. For names without a
+    /// read that the scanner knows, so nobody can tell whether it is one. Comments, tests, scripts
+    /// and config files do not count, and a type only when nothing else has the name.
+    pub fn named_in_app(&self, app: Option<&App>, names: &[&str]) -> Vec<Usage> {
+        let search = AhoCorasick::new(names).ok();
+        let Some(search) = search.filter(|_| !names.is_empty()) else {
+            return Vec::new();
+        };
+        let positions = positions(&self.workspace.apps);
+        let is_running = |file: &&String| {
+            let package = &self.workspace.apps[package_of(&positions, file)];
+            app.is_none_or(|app| self.runs(app, package))
+                && runs_at_start(file)
+                && Scope::of(file) == Scope::App
+        };
+        let files: Vec<String> = self.files.iter().filter(is_running).cloned().collect();
+        let found = in_parallel(&files, 0, |file| {
+            let language = Language::detect(file)?;
+            if CONFIG_LANGUAGES.contains(&language.as_str()) {
+                return None;
+            }
+            let bytes = read(&self.workspace.root.join(file), MAX_FILE_BYTES).ok()?;
+            if !search.is_match(&bytes) {
+                return None;
+            }
+            let syntax = match language {
+                Language::Python => Syntax::Hash,
+                Language::Ruby | Language::Elixir => Syntax::Words,
+                _ => Syntax::Slashes,
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            let text = blank_comments(&text, syntax);
+            let mut places = Vec::new();
+            for (at, line) in text.lines().enumerate() {
+                let is_type = TYPE.is_match(line);
+                for word in words(line).filter(|word| names.contains(word)) {
+                    let place = Usage {
+                        variable: word.to_owned(),
+                        file: file.to_owned(),
+                        line: at + 1,
+                        language: language.as_str().to_owned(),
+                        context: UsageContext::Unknown,
+                    };
+                    places.push((is_type, place));
+                }
+            }
+            Some(places)
+        });
+        let found = found.into_iter().flatten();
+        let (mut types, mut places): (Vec<_>, Vec<_>) = found.partition(|(is_type, _)| *is_type);
+        let used: BTreeSet<String> = places.iter().map(|(_, it)| it.variable.clone()).collect();
+        types.retain(|(_, it)| !used.contains(&it.variable));
+        places.extend(types);
+        places.into_iter().map(|(_, place)| place).collect()
+    }
+
     /// Which of the names are used by another value, as in `URL=http://$HOST`.
     fn references_in_env_files(&self, names: &Unread<'_>) -> BTreeSet<String> {
         let files = self.workspace.env_files.iter();
@@ -381,9 +437,21 @@ impl Inventory {
     }
 }
 
+/// `API_KEY: string;`, `readonly API_KEY?: string;`: says that there is a name, not who reads it.
+static TYPE: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(r"^\s*(?:\w+\s+)*\w+[?!]?\s*:\s*(?:string|number|boolean|undefined|unknown)\b")
+});
+
 /// How an app is written in output and after `--app`: its folder, `.` for the root.
 pub fn label(app: &App) -> &str {
     if app.dir.is_empty() { "." } else { &app.dir }
+}
+
+/// The position of each package by its folder.
+fn positions(apps: &[App]) -> HashMap<&str, usize> {
+    let apps = apps.iter().enumerate();
+    apps.map(|(position, app)| (app.dir.as_str(), position))
+        .collect()
 }
 
 /// The package a file belongs to: the closest one above it. The first one is the root.
@@ -721,6 +789,62 @@ mod tests {
         assert_eq!(inventory.unread(), BTreeMap::from(expected));
         let image = inventory.named_in_code("IMAGE_TAG");
         assert_eq!(image, Some(place("Makefile", 2)));
+    }
+
+    #[test]
+    fn finds_names_in_the_code_that_runs_in_an_app() {
+        let (dir, _) = inventory();
+        let files = [
+            (
+                "apps/api/src/env.ts",
+                "type Env = {\n  JWT_KEY: string;\n  TYPE_KEY?: string;\n};\n",
+            ),
+            (
+                "apps/api/src/app.ts",
+                "// OLD_KEY\nuse(getEnv(\"JWT_KEY\"), \"MY_JWT_KEY\");\n",
+            ),
+            ("apps/api/src/app.test.ts", "getEnv(\"TEST_KEY\");\n"),
+            ("apps/api/scripts/start.ts", "getEnv(\"TEST_KEY\");\n"),
+            ("apps/api/README.md", "Set DOCS_KEY.\n"),
+            (
+                "apps/api/compose.yaml",
+                "services:\n  db:\n    image: ${IMAGE_KEY}\n",
+            ),
+            ("apps/web/lib/env.ts", "getEnv(\"WEB_ONLY\");\n"),
+            ("packages/db/pool.ts", "getEnv(\"POOL_SIZE\");\n"),
+        ];
+        for (path, text) in files {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let inventory = Inventory::read(dir.path()).unwrap();
+        let names = [
+            "JWT_KEY",
+            "TYPE_KEY",
+            "OLD_KEY",
+            "TEST_KEY",
+            "DOCS_KEY",
+            "IMAGE_KEY",
+            "WEB_ONLY",
+            "POOL_SIZE",
+        ];
+        let found = |app: Option<&str>| -> BTreeSet<(String, Place)> {
+            let app = app.map(|dir| inventory.workspace.app(dir).unwrap());
+            let found = inventory.named_in_app(app, &names).into_iter();
+            found
+                .map(|it| (it.variable, place(&it.file, it.line)))
+                .collect()
+        };
+        let api = [
+            ("JWT_KEY".to_owned(), place("apps/api/src/app.ts", 2)),
+            ("POOL_SIZE".to_owned(), place("packages/db/pool.ts", 1)),
+            ("TYPE_KEY".to_owned(), place("apps/api/src/env.ts", 3)),
+        ];
+        assert_eq!(found(Some("apps/api")), BTreeSet::from(api.clone()));
+        let web = ("WEB_ONLY".to_owned(), place("apps/web/lib/env.ts", 1));
+        let all: BTreeSet<_> = api.into_iter().chain([web]).collect();
+        assert_eq!(found(None), all);
     }
 
     #[test]
