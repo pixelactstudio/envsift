@@ -127,8 +127,8 @@ fn yes_only_makes_the_changes_that_add_names() {
 #[test]
 fn a_dry_run_changes_nothing() {
     let (project, token) = broken();
-    let files = [".gitignore", "turbo.json", "apps/web/.env.example"];
-    let before: Vec<String> = files.iter().map(|file| project.read(file)).collect();
+    let paths = [".gitignore", "turbo.json", "apps/web/.env.example"];
+    let before: Vec<String> = paths.iter().map(|path| project.read(path)).collect();
     let mut command = project.envsift();
     command.args(["fix", "--dry-run"]).env("COLUMNS", "80");
     let text = stdout(&mut command, 0);
@@ -142,7 +142,7 @@ fn a_dry_run_changes_nothing() {
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{line}");
     }
-    let after: Vec<String> = files.iter().map(|file| project.read(file)).collect();
+    let after: Vec<String> = paths.iter().map(|path| project.read(path)).collect();
     assert_eq!(after, before);
 
     let args = ["fix", "stripe", "--dry-run", "--json"];
@@ -275,10 +275,10 @@ fn made_with_errors(project: &Project) -> Vec<Value> {
 #[test]
 fn never_writes_through_a_link_out_of_the_repository() {
     let (project, _) = broken();
-    let files = ["apps/web/.env.example", ".gitignore", "turbo.json"];
-    let files = files.map(|file| link_out(&project, file));
-    let read = |file: &PathBuf| fs::read_to_string(file).unwrap();
-    let before = files.each_ref().map(read);
+    let paths = ["apps/web/.env.example", ".gitignore", "turbo.json"];
+    let paths = paths.map(|path| link_out(&project, path));
+    let read = |path: &PathBuf| fs::read_to_string(path).unwrap();
+    let before = paths.each_ref().map(read);
     let fixes = made_with_errors(&project);
     assert_eq!(fixes.len(), 3, "{fixes:?}");
     for fix in &fixes {
@@ -286,12 +286,12 @@ fn never_writes_through_a_link_out_of_the_repository() {
         assert_eq!(fix["error"]["kind"], "outside", "{fix}");
         assert_eq!(fix["changes"], serde_json::json!([]), "{fix}");
     }
-    assert_eq!(files.each_ref().map(read), before);
+    assert_eq!(paths.each_ref().map(read), before);
 
     // The link can also name a file that does not exist yet.
-    fs::remove_file(&files[0]).unwrap();
+    fs::remove_file(&paths[0]).unwrap();
     made_with_errors(&project);
-    assert!(!files[0].exists());
+    assert!(!paths[0].exists());
 }
 
 #[cfg(unix)]

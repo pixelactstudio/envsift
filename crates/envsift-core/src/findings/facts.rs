@@ -78,6 +78,19 @@ impl<'a> Facts<'a> {
         }
     }
 
+    /// Knows only the env files and does not go through the code, so it is there at once. Its
+    /// findings are about files and values.
+    pub fn of_env_files(inventory: &'a Inventory) -> Self {
+        Self {
+            in_git_repo: in_git_repo(&inventory.workspace.root),
+            inventory,
+            app: None,
+            names: BTreeMap::new(),
+            unread: Unread::new(),
+            misspelled: Vec::new(),
+        }
+    }
+
     /// The names it is about, sorted.
     pub fn names(&self) -> &BTreeMap<&'a str, Fact<'a>> {
         &self.names
@@ -727,6 +740,14 @@ mod tests {
     }
 
     const NEEDS_KEY: &str = "z.object({\n  API_KEY: z.string(),\n}).parse(process.env);\n";
+
+    #[test]
+    fn env_files_can_be_checked_without_the_code() {
+        let files = [(".env", "A=1\nA=2\n"), ("app.js", "process.env.NEW;\n")];
+        let (_dir, inventory) = inventory_of(&files);
+        let found = Facts::of_env_files(&inventory).findings(NOW);
+        assert_eq!(ids(&found), ["duplicate-key:.env:A:2"]);
+    }
 
     #[test]
     fn says_that_a_key_needs_quotes() {
