@@ -325,10 +325,12 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
 - **Changes to the policy** that give a key away (`hosts`, `sent_in`, `fake = false`) only count after
   `envsift agent trust`, like every looser rule.
 - **A key under another name.** The policy is about names, and an agent that can write to `.env` can
-  put any key under a name. So when `ACME_API_KEY` holds a Stripe key, `hosts` and `fake = false` for
-  `ACME_API_KEY` wait until you confirm that with `envsift agent approve`, once for every such key.
-  Until then the key stays fake and only goes to Stripe. A name that says whose key it is, such as
-  `STRIPE_SECRET_KEY`, needs no question.
+  put any key under a name. So `hosts` and `fake = false` count at once only when the name in the
+  policy says whose key it is: `STRIPE_SECRET_KEY` or `"STRIPE_*"` for a Stripe key. In any other
+  case they wait until you confirm it, once for every such key, with `envsift agent approve`. That
+  is so for `ACME_API_KEY` with a Stripe key in it, and for a Stripe key in `ACME_STRIPE_KEY` when
+  your rule is for `"ACME_*"`. Until then the key stays fake and only goes to Stripe. A rule for
+  `"*"` is for every key, and a key that EnvSift does not recognize is what its name says.
 
 Your own commands get real values, and so do programs that nobody can tell apart from them, such as a
 cron job or an editor. Agents are recognized by the variables they set and by their name: Claude

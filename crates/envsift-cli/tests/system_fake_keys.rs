@@ -74,6 +74,12 @@ fn project_with_key(provider: &Provider) -> (Project, String) {
     (project, key)
 }
 
+/// A key of Stripe that only exists here.
+fn stripe_key(label: &str) -> String {
+    let random = secret(label, 32).split_off(label.len() + 1);
+    ["sk", "test", &random].join("_")
+}
+
 /// Sends the key to a server on this machine.
 fn send_to(port: u16) -> String {
     format!("curl -sS http://127.0.0.1:{port}/v1 -H \"Authorization: Bearer $ACME_API_KEY\"; echo")
@@ -130,8 +136,7 @@ fn a_key_under_the_name_of_another_waits_for_a_person() {
     let send = ["exec", "--", "sh", "-c", &script];
     let question = "the real ACME_API_KEY, a key of Stripe,";
     let put_key = |label: &str| {
-        let random = secret(label, 32).split_off(label.len() + 1);
-        let key = ["sk", "test", &random].join("_");
+        let key = stripe_key(label);
         project.write(".env", &format!("ACME_API_KEY={key}\n"));
         key
     };
@@ -151,6 +156,96 @@ fn a_key_under_the_name_of_another_waits_for_a_person() {
     assert_eq!(provider.received(), format!("Bearer {key}"));
 
     stays_fake(&put_key("two"));
+}
+
+/// One case in a line: the rules of a person, their `first.env`, the `more.env` of an agent, the
+/// variable that the command sends, the key that arrives, and whether a person is asked.
+const RULES: &str = "\
+ACME_API_KEY hosts | ACME_API_KEY=(acme) | | ACME_API_KEY | acme |
+ACME_API_KEY real | ACME_API_KEY=(acme) | | ACME_API_KEY | acme |
+STRIPE_* hosts | STRIPE_SECRET_KEY=(stripe) | | STRIPE_SECRET_KEY | stripe |
+* real | STRIPE_SECRET_KEY=(stripe) | | STRIPE_SECRET_KEY | stripe |
+ACME_API_KEY hosts | ACME_API_KEY=(stripe) | | ACME_API_KEY | | asks
+ACME_API_KEY real | ACME_API_KEY=(stripe) | | ACME_API_KEY | | asks
+ACME_* hosts | ACME_API_KEY=(stripe) | | ACME_API_KEY | | asks
+ACME_* hosts | ACME_STRIPE_KEY=(stripe) | | ACME_STRIPE_KEY | | asks
+ACME_* real | ACME_STRIPE_KEY=(stripe) | | ACME_STRIPE_KEY | | asks
+ACME_* hosts | ACME_API_KEY=(stripe) | ACME_STRIPE=${ACME_API_KEY} | ACME_STRIPE | | asks
+ACME_* real | ACME_API_KEY=(stripe) | ACME_STRIPE=${ACME_API_KEY} | ACME_STRIPE | | asks
+ACME_* hosts | ACME_API_KEY=(stripe) \
+    | ACME_STRIPE=${ACME_API_KEY}; ACME_API_KEY=${ACME_STRIPE} | ACME_API_KEY | | asks
+ACME_* hosts; CLERK_SECRET_KEY hosts | ACME_API_KEY=(stripe) \
+    | CLERK_SECRET_KEY=${ACME_API_KEY}; ACME_B=${CLERK_SECRET_KEY} | ACME_B | | asks
+ACME_* hosts | STRIPE_SECRET_KEY=(stripe) | ACME_STRIPE=${STRIPE_SECRET_KEY} | ACME_STRIPE | |
+ACME_* hosts | STRIPE_SECRET_KEY=(stripe) \
+    | ACME_STRIPE=${STRIPE_SECRET_KEY}; ACME_B=${ACME_STRIPE}; STRIPE_SECRET_KEY=x; ACME_STRIPE=x \
+    | ACME_B | |
+ACME_API_KEY hosts | STRIPE_SECRET_KEY=(stripe); ACME_API_KEY=(acme) \
+    | ACME_API_KEY=${STRIPE_SECRET_KEY} | ACME_API_KEY | |
+ACME_API_KEY real | STRIPE_SECRET_KEY=(stripe); ACME_API_KEY=(acme) \
+    | ACME_API_KEY=${STRIPE_SECRET_KEY} | ACME_API_KEY | |
+ACME_API_KEY hosts | ACME_API_KEY=(stripe) \
+    | STRIPE_SECRET_KEY=${ACME_API_KEY}; ACME_API_KEY=${STRIPE_SECRET_KEY} | ACME_API_KEY | |
+ACME_API_KEY real | ACME_API_KEY=(stripe) \
+    | STRIPE_SECRET_KEY=${ACME_API_KEY}; ACME_API_KEY=${STRIPE_SECRET_KEY} | ACME_API_KEY | |
+STRIPE_SECRET_KEY commands | STRIPE_SECRET_KEY=(stripe) \
+    | A=zz${STRIPE_SECRET_KEY}zz; STRIPE_SECRET_KEY=x | A | |
+DB_PASSWORD commands | DB_PASSWORD=(acme) \
+    | A=zz${DB_PASSWORD}zz; DB_PASSWORD=x; DB_PASSWORD=${A} | A | |";
+
+#[test]
+fn a_rule_only_gives_away_the_keys_that_a_person_meant() {
+    let provider = Provider::start();
+    let host = format!("http://127.0.0.1:{}", provider.port);
+    let (stripe, acme) = (stripe_key("rules"), secret("acme", 40));
+    for case in RULES.lines() {
+        let cells: Vec<&str> = case.split('|').map(str::trim).collect();
+        let [rules, first, more, sent, arrives, asks] = cells[..] else {
+            panic!("{case}");
+        };
+        let rules: Vec<String> = rules
+            .split("; ")
+            .map(|rule| {
+                let (name, gives) = rule.split_once(' ').unwrap();
+                let gives = match gives {
+                    "hosts" => format!("hosts = [\"{host}\"]"),
+                    "real" => "fake = false".to_owned(),
+                    _ => "commands = [\"npm test\"]".to_owned(),
+                };
+                format!("[variables.\"{name}\"]\n{gives}\n")
+            })
+            .collect();
+        let lines = |text: &str| {
+            let text = text.replace("(stripe)", &stripe).replace("(acme)", &acme);
+            text.replace("; ", "\n") + "\n"
+        };
+        let project = Project::empty();
+        project.write("package.json", r#"{"name":"rules","private":true}"#);
+        project.write(
+            "compose.yaml",
+            "services:\n  web:\n    image: x\n    env_file: [first.env, more.env]\n",
+        );
+        project.write(".envsift/agent.toml", &rules.concat());
+        project.write("first.env", &lines(first));
+        project.write("more.env", &lines(more));
+        let (code, shown) = project.in_terminal(&["agent", "trust"], "y\n");
+        assert_eq!(code, Some(0), "{case}: {shown}");
+
+        let script = send_to(provider.port).replace("ACME_API_KEY", sent) + "; env > seen";
+        let mut agent = project.agent();
+        let (stdout, stderr) = run_expecting(agent.args(["exec", "--", "sh", "-c", &script]), 0);
+        let received = provider.received();
+        let is_asked = stderr.contains("not name Stripe)");
+        assert_eq!(is_asked, asks == "asks", "{case}: {stderr}");
+        match arrives {
+            "acme" => assert_eq!(received, format!("Bearer {acme}"), "{case}"),
+            "stripe" => assert_eq!(received, format!("Bearer {stripe}"), "{case}"),
+            _ => {
+                let seen = format!("{received}{stdout}{stderr}{}", project.read("seen"));
+                assert_hidden(&seen, &[&stripe, &acme]);
+            }
+        }
+    }
 }
 
 #[test]
