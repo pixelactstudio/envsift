@@ -5,7 +5,8 @@
 //!
 //! - [`values`]: values from team mode or the project's `.env*` files, and what to scrub.
 //! - [`policy`]: what agents may use, and which policy file changes a person trusted.
-//! - [`caller`]: whether a person, an agent or something else started envsift.
+//! - [`caller`]: whether a person, an agent or something else started envsift, and
+//!   [`unattended`]: whether anybody is there to ask.
 //! - [`grants`] and [`approvals`]: permissions a person gives, for some minutes or for one run.
 //! - [`seal`]: the format of those records.
 //! - [`process`]: child processes whose output goes through the scrubber.
@@ -26,6 +27,7 @@ pub mod policy;
 pub mod process;
 pub mod seal;
 pub mod setup;
+pub mod unattended;
 pub mod values;
 
 use std::fmt::Write as _;

@@ -8,15 +8,20 @@
 //! This stops an agent that follows the easy path. It is not a boundary: programs that run as the
 //! same user can hide where they come from. `docs/agents.md` says what that means.
 
+use std::ffi::OsString;
+use std::fs;
 use std::io::{self, IsTerminal};
+use std::path::Path;
 
+use directories::BaseDirs;
+use serde_json::Value;
+
+use super::unattended::{Place, is_unattended};
 use crate::error::CliError;
 use crate::share::failed;
 
 /// Set for every command that runs with values from the broker.
 pub const BROKER_ENV: &str = "ENVSIFT_BROKER";
-/// Set on servers and in containers that start their app with `envsift exec`.
-pub const UNATTENDED_ENV: &str = "ENVSIFT_UNATTENDED";
 
 /// Variables that agents set for the commands they run, and the agent's name.
 const AGENT_VARIABLES: &[(&str, &str)] = &[
@@ -34,8 +39,10 @@ const AGENT_VARIABLES: &[(&str, &str)] = &[
     ("AUGMENT_AGENT", "Auggie"),
     ("CLINE_ACTIVE", "Cline"),
     ("JUNIE_DATA", "Junie"),
-    ("AI_AGENT", "an AI agent"),
 ];
+/// Agents without a variable of their own set this. Claude Code also sets it, for its commands and
+/// for the MCP servers it starts.
+const ANY_AGENT_VARIABLE: &str = "AI_AGENT";
 /// Claude Code sets this for its commands, and its editor extensions also set it in the terminals
 /// people type in. In a terminal it only counts together with other signs.
 const CLAUDE_VARIABLE: &str = "CLAUDECODE";
@@ -60,18 +67,6 @@ const AGENT_PROGRAMS: &[(&str, &str, &str)] = &[
 /// Programs that run a script named in their first argument.
 const INTERPRETERS: &[&str] = &["node", "bun", "deno", "python", "python3", "uv", "npx"];
 
-/// Variables that CI services set.
-const CI_VARIABLES: &[&str] = &[
-    "GITHUB_ACTIONS",
-    "GITLAB_CI",
-    "BUILDKITE",
-    "CIRCLECI",
-    "TF_BUILD",
-    "JENKINS_URL",
-    "TEAMCITY_VERSION",
-    "BITBUCKET_BUILD_NUMBER",
-];
-
 /// How far up the process tree to look.
 const MAX_ANCESTORS: usize = 64;
 
@@ -91,20 +86,14 @@ pub enum Caller {
 }
 
 impl Caller {
-    /// Looks at this process and the processes above it.
-    pub fn detect() -> Self {
-        let own = Process {
-            arguments: Vec::new(),
-            environment: std::env::vars_os()
-                .map(|(name, value)| {
-                    (
-                        name.to_string_lossy().into_owned(),
-                        value.to_string_lossy().into_owned(),
-                    )
-                })
-                .collect(),
-        };
-        identify(&own, &ancestors(), at_terminal())
+    /// Looks at this process, the processes above it and where they run. `state` is the state
+    /// directory.
+    pub fn detect(state: &Path) -> Self {
+        Self::detect_in(&Place::here(state))
+    }
+
+    fn detect_in(place: &Place) -> Self {
+        identify(&Process::own(), &ancestors(), at_terminal(), place)
     }
 
     /// How to name the caller in questions and in the log.
@@ -122,7 +111,7 @@ impl Caller {
 /// Refuses `action` (for example `show decrypted values`) to agents and to commands that run with
 /// values from the broker. People and scripts may go on.
 pub fn refuse_agents(action: &str) -> Result<(), CliError> {
-    let caller = Caller::detect();
+    let caller = Caller::detect_in(&Place::default());
     if matches!(caller, Caller::Agent(_) | Caller::Broker) {
         return Err(needs_person(&format!(
             "envsift does not {action} for {}",
@@ -144,7 +133,7 @@ pub struct Person(());
 impl Person {
     /// Checks that a person started envsift in a terminal.
     pub fn at_terminal() -> Result<Self, CliError> {
-        match Caller::detect() {
+        match Caller::detect_in(&Place::default()) {
             Caller::Person => Ok(Self(())),
             Caller::Agent(name) => Err(needs_person(&format!("this was started by {name}"))),
             Caller::Broker => Err(needs_person("this was started by a command envsift runs")),
@@ -212,24 +201,44 @@ fn ask_in_terminal(question: &str) -> io::Result<String> {
 
 /// What is known about a process. Parts that cannot be read are empty.
 #[derive(Debug, Clone, Default)]
-struct Process {
-    arguments: Vec<String>,
-    environment: Vec<(String, String)>,
+pub(super) struct Process {
+    pub(super) pid: u32,
+    /// Path of the program file, where the system tells it.
+    pub(super) executable: Option<String>,
+    pub(super) arguments: Vec<String>,
+    pub(super) environment: Vec<(String, String)>,
 }
 
 impl Process {
+    /// This process. Only its environment matters.
+    pub(super) fn own() -> Self {
+        let text = |value: OsString| value.to_string_lossy().into_owned();
+        Self {
+            environment: std::env::vars_os()
+                .map(|(name, value)| (text(name), text(value)))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     /// Whether the variable is set to something other than "no".
-    fn has(&self, name: &str) -> bool {
+    pub(super) fn has(&self, name: &str) -> bool {
         self.environment
             .iter()
             .any(|(known, value)| known == name && !matches!(value.as_str(), "" | "0" | "false"))
     }
 
-    fn agent_variable(&self) -> Option<&'static str> {
+    /// The agent that runs this as a command, by the variables it sets for its commands.
+    fn command_of(&self) -> Option<&'static str> {
         AGENT_VARIABLES
             .iter()
             .find(|(name, _)| self.has(name))
             .map(|(_, agent)| *agent)
+    }
+
+    fn agent_variable(&self) -> Option<&'static str> {
+        let any = || self.has(ANY_AGENT_VARIABLE).then_some("an AI agent");
+        self.command_of().or_else(any)
     }
 
     fn agent_program(&self) -> Option<&'static str> {
@@ -267,10 +276,36 @@ impl Process {
             .is_some_and(|program| program_name(program) == "envsift");
         self.has(BROKER_ENV) || (envsift && runs_commands)
     }
+
+    /// Whether this only starts envsift: the npm package, or npx on its way to it.
+    fn is_launcher(&self) -> bool {
+        // npm shows its whole command line as one argument. On macOS the environment follows.
+        let line = self.arguments.join(" ");
+        let mut words = line
+            .split_whitespace()
+            .take_while(|word| !word.contains('='));
+        let program = words.next().map(program_name).unwrap_or_default();
+        let is_envsift =
+            |word: &str| word.starts_with("@envsift/cli") || program_name(word) == "envsift";
+        program == "envsift"
+            || (["node", "npm", "npx"].contains(&program.as_str()) && words.any(is_envsift))
+    }
+}
+
+/// The variables in `/proc/<pid>/environ`.
+pub(super) fn variables(environ: &[u8]) -> Vec<(String, String)> {
+    environ
+        .split(|byte| *byte == 0)
+        .filter_map(|item| {
+            let item = String::from_utf8_lossy(item);
+            let (name, value) = item.split_once('=')?;
+            Some((name.to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 /// `claude` for `/usr/local/bin/claude`, `C:\bin\claude.exe` or `cli/claude.js`.
-fn program_name(path: &str) -> String {
+pub(super) fn program_name(path: &str) -> String {
     let name = path
         .rsplit(['/', '\\'])
         .next()
@@ -284,7 +319,7 @@ fn program_name(path: &str) -> String {
     name
 }
 
-fn identify(own: &Process, ancestors: &[Process], terminal: bool) -> Caller {
+fn identify(own: &Process, ancestors: &[Process], terminal: bool, place: &Place) -> Caller {
     let everyone = || std::iter::once(own).chain(ancestors);
     let agent = ancestors
         .iter()
@@ -297,18 +332,87 @@ fn identify(own: &Process, ancestors: &[Process], terminal: bool) -> Caller {
     if !typed_by_a_person && everyone().any(|process| process.has(CLAUDE_VARIABLE)) {
         return Caller::Agent("Claude Code".to_owned());
     }
+    if !terminal && is_unattended(own, ancestors, place) {
+        return Caller::Unattended;
+    }
     if everyone().any(Process::is_broker) {
         return Caller::Broker;
     }
     if terminal {
-        return Caller::Person;
-    }
-    let unattended = own.has(UNATTENDED_ENV) || CI_VARIABLES.iter().any(|name| own.has(name));
-    if unattended {
-        Caller::Unattended
+        Caller::Person
     } else {
         Caller::Unknown
     }
+}
+
+/// Whether the MCP client that started this process may answer for the person who uses it.
+///
+/// Whatever starts `envsift mcp` can also write answers to it, so the client has to be an agent
+/// that started envsift itself and shows questions to a person. Commands that the agent runs are
+/// something else: they have a shell or a script in between, or a variable that marks them.
+pub fn client_can_answer(root: &Path) -> bool {
+    stdin_is_connected()
+        && started_by_client(&Process::own(), &ancestors())
+        && !has_answering_hook(root)
+}
+
+fn started_by_client(own: &Process, ancestors: &[Process]) -> bool {
+    let mut everyone = std::iter::once(own).chain(ancestors);
+    if everyone.any(|process| process.command_of().is_some()) {
+        return false;
+    }
+    let mut above = ancestors
+        .iter()
+        .skip_while(|process| process.is_launcher())
+        .map(Process::agent_program);
+    let Some(Some(client)) = above.next() else {
+        return false;
+    };
+    // A client can be several processes, but no other agent runs it.
+    above
+        .skip_while(|agent| *agent == Some(client))
+        .all(|agent| agent.is_none())
+}
+
+/// Whether stdin comes from another program, and not from a file with prepared answers.
+#[cfg(unix)]
+fn stdin_is_connected() -> bool {
+    use std::os::unix::fs::FileTypeExt;
+
+    fs::metadata("/dev/stdin").is_ok_and(|stdin| {
+        let kind = stdin.file_type();
+        kind.is_fifo() || kind.is_socket()
+    })
+}
+
+#[cfg(not(unix))]
+fn stdin_is_connected() -> bool {
+    true
+}
+
+/// Whether Claude Code has a hook that answers MCP questions instead of the person.
+fn has_answering_hook(root: &Path) -> bool {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let base = BaseDirs::new();
+    let home = base.as_ref().map(BaseDirs::home_dir);
+    root.ancestors().chain(home).any(|folder| {
+        ["settings.json", "settings.local.json"]
+            .iter()
+            .any(|name| hooks_answer(&folder.join(".claude").join(name)))
+    })
+}
+
+fn hooks_answer(settings: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(settings) else {
+        return false;
+    };
+    let Ok(settings) = serde_json::from_str::<Value>(&text) else {
+        // Claude Code may understand what envsift does not.
+        return true;
+    };
+    ["Elicitation", "ElicitationResult"]
+        .iter()
+        .any(|event| settings["hooks"].get(event).is_some())
 }
 
 /// The processes above this one, the parent first. Empty when the system does not tell.
@@ -329,28 +433,23 @@ fn ancestors() -> Vec<Process> {
 /// A process and the id of its parent, from `/proc`.
 #[cfg(target_os = "linux")]
 fn read_process(pid: u32) -> Option<(u32, Process)> {
-    let read = |name: &str| std::fs::read(format!("/proc/{pid}/{name}"));
+    let read = |name: &str| fs::read(format!("/proc/{pid}/{name}"));
     let stat = read("stat").ok()?;
     let stat = String::from_utf8_lossy(&stat);
     // `<pid> (<name>) <state> <parent> ...`; the name can hold spaces and parentheses.
     let after_name = stat.rsplit_once(')')?.1;
     let parent = after_name.split_whitespace().nth(1)?.parse().ok()?;
-    let list = |name: &str| -> Vec<String> {
-        // Other users' processes cannot be read. They are not the agent either.
-        read(name)
+    let executable = fs::read_link(format!("/proc/{pid}/exe")).ok();
+    // The environment of other users' processes cannot be read. They are not the agent either.
+    let process = Process {
+        pid,
+        executable: executable.map(|path| path.to_string_lossy().into_owned()),
+        arguments: read("cmdline")
             .unwrap_or_default()
             .split(|byte| *byte == 0)
             .map(|item| String::from_utf8_lossy(item).into_owned())
-            .collect()
-    };
-    let environment = list("environ")
-        .iter()
-        .filter_map(|item| item.split_once('='))
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    let process = Process {
-        arguments: list("cmdline"),
-        environment,
+            .collect(),
+        environment: variables(&read("environ").unwrap_or_default()),
     };
     Some((parent, process))
 }
@@ -374,6 +473,8 @@ fn read_process(pid: u32) -> Option<(u32, Process)> {
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
     let process = Process {
+        pid,
+        executable: None,
         arguments: words,
         environment,
     };
@@ -414,8 +515,9 @@ fn ancestors() -> Vec<Process> {
             break;
         }
         found.push(Process {
+            pid: *parent,
             arguments: split_command_line(command),
-            environment: Vec::new(),
+            ..Process::default()
         });
         pid = *parent;
     }
@@ -453,7 +555,13 @@ mod tests {
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
+            ..Process::default()
         }
+    }
+
+    /// Who it is on a machine that says nothing about where processes run.
+    fn identify(own: &Process, ancestors: &[Process], terminal: bool) -> Caller {
+        super::identify(own, ancestors, terminal, &Place::default())
     }
 
     fn agent(name: &str) -> Caller {
@@ -479,6 +587,8 @@ mod tests {
             assert_eq!(identify(&own, &[], true), agent(name), "{variable}");
             assert_eq!(identify(&own, &[], false), agent(name), "{variable}");
         }
+        let own = process(&[], &[(ANY_AGENT_VARIABLE, "someagent")]);
+        assert_eq!(identify(&own, &[], false), agent("an AI agent"));
         let off = process(&[], &[("CURSOR_AGENT", "0"), ("AI_AGENT", "")]);
         assert_eq!(identify(&off, &[], false), Caller::Unknown);
     }
@@ -537,16 +647,96 @@ mod tests {
     }
 
     #[test]
-    fn ci_and_servers_have_nobody_to_ask() {
-        for variable in ["GITHUB_ACTIONS", UNATTENDED_ENV] {
-            let own = process(&[], &[(variable, "true")]);
-            assert_eq!(identify(&own, &[], false), Caller::Unattended);
-        }
-        // Agents set CI=true for ordinary commands, and an agent in CI is still an agent.
-        let own = process(&[], &[("CI", "true")]);
+    fn a_ci_job_has_nobody_to_ask() {
+        let own = process(&[], &[("GITHUB_ACTIONS", "true")]);
+        let runner = process(&["/actions-runner/bin/Runner.Worker"], &[]);
+        let job = [process(&["bash"], &[]), runner.clone()];
+        assert_eq!(identify(&own, &job, false), Caller::Unattended);
+        // Also for commands that envsift runs there.
+        let exec = process(&["envsift", "exec", "--", "sh"], &[]);
+        let nested = [exec, runner.clone()];
+        assert_eq!(identify(&own, &nested, false), Caller::Unattended);
+        // The variable alone says nothing, and an agent in CI is still an agent.
         assert_eq!(identify(&own, &[], false), Caller::Unknown);
-        let own = process(&[], &[("GITHUB_ACTIONS", "true"), ("CODEX_CI", "1")]);
-        assert_eq!(identify(&own, &[], false), agent("Codex"));
+        let codex = [process(&["codex"], &[]), runner];
+        assert_eq!(identify(&own, &codex, false), agent("Codex"));
+    }
+
+    /// The environment of an MCP server that Claude Code started.
+    const SERVER: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("AI_AGENT", "claude-code")];
+
+    #[test]
+    fn a_client_that_starts_envsift_can_answer() {
+        let own = process(&[], SERVER);
+        let claude = process(&["/home/me/.local/bin/claude", "--resume"], &[]);
+        let shell = process(&["-zsh"], &[]);
+        assert!(started_by_client(&own, &[claude.clone(), shell.clone()]));
+        let script = "/home/me/.npm/_npx/6f/node_modules/.bin/envsift";
+        let npx = [
+            process(&["node", script, "mcp"], SERVER),
+            process(&["npm exec @envsift/cli mcp      "], SERVER),
+            claude,
+            shell.clone(),
+        ];
+        assert!(started_by_client(&own, &npx));
+        let codex = [
+            process(&["/lib/codex"], &[]),
+            process(&["node", "/bin/codex"], &[]),
+            shell,
+        ];
+        assert!(started_by_client(&process(&[], &[]), &codex));
+    }
+
+    #[test]
+    fn nobody_else_can_answer() {
+        let own = process(&[], SERVER);
+        let claude = process(&["claude"], &[]);
+        let shell = process(&["-zsh"], &[]);
+        let between: [&[&str]; 5] = [
+            &["sh", "-c", "envsift mcp < answers"],
+            &["python3", "play_the_client.py"],
+            &["node", "play_the_client.js"],
+            // Calls itself an agent, but an agent runs it.
+            &["node", "claude.js"],
+            &["codex"],
+        ];
+        for arguments in between {
+            let tree = [
+                process(arguments, &[]),
+                process(&["bash"], &[]),
+                claude.clone(),
+                shell.clone(),
+            ];
+            assert!(!started_by_client(&own, &tree), "{arguments:?}");
+        }
+        let unknown = [process(&["my-client"], &[]), shell.clone()];
+        assert!(!started_by_client(&own, &unknown));
+        assert!(!started_by_client(&own, &[]));
+        // A command of the agent, even without a shell in between.
+        let command = process(&[], &[("CLAUDE_CODE_CHILD_SESSION", "1")]);
+        assert!(!started_by_client(&command, &[claude, shell]));
+    }
+
+    #[test]
+    fn hooks_cannot_answer_for_the_person() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("apps").join("web");
+        fs::create_dir_all(root.path().join(".claude")).unwrap();
+        fs::create_dir_all(&app).unwrap();
+        for (settings, answers) in [
+            (r#"{"hooks":{"Stop":[]}}"#, false),
+            (r#"{"hooks":{"Elicitation":[]}}"#, true),
+            (r#"{"hooks":{"ElicitationResult":[]}}"#, true),
+            (r#"{"hooks":{"Elicitation":[],}}"#, true),
+            ("{}", false),
+        ] {
+            let path = root.path().join(".claude").join("settings.local.json");
+            fs::write(&path, settings).unwrap();
+            assert_eq!(hooks_answer(&path), answers, "{settings}");
+            if answers {
+                assert!(has_answering_hook(&app), "{settings}");
+            }
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

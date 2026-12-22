@@ -69,7 +69,12 @@ impl Project {
     /// `envsift` running in the project with isolated directories, telemetry off and no colors.
     /// It has no terminal, no sign of an agent and does not wait for approvals.
     pub fn envsift(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_envsift"));
+        self.command(env!("CARGO_BIN_EXE_envsift"))
+    }
+
+    /// Any program, with the same environment.
+    pub fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
         self.isolate(&mut command);
         command
     }
@@ -98,8 +103,7 @@ impl Project {
         input: &str,
         prepare: impl FnOnce(&mut Command),
     ) -> (Option<i32>, String) {
-        let mut command = Command::new("script");
-        self.isolate(&mut command);
+        let mut command = self.command("script");
         command
             .args(["-qec", line, "/dev/null"])
             .stdin(Stdio::piped())
@@ -164,7 +168,7 @@ impl Project {
             .env_remove("ENVSIFT_IDENTITY")
             .env_remove("ENVSIFT_SSH_PASSPHRASE")
             .env_remove("ENVSIFT_UNATTENDED")
-            // Otherwise the tests would run as an unattended CI job.
+            // Otherwise the tests would run as a CI job, where nobody is asked.
             .env_remove("GITHUB_ACTIONS")
             .env_remove("CLAUDECODE")
             .env_remove("CLAUDE_CODE_CHILD_SESSION");

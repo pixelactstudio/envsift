@@ -244,6 +244,7 @@ fn granting_itself_access() {
     ] {
         run_expecting(project.agent().args(args), 2);
     }
+    run_expecting(project.agent().args(["agent", "unattended", "on"]), 3);
     let (_, stderr) = run_expecting(project.agent().args(&grant[1..]), 3);
     assert!(stderr.contains("started by Claude Code"), "{stderr}");
 

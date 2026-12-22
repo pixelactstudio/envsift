@@ -24,6 +24,7 @@ use super::caller::{BROKER_ENV, Caller, Person, refuse_agents};
 use super::display::{command_line, printable, shorten};
 use super::grants::Grants;
 use super::policy::{self, Allow, Policy};
+use super::unattended;
 use super::values::{self, EnvValues, Variable};
 use super::{hex, project_base};
 use crate::commands::Context;
@@ -36,6 +37,10 @@ pub const WAIT_ENV: &str = "ENVSIFT_APPROVAL_WAIT";
 const DEFAULT_WAIT: Duration = Duration::from_secs(60);
 /// How long "for 15 minutes" is.
 const GRANT_MINUTES: u32 = 15;
+/// Added when a command says that nobody is there, but nothing confirms it.
+const NOT_A_SERVER: &str = ". The environment says that nobody is here to ask, but this does not \
+    look like a CI job, a container or a server. If it is one, a person can run \
+    `envsift agent unattended on` there once";
 /// Longest command line in a question. The person is told when something is cut off.
 const MAX_SHOWN: usize = 2000;
 
@@ -52,7 +57,8 @@ pub struct Request<'a> {
     pub identity: Option<&'a Path>,
 }
 
-/// Asks the person behind an MCP client. `None` when the client cannot ask.
+/// Asks the person behind an MCP client. `None` when the client cannot ask, or when its answer
+/// would not count.
 pub type AskInClient<'a> = &'a mut dyn FnMut(&Question) -> Result<Option<bool>, CliError>;
 
 /// Values that may be used now, and what hides them in the output.
@@ -111,7 +117,7 @@ pub fn release(
     if needs.grants.is_empty() {
         entry.approval = Some(Approval::Policy);
     } else {
-        let caller = Caller::detect();
+        let caller = Caller::detect(&ctx.paths.state);
         entry.caller = Some(caller.label().to_owned());
         let question = Question {
             project: project_base(&ctx.root).to_string_lossy().into_owned(),
@@ -275,7 +281,7 @@ fn approve(
     }
     if let Some(ask) = ask_in_client {
         match ask(&question)? {
-            Some(true) => return Ok(Approval::Person),
+            Some(true) => return Ok(Approval::Client),
             Some(false) => return Err(not_approved(&question.env)),
             None => {}
         }
@@ -283,7 +289,7 @@ fn approve(
         let person = Person::at_terminal()?;
         return ask_here(&person, &grants, &question);
     }
-    ask_in_queue(ctx, request, question)
+    ask_in_queue(ctx, request, caller, question)
 }
 
 fn ask_here(person: &Person, grants: &Grants, question: &Question) -> Result<Approval, CliError> {
@@ -306,6 +312,7 @@ fn ask_here(person: &Person, grants: &Grants, question: &Question) -> Result<App
 fn ask_in_queue(
     ctx: &Context,
     request: &Request<'_>,
+    caller: &Caller,
     question: Question,
 ) -> Result<Approval, CliError> {
     let env = question.env.clone();
@@ -325,14 +332,19 @@ fn ask_in_queue(
     match queue.wait(&asked.id, patience) {
         Some(Answer::Allowed) => Ok(Approval::Person),
         Some(Answer::Denied) => Err(not_approved(&env)),
-        None => Err(failed(
-            "agent_not_granted",
-            format!(
-                "using the {env} values needs approval. Ask the person you work for to run \
-                 `envsift agent approve {}` in their own terminal, then run the same command again",
-                asked.id
-            ),
-        )),
+        None => {
+            let unconfirmed = *caller == Caller::Unknown && unattended::is_requested();
+            Err(failed(
+                "agent_not_granted",
+                format!(
+                    "using the {env} values needs approval. Ask the person you work for to run \
+                     `envsift agent approve {}` in their own terminal, then run the same command \
+                     again{}",
+                    asked.id,
+                    if unconfirmed { NOT_A_SERVER } else { "" }
+                ),
+            ))
+        }
     }
 }
 

@@ -417,7 +417,7 @@ mod tests {
         let person = Person::for_tests();
         let request = queue.ask(question("npm test"), "one").unwrap();
         assert_eq!(queue.wait(&request.id, NOW), None);
-        assert_eq!(queue.list_pending(), [request.clone()]);
+        assert_eq!(queue.list_pending(), std::slice::from_ref(&request));
         // Asking again does not add a second question.
         assert_eq!(queue.ask(question("npm test"), "one").unwrap(), request);
 

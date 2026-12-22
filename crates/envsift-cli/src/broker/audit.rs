@@ -56,6 +56,8 @@ pub enum Approval {
     Grant,
     /// A person approved this run.
     Person,
+    /// The MCP client says that a person approved this run.
+    Client,
     /// A CI job or server, where nobody is there to ask.
     Unattended,
 }

@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use super::{Elicited, INVALID_PARAMS, RpcError, Server};
 use crate::broker::approvals::Question;
+use crate::broker::caller::client_can_answer;
 use crate::broker::display::{printable, shorten};
 use crate::broker::gate::{self, refuse_if_denied};
 use crate::broker::{process, values};
@@ -358,9 +359,10 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         }
     }
 
-    /// Asks the user, through the client, to approve one run. `None` when the client cannot ask.
+    /// Asks the user, through the client, to approve one run. `None` when the client cannot ask,
+    /// or when something else than the user could answer.
     fn approve(&mut self, question: &Question) -> Result<Option<bool>, CliError> {
-        if !self.elicitation {
+        if !self.elicitation || !client_can_answer(&self.ctx.root) {
             return Ok(None);
         }
         let message = format!(

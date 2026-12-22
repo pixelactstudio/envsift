@@ -225,6 +225,7 @@ fn giving_access_needs_a_terminal() {
     assert!(stderr.contains("there is no terminal here"), "{stderr}");
     assert!(project.grant_file("production").is_none());
     run_expecting(project.envsift().args(["agent", "grant", "../x"]), 2);
+    run_expecting(project.envsift().args(["agent", "unattended", "on"]), 3);
     run_expecting(project.envsift().args(["agent", "approve", "nope"]), 2);
     let (stdout, _) = run_expecting(project.envsift().args(["agent", "approve"]), 0);
     assert!(stdout.contains("Nothing is waiting"), "{stdout}");
@@ -232,17 +233,20 @@ fn giving_access_needs_a_terminal() {
 
 #[cfg(unix)]
 #[test]
-fn servers_run_without_a_person() {
+fn ci_jobs_run_without_a_person() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        eprintln!("skipping: this is not a CI job");
+        return;
+    }
     let project = Project::empty();
     project.write(".env.production", "API_TOKEN=production-token-value\n");
-    for variable in ["ENVSIFT_UNATTENDED", "GITHUB_ACTIONS"] {
-        let mut server = project.envsift();
-        server.env(variable, "true").args(PRODUCTION);
-        assert_eq!(run_expecting(&mut server, 0).0, "[API_TOKEN]\n");
-        assert_eq!(last_audit_entry(&project)["approval"], "unattended");
-        let mut agent = project.agent();
-        run_expecting(agent.env(variable, "true").args(PRODUCTION), 3);
-    }
+    let mut job = project.envsift();
+    job.env("GITHUB_ACTIONS", "true").args(PRODUCTION);
+    assert_eq!(run_expecting(&mut job, 0).0, "[API_TOKEN]\n");
+    assert_eq!(last_audit_entry(&project)["approval"], "unattended");
+    let mut agent = project.agent();
+    agent.env("GITHUB_ACTIONS", "true").args(PRODUCTION);
+    run_expecting(&mut agent, 3);
 }
 
 #[cfg(unix)]

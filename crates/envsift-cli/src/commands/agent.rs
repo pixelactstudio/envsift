@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use envsift_core::time::now_unix;
 use envsift_crypto::team::is_valid_env_name;
 use serde_json::json;
@@ -13,7 +13,7 @@ use crate::broker::caller::Person;
 use crate::broker::display::{printable, shorten};
 use crate::broker::grants::{Grants, MAX_MINUTES};
 use crate::broker::policy::{self, Allow, Change, FolderPolicy, Policy};
-use crate::broker::{audit, diff, setup};
+use crate::broker::{audit, diff, setup, unattended};
 use crate::error::{CliError, ExitStatus};
 use crate::share::prompt::confirm;
 use crate::share::{hint, note};
@@ -63,12 +63,25 @@ pub enum AgentCommand {
         #[arg(value_name = "ENV")]
         env: Option<String>,
     },
+    /// Let commands on this machine that set ENVSIFT_UNATTENDED=1 run without asking. For servers
+    /// that envsift does not recognize. Only works in your own terminal.
+    Unattended {
+        #[arg(value_enum)]
+        switch: Switch,
+    },
     /// Print the audit log of agent runs.
     Log {
         /// Number of entries to show.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
     },
+}
+
+/// On or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
 }
 
 impl AgentCommand {
@@ -80,6 +93,7 @@ impl AgentCommand {
             Self::Grant { .. } => "agent grant",
             Self::Trust => "agent trust",
             Self::Revoke { .. } => "agent revoke",
+            Self::Unattended { .. } => "agent unattended",
             Self::Log { .. } => "agent log",
         }
     }
@@ -93,6 +107,7 @@ pub fn run(ctx: &Context, args: &AgentArgs) -> CommandResult {
         AgentCommand::Grant { env, minutes } => grant(ctx, env, *minutes),
         AgentCommand::Trust => trust(ctx),
         AgentCommand::Revoke { env } => revoke(ctx, env.as_deref()),
+        AgentCommand::Unattended { switch } => set_unattended(ctx, *switch),
         AgentCommand::Log { limit } => log(ctx, *limit),
     }
 }
@@ -299,6 +314,36 @@ fn revoke(ctx: &Context, env: Option<&str>) -> CommandResult {
     } else {
         ctx.output
             .success(&format!("Revoked: {}.", revoked.join(", ")));
+    }
+    Ok(ExitStatus::Success)
+}
+
+fn set_unattended(ctx: &Context, switch: Switch) -> CommandResult {
+    let state = &ctx.paths.state;
+    let on = switch == Switch::On;
+    if on {
+        let person = Person::at_terminal()?;
+        let answer = person.ask(
+            "Every program on this machine that sets ENVSIFT_UNATTENDED=1 can then use production \
+             values and live keys, and nobody is asked. Do this on servers, not where agents \
+             work.\n\nSwitch it on? [y/N]",
+        )?;
+        if !is_yes(&answer) {
+            note(ctx.output, "Nothing changed.");
+            return Ok(ExitStatus::Success);
+        }
+        unattended::switch_on(&person, state)?;
+    } else {
+        unattended::switch_off(state)?;
+    }
+    if ctx.output.is_json() {
+        ctx.output.json(&json!({ "unattended": on }))?;
+    } else if on {
+        ctx.output
+            .success("Commands that set ENVSIFT_UNATTENDED=1 run without asking now.");
+    } else {
+        ctx.output
+            .success("ENVSIFT_UNATTENDED=1 only counts in CI jobs, containers and services now.");
     }
     Ok(ExitStatus::Success)
 }
