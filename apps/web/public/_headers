@@ -4,6 +4,9 @@
 /og/*
   Cache-Control: public, max-age=604800
 
+/screens/*
+  Cache-Control: public, max-age=604800
+
 /envsift-mark.svg
   Cache-Control: public, max-age=604800
 
