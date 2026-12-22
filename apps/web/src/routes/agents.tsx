@@ -243,8 +243,8 @@ function AgentsPage() {
           </ul>
           <p>
             Restart your agent so it loads the server.{" "}
-            <Code>envsift agent status</Code> shows what is protected and what to
-            do next.
+            <Code>envsift agent status</Code> shows what is protected and what
+            to do next.
           </p>
           <p>
             <strong className="text-foreground">Claude Code:</strong> you are
@@ -322,7 +322,8 @@ function AgentsPage() {
             <li>
               <Code>envsift agent pause</Code> keeps every agent, in every
               project, from getting values until{" "}
-              <Code>envsift agent resume</Code>. Commands that run already go on.
+              <Code>envsift agent resume</Code>. Commands that run already go
+              on.
             </li>
           </ul>
         </Section>
@@ -357,8 +358,8 @@ function AgentsPage() {
             </li>
             <li>
               Values are used as before, with <Code>envsift exec</Code> and the
-              MCP server. Approvals only count from a terminal outside. With fake
-              keys, no file, variable or process inside holds an API key.
+              MCP server. Approvals only count from a terminal outside. With
+              fake keys, no file, variable or process inside holds an API key.
             </li>
           </ul>
           <p>What stays open:</p>
