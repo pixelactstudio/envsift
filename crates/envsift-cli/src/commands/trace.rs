@@ -16,6 +16,8 @@ pub mod live;
 mod print;
 mod versions;
 
+pub(crate) use hooks::cache_dir;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -414,7 +416,7 @@ fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
         return Ok((exit_code, false));
     }
     // The command reads the project's secrets itself, so they are hidden like `exec` does.
-    let scrubber = values::scrub_set(ctx, None, None, &[])?;
+    let scrubber = values::scrub_set(ctx, None, None, None)?;
     let mut launch = Launch::from(command);
     let stdout: Box<dyn Write + Send> = if output.is_json() {
         Box::new(io::stderr())

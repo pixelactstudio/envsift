@@ -1,5 +1,7 @@
 //! `envsift agent`: let AI agents use secrets without reading them.
 
+mod status;
+
 use std::fs;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -8,15 +10,17 @@ use envsift_crypto::team::is_valid_env_name;
 use serde_json::json;
 
 use super::{CommandResult, Context};
-use crate::broker::approvals::{Approvals, Decision, Request};
+use crate::broker::agreed::Agreed;
+use crate::broker::approvals::{Approvals, CHANGED, Decision, Request};
 use crate::broker::caller::Person;
 use crate::broker::display::{printable, shorten};
 use crate::broker::grants::{Grants, MAX_MINUTES};
 use crate::broker::policy::{self, Allow, Change, FolderPolicy, Policy};
-use crate::broker::{audit, diff, lock, setup, unattended};
+use crate::broker::{audit, diff, lock, pause, project_base, setup, unattended};
 use crate::error::{CliError, ExitStatus};
 use crate::share::prompt::confirm;
-use crate::share::{hint, note};
+use crate::share::{failed, hint, note};
+use crate::ui::plural;
 
 /// How long "for some minutes" is, unless `--minutes` says otherwise.
 const DEFAULT_MINUTES: u32 = 15;
@@ -33,6 +37,8 @@ pub struct AgentArgs {
 /// `envsift agent` subcommands.
 #[derive(Debug, Clone, Subcommand)]
 pub enum AgentCommand {
+    /// What is protected from agents in this project, what is not, and what to do about it.
+    Status,
     /// Configure MCP, deny rules and AGENTS.md for this project.
     Init {
         /// Apply the changes without asking.
@@ -64,12 +70,17 @@ pub enum AgentCommand {
     /// Review looser rules in `.envsift/agent.toml` and let them count. Only works in your own
     /// terminal.
     Trust,
-    /// Revoke grants.
+    /// Revoke grants, and forget the hosts you agreed to.
     Revoke {
-        /// Environment to revoke (default: all).
+        /// Environment to revoke (default: all of them, and the hosts).
         #[arg(value_name = "ENV")]
         env: Option<String>,
     },
+    /// Keep every agent from the values until you turn them on again. Only works in your own
+    /// terminal.
+    Pause,
+    /// Let agents work again after `agent pause`. Only works in your own terminal.
+    Resume,
     /// Let commands on this machine that set ENVSIFT_UNATTENDED=1 run without asking. For servers
     /// that envsift does not recognize. Only works in your own terminal.
     Unattended {
@@ -95,12 +106,15 @@ impl AgentCommand {
     /// Full command name, for example `agent grant`.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Status => "agent status",
             Self::Init { .. } => "agent init",
             Self::Run { .. } => "agent run",
             Self::Approve { .. } => "agent approve",
             Self::Grant { .. } => "agent grant",
             Self::Trust => "agent trust",
             Self::Revoke { .. } => "agent revoke",
+            Self::Pause => "agent pause",
+            Self::Resume => "agent resume",
             Self::Unattended { .. } => "agent unattended",
             Self::Log { .. } => "agent log",
         }
@@ -109,13 +123,30 @@ impl AgentCommand {
 
 /// Runs `envsift agent`.
 pub fn run(ctx: &Context, args: &AgentArgs) -> CommandResult {
+    use AgentCommand::{Approve, Log, Resume, Revoke};
+    // They read EnvSift's own files. The lock shows none, which looks like nothing to tell.
+    let is_hidden = matches!(
+        args.command,
+        Approve { .. } | Log { .. } | Resume | Revoke { .. }
+    );
+    if is_hidden && lock::is_inside() {
+        let error = failed("locked_state", "the lock hides this from programs inside");
+        let next = format!(
+            "run `envsift {}` in a terminal outside",
+            args.command.name()
+        );
+        return Err(error.next_step(next));
+    }
     match &args.command {
+        AgentCommand::Status => status::run(ctx),
         AgentCommand::Init { yes } => init(ctx, *yes),
         AgentCommand::Run { command } => lock::run(ctx, command),
         AgentCommand::Approve { id } => approve(ctx, id.as_deref()),
         AgentCommand::Grant { env, minutes } => grant(ctx, env, *minutes),
         AgentCommand::Trust => trust(ctx),
         AgentCommand::Revoke { env } => revoke(ctx, env.as_deref()),
+        AgentCommand::Pause => pause(ctx),
+        AgentCommand::Resume => resume(ctx),
         AgentCommand::Unattended { switch } => set_unattended(ctx, *switch),
         AgentCommand::Log { limit } => log(ctx, *limit),
     }
@@ -181,8 +212,16 @@ fn approve(ctx: &Context, id: Option<&str>) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     let person = Person::at_terminal()?;
-    for request in &waiting {
-        answer(ctx, &queue, &person, request)?;
+    for mut request in waiting {
+        while let Err(error) = answer(ctx, &queue, &person, &request) {
+            let mut waiting = queue.list_pending().into_iter();
+            let changed = waiting.find(|other| other.id == request.id);
+            match changed.filter(|_| error.kind() == CHANGED) {
+                Some(changed) => request = changed,
+                None => return Err(error),
+            }
+            ctx.output.warn(&format!("{error}. This is the new one:"));
+        }
     }
     Ok(ExitStatus::Success)
 }
@@ -193,22 +232,29 @@ fn answer(
     person: &Person,
     request: &Request,
 ) -> Result<(), CliError> {
-    let answer = person.ask(&format!(
-        "{}\n\nAllow it? [y] once  [t] yes, for {DEFAULT_MINUTES} minutes  [N] no:",
-        request.question.text()
-    ))?;
+    let is_about_hosts = request.question.is_about_hosts();
+    let choices = if is_about_hosts {
+        "[y] yes, from now on  [N] no:".to_owned()
+    } else {
+        format!("[y] once  [t] yes, for {DEFAULT_MINUTES} minutes  [N] no:")
+    };
+    let text = request.question.text();
+    let answer = person.ask(&format!("{text}\n\nAllow it? {choices}"))?;
     let decision = match answer.as_str() {
         "y" | "yes" => Decision::Once,
-        "t" => Decision::For {
+        "t" if !is_about_hosts => Decision::For {
             minutes: DEFAULT_MINUTES,
         },
         _ => Decision::Deny,
     };
-    let answered = queue.answer(person, &request.id, decision)?;
+    let answered = queue.answer(person, request, decision)?;
     if ctx.output.is_json() {
         return ctx.output.json(&answered);
     }
     match decision {
+        Decision::Once if is_about_hosts => ctx.output.success(
+            "Allowed from now on. Run the command again. `envsift agent revoke` takes it back.",
+        ),
         Decision::Once => ctx.output.success("Allowed once."),
         Decision::For { minutes } => ctx.output.success(&format!(
             "Allowed. Agents can use {} for {minutes} minutes; end it early with \
@@ -314,15 +360,71 @@ fn revoke(ctx: &Context, env: Option<&str>) -> CommandResult {
             "`{env}` is not a valid environment name"
         )));
     }
-    let grants = Grants::for_project(&ctx.paths.state, &ctx.root);
-    let revoked = grants.revoke(env)?;
-    if ctx.output.is_json() {
-        ctx.output.json(&json!({ "revoked": revoked }))?;
-    } else if revoked.is_empty() {
-        ctx.output.line("No grants to revoke.");
+    let project = project_base(&ctx.root).to_string_lossy().into_owned();
+    let revoked = Grants::for_base(&ctx.paths.state, &project).revoke(env)?;
+    let hosts = if env.is_none() {
+        Agreed::for_base(&ctx.paths.state, &project).forget()?
     } else {
+        Vec::new()
+    };
+    if ctx.output.is_json() {
+        ctx.output
+            .json(&json!({ "revoked": revoked, "hosts": hosts }))?;
+        return Ok(ExitStatus::Success);
+    }
+    if revoked.is_empty() && hosts.is_empty() {
+        ctx.output.line("No grants to revoke.");
+    }
+    if !revoked.is_empty() {
         ctx.output
             .success(&format!("Revoked: {}.", revoked.join(", ")));
+    }
+    for host in &hosts {
+        ctx.output
+            .success(&format!("Commands may no longer {}.", host.text()));
+    }
+    Ok(ExitStatus::Success)
+}
+
+fn pause(ctx: &Context) -> CommandResult {
+    let person = Person::at_terminal()?;
+    let since = pause::pause(&person, &ctx.paths.state)?;
+    if ctx.output.is_json() {
+        ctx.output.json(&json!({ "paused": since }))?;
+        return Ok(ExitStatus::Success);
+    }
+    ctx.output
+        .success("Agents are paused, in every project. They get no values.");
+    hint(
+        ctx.output,
+        "Commands that run already go on. `envsift agent resume` lets agents work again.",
+    );
+    Ok(ExitStatus::Success)
+}
+
+fn resume(ctx: &Context) -> CommandResult {
+    let state = &ctx.paths.state;
+    let Some(since) = pause::since(state) else {
+        if ctx.output.is_json() {
+            ctx.output.json(&json!({ "paused": null }))?;
+        } else {
+            ctx.output.line("Agents are not paused.");
+        }
+        return Ok(ExitStatus::Success);
+    };
+    let person = Person::at_terminal()?;
+    // A script that a person starts must not do this without them noticing.
+    let question = format!("Agents are paused since {since}. Let them work again? [y/N]");
+    let is_agreed = is_yes(&person.ask(&question)?);
+    if is_agreed {
+        pause::resume(&person, state)?;
+    }
+    if ctx.output.is_json() {
+        ctx.output.json(&json!({ "paused": pause::since(state) }))?;
+    } else if is_agreed {
+        ctx.output.success("Agents can work again.");
+    } else {
+        ctx.output.line("Agents stay paused.");
     }
     Ok(ExitStatus::Success)
 }
@@ -383,10 +485,16 @@ fn log(ctx: &Context, limit: Option<usize>) -> CommandResult {
             &entry.command_line
         };
         let mut notes = Vec::new();
+        if !entry.fake.is_empty() {
+            notes.push(plural(entry.fake.len(), "fake key"));
+        }
         if entry.hidden > 0 {
             notes.push(format!("{} hidden", entry.hidden));
         }
         notes.extend(entry.caller.clone());
+        if entry.locked {
+            notes.push("locked in".to_owned());
+        }
         let notes = if notes.is_empty() {
             String::new()
         } else {
@@ -404,6 +512,17 @@ fn log(ctx: &Context, limit: Option<usize>) -> CommandResult {
             entry.project,
             entry.variables.join(" ")
         ));
+        for used in &entry.uses {
+            ctx.output.detail(&format!(
+                "    {} {} at {}{}",
+                printable(&used.keys.join(", ")),
+                used.action,
+                printable(&used.host),
+                used.reason
+                    .as_ref()
+                    .map_or_else(String::new, |reason| format!(" ({reason})"))
+            ));
+        }
     }
     Ok(ExitStatus::Success)
 }

@@ -448,6 +448,32 @@ fn a_host_nobody_approved_gets_the_fake() {
 }
 
 #[test]
+fn a_local_service_nobody_approved_gets_the_fake() {
+    let lab = Lab::changed(true, |config, address| {
+        let secret = &mut config.secrets[0];
+        secret.hosts.clear();
+        secret.asked_hosts = vec![AskedHost {
+            host: format!("http://{address}"),
+            variable: "PROVIDER_URL".to_owned(),
+        }];
+    });
+    // Otherwise nobody would notice that the key is needed there.
+    assert_eq!(lab.setting("NO_PROXY"), "localhost,::1");
+    let local = lab.server.address;
+    let request = format!(
+        "GET http://{local}/echo HTTP/1.1\r\nHost: {local}\r\n{}{}\r\n",
+        lab.credentials(),
+        bearer(&lab.fake)
+    );
+    let (_, answer) = lab.ask_proxy(&request);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let seen = lab.server.request();
+    assert!(seen.contains(&lab.fake) && !seen.contains(&lab.real));
+    let event = lab.event(Action::KeptFake, Some(Reason::NotApproved));
+    assert_eq!(event.host, local.to_string());
+}
+
+#[test]
 fn a_local_service_the_user_named_gets_the_key() {
     let lab = Lab::changed(true, |config, address| {
         config.secrets[0].hosts = vec![format!("http://{address}")];

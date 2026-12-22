@@ -11,11 +11,12 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use envsift_core::scrub::Scrubber;
+use regex::bytes::Regex;
 
 use super::lock::Launch;
 use crate::error::CliError;
@@ -40,6 +41,19 @@ pub struct Finished {
     pub exit_code: u8,
     /// How many secrets were replaced in its output.
     pub hidden: usize,
+    /// Whether its output looks like a service refused a key.
+    pub looks_refused: bool,
+}
+
+/// What services and their libraries say about a key they do not accept.
+static REFUSAL: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    let words = r"(?i)\b40[13]\b|unauthori[sz]ed|(?:invalid|incorrect)[ _]api[ _-]?key";
+    Regex::new(words).ok()
+});
+
+fn looks_refused(output: &[u8]) -> bool {
+    let refusal = REFUSAL.as_ref();
+    refusal.is_some_and(|refusal| refusal.is_match(output))
 }
 
 /// Runs a command with stdin inherited and stdout/stderr scrubbed into envsift's own.
@@ -83,10 +97,11 @@ pub fn run_streaming_into<O: Write + Send, E: Write + Send>(
         let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, errors, scrubber)));
         let code = child::wait_for(&mut child, program, launch.is_locked);
         let pumps = [out, err].into_iter().flatten();
-        let hidden = pumps.filter_map(|pump| pump.join().ok()).sum();
+        let passed: Vec<Passed> = pumps.filter_map(|pump| pump.join().ok()).collect();
         Ok(Finished {
             exit_code: code?,
-            hidden,
+            hidden: passed.iter().map(|passed| passed.hidden).sum(),
+            looks_refused: passed.iter().any(|passed| passed.looks_refused),
         })
     })
 }
@@ -104,8 +119,17 @@ pub struct Captured {
     pub truncated: bool,
     /// Whether the child was stopped because it ran too long.
     pub timed_out: bool,
-    /// How many secrets were replaced in the output.
+    /// How many secrets were replaced in the output, and whether it looks like a refused key.
+    pub passed: Passed,
+}
+
+/// What was noticed about output on its way through the scrubber.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Passed {
+    /// How many secrets were replaced.
     pub hidden: usize,
+    /// Whether it looks like a service refused a key.
+    pub looks_refused: bool,
 }
 
 /// Runs a command without stdin, collects scrubbed output (at most `limit` bytes per stream,
@@ -155,11 +179,14 @@ pub fn run_captured(
         stop(&mut child);
     }
 
-    let hidden = pumps
+    let passed = pumps
         .into_iter()
         .filter(thread::JoinHandle::is_finished)
         .filter_map(|pump| pump.join().ok())
-        .sum();
+        .fold(Passed::default(), |all, passed| Passed {
+            hidden: all.hidden + passed.hidden,
+            looks_refused: all.looks_refused || passed.looks_refused,
+        });
     let (stdout, stdout_cut) = take_text(&stdout);
     let (stderr, stderr_cut) = take_text(&stderr);
     Ok(Captured {
@@ -168,7 +195,7 @@ pub fn run_captured(
         stderr,
         truncated: stdout_cut || stderr_cut,
         timed_out,
-        hidden,
+        passed,
     })
 }
 
@@ -176,7 +203,7 @@ fn spawn_capture<R>(
     pipe: R,
     sink: &Arc<Mutex<Capped>>,
     scrubber: &Arc<Scrubber>,
-) -> thread::JoinHandle<usize>
+) -> thread::JoinHandle<Passed>
 where
     R: Read + Send + 'static,
 {
@@ -190,10 +217,10 @@ fn take_text(capped: &Arc<Mutex<Capped>>) -> (String, bool) {
     capped.text()
 }
 
-/// Copies `reader` to `writer` through the scrubber until end of file and returns how many
-/// secrets it replaced. Write errors (a closed stdout, for example) stop the copying but not the
-/// reading, so the child never blocks on a full pipe.
-fn pump<R: Read + Send, W: Write>(reader: R, writer: W, scrubber: &Scrubber) -> usize {
+/// Copies `reader` to `writer` through the scrubber until end of file. Write errors (a closed
+/// stdout, for example) stop the copying but not the reading, so the child never blocks on a full
+/// pipe.
+fn pump<R: Read + Send, W: Write>(reader: R, writer: W, scrubber: &Scrubber) -> Passed {
     let (sender, chunks) = mpsc::sync_channel(READS_IN_FLIGHT);
     thread::scope(|scope| {
         // Reading blocks, so it gets its own thread: that is how pauses are noticed.
@@ -221,11 +248,14 @@ fn write_scrubbed<W: Write>(
     chunks: &Receiver<Vec<u8>>,
     mut writer: W,
     scrubber: &Scrubber,
-) -> usize {
+) -> Passed {
     let mut stream = scrubber.stream();
     let mut output = Vec::with_capacity(READ_BUFFER);
     let mut writable = true;
+    let mut is_refused = false;
     let mut write = |output: &mut Vec<u8>| {
+        // Words that two reads cut in half are not worth keeping output back for.
+        is_refused = is_refused || looks_refused(output);
         if writable && !output.is_empty() {
             writable = writer
                 .write_all(output)
@@ -251,7 +281,10 @@ fn write_scrubbed<W: Write>(
     }
     let hidden = stream.finish(&mut output);
     write(&mut output);
-    hidden
+    Passed {
+        hidden,
+        looks_refused: is_refused,
+    }
 }
 
 fn wait_until(
@@ -373,9 +406,26 @@ mod tests {
     fn pumps_through_the_scrubber() {
         let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
         let mut output = Vec::new();
-        let hidden = pump(&b"a value-that-is-secret b"[..], &mut output, &scrubber);
+        let passed = pump(&b"a value-that-is-secret b"[..], &mut output, &scrubber);
         assert_eq!(output, b"a [TOKEN] b");
-        assert_eq!(hidden, 1);
+        assert_eq!(passed.hidden, 1);
+        assert!(!passed.looks_refused);
+    }
+
+    #[test]
+    fn notices_a_refused_key() {
+        for text in [
+            "Request failed with status code 401",
+            "HTTP/1.1 403 Forbidden",
+            "AuthenticationError: Incorrect API key provided",
+            "{\"error\":\"invalid_api_key\"}",
+            "Unauthorized",
+        ] {
+            assert!(looks_refused(text.as_bytes()), "{text}");
+        }
+        for text in ["2 failed, 1401 passed", "line 4030", "expected 3 to be 4"] {
+            assert!(!looks_refused(text.as_bytes()), "{text}");
+        }
     }
 
     #[test]
@@ -394,7 +444,7 @@ mod tests {
             }
             assert_eq!(take_text(&shown).0, "Name of v");
             drop(sender);
-            assert_eq!(writer.join().unwrap(), 0);
+            assert_eq!(writer.join().unwrap(), Passed::default());
         });
     }
 
@@ -415,7 +465,7 @@ mod tests {
         assert_eq!(captured.stdout, "[TOKEN]\n");
         assert_eq!(captured.stderr, "oops\n");
         assert!(!captured.truncated && !captured.timed_out);
-        assert_eq!(captured.hidden, 1);
+        assert_eq!(captured.passed.hidden, 1);
     }
 
     #[cfg(unix)]
