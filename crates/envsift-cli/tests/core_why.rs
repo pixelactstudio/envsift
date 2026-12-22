@@ -295,7 +295,10 @@ fn a_rename_is_only_advised_when_it_helps() {
     let env = "export const url = isServer ? process.env.NEXT_PUBLIC_URL : fromPage('url');\n";
     let text = answer("NEXT_PUBLIC_URL", &[("env.ts", env)]);
     assert!(!text.contains("Rename"), "{text}");
-    assert!(text.contains("only when the project passes it on"), "{text}");
+    assert!(
+        text.contains("only when the project passes it on"),
+        "{text}"
+    );
 }
 
 #[test]

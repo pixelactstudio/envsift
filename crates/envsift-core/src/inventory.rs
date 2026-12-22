@@ -345,9 +345,16 @@ impl Inventory {
         self.dependencies.get_or_init(|| {
             let apps = &self.workspace.apps;
             let root = &self.workspace.root;
-            let all = apps.iter().flat_map(|app| dependencies(&root.join(&app.dir)));
+            let all = apps
+                .iter()
+                .flat_map(|app| dependencies(&root.join(&app.dir)));
             let own: BTreeSet<&str> = apps.iter().map(|app| app.name.as_str()).collect();
-            let mut found: Vec<_> = all.filter(|(it, _)| !own.contains(it.as_str())).collect();
+            let is_own = |package: &str| {
+                // A Go module next to this one is called after the end of its path.
+                let end = package.rsplit('/').next().unwrap_or(package);
+                own.contains(package) || (!package.starts_with('@') && own.contains(end))
+            };
+            let mut found: Vec<_> = all.filter(|(it, _)| !is_own(it)).collect();
             found.sort_unstable();
             found.dedup();
             found

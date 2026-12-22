@@ -444,7 +444,9 @@ fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Pr
         variables.add_code(inventory, code);
         variables.add_turbo(inventory);
         let counted = inventory.variables(None);
-        variables.0.retain(|name, _| counted.contains(name.as_str()));
+        variables
+            .0
+            .retain(|name, _| counted.contains(name.as_str()));
     }
 
     variables.add_random(workspace);
@@ -1369,7 +1371,11 @@ pub mod tests {
             ),
         ]);
         let (dir, project) = read_files(&files);
-        let names: Vec<&str> = project.variables.iter().map(|it| it.name.as_str()).collect();
+        let names: Vec<&str> = project
+            .variables
+            .iter()
+            .map(|it| it.name.as_str())
+            .collect();
         assert_eq!(names, ["OLD", "ONE", "TWO"]);
         let missing = project.variables.iter().filter(|it| it.is_missing());
         assert_eq!(missing.count(), 1);

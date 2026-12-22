@@ -13,6 +13,7 @@ use super::shell::{dockerfile, shell};
 use super::{Usage, UsageContext};
 use crate::comments::{Syntax, blank_comments};
 use crate::frameworks::frameworks;
+use crate::schema::constant_regex;
 use crate::text::{LineIndex, indent, is_env_name, lines_with_offsets};
 
 use UsageContext::{Build, Client, Config, Server, Unknown};

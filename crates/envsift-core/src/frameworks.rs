@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::envfiles::{EnvFile, EnvFilesError, discover};
 use crate::loader::Loader;
@@ -224,36 +225,90 @@ impl Manifests {
     }
 }
 
-/// `"name>=1"`, `name==1`, `name = "^1"` and `gem "name"` at the start of a line.
+/// `name==1`, `name[extra]>=1  # why` and `"name",` at the start of a line.
 static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
-        r#"(?m)^\s*(?:gem\s+)?["']?([A-Za-z0-9][\w.-]*)(?:\[[^\]\n]*\])?"#,
-        r#"\s*(?:[=<>!~]=|[<>]|["']|=\s*["'{]|$)"#,
+        r#"(?m)^\s*["']?([A-Za-z0-9][\w.-]*)(?:\[[^\]\n]*\])?"#,
+        r#"\s*(?:[=<>!~]=|[<>;#@]|["']|$)"#,
     ))
 });
+
+/// `gem "name"`.
+static GEM: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r#"(?m)^\s*gem\s*\(?\s*["']([^"'\s]+)"#));
 
 /// The packages that the manifests in `folder` ask for, with the version when it is an npm one.
 pub(crate) fn dependencies(folder: &Path) -> Vec<(String, String)> {
     let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
-    let json: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
-    let sections = NPM_SECTIONS.iter().filter_map(|section| json.get(section)?.as_object());
+    let json: Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
+    let sections = NPM_SECTIONS
+        .iter()
+        .filter_map(|section| json.get(section)?.as_object());
     let npm = sections.flatten().map(|(name, version)| {
         let version = version.as_str().unwrap_or_default();
         (name.clone(), version.to_owned())
     });
     let mut found: Vec<(String, String)> = npm.collect();
     let mut others = json_keys(&read("composer.json"), &["require", "require-dev"]);
-    for file in PYTHON_MANIFESTS.iter().chain(&["Gemfile"]) {
+    let names_in = |regex: &Regex, text: &str| -> Vec<String> {
+        let names = regex.captures_iter(text).filter_map(|it| it.get(1));
+        names.map(|name| name.as_str().to_owned()).collect()
+    };
+    for file in PYTHON_MANIFESTS {
         let text = read(file);
-        let names = REQUIREMENT.captures_iter(&text).filter_map(|it| it.get(1));
-        others.extend(names.map(|name| name.as_str().to_owned()));
+        others.extend(match *file {
+            "pyproject.toml" | "Pipfile" => toml_packages(&text),
+            _ => names_in(&REQUIREMENT, &text),
+        });
     }
-    // `github.com/acme/tool` without the host.
-    let go_mod = read("go.mod");
-    let modules = go_mod.split_whitespace().filter_map(|it| it.split_once('/'));
-    others.extend(modules.map(|(_, name)| name.to_owned()));
+    others.extend(names_in(&GEM, &read("Gemfile")));
+    others.extend(go_modules(&read("go.mod")));
     found.extend(others.into_iter().map(|name| (name, String::new())));
     found
+}
+
+/// The packages in those parts of a `pyproject.toml` or `Pipfile` that list them.
+fn toml_packages(text: &str) -> Vec<String> {
+    let file: Value = toml::from_str(text).unwrap_or_default();
+    let tables = |paths: &[&str]| -> Vec<&Value> {
+        let tables = paths.iter().filter_map(|path| file.pointer(path));
+        let tables = tables.filter_map(Value::as_object);
+        tables.flat_map(serde_json::Map::values).collect()
+    };
+    // `["name>=1"]`, by itself or in named groups.
+    let lists = ["/project/dependencies", "/tool/uv/dev-dependencies"];
+    let lists = lists.iter().filter_map(|path| file.pointer(path));
+    let groups = tables(&["/project/optional-dependencies", "/dependency-groups"]);
+    let lines = lists.chain(groups).filter_map(Value::as_array);
+    let lines = lines.flatten().filter_map(Value::as_str);
+    let is_end = |c: char| !is_in_package_name(c);
+    let listed = lines.filter_map(|line| line.trim().split(is_end).next());
+    // `name = "^1"`.
+    let keyed = [
+        "/tool/poetry/dependencies",
+        "/tool/poetry/dev-dependencies",
+        "/packages",
+        "/dev-packages",
+    ];
+    let keyed = keyed.iter().filter_map(|path| file.pointer(path));
+    let groups = tables(&["/tool/poetry/group"]).into_iter();
+    let keyed = keyed.chain(groups.filter_map(|group| group.get("dependencies")));
+    let keyed = keyed.filter_map(Value::as_object);
+    let names = keyed.flat_map(serde_json::Map::keys).map(String::as_str);
+    let names = names.filter(|name| *name != "python").chain(listed);
+    names.map(str::to_owned).collect()
+}
+
+/// The modules that a `go.mod` asks for: `acme/tool` for `github.com/acme/tool`.
+fn go_modules(text: &str) -> Vec<String> {
+    let lines = text.lines().map(str::trim_start);
+    let lines = lines.filter(|line| !line.starts_with("module "));
+    let words = lines.filter_map(|line| line.split("//").next());
+    let words = words.flat_map(str::split_whitespace);
+    let paths = words.filter_map(|word| word.split_once('/'));
+    // `../tool` is a folder.
+    let modules = paths.filter(|(host, _)| host.contains('.') && !host.starts_with('.'));
+    modules.map(|(_, name)| name.to_owned()).collect()
 }
 
 fn any_in(names: &[String], found: &BTreeSet<String>) -> bool {
@@ -274,12 +329,15 @@ fn json_keys(text: &str, objects: &[&str]) -> BTreeSet<String> {
 
 /// Lower-case package-like words of Python manifests.
 fn python_tokens(text: &str) -> BTreeSet<String> {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
     text.to_ascii_lowercase()
-        .split(|c: char| !is_word(c))
+        .split(|c: char| !is_in_package_name(c))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+fn is_in_package_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
 }
 
 fn has_gem(gemfile: &str, name: &str) -> bool {
@@ -494,19 +552,57 @@ mod tests {
         let root = dir.path();
         let package = r#"{"devDependencies":{"ai":"^7.0.1"}}"#;
         write(root, "package.json", package);
-        let python = "[project]\ndependencies = [\n  \"logfire[fastapi]>=4\",\n  \"oci\",\n]\n";
+        let python = r#"
+[project]
+name = "shop"
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["logfire[fastapi]>=4", "oci"]
+[project.urls]
+url = "https://acme.dev"
+[project.optional-dependencies]
+pay = ["stripe ; python_version > '3'"]
+[dependency-groups]
+dev = ["pytest", { include-group = "lint" }]
+[tool.poetry]
+version = "1.0.0"
+[tool.poetry.dependencies]
+python = "^3.12"
+httpx = { version = "^1" }
+[tool.poetry.group.docs.dependencies]
+mkdocs = "^1"
+"#;
         write(root, "pyproject.toml", python);
-        let requirements = "# not this\nstripe==12.0\nredis\n";
+        let requirements = "# not this\nboto3==1.0\nredis\ncelery  # queue\n";
         write(root, "requirements.txt", requirements);
-        let modules = "module x\n\nrequire github.com/resend/resend-go v2.1.0\n";
+        let setup = "setup(\n    name=\"shop\",\n    version=\"1\",\n)\n";
+        write(root, "setup.py", setup);
+        let gems = "source \"https://rubygems.org\"\nruby \"3.4\"\ngem \"rails\", \"~> 8\"\n";
+        write(root, "Gemfile", gems);
+        let modules = "module github.com/acme/shop // here\n\ngo 1.25\n\nrequire (\n\t\
+                       github.com/resend/resend-go v2.1.0\n\tgithub.com/aws/smithy-go v1.2.0 \
+                       // indirect\n)\nreplace github.com/x/y => ../local/y\n";
         write(root, "go.mod", modules);
-        let found = dependencies(root);
-        assert_eq!(found[0], ("ai".to_owned(), "^7.0.1".to_owned()));
+        let mut found = dependencies(root);
+        assert_eq!(found.remove(0), ("ai".to_owned(), "^7.0.1".to_owned()));
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
-        for name in ["logfire", "oci", "stripe", "redis", "resend/resend-go"] {
-            assert!(names.contains(&name), "{name}: {names:?}");
-        }
-        assert!(!names.contains(&"not"), "{names:?}");
+        let expected = [
+            "aws/smithy-go",
+            "boto3",
+            "celery",
+            "httpx",
+            "logfire",
+            "mkdocs",
+            "oci",
+            "pytest",
+            "rails",
+            "redis",
+            "resend/resend-go",
+            "stripe",
+            "x/y",
+        ];
+        assert_eq!(names, expected);
     }
 
     #[test]

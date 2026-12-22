@@ -15,7 +15,9 @@ pub(super) fn follow(workspace: &mut Workspace, imports: &[(String, String)]) {
     let apps = &workspace.apps;
     let positions = positions(apps);
     let is_npm = |dir: &str| workspace.root.join(dir).join("package.json").is_file();
-    let named = apps.iter().filter(|app| !app.dir.is_empty() && is_npm(&app.dir));
+    let named = apps
+        .iter()
+        .filter(|app| !app.dir.is_empty() && is_npm(&app.dir));
     let folders: HashMap<&str, &str> = named
         .map(|app| (app.name.as_str(), app.dir.as_str()))
         .collect();

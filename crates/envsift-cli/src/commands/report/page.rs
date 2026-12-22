@@ -45,7 +45,11 @@ pub fn page(report: &Report) -> Page {
         let count = report.apps.iter().filter(|app| app.is_app).count();
         let note = match report.apps.len() - count {
             0 => plural(count, "app"),
-            others => format!("{}, {}", plural(count, "app"), plural(others, "other package")),
+            others => format!(
+                "{}, {}",
+                plural(count, "app"),
+                plural(others, "other package")
+            ),
         };
         page.section("Apps", &note);
         page.add(apps(&report.apps));

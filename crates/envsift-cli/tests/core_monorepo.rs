@@ -202,7 +202,9 @@ fn why_names_the_file_that_setup_writes() {
     // `apps/web` loads the one at the root, so nothing reads `apps/web/.env.local` first.
     assert!(text.contains("Add `WEB_ORIGIN=` to `.env`,"), "{text}");
     let mut command = envsift(&project);
-    let output = command.args(["setup", "--app", "web", "--dry-run"]).output();
+    let output = command
+        .args(["setup", "--app", "web", "--dry-run"])
+        .output();
     let text = String::from_utf8(output.unwrap().stdout).unwrap();
     assert!(text.contains(".env"), "{text}");
     assert!(!text.contains("apps/web/.env"), "{text}");
