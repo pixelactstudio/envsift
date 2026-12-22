@@ -96,17 +96,19 @@ export const EXIT_CODES: readonly { code: number; summary: string }[] = [
 export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     name: "scan",
-    usage: "envsift scan",
+    usage:
+      "envsift scan [<name>...] [--missing] [--unused] [--undocumented] [--client] [--all] [--details] [--app <name|dir>]",
     summary:
-      "List every env var mention in code and config, with file:line, client or server, and framework.",
-    example: "envsift scan --json > env-usage.json",
+      "List every variable your code and config read, app by app, with the file that sets it and what is missing, unused or undocumented.",
+    example: "envsift scan --missing",
     group: "understand",
   },
   {
     name: "why",
-    usage: "envsift why <VAR>",
+    usage:
+      "envsift why [<VAR>...] [--mode <mode>] [--details] [--app <name|dir>]",
     summary:
-      "Explain where a value comes from or why it is undefined: defining files, load order, shell overrides and usages.",
+      "Explain where a value comes from or why it is undefined, for every app that reads it: load order, shell overrides and usages.",
     example: "envsift why NEXT_PUBLIC_API_URL",
     group: "understand",
   },
@@ -370,19 +372,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: "check",
-    usage: "envsift check [--base <ref>] [--github-comment]",
+    usage:
+      "envsift check [--base <ref>] [--app <name|dir>] [--markdown] [--github-comment]",
     summary:
       "Fail a pull request that reads new variables missing from .env.example. Used by the GitHub Action.",
     example: "envsift check --base origin/main",
-    group: "ship",
-  },
-  {
-    name: "chaos",
-    usage:
-      "envsift chaos --check <url|cmd> [--timeout <s>] [--jobs <n>] -- <command>",
-    summary:
-      "Remove one variable at a time to learn which ones your app really needs.",
-    example: "envsift chaos --check http://localhost:3000/health -- npm start",
     group: "ship",
   },
   {

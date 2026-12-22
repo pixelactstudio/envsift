@@ -46,6 +46,7 @@ pub const SKIP_DIRS: &[&str] = &[
 
 /// Folders with tests.
 const TEST_DIRS: &[&str] = &[
+    "__checks__",
     "__fixtures__",
     "__mocks__",
     "__tests__",
@@ -56,6 +57,7 @@ const TEST_DIRS: &[&str] = &[
     "spec",
     "test",
     "testdata",
+    "testing",
     "tests",
 ];
 
@@ -136,7 +138,14 @@ impl Usage {
         let is_marked = |marks: &[&str]| marks.iter().any(|mark| name.contains(mark));
         let is_test = is_in(TEST_DIRS)
             || TEST_RUNNERS.contains(&word)
-            || is_marked(&[".test.", ".spec.", ".e2e.", "_test.", "_spec."])
+            || is_marked(&[
+                ".test.",
+                ".spec.",
+                ".e2e.",
+                "_test.",
+                "_spec.",
+                ".e2e-spec.",
+            ])
             || name.starts_with("test_")
             || word == "conftest";
         if is_test { Scope::Test } else { Scope::App }
@@ -489,6 +498,10 @@ mod tests {
             ("scripts/test.sh", Scope::App),
             ("src/a.test.ts", Scope::Test),
             ("tests/run.py", Scope::Test),
+            ("__checks__/home.ts", Scope::Test),
+            ("src/testing/setup.ts", Scope::Test),
+            ("src/hook.controller.e2e-spec.ts", Scope::Test),
+            ("spec/pay_spec.rb", Scope::Test),
             ("api/conftest.py", Scope::Test),
             ("api/test_app.py", Scope::Test),
             ("pkg/env_test.go", Scope::Test),

@@ -1,82 +1,82 @@
 ---
 source: crates/envsift-cli/tests/core_scan.rs
-expression: text.trim_end()
+expression: pretty
 ---
 {
   "filesScanned": 3,
   "variables": [
     {
-      "name": "API_TOKEN",
       "contexts": [
         "client"
       ],
+      "name": "API_TOKEN",
       "usages": [
         {
-          "variable": "API_TOKEN",
+          "context": "client",
           "file": "src/main.ts",
-          "line": 4,
           "language": "typescript",
-          "context": "client"
+          "line": 4,
+          "variable": "API_TOKEN"
         }
       ]
     },
     {
-      "name": "DATABASE_URL",
       "contexts": [
         "server"
       ],
+      "name": "DATABASE_URL",
       "usages": [
         {
-          "variable": "DATABASE_URL",
+          "context": "server",
           "file": "server/index.js",
-          "line": 3,
           "language": "javascript",
-          "context": "server"
+          "line": 3,
+          "variable": "DATABASE_URL"
         }
       ]
     },
     {
-      "name": "PORT",
       "contexts": [
         "build"
       ],
+      "name": "PORT",
       "usages": [
         {
-          "variable": "PORT",
+          "context": "build",
           "file": "vite.config.ts",
+          "language": "typescript",
           "line": 4,
-          "language": "typescript",
-          "context": "build"
+          "variable": "PORT"
         }
       ]
     },
     {
+      "contexts": [
+        "client"
+      ],
       "name": "VITE_API_URL",
-      "contexts": [
-        "client"
-      ],
       "usages": [
         {
-          "variable": "VITE_API_URL",
+          "context": "client",
           "file": "src/main.ts",
-          "line": 1,
           "language": "typescript",
-          "context": "client"
+          "line": 1,
+          "variable": "VITE_API_URL"
         }
       ]
     },
     {
-      "name": "VITE_SENTRY_DSN",
       "contexts": [
         "client"
       ],
+      "name": "VITE_SENTRY_DSN",
       "usages": [
         {
-          "variable": "VITE_SENTRY_DSN",
+          "context": "client",
           "file": "src/main.ts",
-          "line": 3,
           "language": "typescript",
-          "context": "client"
+          "line": 3,
+          "variable": "VITE_SENTRY_DSN"
         }
       ]
     }
