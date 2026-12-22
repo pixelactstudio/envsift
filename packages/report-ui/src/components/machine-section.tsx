@@ -1,3 +1,4 @@
+import { notChecked } from "../derive"
 import { plural } from "../format"
 import { SEVERITIES } from "../report"
 import type { Machine, MachineFinding, Severity } from "../report"
@@ -54,6 +55,7 @@ function isSeverity(value: string): value is Severity {
 
 export function MachineSection({ machine }: { machine: Machine }) {
   const secrets = groupMachineFindings(machine.findings)
+  const left = notChecked(machine)
   return (
     <section className="esr-card">
       <SectionHeading
@@ -89,8 +91,13 @@ export function MachineSection({ machine }: { machine: Machine }) {
           ))}
         </ul>
       ) : (
-        <EmptyState>No exposed secrets found on this machine.</EmptyState>
+        <EmptyState>
+          {left
+            ? "No exposed secrets found in what could be read."
+            : "No exposed secrets found on this machine."}
+        </EmptyState>
       )}
+      {left ? <p className="esr-muted">{left}</p> : null}
     </section>
   )
 }

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use envsift_core::findings::{Finding, FindingKind};
 use envsift_core::fingerprint::Fingerprinter;
 use envsift_core::redact::{MASK, mask};
-use envsift_core::report::{Machine, MachineFinding, Score};
+use envsift_core::report::{Machine, MachineFinding, Score, Skipped};
 use envsift_core::rules::Severity;
 use serde::Serialize;
 
@@ -277,18 +277,6 @@ pub struct Exposed {
     pub skipped_paths: Vec<String>,
 }
 
-/// What a search could not look at, so that silence is not taken for an answer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Skipped {
-    /// Files larger than their kind is read up to.
-    pub too_large: usize,
-    /// Files and folders this user may not read.
-    pub unreadable: usize,
-    /// Whether a search stopped at its limit of files.
-    pub cut_short: bool,
-}
-
 /// The paths a search leaves out, noted while it runs. A path counts once.
 #[derive(Debug, Default)]
 pub struct LeftOut {
@@ -373,7 +361,12 @@ impl Exposed {
                 });
             }
         }
-        Machine { findings }
+        let mut skipped = self.skipped;
+        skipped.unreadable += self.ai.unreadable.len();
+        Machine {
+            findings,
+            skipped: Some(skipped),
+        }
     }
 
     /// One report finding per secret.

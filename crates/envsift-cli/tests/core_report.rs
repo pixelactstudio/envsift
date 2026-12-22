@@ -218,6 +218,7 @@ fn adds_the_machine_and_trace_sections() {
     let trace = project.outside("trace.jsonl");
     fs::create_dir_all(&home).unwrap();
     fs::write(&trace, TRACE_EVENTS).unwrap();
+    fs::write(home.join(".npmrc"), "#".repeat(3 * 1024 * 1024)).unwrap();
     let output = envsift(&project)
         .env("ENVSIFT_HOME", &home)
         .args(["report", "--machine", "--trace"])
@@ -233,6 +234,9 @@ fn adds_the_machine_and_trace_sections() {
     assert_no_values(&text);
     let report: Value = serde_json::from_str(&text).unwrap();
     assert!(report["machine"]["findings"].is_array(), "{text}");
+    assert_eq!(report["machine"]["skipped"]["tooLarge"], 1, "{text}");
+    assert!(!text.contains(".npmrc"), "{text}");
+    assert_eq!(errors_in(&report), [""; 0]);
     let reads = report["trace"]["reads"].as_array().unwrap();
     assert_eq!(reads.len(), 1, "{text}");
     assert_eq!(reads[0]["variable"], "PORT");

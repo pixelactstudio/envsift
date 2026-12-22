@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use envsift_core::fingerprint::Fingerprinter;
+use envsift_core::report::Skipped;
 use envsift_core::rules::Severity;
 use serde::Serialize;
 
@@ -16,7 +17,7 @@ use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ops::ai::{Overrides, Tool};
 use crate::ops::exposed::{
-    self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Skipped, Source, places,
+    self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Source, places,
 };
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
@@ -283,7 +284,7 @@ fn nothing_found(skipped: Skipped, unreadable_stores: usize) -> Callout {
 }
 
 /// What the search had to leave out, in one line.
-fn not_checked(skipped: Skipped) -> Option<String> {
+pub(super) fn not_checked(skipped: Skipped) -> Option<String> {
     let mut left = Vec::new();
     if skipped.too_large > 0 {
         let files = plural(skipped.too_large, "file");

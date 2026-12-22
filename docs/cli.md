@@ -290,7 +290,8 @@ of a local database are normal there. `turbo.json` counts where the project list
 does not run in loose mode.
 
 Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written or the server cannot
-start. `--machine` names the places where secrets lie, so an AI agent is refused it.
+start. `--machine` names the places where secrets lie, so an AI agent is refused it. The report also
+says how many files that search left out, because they are too large or cannot be read.
 
 `--json`: prints the full report (schema in `packages/rules/report.schema.json`, version 2) and
 exits without serving. A JSON file you write with `--json-file` can be opened on

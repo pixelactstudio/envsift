@@ -314,6 +314,21 @@ pub struct TeamEnvironment {
 pub struct Machine {
     /// Secrets found on the machine.
     pub findings: Vec<MachineFinding>,
+    /// What the search left out. `None` in a report of an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+}
+
+/// What a search could not look at, so that silence is not taken for an answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skipped {
+    /// Files larger than their kind is read up to.
+    pub too_large: usize,
+    /// Files and folders this user may not read, and stores in a format that envsift cannot read.
+    pub unreadable: usize,
+    /// Whether a search stopped at its limit of files.
+    pub cut_short: bool,
 }
 
 /// One secret found on the machine.
