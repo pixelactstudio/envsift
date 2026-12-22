@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.3.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.86"
 license = "Apache-2.0"
 repository = "https://github.com/pixelactstudio/envsift"
 homepage = "https://envsift.damnlabs.com"
@@ -34,6 +34,10 @@ memchr = "2.7"
 nix = { version = "0.30", default-features = false, features = [
   "process",
   "signal",
+] }
+ratatui-core = { version = "0.1", features = ["std"] }
+ratatui-crossterm = { version = "0.1", default-features = false, features = [
+  "crossterm_0_29",
 ] }
 regex = "1.10"
 serde = { version = "1", features = ["derive"] }

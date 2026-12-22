@@ -19,7 +19,7 @@ pub struct Unwritable(pub String);
 /// cannot hold it, for example all three kinds of quotes together with a line break.
 pub fn format_value(value: &str) -> Option<Zeroizing<String>> {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || PLAIN_PUNCTUATION.contains(c);
-    if !value.is_empty() && value.chars().all(is_plain) {
+    if value.chars().all(is_plain) {
         return Some(Zeroizing::new(value.to_owned()));
     }
     let one_line = !value.contains(['\n', '\r']);
@@ -126,7 +126,8 @@ mod tests {
             ("abc-123", "abc-123"),
             ("postgres://u:p@h:5432/db", "postgres://u:p@h:5432/db"),
             ("has space", "'has space'"),
-            ("", "''"),
+            // `docker --env-file` would take quotes for the value.
+            ("", ""),
             ("abc#def", "'abc#def'"),
             ("it's", "\"it's\""),
             ("a\nb", "\"a\\nb\""),

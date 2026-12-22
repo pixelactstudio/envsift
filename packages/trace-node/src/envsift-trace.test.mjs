@@ -405,7 +405,7 @@ exports.run = () => {
   spawn(process.execPath, ["-e", ""])
   execSync("echo argument-two")
   exec("SECRET_ARG=argument-three echo")
-  new Worker("", { eval: true })
+  new Worker("process.env.WORKER_KEY", { eval: true })
   const made = new Function("return process.env.STRIPE_SECRET_KEY")
   setTimeout(() => made(), 0)
   if (process.platform === "linux") {
@@ -559,6 +559,12 @@ describe("envsift-trace.cjs in a Node.js process", () => {
         by: "starter",
         file: "node_modules/starter/package.json",
         keys: ["npm_lifecycle_event", "STRIPE_SECRET_KEY"],
+      })
+      // So does the code a worker gets as a string, at the line that started it.
+      const inWorker = events.find((item) => item.var === "WORKER_KEY")
+      expect(inWorker).toMatchObject({
+        by: "starter",
+        file: "node_modules/starter/index.js",
       })
       // `new Function` run from a timer still belongs to its package.
       const made = { t: "read", var: "STRIPE_SECRET_KEY", by: "starter" }

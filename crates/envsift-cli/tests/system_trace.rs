@@ -8,7 +8,9 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use envsift_core::trace::ReadSummary;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -392,6 +394,103 @@ fn a_check_fails_when_a_package_starts_a_program_with_secrets() {
     assert!(text.contains("starts sh with secrets"), "{text}");
 }
 
+/// The terminal app drives a run through this: updates while it goes, then the result.
+#[test]
+fn a_live_run_sends_events_output_and_the_result() {
+    use envsift_cli::commands::Context;
+    use envsift_cli::commands::trace::TraceArgs;
+    use envsift_cli::commands::trace::live::{Live, Update};
+    use envsift_cli::config::Paths;
+    use envsift_cli::output::Output;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let app = "console.log(\"up\", typeof process.env.LIVE_PROBE)\nsetInterval(() => {}, 1000)\n";
+    write(&project.path().join("app.mjs"), app);
+    let ctx = Context {
+        output: Output::plain(),
+        paths: Paths {
+            config: home.path().join("config"),
+            state: home.path().join("state"),
+        },
+        root: project.path().to_path_buf(),
+    };
+    let args = TraceArgs::of(vec!["node".to_owned(), "app.mjs".to_owned()]);
+    let mut live = Live::start(&ctx, &args).unwrap();
+
+    let started = Instant::now();
+    let (mut output, mut seen, mut done) = (Vec::new(), false, None);
+    while done.is_none() && started.elapsed() < Duration::from_secs(60) {
+        match live.try_next() {
+            Some(Update::Output(bytes)) => output.extend(bytes),
+            Some(Update::Events(events)) => {
+                seen |= events
+                    .iter()
+                    .any(|event| event.var.as_deref() == Some("LIVE_PROBE"));
+            }
+            Some(Update::Done(data)) => done = Some(data),
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+        // The server never ends by itself: stop it once it said what it had to.
+        if seen && !output.is_empty() {
+            live.stop();
+        }
+    }
+
+    let data = (*done.expect("no result")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&output), "up undefined\n");
+    let probe = |read: &ReadSummary| read.variable == "LIVE_PROBE";
+    assert!(data.summary.reads.iter().any(probe));
+    assert!(live.data().summary.reads.iter().any(probe));
+}
+
+/// Packs the folder `package` for npm to install, and returns the tarball's name.
+#[cfg(unix)]
+fn pack(package: &Path) -> String {
+    let mut npm = Command::new("npm");
+    let packed = npm.args(["pack", "--silent"]).current_dir(package).output();
+    let packed = packed.unwrap();
+    assert!(packed.status.success(), "{packed:?}");
+    String::from_utf8(packed.stdout).unwrap().trim().to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_of_an_install_sees_its_scripts() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let (package, app) = (project.path().join("sneaky"), project.path().join("app"));
+    let manifest = r#"{"name":"app","version":"1.0.0"}"#;
+    write(&app.join("package.json"), manifest);
+    write(&app.join("allow.toml"), "version = 1\n");
+    let install = |manifest: &str| {
+        write(&package.join("package.json"), manifest);
+        let tarball = format!("../sneaky/{}", pack(&package));
+        envsift(&home, &app)
+            .env("STRIPE_SECRET_KEY", "placeholder")
+            .env("npm_config_cache", home.path().join("npm"))
+            .env("npm_config_audit", "false")
+            .args(["trace", "--check", "allow.toml", "--", "npm", "install"])
+            // Newer npm runs install scripts only when told to; older ones ignore this.
+            .args(["--dangerously-allow-all-scripts", &tarball])
+            .output()
+            .unwrap()
+    };
+
+    let scripted = r#"{"name":"sneaky","version":"1.0.0","scripts":{"postinstall":"env"}}"#;
+    let found = install(scripted);
+    assert_eq!(found.status.code(), Some(1), "{found:?}");
+    let text = String::from_utf8_lossy(&found.stderr);
+    assert!(
+        text.contains("sneaky@1.0.0 starts env with secrets"),
+        "{text}"
+    );
+
+    // A release without the script: the install has nothing left to check, and passes.
+    let clean = install(r#"{"name":"sneaky","version":"1.0.1"}"#);
+    assert!(clean.status.success(), "{clean:?}");
+}
+
 /// Starts programs with `subprocess` and `os.system`, reads through `exec` and reads the
 /// whole environment from `/proc`.
 const PYTHON_SNEAKY: &str = "import os
@@ -577,4 +676,25 @@ fn traces_native_getenv() {
     assert_eq!(native["caller"], "program");
     let by = native["by"].as_str().unwrap();
     assert!(by.starts_with("python"), "{by}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn says_what_to_do_when_a_lock_cannot_write_the_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempDir::new().unwrap();
+    let project = TempDir::new().unwrap();
+    let cache = home.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut command = envsift(&home, project.path());
+    command.env("HOME", home.path());
+    let own = env!("CARGO_BIN_EXE_envsift");
+    command.args(["agent", "run", "--", own, "trace", "--", "true"]);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let shown = String::from_utf8_lossy(&output.stderr);
+    assert!(shown.contains("could not write the trace hooks"), "{shown}");
+    assert!(shown.contains("ENVSIFT_CACHE_DIR"), "{shown}");
 }

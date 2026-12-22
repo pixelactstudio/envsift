@@ -301,7 +301,18 @@ jobs:
           cache-key: test
 
       - name: Unit and integration tests
+        env:
+          # A changed snapshot still fails its test, and the new one is written next to it.
+          INSTA_UPDATE: new
         run: cargo nextest run --workspace --profile ci -E 'not binary(/^system_/)'
+
+      - name: Upload the new snapshots
+        if: ${{ failure() && hashFiles('crates/**/*.snap.new') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshots-rust-${{ matrix.os }}
+          path: crates/**/*.snap.new
+          retention-days: 7
 
   rust-system:
     name: Rust system tests
