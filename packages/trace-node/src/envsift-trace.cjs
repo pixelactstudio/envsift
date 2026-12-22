@@ -209,9 +209,17 @@ function siteLocation(site) {
   return origin ? { file: origin[1], line: Number(origin[2]) } : null
 }
 
+// The hook and the stubs that load it, which lie next to it, are not callers.
+const HOOK_FILES = /^envsift-trace(-[0-9a-f]+)?\.cjs$/
+
+function isHook(file) {
+  const name = path.basename(file)
+  return path.dirname(file) === __dirname && HOOK_FILES.test(name)
+}
+
 /**
- * The caller described by V8 call sites: the first frame outside this file
- * and outside Node.js internals, with its file and position. `via` says that
+ * The caller described by V8 call sites: the first frame outside the hook and
+ * outside Node.js internals, with its file and position. `via` says that
  * Node.js itself touched `process.env` while that caller was running. Frames
  * of the packages in `through` count only when nothing else called them.
  */
@@ -220,8 +228,7 @@ function callerFromSites(sites, through) {
   let passed
   for (const site of sites) {
     const at = siteLocation(site)
-    // This folder holds only the hook and the stubs that load it.
-    if (!at || path.dirname(at.file) === __dirname) {
+    if (!at || isHook(at.file)) {
       continue
     }
     const { by, shown } = describeFile(at.file)
