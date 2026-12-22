@@ -6,12 +6,12 @@ Variable                            Set in        Where           First read    
 BUILD_ID                            not set       build           next.config.mjs:4                    1
 DATABASE_URL                        .env:2        server          lib/db.ts:1                          1
 JWT_SIGNING_KEY                     .env.local:3  server          lib/auth.ts:1                        1
-NEXT_PUBLIC_API_URL                 .env:3        server          app/page.tsx:6                       1
+NEXT_PUBLIC_API_URL                 .env:3        client          app/page.tsx:6                       1
 NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY  .env.local:2  client          components/checkout-button.tsx:3     1
 SESSION_SECRET                      .env:4        server          lib/auth.ts:1                        1
 STRIPE_SECRET_KEY                   .env.local:1  server, client  app/api/checkout/route.ts:3          2
 
-7 variables, 8 mentions in 6 files · 2 client, 5 server
+7 variables, 8 mentions in 6 files · 3 client, 4 server
 
 1 read but not set    → envsift scan --missing
 2 in no example file  → envsift scan --undocumented

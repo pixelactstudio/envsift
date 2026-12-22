@@ -43,7 +43,7 @@ With `--json` an error is a JSON document too, next to the message on stderr:
     "kind": "usage",
     "message": "`envsift scan` has no option `--detials`",
     "next": "did you mean `--details`?",
-    "usage": "envsift scan [OPTIONS]",
+    "usage": "envsift scan [OPTIONS] [NAME]...",
     "why": null
   }
 }
@@ -102,10 +102,13 @@ envsift scan [NAME]... [--missing] [--unused] [--undocumented] [--client] [--all
 ```
 
 Lists every variable that code and config mention: JS/TS (`process.env`, `import.meta.env`,
-`Bun.env`, `Deno.env`, t3-env, validation schemas), Python, Go, Rust, Ruby, PHP, Java/Kotlin, C#,
-Elixir, shell, Dockerfiles, Compose files, GitHub Actions workflows, `wrangler.toml`, `fly.toml`,
-Kubernetes manifests, `netlify.toml` and `vercel.json`. The walk respects `.gitignore` and skips
-dependency and build folders.
+`Bun.env`, `Deno.env`, t3-env and schemas such as `z.object({ ... }).parse(process.env)`), Python
+with pydantic settings, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell, Dockerfiles, Compose
+files, GitHub Actions workflows and actions, `wrangler.toml`, `wrangler.jsonc`, `fly.toml`,
+Kubernetes manifests, `netlify.toml` and `vercel.json`. Names in comments do not count, nor do
+variables that a shell script sets itself. In JS/TS a name with a public prefix such as
+`NEXT_PUBLIC_` always runs on the client. The walk respects `.gitignore` and skips dependency and
+build folders. Files that could not be read are listed below the table.
 
 Each variable is shown with the file that sets it, where it runs (client, server, build, config),
 where it is first read and how often. In a repository with several apps there is one table per app,
@@ -134,10 +137,10 @@ Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
 `--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
 status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, neededBy,
-scope, contexts, usages }], hidden: { tests, ci } }`. `status` is `set`, `partly` (not every app
-that reads it gets a value), `missing`, `automatic`, `unset` (only config, scripts, tests or CI
-mention it) or `unused`. `app` is a folder, `.` for the root. `source`, `setIn`, `documentedIn` and
-`neededBy` hold `{ file, line }`.
+scope, contexts, usages }], hidden: { tests, ci }, unreadable: [{ file, reason }] }`. `status` is
+`set`, `partly` (not every app that reads it gets a value), `missing`, `automatic`, `unset` (only
+config, scripts, tests or CI mention it) or `unused`. `app` is a folder, `.` for the root.
+`source`, `setIn`, `documentedIn` and `neededBy` hold `{ file, line }`.
 
 ```sh
 envsift scan --missing
@@ -151,16 +154,17 @@ envsift why [VAR]... [--mode <MODE>] [--details] [--app <NAME|DIR>]
 
 Explains where a variable comes from, or why it is not set. Without `VAR` you pick it from a list.
 
-It knows which env files each app loads: the load order of its framework (Next.js, Vite and its
-relatives, NestJS, Node with dotenv, Cloudflare Workers, Docker Compose, Laravel, Rails, Django or
-generic), files that code or config names, such as `dotenv.config({ path: "../../.env" })`, scripts
-such as `dotenv -e ../.env -- next dev`, and `env_file` of Compose services. The answer has:
+It knows which env files each app loads: the load order of its framework (Next.js, Nuxt, Vite and
+its relatives, Expo, NestJS, Node with dotenv, Bun, Cloudflare Workers, Docker Compose, Laravel,
+Symfony, Rails, Django, Flask, FastAPI and more), files that code or config names, such as
+`dotenv.config({ path: "../../.env" })`, scripts such as `dotenv -e ../.env -- next dev`, and
+`env_file` of Compose services. The answer has:
 
 - the file that wins, and files that are overridden, belong to another mode or to another app,
 - every app that reads the variable, with the ones that get no value,
 - what goes wrong: an empty line that hides a value, a shell variable that wins over the file, a
   value cut at `#`, `$NAME` that is not filled in, browser code that cannot see the variable, a
-  secret with a prefix that sends it to the browser,
+  secret with a prefix that sends it to the browser, a variable that Turborepo does not pass on,
 - where code reads it, where the app stops without it, and similar names for a typing mistake.
 
 Values are never shown, also not in part. You see what they look like, for example
@@ -764,6 +768,8 @@ pull request's base branch, or `origin`'s default branch) and reports:
   to another file is not new.
 - names in example files that lost their last reader, or were added without one. They are a warning
   and do not fail the check.
+- new variables that `turbo.json` does not list for an app that reads them, as a warning.
+- changed files that could not be read.
 - platform drift, when platform tokens are set.
 
 | Flag                | Effect                                                                                                              |
@@ -780,7 +786,8 @@ Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a 
 outside a git repository or when the base is not found.
 
 `--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
-apps, documented, example, required }], stale: [{ name, file, line }], drift, driftErrors, passed }`.
+apps, documented, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
+driftErrors, unreadable: [{ file, reason }], passed }`.
 
 The [GitHub Action](./github-action.md) runs this command on pull requests.
 

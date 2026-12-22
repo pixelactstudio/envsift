@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use envsift_proxy::{Action, Reason};
+use envsift_proxy::{Action, Places, Reason};
 use support::{HOST, Lab, OTHER, header};
 
 /// Runs `program` as `envsift exec` would, with nothing but the settings and the fake key.
@@ -24,7 +24,7 @@ fn run(lab: &Lab, program: &str, args: &[&str]) -> Output {
         .env("PATH", env::var_os("PATH").unwrap())
         .env("HOME", env::temp_dir())
         .env("PROVIDER_KEY", &lab.fake)
-        .envs(lab.proxy.child_env())
+        .envs(lab.proxy.child_env(&|_| None))
         .output()
         .unwrap_or_else(|error| panic!("{program}: {error}"));
     let shown = format!("{output:?}");
@@ -148,6 +148,79 @@ fn node_works() {
     }
     // The key in the JSON body is content, not a credential.
     assert!(requests[0].contains(&format!("{{\"key\":\"{}\"}}", lab.fake)));
+}
+
+#[test]
+fn node_websockets_work() {
+    let lab = Lab::with(Places::from_rule(&["message:token".to_owned()]), None, true);
+    let code = format!(
+        "const key = process.env.PROVIDER_KEY;
+         const socket = new WebSocket('wss://{HOST}/socket');
+         socket.onopen = () => socket.send(JSON.stringify({{ op: 2, d: {{ token: key }} }}));
+         socket.onmessage = ({{ data }}) => {{
+           console.log(JSON.parse(data).d.token === key);
+           process.exit();
+         }};
+         socket.onerror = (event) => {{
+           console.error(event.message);
+           process.exit(1);
+         }};"
+    );
+    assert_eq!(script(&lab, "node", &["-e", &code]), "true\n");
+    assert!(lab.server.requests()[1].contains(&lab.real));
+}
+
+#[test]
+fn node_websockets_that_open_their_own_connection_work() {
+    let lab = Lab::new();
+    // What the `ws` package does.
+    let code = format!(
+        "const https = require('node:https');
+         const tls = require('node:tls');
+         const request = https.request({{
+           host: '{HOST}', port: 443, path: '/socket',
+           createConnection: (options) => tls.connect({{ ...options, servername: '{HOST}' }}),
+           headers: {{
+             Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': 13,
+             'Sec-WebSocket-Key': require('node:crypto').randomBytes(16).toString('base64'),
+             authorization: `Bearer ${{process.env.PROVIDER_KEY}}`,
+           }},
+         }});
+         request.on('upgrade', (answer) => {{
+           console.log(answer.statusCode);
+           process.exit();
+         }});
+         request.end();"
+    );
+    assert_eq!(script(&lab, "node", &["-e", &code]), "101\n");
+    let bearer = format!("Bearer {}", lab.real);
+    assert_eq!(authorization(&lab.server.request()), bearer);
+}
+
+#[test]
+fn next_js_starts_with_another_preloaded_file() {
+    let lab = Lab::new();
+    let folder = tempfile::tempdir().unwrap();
+    let other = folder.path().join("other.cjs");
+    fs::write(&other, "").unwrap();
+    // Stands in for the program of Next.js, which passes the variable on to its processes.
+    let next = folder.path().join("next");
+    fs::write(&next, "console.log(process.env.NODE_OPTIONS)").unwrap();
+    let options = |before: Option<String>| {
+        let output = Command::new("node")
+            .arg(&next)
+            .envs(lab.proxy.child_env(&|_| before.clone()))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let alone = options(None);
+    assert!(alone.starts_with("--require="), "{alone}");
+    // Next.js 15 would join two of the same option into one path.
+    let both = options(Some(format!("--require {}", other.display())));
+    assert_eq!(both.matches("--require").count(), 1, "{both}");
+    assert!(both.contains("--import=file:"), "{both}");
 }
 
 #[test]
