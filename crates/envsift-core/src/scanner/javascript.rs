@@ -64,6 +64,7 @@ pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>, source: &mut Source) {
         .collect();
     aliases.extend(named_objects(text).into_iter().map(|name| (name, false)));
     let mut is_passed_on = false;
+    let mut has_dynamic_read = text.contains("Deno.env");
 
     let objects = patterns(Group::JsObject).map(|it| (it, false));
     let worker_objects = patterns(Group::WorkerObject).filter(|_| is_worker);
@@ -78,9 +79,13 @@ pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>, source: &mut Source) {
                 }
             };
             if let Some((name, offset)) = member(text, object.end()) {
-                add(name, offset);
+                if !is_replaced(text, object.start(), offset + name.len()) {
+                    add(name, offset);
+                }
                 continue;
             }
+            let after = text[object.end()..].trim_start();
+            has_dynamic_read |= after.starts_with(['[', '!', '?']) || after.starts_with("as ");
             let before = before(text, object.start());
             if let Some((name, offset)) = first_capture(Group::JsIn, before) {
                 add(name, object.start() - before.len() + offset);
@@ -125,11 +130,14 @@ pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>, source: &mut Source) {
     if text.contains("ConfigService") {
         nest(text, hits);
     }
-    if group_matches(Group::JsDynamic, text) {
+    if has_dynamic_read {
         source.helpers = helpers(text, &skeleton);
     }
     helper_calls(text, &source.helpers, hits);
-    source.bindings.extend(names(Group::WorkerBinding, text));
+    // They stand in `interface Env` or `type Bindings`.
+    if text.contains("Env") || text.contains("Bindings") {
+        source.bindings.extend(names(Group::WorkerBinding, text));
+    }
     sveltekit(text, hits);
     if text.contains("createEnv") {
         t3_env(text, &skeleton, hits);
@@ -173,6 +181,15 @@ fn member(text: &str, at: usize) -> Option<(&str, usize)> {
         None => !is(end, b'('),
     };
     (length > 0 && is_closed).then(|| (&text[start..end], start))
+}
+
+/// Whether `text[start..end]` is the key of `define: { "process.env.NAME": ... }`. The build tool
+/// puts what is behind it into the code, so this is no read.
+fn is_replaced(text: &str, start: usize, end: usize) -> bool {
+    let quote = text[..start].chars().next_back();
+    let quote = quote.filter(|c| matches!(c, '"' | '\'' | '`'));
+    let after = quote.and_then(|quote| text[end..].strip_prefix(quote));
+    after.is_some_and(|after| after.trim_start_matches([' ', ']']).starts_with(':'))
 }
 
 fn is_word(byte: u8) -> bool {
@@ -220,11 +237,25 @@ fn pattern_names<'a>(text: &'a str, skeleton: &str, close: usize) -> Vec<(&'a st
 /// `import { env } from "node:process"`, `const { env } = process`.
 fn named_objects(text: &str) -> BTreeSet<&str> {
     let mut names = BTreeSet::new();
-    for compiled in patterns(Group::JsType) {
-        let found = compiled.regex.captures_iter(text);
-        names.extend(found.filter_map(|found| Some(found.get(1)?.as_str())));
+    let has = |word: &str| text.contains(word);
+    // These patterns start with any name, so they are slow.
+    let has_type = has("ProcessEnv") || has("typeof");
+    for (group, is_possible) in [
+        (Group::JsType, has_type),
+        (Group::JsLoadEnv, has("loadEnv")),
+    ] {
+        for compiled in patterns(group).filter(|_| is_possible) {
+            let found = compiled.regex.captures_iter(text);
+            names.extend(found.filter_map(|found| Some(found.get(1)?.as_str())));
+        }
     }
-    if let Some((imported, _)) = first_capture(Group::JsImport, text) {
+    // `from "process"`, and `= process` at the end of a line
+    let has_import = text.match_indices("process").any(|(at, word)| {
+        let after = &text[at + word.len()..];
+        after.is_empty() || after.starts_with(['"', '\'', ';', ' ', '\n', '\r'])
+    });
+    let import = has_import.then(|| first_capture(Group::JsImport, text));
+    if let Some((imported, _)) = import.flatten() {
         for item in imported.split(',') {
             let words = item.split(|c: char| c == ':' || c.is_whitespace());
             let mut words = words.filter(|word| !word.is_empty());
@@ -361,25 +392,66 @@ fn calls_with_a_variable<'a>(text: &'a str, function: &str) -> Vec<(usize, &'a s
 /// are reads when the function is one of the [`helpers`] of the project.
 fn helper_calls(text: &str, own: &[String], hits: &mut Vec<Hit>) {
     let imports = LazyCell::new(|| imports(text));
-    for compiled in patterns(Group::JsHelperCall) {
-        for call in compiled.regex.captures_iter(text) {
-            let (Some(function), Some(name)) = (call.get(1), call.get(2)) else {
-                continue;
-            };
-            let function = function.as_str();
-            let is_own = own.iter().any(|it| it == function);
-            let real_name = if is_own {
-                Some(function)
-            } else {
-                imports.get(function).copied()
-            };
-            if let Some(function) = real_name {
-                let condition = Some(Condition::Helper(function.to_owned()));
-                let hit = Hit::new(name.as_str(), name.start(), compiled.context);
-                hits.push(Hit { condition, ..hit });
-            }
+    for (open, _) in text.match_indices('(') {
+        let Some((function, name, offset)) = call_with_name(text, open) else {
+            continue;
+        };
+        let is_own = own.iter().any(|it| it == function);
+        let real_name = if is_own {
+            Some(function)
+        } else {
+            imports.get(function).copied()
+        };
+        if let Some(function) = real_name {
+            let condition = Some(Condition::Helper(function.to_owned()));
+            let hit = Hit::new(name, offset, Server);
+            hits.push(Hit { condition, ..hit });
         }
     }
+}
+
+/// The function, the name and the place of the name when the `(` at `open` starts a call such as
+/// `requireEnv("API_KEY"` or `read<string>('PORT'`. Not for a method. No pattern does this,
+/// because it would look at every word of every file.
+fn call_with_name(text: &str, open: usize) -> Option<(&str, &str, usize)> {
+    let is_quote = |text: &str| text.starts_with(['"', '\'', '`']);
+    let inside = text[open + 1..].trim_start();
+    if !is_quote(inside) {
+        return None;
+    }
+    let start = text.len() - inside.len() + 1;
+    let end = start + name_length(&text[start..]);
+    let name = &text[start..end];
+    let is_known = name.starts_with(|c: char| c.is_ascii_uppercase()) && is_upper_name(name);
+    if !is_known || !is_quote(&text[end..]) {
+        return None;
+    }
+    let before = without_generics(text[..open].trim_end())?;
+    let is_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$');
+    let rest = before.trim_end_matches(is_part);
+    let function = &before[rest.len()..];
+    let is_function = function.starts_with(|c: char| !c.is_ascii_digit());
+    (is_function && !rest.ends_with('.')).then_some((function, name, start))
+}
+
+/// `read` of `read<Map<string, A>>`. `None` when the `>` at the end closes nothing.
+fn without_generics(text: &str) -> Option<&str> {
+    if !text.ends_with('>') {
+        return Some(text);
+    }
+    let mut depth = 0_usize;
+    for (at, byte) in text.bytes().enumerate().rev().take(LOOK_BACK) {
+        match byte {
+            b'>' => depth += 1,
+            b'<' => depth -= 1,
+            b'(' | b')' => return None,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(text[..at].trim_end());
+        }
+    }
+    None
 }
 
 /// What a file imports: names in it, with the names in the other file.
@@ -669,6 +741,17 @@ mod tests {
     }
 
     #[test]
+    fn keys_that_the_build_replaces_are_no_reads() {
+        let text = "const env = loadEnv(mode, process.cwd(), '');\n\
+                    export default { define: {\n\
+                    'process.env.A': JSON.stringify(env.B),\n\
+                    \"import.meta.env.C\": `\"${process.env.D}\"`,\n\
+                    [`process.env.E`]: 'x',\n\
+                    F: on ? process.env.G : process.env['H'],\n} }";
+        assert_eq!(names(text), ["B", "D", "G", "H"]);
+    }
+
+    #[test]
     fn follows_the_object_into_variables() {
         let cases = [
             (
@@ -684,6 +767,10 @@ mod tests {
             ("const f = (env: NodeJS.ProcessEnv) => env.A", "A"),
             ("import { env as all } from 'node:process'\nall.A", "A"),
             ("const { env } = process;\nenv.A", "A"),
+            (
+                "const env: Env = await loadEnv(mode, folder);\nenv.A",
+                "A",
+            ),
             ("const env = process.env\nconst { A, B: b } = env", "A B"),
             ("const env = process.env\nthis.env.A; myenv.B; env_x.C", ""),
         ];

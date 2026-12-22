@@ -214,6 +214,10 @@ mod tests {
                 "A",
             ),
             ("const f = (name) => Deno.env.get(name)\nf('A')", "A"),
+            (
+                "const f = (name) => process.env[name]\nf<Map<string, X>>( 'A', 1) > ('B')",
+                "A",
+            ),
             // Another parameter, another function and a name that is not known.
             ("const f = (kind, name) => process.env[name]\nf('A', b)", ""),
             (

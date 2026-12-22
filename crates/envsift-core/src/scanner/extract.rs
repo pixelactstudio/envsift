@@ -203,7 +203,7 @@ pub(super) enum Group {
     JsCall,
     JsDynamic,
     JsFunction,
-    JsHelperCall,
+    JsLoadEnv,
     JsImports,
     NestObject,
     NestCall,
@@ -294,6 +294,12 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         ),
         Unknown,
     ),
+    // Vite's `const env = loadEnv(mode, process.cwd(), "")`
+    (
+        Group::JsLoadEnv,
+        r"\b(?:const|let|var)\s+{name}\s*(?::[^=;]*)?=\s*(?:await\s+)?loadEnv\s*\(",
+        Unknown,
+    ),
     (
         Group::JsImport,
         concat!(
@@ -371,11 +377,6 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
             r"(?:function\b[^(;]*)?(?:<[^()]*?>\s*)?\(?\s*([\w$]+)\s*(?:[?:,)]|=>)"
         ),
         Unknown,
-    ),
-    (
-        Group::JsHelperCall,
-        r#"(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*(?:<[^()]*?>)?\(\s*["'`]([A-Z][A-Z0-9_]*)["'`]"#,
-        Server,
     ),
     (
         Group::JsImports,

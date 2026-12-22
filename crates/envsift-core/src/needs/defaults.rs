@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -14,6 +15,10 @@ use crate::tree::in_parallel;
 
 /// How many alternatives are followed, as in `A ?? B ?? "x"`.
 const MAX_ALTERNATIVES: usize = 5;
+
+/// Lines before and after a read in which its call starts and its default can stand.
+const LINES_BEFORE: usize = 3;
+const LINES_AFTER: usize = 12;
 
 /// The names among `usages` that have a default everywhere the app reads them, with the first
 /// read. One read without a default still needs the variable.
@@ -65,7 +70,9 @@ pub(super) fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, boo
     if sets_variables {
         return Vec::new();
     }
-    let defaults = defaults(language, text);
+    let breaks = text.match_indices('\n').map(|(at, _)| at + 1);
+    let starts: Vec<usize> = std::iter::once(0).chain(breaks).collect();
+    let defaults = defaults(language, text, &starts, usages);
     let lines: Vec<&str> = text.lines().collect();
     // In a Compose file `NAME: value` sets a variable and `${NAME}` reads one. Without a value the
     // container gets an empty string, so a default in the code does not help there.
@@ -90,8 +97,32 @@ pub(super) fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, boo
 
 static COMPOSE_NAME: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\$\{?([A-Za-z_]\w*)"));
 
-/// Names with a default behind them, with their line.
-fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
+/// The parts of a text that can say something about one of the usages. `starts` has the place of
+/// every line.
+fn parts(text: &str, starts: &[usize], usages: &[&Usage]) -> Vec<Range<usize>> {
+    let mut lines: Vec<usize> = usages.iter().map(|usage| usage.line).collect();
+    lines.sort_unstable();
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for line in lines {
+        let place = |line: usize| starts.get(line).copied().unwrap_or(text.len());
+        let start = place(line.saturating_sub(1 + LINES_BEFORE));
+        let end = place(line + LINES_AFTER);
+        match found.last_mut() {
+            Some(last) if start <= last.end => last.end = end,
+            _ => found.push(start..end),
+        }
+    }
+    found
+}
+
+/// Names with a default behind them, with their line. Only close to `usages`: these patterns look
+/// at every word.
+fn defaults<'t>(
+    language: Language,
+    text: &'t str,
+    starts: &[usize],
+    usages: &[&Usage],
+) -> BTreeSet<(&'t str, usize)> {
     let patterns: &[&LazyLock<Regex>] = match language {
         Language::Compose | Language::Shell => &[&SHELL],
         Language::Go => &[&GO, &GO_TAG],
@@ -102,11 +133,17 @@ fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
         _ => &[&OPERATOR, &ARGUMENT],
     };
     let mut found = BTreeSet::new();
-    for pattern in patterns {
-        for captures in pattern.captures_iter(text) {
+    let parts = parts(text, starts, usages);
+    for (pattern, part) in patterns
+        .iter()
+        .flat_map(|pattern| parts.iter().map(move |part| (pattern, part)))
+    {
+        let mut from = part.start;
+        while let Some(captures) = pattern.captures_at(&text[..part.end], from) {
             let (Some(all), Some(name)) = (captures.get(0), captures.name("name")) else {
-                continue;
+                break;
             };
+            from = all.end();
             let default = &text[all.end()..];
             let is_shell = matches!(language, Language::Compose | Language::Shell);
             let has_default = if captures.name("tag").is_some() {
@@ -117,7 +154,7 @@ fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
                 captures.name("not").is_none() && is_value(default, name.as_str())
             };
             if has_default {
-                let line = text[..name.start()].matches('\n').count() + 1;
+                let line = starts.partition_point(|start| *start <= name.start());
                 found.insert((name.as_str(), line));
             }
         }
@@ -253,6 +290,13 @@ mod tests {
             format!("{}{mark}", usage.variable)
         });
         names.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn finds_defaults_far_down_in_a_file() {
+        let (space, code) = ("\n".repeat(60), "f(1);\n".repeat(60));
+        let text = format!("{space}process.env.A ??\n  'x';\n{code}process.env.B;\nB = 'x';\n");
+        assert_eq!(found("a.js", &text), "A B!");
     }
 
     #[test]
