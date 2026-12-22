@@ -287,25 +287,6 @@ environment; 2 for bad input; 3 for decryption and I/O errors.
 envsift team add octocat --env development --env staging
 ```
 
-### `envsift run`
-
-```text
-envsift run [--env <NAME>] [-i <FILE>] -- <COMMAND>...
-```
-
-Runs a command with the decrypted team values in its environment. Nothing is written to disk.
-
-| Flag                      | Effect                                       |
-| ------------------------- | -------------------------------------------- |
-| `--env <NAME>`            | Team environment to load.                    |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with. |
-
-Exit codes: the command's exit code; 2 or 3 when envsift cannot start it.
-
-```sh
-envsift run --env staging -- npm run migrate
-```
-
 ## AI agents
 
 These commands let coding agents use secrets without reading them. The workflow and the threat
@@ -315,7 +296,9 @@ model are in [agents.md](./agents.md).
 
 ```text
 envsift agent init [-y]
-envsift agent grant <ENV> [--minutes <MINUTES>] [-y]
+envsift agent approve [ID]
+envsift agent grant <ENV> [--minutes <MINUTES>]
+envsift agent trust
 envsift agent revoke [ENV]
 envsift agent log [--limit <N>]
 ```
@@ -323,38 +306,55 @@ envsift agent log [--limit <N>]
 | Subcommand | What it does                                                                                                                                                                                            |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `init`     | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
-| `grant`    | Let agents use a protected environment for a limited time (default 15 minutes, at most 1440). Run it in your own terminal.                                                                              |
+| `approve`  | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request.                                                                          |
+| `grant`    | Let agents use a protected environment, and live keys in it, for a limited time (default 15 minutes, at most 1440).                                                                                     |
+| `trust`    | Review rules in `.envsift/agent.toml` that give agents more access, and let them count.                                                                                                                 |
 | `revoke`   | Revoke the grant for one environment, or all grants.                                                                                                                                                    |
-| `log`      | Print the audit log of agent runs; `--limit` shows the last N entries.                                                                                                                                  |
+| `log`      | Print the audit log of agent runs; `--limit` shows the last N entries, `--verbose` adds the variable names.                                                                                             |
 
-Exit codes: 0; 2 for an invalid environment name, out-of-range `--minutes`, or a grant for an
-environment that `.envsift/agent.toml` denies.
+`approve`, `grant` and `trust` only work for a person: in a terminal, and not when an agent or a
+command run by envsift started them.
 
-`--json`: `init` prints `{ changed }`, `grant` the grant (`env`, `project`, `grantedAt`,
-`expiresAt`), `revoke` `{ revoked }`, `log` the list of entries.
+Exit codes: 0; 2 for an invalid environment name, an unknown request, out-of-range `--minutes`, or
+a grant for an environment that the policy denies; 3 when no person is there to answer.
+
+`--json`: `init` prints `{ changed }`, `approve` the waiting requests without asking (with an id,
+the answered request), `grant` the grant (`env`, `project`, `grantedAt`, `expiresAt`), `trust`
+`{ trusted }`, `revoke` `{ revoked }`, `log` the list of entries.
 
 ```sh
-envsift agent grant production --minutes 10
+envsift agent approve
 ```
 
 ### `envsift exec`
 
 ```text
-envsift exec [--env <NAME>] [-i <FILE>] -- <COMMAND>...
+envsift exec [--env <NAME>] [-i <FILE>] [--raw] -- <COMMAND>...
 ```
 
 Runs a command with the values of an environment (team mode first, else the project's `.env*`
-files in the framework's load order). The policy in `.envsift/agent.toml` decides whether the
-environment may be used. Secret values in the command's output are replaced with `[NAME]`. Every
-run, allowed or refused, is written to the audit log (names only).
+files in the framework's load order). Nothing is written to disk. `envsift run` is another name
+for it.
 
-| Flag                      | Effect                                              |
-| ------------------------- | --------------------------------------------------- |
-| `--env <NAME>`            | Environment to load. Default: `development`.        |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values. |
+The policy in `.envsift/agent.toml` decides whether the environment may be used. Protected
+environments and live keys need approval: in your terminal you are asked right away, a command
+started by an agent waits for `envsift agent approve`. Secrets in the command's output are replaced
+with `[NAME]`; configuration stays readable. Every run, allowed or refused, is written to the audit
+log (names only).
 
-Exit codes: the command's exit code; 3 when the policy denies the environment or it needs a
-grant that is not active.
+| Flag                      | Effect                                                                                          |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--env <NAME>`            | Environment to load. Default: `development`, or the only environment of the team.               |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values.                                             |
+| `--raw`                   | Leave the output alone and connect the command to your terminal. Only for a person, not agents. |
+
+| Variable                | Effect                                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `ENVSIFT_APPROVAL_WAIT` | Seconds to wait for an approval from another terminal. Default: 60.                                                     |
+| `ENVSIFT_UNATTENDED`    | Set it to `1` on servers and in containers, where nobody can approve. See [CI and servers](./agents.md#ci-and-servers). |
+
+Exit codes: the command's exit code; 2 when the environment does not exist; 3 when the policy
+denies it or nobody approved.
 
 ```sh
 envsift exec -- npm test
@@ -378,10 +378,11 @@ Exit codes: 0 when the client disconnects.
 envsift mask [-i <FILE>] -- <COMMAND>...
 ```
 
-Runs a command and replaces secret values in its output with `[NAME]`. Hidden values: every
-value in the project's env files, every team environment you can decrypt, and variables of the
-current environment whose name or value looks secret. The command gets the environment it would
-get anyway; only its output changes. Values shorter than 6 characters are not hidden.
+Runs a command and replaces secrets in its output with `[NAME]`: those in every env file of the
+repository, in every team environment you can decrypt, and in variables of the current environment
+that look secret. Configuration such as `development` stays readable. The command gets the
+environment it would get anyway; only its output changes. Values shorter than 6 characters are not
+hidden.
 
 | Flag                      | Effect                                              |
 | ------------------------- | --------------------------------------------------- |
