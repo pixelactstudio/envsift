@@ -276,7 +276,9 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         } else {
             ""
         };
-        let about_keys = notes.iter().fold(String::new(), |all, note| all + "\n" + note);
+        let about_keys = notes
+            .iter()
+            .fold(String::new(), |all, note| all + "\n" + note);
         let text = format!(
             "exit code {}{timeout}{about_keys}\n\n--- stdout ---\n{}\n--- stderr ---\n{}",
             captured.exit_code, captured.stdout, captured.stderr

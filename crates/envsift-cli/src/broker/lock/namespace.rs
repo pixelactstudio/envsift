@@ -251,7 +251,10 @@ mod tests {
         let open = File::open("/dev/null").unwrap();
         let file = identity(&open.metadata().unwrap());
         assert!(has_open(std::process::id(), file));
-        assert!(has_open(shell.id(), identity(&fs::metadata("/bin/sh").unwrap())));
+        assert!(has_open(
+            shell.id(),
+            identity(&fs::metadata("/bin/sh").unwrap())
+        ));
         assert!(!has_open(shell.id(), identity(&fs::metadata("/").unwrap())));
         assert!(holds_files("pos:\t0\nscm_fds:\t1\n") && !holds_files("scm_fds:\t0\n"));
 

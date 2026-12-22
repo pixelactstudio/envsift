@@ -649,7 +649,10 @@ fn values_of_another_project_cannot_be_brought_in() {
          mv ../other moved; cd moved; {run}"
     ));
     assert_hidden(&shown, &[&other]);
-    assert!(!shown.contains(&format!("length {}", other.len())), "{shown}");
+    assert!(
+        !shown.contains(&format!("length {}", other.len())),
+        "{shown}"
+    );
     assert!(shown.contains("not an env file of this project"), "{shown}");
 }
 

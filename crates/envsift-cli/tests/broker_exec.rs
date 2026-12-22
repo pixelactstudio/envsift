@@ -338,7 +338,10 @@ fn a_person_can_pause_all_agents() {
     for mut command in [project.envsift(), project.agent()] {
         let (stdout, stderr) = run_expecting(command.args(print), 3);
         assert_eq!(stdout, "");
-        assert!(stderr.contains("a person has paused all agents"), "{stderr}");
+        assert!(
+            stderr.contains("a person has paused all agents"),
+            "{stderr}"
+        );
     }
     let entry = last_audit_entry(&project);
     assert_eq!(entry["outcome"], "denied");

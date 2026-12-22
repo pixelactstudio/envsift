@@ -97,10 +97,12 @@ impl Launch {
         inherited
             .chain(set)
             .filter_map(|(name, value)| {
-                let mut name = name.into_string().ok()?;
-                if self.is_locked {
-                    name = name.strip_prefix(INSIDE_VARIABLE)?.to_owned();
-                }
+                let name = name.into_string().ok()?;
+                let name = if self.is_locked {
+                    name.strip_prefix(INSIDE_VARIABLE)?.to_owned()
+                } else {
+                    name
+                };
                 Some((name, value.into_string().ok()?))
             })
             .collect()

@@ -281,12 +281,7 @@ pub fn refuse_plain_copy(ctx: &Context, env: &str) -> Result<(), CliError> {
     refuse_agents(&format!("write {env} values to a file"))
 }
 
-fn new_entry(
-    ctx: &Context,
-    request: &Request<'_>,
-    caller: &Caller,
-    scrubber: &Scrubber,
-) -> Entry {
+fn new_entry(ctx: &Context, request: &Request<'_>, caller: &Caller, scrubber: &Scrubber) -> Entry {
     let program = request.argv.first().map_or("", String::as_str);
     let line = command_line(request.argv, scrubber);
     let mut entry = Entry::new(request.via, &ctx.root, request.env, program, &line);

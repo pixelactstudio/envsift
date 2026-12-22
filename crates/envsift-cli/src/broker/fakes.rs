@@ -333,7 +333,12 @@ fn explain(seen: &Seen) -> Option<String> {
     let remedy = match reason {
         Reason::WrongHost => "If it does, a person can add the host to `hosts`",
         Reason::WrongPlace => "If this one does, a person can add the place to `sent_in`",
-        _ => return Some(format!("{keys} stayed fake at {host}: {}.", reason.explain())),
+        _ => {
+            return Some(format!(
+                "{keys} stayed fake at {host}: {}.",
+                reason.explain()
+            ));
+        }
     };
     Some(format!(
         "{keys} stayed fake at {host}: {}. {remedy} under `[variables.<NAME>]` in \
@@ -404,7 +409,10 @@ mod tests {
         let line = format!("Bearer {key}");
         let pairs = [
             ("AUTH_LINE", line.as_str()),
-            ("DATABASE_URL", "postgres://app:hunter2hunter2@db.example.com/app"),
+            (
+                "DATABASE_URL",
+                "postgres://app:hunter2hunter2@db.example.com/app",
+            ),
             ("PORT", "3000"),
             ("STRIPE_SECRET_KEY", key.as_str()),
         ];
@@ -416,7 +424,10 @@ mod tests {
         let real = "[variables.\"STRIPE_*\"]\nfake = false\n";
         let fakes = planned(&pairs, real, &[]);
         assert_eq!(fakes.names(), Vec::<String>::new());
-        assert_eq!(fakes.real, ["AUTH_LINE", "DATABASE_URL", "STRIPE_SECRET_KEY"]);
+        assert_eq!(
+            fakes.real,
+            ["AUTH_LINE", "DATABASE_URL", "STRIPE_SECRET_KEY"]
+        );
     }
 
     #[test]
@@ -430,7 +441,10 @@ mod tests {
         let secret = &fakes.secrets[0];
         assert!(!known.hosts.is_empty());
         assert_eq!(secret.hosts[..known.hosts.len()], known.hosts);
-        assert_eq!(secret.hosts[known.hosts.len()..], ["http://localhost:12111"]);
+        assert_eq!(
+            secret.hosts[known.hosts.len()..],
+            ["http://localhost:12111"]
+        );
         // Where Stripe takes its key does not change.
         assert_eq!(secret.places, known.places);
     }
@@ -489,7 +503,9 @@ mod tests {
         launch.env("OLD_KEY", &key);
         launch.env("AUTH_LINE", format!("Bearer {key}"));
         launch.env("NODE_OPTIONS", "--no-warnings");
-        fakes.apply(&mut launch, cache.path().join("proxy")).unwrap();
+        fakes
+            .apply(&mut launch, cache.path().join("proxy"))
+            .unwrap();
 
         let given = launch.variables();
         assert!(given.values().all(|value| !value.contains(&key)));
@@ -522,7 +538,11 @@ mod tests {
         };
         let used = open(Some("A_KEY"), "a.example");
         let proxy = open(None, "http://proxy.example:8080");
-        let all = vec![used.clone(), open(Some("B_KEY"), "b.example"), proxy.clone()];
+        let all = vec![
+            used.clone(),
+            open(Some("B_KEY"), "b.example"),
+            proxy.clone(),
+        ];
 
         let stayed = seen("a.example", Action::KeptFake, Some(Reason::NotApproved));
         let result = report(&[stayed], all.clone(), 0);
@@ -541,17 +561,29 @@ mod tests {
         let notes = |seen: &[Seen], code: u8| report(seen, Vec::new(), code).notes;
         let swapped = seen("a.example", Action::Swapped, None);
         assert_eq!(notes(&[], 0), Vec::<String>::new());
-        assert_eq!(notes(std::slice::from_ref(&swapped), 1), Vec::<String>::new());
+        assert_eq!(
+            notes(std::slice::from_ref(&swapped), 1),
+            Vec::<String>::new()
+        );
         assert!(notes(&[], 1)[0].contains("Node.js before 22.21"));
 
         let wrong_host = seen("b.example", Action::KeptFake, Some(Reason::WrongHost));
         let found = notes(&[swapped, wrong_host], 0);
         assert_eq!(found.len(), 1);
-        assert!(found[0].starts_with("A_KEY stayed fake at b.example"), "{found:?}");
+        assert!(
+            found[0].starts_with("A_KEY stayed fake at b.example"),
+            "{found:?}"
+        );
         assert!(found[0].contains("`hosts`"), "{found:?}");
 
         let many: Vec<Seen> = (0..9)
-            .map(|n| seen(&format!("{n}.example"), Action::KeptFake, Some(Reason::WrongPlace)))
+            .map(|n| {
+                seen(
+                    &format!("{n}.example"),
+                    Action::KeptFake,
+                    Some(Reason::WrongPlace),
+                )
+            })
             .collect();
         let found = notes(&many, 0);
         assert_eq!(found.len(), MAX_NOTES + 1);

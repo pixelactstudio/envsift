@@ -641,7 +641,12 @@ mod tests {
                     commands = [\"npm test\", \"npm run mail:*\"]\n";
         let policy = Policy::parse(text).unwrap();
         assert_eq!(policy.rule("PORT"), Rule::default());
-        assert!(policy.rule("ACME_API_KEY").hosts.contains("api.acme.example"));
+        assert!(
+            policy
+                .rule("ACME_API_KEY")
+                .hosts
+                .contains("api.acme.example")
+        );
         let smtp = policy.rule("SMTP_PASSWORD");
         assert!(smtp.real);
         let allows = |line: &str| {

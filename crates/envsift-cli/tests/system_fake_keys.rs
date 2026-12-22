@@ -76,9 +76,7 @@ fn project_with_key(provider: &Provider) -> (Project, String) {
 
 /// Sends the key to a server on this machine.
 fn send_to(port: u16) -> String {
-    format!(
-        "curl -sS http://127.0.0.1:{port}/v1 -H \"Authorization: Bearer $ACME_API_KEY\"; echo"
-    )
+    format!("curl -sS http://127.0.0.1:{port}/v1 -H \"Authorization: Bearer $ACME_API_KEY\"; echo")
 }
 
 fn last_log_entry(project: &Project) -> Value {

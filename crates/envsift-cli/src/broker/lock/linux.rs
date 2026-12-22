@@ -149,9 +149,12 @@ pub fn run(ctx: &Context, command: &[String]) -> CommandResult {
         child::wait_for(&mut child, program, true)?
     };
     if broker.stop() {
-        return Err(failed("lock_broken", "a program in the lock moved envsift's own files")
-            .why("envsift stopped everything in the lock and put its files back")
-            .next_step("find out which program did this before you start it again"));
+        return Err(failed(
+            "lock_broken",
+            "a program in the lock moved envsift's own files",
+        )
+        .why("envsift stopped everything in the lock and put its files back")
+        .next_step("find out which program did this before you start it again"));
     }
     Ok(ExitStatus::Code(code))
 }

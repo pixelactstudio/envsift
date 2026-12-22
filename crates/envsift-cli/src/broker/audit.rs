@@ -203,13 +203,22 @@ mod tests {
             project: "/work/app".into(),
             env: "development".into(),
             variables: vec!["API_TOKEN".into()],
+            fake: vec!["API_TOKEN".into()],
             command: command.into(),
             command_line: format!("{command} --flag"),
             caller: Some("Codex".into()),
+            locked: true,
             outcome,
             approval: exit_code.map(|_| Approval::Policy),
             exit_code,
             hidden: 2,
+            uses: vec![KeyUse {
+                keys: vec!["API_TOKEN".into()],
+                host: "api.example.com".into(),
+                action: "swapped".into(),
+                reason: None,
+                requests: 3,
+            }],
         }
     }
 

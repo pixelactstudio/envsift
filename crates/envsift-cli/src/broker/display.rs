@@ -42,11 +42,7 @@ pub fn shorten(text: &str, limit: usize) -> String {
 
 /// `A, B and 3 more`.
 pub fn names(names: &[String]) -> String {
-    let shown: Vec<&str> = names
-        .iter()
-        .take(MAX_NAMES)
-        .map(String::as_str)
-        .collect();
+    let shown: Vec<&str> = names.iter().take(MAX_NAMES).map(String::as_str).collect();
     let shown = shown.join(", ");
     match names.len().saturating_sub(MAX_NAMES) {
         0 => shown,

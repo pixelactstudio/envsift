@@ -253,7 +253,9 @@ impl Approvals {
                 let message = format!("request `{id}` changed after you saw it");
                 return Err(failed(CHANGED, message)
                     .why("your answer was for another question, so it does not count")
-                    .next_step(format!("look at it again with `envsift agent approve {id}`")));
+                    .next_step(format!(
+                        "look at it again with `envsift agent approve {id}`"
+                    )));
             }
             Some(_) => {}
         }
@@ -345,9 +347,8 @@ impl Approvals {
     /// after it was answered, the existing request is returned.
     pub(super) fn ask(&self, question: Question, fingerprint: &str) -> Result<Request, CliError> {
         let current = self.current();
-        let is_same = |request: &&Request| {
-            request.fingerprint == fingerprint && request.question == question
-        };
+        let is_same =
+            |request: &&Request| request.fingerprint == fingerprint && request.question == question;
         if let Some(known) = current.iter().find(is_same) {
             return Ok(known.clone());
         }
