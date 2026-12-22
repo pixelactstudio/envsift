@@ -195,7 +195,7 @@ impl From<&EnvFile> for EnvFileSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PerFile {
-    /// Whether the file sets the variable.
+    /// Whether the file sets the variable. Reports of version 1 also have the files that do not.
     pub present: bool,
     /// Salted fingerprint of a non-empty value; equal values have equal fingerprints within
     /// one report.
@@ -580,9 +580,11 @@ fn variables(facts: &Facts<'_>, fingerprinter: &Fingerprinter) -> Vec<Variable> 
         let mut secret_like = rules.is_secret_name(name);
         let mut per_file = BTreeMap::new();
         for (file, entries) in files.iter().zip(&entries_by_file) {
-            let entry = entries.get(name).copied();
-            secret_like |= entry.is_some_and(|entry| is_secret_like(name, &entry.value));
-            per_file.insert(file.path.clone(), describe(name, entry, fingerprinter));
+            // Only the files that have it: every name times every file is too much.
+            if let Some(entry) = entries.get(name) {
+                secret_like |= is_secret_like(name, &entry.value);
+                per_file.insert(file.path.clone(), describe(name, entry, fingerprinter));
+            }
         }
         let mentions = inventory.mentions(name);
         let mentions = mentions.filter(|it| facts.runs(it.package));
@@ -608,15 +610,7 @@ fn variables(facts: &Facts<'_>, fingerprinter: &Fingerprinter) -> Vec<Variable> 
 
 /// What the report says about one assignment: its shape and fingerprint, never the value or a
 /// part of it.
-fn describe(name: &str, entry: Option<&Entry>, fingerprinter: &Fingerprinter) -> PerFile {
-    let Some(entry) = entry else {
-        return PerFile {
-            present: false,
-            fingerprint: None,
-            shape: None,
-            line: None,
-        };
-    };
+fn describe(name: &str, entry: &Entry, fingerprinter: &Fingerprinter) -> PerFile {
     let value = entry.value.as_str();
     let fingerprint = (!value.is_empty()).then(|| fingerprinter.fingerprint(value));
     let mut shape = shape(name, value);
@@ -728,7 +722,7 @@ mod tests {
         let in_env = &token.per_file[".env"];
         assert_eq!(in_env.line, Some(1));
         assert_eq!(in_env.shape.as_ref().unwrap().length, 40);
-        assert!(!token.per_file[".env.production"].present);
+        assert!(!token.per_file.contains_key(".env.production"));
 
         let shared = report.variable("SHARED").unwrap();
         let base = shared.per_file[".env"].fingerprint.as_deref();
@@ -739,7 +733,7 @@ mod tests {
         assert_eq!(empty.fingerprint, None);
 
         let unset = report.variable("UNSET").unwrap();
-        assert_eq!(unset.per_file.len(), 3);
+        assert_eq!(unset.per_file.len(), 0);
         assert_eq!(unset.status, Some(Status::Missing));
         let id = "missing-in-example:.env.example:UNSET";
         assert!(report.findings.iter().any(|finding| finding.id == id));

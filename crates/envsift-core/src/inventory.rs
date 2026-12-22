@@ -10,7 +10,7 @@ mod status;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use aho_corasick::AhoCorasick;
 use ignore::{WalkBuilder, WalkState};
@@ -95,6 +95,8 @@ pub struct Inventory {
     runs_in: Vec<Vec<usize>>,
     /// For each app the assignment it gets for each name.
     sources: Vec<BTreeMap<String, Place>>,
+    /// What the code says about the names it reads, once somebody asked for all of them.
+    needs: OnceLock<BTreeMap<String, Need>>,
 }
 
 impl Inventory {
@@ -128,6 +130,7 @@ impl Inventory {
             team: team_names(&workspace),
             turbo: Turbo::read(&workspace),
             sources: status::sources(&workspace),
+            needs: OnceLock::new(),
             workspace,
             usages: scanned.usages,
             files_scanned: scanned.files_scanned,
@@ -315,7 +318,24 @@ impl Inventory {
 
     /// What the code says about which of `names` it needs to start. See [`needs::find`].
     pub fn needs(&self, names: &BTreeSet<String>) -> BTreeMap<String, Need> {
-        needs::find(&self.workspace.root, &self.usages, names, &[])
+        let is_read = |name: &String| self.by_name.contains_key(name);
+        let Some(known) = self.needs.get().filter(|_| names.iter().all(is_read)) else {
+            return needs::find(&self.workspace.root, &self.usages, names, &[]);
+        };
+        let found = names.iter().filter_map(|name| known.get_key_value(name));
+        found
+            .map(|(name, need)| (name.clone(), need.clone()))
+            .collect()
+    }
+
+    /// Whether the code can do without `name`: a schema calls it optional or has a default. An
+    /// empty line for it in an env file would take the place of the default.
+    pub fn is_optional(&self, name: &str) -> bool {
+        let needs = self.needs.get_or_init(|| {
+            let names: BTreeSet<String> = self.by_name.keys().cloned().collect();
+            needs::find(&self.workspace.root, &self.usages, &names, &[])
+        });
+        needs.get(name).is_some_and(|need| !need.required)
     }
 
     /// The first place in the code that has `name` as a word. Finds names that the scanner does
@@ -650,6 +670,26 @@ mod tests {
         assert_eq!(inventory.template_for("SHARED"), api);
         assert!(!is_documented(&inventory, "NEW"));
         assert_eq!(inventory.template_for("NEW"), web);
+    }
+
+    #[test]
+    fn a_name_with_a_default_does_not_belong_in_a_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = "z.object({\n  API_KEY: z.string(),\n  LIMIT: z.number().default(5),\n})\n\
+                      .parse(process.env);\nuse(process.env.API_KEY, process.env.LIMIT);\n";
+        fs::write(dir.path().join("env.ts"), schema).unwrap();
+        let inventory = Inventory::read(dir.path()).unwrap();
+        let is_undocumented = |name: &str| {
+            let readers = inventory.readers(name);
+            inventory.is_undocumented(name, &readers)
+        };
+        assert!(is_undocumented("API_KEY"));
+        assert!(!is_undocumented("LIMIT"));
+        assert!(inventory.is_optional("LIMIT"));
+        // The same answer as without the names that were asked for before.
+        let names = BTreeSet::from(["API_KEY".to_owned(), "LIMIT".to_owned()]);
+        let fresh = Inventory::read(dir.path()).unwrap();
+        assert_eq!(inventory.needs(&names), fresh.needs(&names));
     }
 
     #[test]

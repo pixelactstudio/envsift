@@ -12,6 +12,9 @@ use crate::ui::{
 /// Findings without a command that are written out.
 const FINDINGS: usize = 6;
 
+/// Env files named for each app.
+const LOADED: usize = 2;
+
 /// The page for a report.
 pub fn page(report: &Report) -> Page {
     let mut page = Page::new();
@@ -49,7 +52,7 @@ fn not_set_up(report: &Report) -> Callout {
     let callout = Callout::new(Tone::Info, "Not set up yet");
     let has_template = report.env_files.iter().any(|file| file.example);
     if has_template {
-        let detail = "There is no env file with values, so the report cannot say what is missing.";
+        let detail = "No app has its env file yet, so the report cannot say what is missing.";
         let step = "makes one and asks for what the code needs";
         callout.detail(detail).next_step("envsift setup", step)
     } else {
@@ -127,8 +130,12 @@ fn apps(apps: &[AppSummary]) -> Table {
         let files = if is_waiting {
             dim("no env file yet")
         } else {
-            let files = app.env_files.iter().map(Text::from);
-            Text::join(files, ", ")
+            let files = app.env_files.iter().take(LOADED).map(Text::from);
+            let shown = Text::join(files, ", ");
+            match app.env_files.len().saturating_sub(LOADED) {
+                0 => shown,
+                left => shown + dim(format!(" +{left}")),
+            }
         };
         let without_value = match app.without_value {
             0 => dim("-"),

@@ -151,12 +151,13 @@ impl Inventory {
         })
     }
 
-    /// Whether `name` belongs in a template: people have to set it, for code or for a config
-    /// file.
+    /// Whether `name` belongs in a template: people have to set it, for code that cannot do
+    /// without or for a config file.
     pub fn belongs_in_template(&self, name: &str, readers: &[Reader<'_>]) -> bool {
         automatic::set_by(name).is_none()
             && !readers.is_empty()
             && (self.is_read(name, readers) || !self.set_in(name).is_empty())
+            && !self.is_optional(name)
     }
 
     /// Whether `name` belongs in a template and is in none.
