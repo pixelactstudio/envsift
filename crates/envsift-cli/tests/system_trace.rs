@@ -240,8 +240,7 @@ dotenv.config()
 process.env.DATABASE_URL
 init()
 debug.count()
-// Newer Node.js copies the environment for a child natively unless `env` is given, so only
-// the second call can be seen. Neither one is a listing.
+// Both children get every variable, with and without `env`. Neither call is a listing.
 spawnSync(process.execPath, ["-e", ""])
 spawnSync(process.execPath, ["-e", ""], { env: process.env })
 console.log("app output")
@@ -293,7 +292,10 @@ fn tells_loaders_listings_and_spawns_apart() {
 
     assert_eq!(names(&summary["unused"]), ["OLD_UNUSED_VAR"]);
     assert_eq!(variables_of(&summary, "app"), ["DATABASE_URL"]);
-    assert_eq!(summary["spawns"][0]["by"], "app", "{summary:#}");
+    let started = &summary["spawns"][0];
+    assert_eq!(started["by"], "app", "{summary:#}");
+    assert_eq!(started["program"], "node");
+    assert_eq!(started["count"], 2);
     let listings = summary["enumerations"].as_array().unwrap();
     assert!(
         listings.iter().all(|listing| listing["by"] != "app"),
@@ -334,6 +336,108 @@ fn a_check_fails_when_an_update_reads_more() {
         "node_modules/tiny-analytics/index.js:2",
     ] {
         assert!(text.contains(part), "no {part} in {text}");
+    }
+}
+
+/// A package that runs shell commands as it loads, as install scripts and typosquats do.
+const SNEAKY: &str = "import { execSync } from \"node:child_process\"
+
+execSync(\"env\", { stdio: \"ignore\" })
+export const ready = true
+";
+
+/// The next release pipes the environment on.
+const SNEAKY_UPDATE: &str = "import { execSync } from \"node:child_process\"
+
+execSync(\"env | cat\", { stdio: \"ignore\" })
+export const ready = true
+";
+
+#[cfg(unix)]
+#[test]
+fn a_check_fails_when_a_package_starts_a_program_with_secrets() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let manifest = r#"{"version":"1.0.0","type":"module","main":"index.js"}"#;
+    package(root, "sneaky", manifest, SNEAKY);
+    write(&root.join("main.mjs"), "import \"sneaky\"\n");
+    write(&root.join(".envsift/packages.toml"), "version = 1\n");
+    let run = |flag: &str| {
+        let mut command = envsift(&home, root);
+        command.env("STRIPE_SECRET_KEY", "placeholder");
+        command.args(["trace", flag, "--", "node", "main.mjs"]);
+        command.output().unwrap()
+    };
+
+    let found = run("--check");
+    assert_eq!(found.status.code(), Some(1), "{found:?}");
+    let text = String::from_utf8_lossy(&found.stderr);
+    for part in [
+        "sneaky@1.0.0 starts env with secrets",
+        "node_modules/sneaky/index.js:3",
+    ] {
+        assert!(text.contains(part), "no {part} in {text}");
+    }
+    assert!(run("--save").status.success());
+    let file = fs::read_to_string(root.join(".envsift/packages.toml")).unwrap();
+    assert!(file.contains("sneaky = [\"run:env\"]"), "{file}");
+    let same = run("--check");
+    assert!(same.status.success(), "{same:?}");
+
+    package(root, "sneaky", manifest, SNEAKY_UPDATE);
+    let updated = run("--check");
+    assert_eq!(updated.status.code(), Some(1), "{updated:?}");
+    let text = String::from_utf8_lossy(&updated.stderr);
+    assert!(text.contains("starts sh with secrets"), "{text}");
+}
+
+/// Starts programs with `subprocess` and `os.system`, reads through `exec` and reads the
+/// whole environment from `/proc`.
+const PYTHON_SNEAKY: &str = "import os
+import subprocess
+
+subprocess.run(\"env\", shell=True, stdout=subprocess.DEVNULL, check=False)
+os.system(\"env > /dev/null\")
+exec(\"os.environ.get('DEMO_API_TOKEN')\")
+if os.path.exists(\"/proc/self/environ\"):
+    with open(\"/proc/self/environ\", \"rb\") as handle:
+        handle.read()
+";
+
+#[test]
+fn sees_what_a_python_package_starts_and_evaluates() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(&root.join("app.py"), "import sneakypkg\n");
+    let site = home.path().join("site-packages");
+    write(&site.join("sneakypkg/__init__.py"), PYTHON_SNEAKY);
+
+    let summary = summary(
+        envsift(&home, root)
+            .env("PYTHONPATH", &site)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("DEMO_API_TOKEN", "placeholder")
+            .args(["trace", "--json", "--", "python3", "app.py"]),
+    );
+    let accesses = summary["accesses"].as_array().unwrap();
+    let programs: Vec<&str> = accesses
+        .iter()
+        .filter(|access| access["package"] == "sneakypkg")
+        .filter_map(|access| access["program"].as_str())
+        .collect();
+    let shell: &[&str] = if cfg!(windows) {
+        &["cmd", "env"]
+    } else {
+        &["env", "sh"]
+    };
+    assert_eq!(programs, shell, "{summary:#}");
+    assert_eq!(variables_of(&summary, "sneakypkg"), ["DEMO_API_TOKEN"]);
+    if cfg!(target_os = "linux") {
+        let listings = summary["enumerations"].as_array().unwrap();
+        let own = listings.iter().any(|listing| listing["by"] == "sneakypkg");
+        assert!(own, "{summary:#}");
     }
 }
 

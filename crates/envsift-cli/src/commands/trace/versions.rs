@@ -56,6 +56,7 @@ mod tests {
             runtime,
             variable: None,
             env_file: None,
+            program: None,
             unexpected: true,
             count: 1,
             file: Some(file.to_owned()),

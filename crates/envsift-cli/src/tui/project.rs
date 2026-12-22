@@ -341,8 +341,7 @@ pub fn read(start: &Path, report: &dyn Fn(Project) -> bool) -> Result<(), CliErr
     if !report(project) || open.is_empty() {
         return Ok(());
     }
-    let mut needs = needs::find(&workspace.root, &open)
-        .map_err(|error| CliError::Usage(error.to_string()))?;
+    let mut needs = needs::find(&workspace.root, &code.scanned.usages, &open, &[]);
     needs.retain(|_, need| need.required);
     if !needs.is_empty() {
         report(build(&workspace, start, Some(&code), &needs));

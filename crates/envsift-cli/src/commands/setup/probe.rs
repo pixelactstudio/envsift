@@ -11,7 +11,7 @@ use envsift_core::schema::{is_loopback, split_url};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::plan::{ComposeFile, Plan, present};
+use super::plan::{ComposeFile, Plan, read_files};
 use crate::error::CliError;
 
 /// How long a local service may take to accept a connection.
@@ -63,9 +63,8 @@ pub struct Check {
 
 /// Checks the addresses in the env file and the files loaded over it.
 pub fn check(plan: &Plan) -> Result<Vec<Check>, CliError> {
-    let mut files = present(&plan.target)?;
-    // The files that are loaded over `.env` win.
-    files.sort_by_key(|(file, _)| file == ".env");
+    // The strongest file comes first, so the first value counts.
+    let files = read_files(&plan.repository, &plan.loaded)?;
     let mut values: Vec<(String, Zeroizing<String>)> = Vec::new();
     for (name, value) in files.into_iter().flat_map(|(_, values)| values) {
         if !value.is_empty() && !values.iter().any(|(known, _)| *known == name) {
@@ -152,8 +151,8 @@ fn start_command(port: u16, composes: &[ComposeFile]) -> Option<String> {
                 .iter()
                 .any(|mapping| mapping.host == Some(port))
         })?;
-        // Docker finds the files without `.dev` itself.
-        let flag = if file.name.contains(".dev.") {
+        // Docker finds the files of this folder without `.dev` itself.
+        let flag = if file.name.contains(".dev.") || file.name.contains('/') {
             format!("-f {} ", file.name)
         } else {
             String::new()
@@ -187,7 +186,7 @@ mod tests {
         };
         let text = format!("services:\n  db:\n    image: postgres\n    ports: ['{closed}:5432']\n");
         let composes = [ComposeFile {
-            name: "compose.dev.yaml",
+            name: "compose.dev.yaml".to_owned(),
             services: compose::parse(&text, &|_: &str| None).unwrap(),
         }];
         let values = values(&[

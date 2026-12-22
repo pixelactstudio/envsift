@@ -31,8 +31,12 @@ pub fn write_public(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 }
 
 fn writing(path: &Path, error: io::Error) -> CliError {
-    // `./.env` is `.env` to everybody.
-    let path = path.strip_prefix(".").unwrap_or(path);
+    // `./.env` is `.env` to everybody, and so is the full path in this folder.
+    let here = std::env::current_dir().unwrap_or_default();
+    let path = path
+        .strip_prefix(".")
+        .or_else(|_| path.strip_prefix(&here))
+        .unwrap_or(path);
     CliError::io(format!("writing {}", path.display()), error)
 }
 

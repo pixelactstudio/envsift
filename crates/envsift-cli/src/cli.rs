@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 
 use crate::commands::{
-    agent, chaos, check, completions, drift, exec, exposed, guard, key, mask, mcp, open, panic,
-    report, scan, send, setup, team, telemetry, trace, why,
+    agent, check, completions, drift, exec, exposed, guard, key, mask, mcp, open, panic, report,
+    scan, send, setup, team, telemetry, trace, why,
 };
 
 /// Understand, share and protect your env, without trusting a server.
@@ -92,8 +92,6 @@ pub enum Command {
     Drift(drift::DriftArgs),
     /// Check a pull request for new variables missing from `.env.example`.
     Check(check::CheckArgs),
-    /// Remove one variable at a time to learn which ones your app needs.
-    Chaos(chaos::ChaosArgs),
     /// Show or change anonymous usage telemetry.
     Telemetry(telemetry::TelemetryArgs),
     /// Print shell completions.
@@ -124,7 +122,6 @@ impl Command {
             Self::Setup(_) => "setup",
             Self::Drift(_) => "drift",
             Self::Check(_) => "check",
-            Self::Chaos(_) => "chaos",
             Self::Telemetry(args) => args.command.name(),
             Self::Completions(_) => "completions",
         }

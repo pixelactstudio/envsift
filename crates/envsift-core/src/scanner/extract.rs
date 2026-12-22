@@ -234,7 +234,10 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
     // What a source file with env reads has somewhere.
     (
         Group::Marker,
-        "env|Env|ENV|onfigService|validationSchema|BaseSettings|decouple",
+        concat!(
+            r"env\b|Env\b|ENV|environ\b|GetEnvironmentVariable",
+            r"|onfigService|validationSchema|BaseSettings|decouple"
+        ),
         Unknown,
     ),
     (Group::JsObject, r"\bprocess\s*(?:\?\s*)?\.\s*env\b", Server),
@@ -483,6 +486,8 @@ static COMPILED: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
 fn compile(pattern: &str) -> Regex {
     // Every pattern is a constant above and `every_pattern_compiles` covers all of them.
     let pattern = pattern.replace("{name}", NAME_GROUP);
+    // Unicode word boundaries are slow in text that is not plain ASCII, and no name needs them.
+    let pattern = pattern.replace(r"\b", r"(?-u:\b)");
     Regex::new(&pattern).expect("scanner patterns are valid")
 }
 
@@ -688,14 +693,15 @@ fn yaml_block_lines<'a>(lines: &[(usize, &'a str)], key: &str) -> Vec<(usize, &'
     let header = format!("{key}:");
     let mut found = Vec::new();
     for (index, (_, line)) in lines.iter().enumerate() {
-        let content = line.trim();
-        let content = content.strip_prefix("- ").unwrap_or(content);
+        let content = line.trim_start();
+        let content = content.strip_prefix("- ").map_or(content, str::trim_start);
         let rest = content.strip_prefix(&header).map(str::trim);
         // `env: &shared` opens a block too.
         if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('&')) {
             continue;
         }
-        let base = indent(line);
+        // In `- env:` the block belongs to the key, not to the dash.
+        let base = line.len() - content.len();
         let mut item_indent = None;
         for &(offset, body_line) in &lines[index + 1..] {
             let body_indent = indent(body_line);
@@ -868,6 +874,29 @@ mod tests {
     #[test]
     fn every_pattern_compiles() {
         assert_eq!(COMPILED.len(), PATTERNS.len());
+    }
+
+    #[test]
+    fn only_reads_files_with_a_marker() {
+        let marked = [
+            "process.env",
+            "option_env!",
+            "NodeJS.ProcessEnv",
+            "createEnv(",
+            "os.LookupEnv(",
+            "os.Getenv(",
+            "os.environ[",
+            "$_ENV[",
+            "Environment.GetEnvironmentVariable(",
+            "System.fetch_env!(",
+        ];
+        for text in marked {
+            assert!(group_matches(Group::Marker, text), "{text}");
+        }
+        assert!(!group_matches(
+            Group::Marker,
+            "the environment of an envelope"
+        ));
     }
 
     #[test]
@@ -1147,10 +1176,16 @@ jobs:
           F: ${{ env.key-1 }}${{ secrets.G || secrets.H }}
           I: |
             else: 1
+      - env:
+          J: 1
+        with:
+          other: 1
+      - with:
+          script: 1
 "#;
         let mut all = names(".github/workflows/ci.yml", text);
         all.sort();
-        assert_eq!(all, ["A", "B", "C", "D", "E", "F", "G", "H", "I"]);
+        assert_eq!(all, ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]);
     }
 
     #[test]

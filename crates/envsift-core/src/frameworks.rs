@@ -124,6 +124,12 @@ impl Framework {
             .collect()
     }
 
+    /// Whether a file of the load order is loaded alone: once it exists, the files after it do
+    /// not count. Wrangler reads no `.env` next to a `.dev.vars`.
+    pub fn loads_alone(&self, file: &str) -> bool {
+        self.exclusive || file.starts_with(".dev.vars")
+    }
+
     /// The public prefix of `name` in this framework, if any.
     pub fn public_prefix(&self, name: &str) -> Option<&str> {
         self.public_prefixes
@@ -353,7 +359,7 @@ pub fn resolve_with(
     let mode = mode.unwrap_or(&framework.default_mode).to_owned();
     let at_root = |path: &str| files.iter().find(|file| file.path == path);
     let mut candidates = Vec::new();
-    let mut loaded_one = false;
+    let mut alone: Option<String> = None;
     let paths = framework.files_for(&mode);
     for (template, path) in framework.load_order.iter().zip(paths) {
         if mode == NO_MODE && template.contains(MODE_PLACEHOLDER) {
@@ -364,10 +370,10 @@ pub fn resolve_with(
             CandidateStatus::Skipped(format!("{path} is not loaded in the test mode"))
         } else if file.is_none() {
             CandidateStatus::Missing
-        } else if framework.exclusive && loaded_one {
-            CandidateStatus::NotLoaded(format!("{} loads only one env file", framework.name))
+        } else if let Some(only) = &alone {
+            CandidateStatus::NotLoaded(format!("{} loads only {only}", framework.name))
         } else {
-            loaded_one = true;
+            alone = framework.loads_alone(&path).then(|| path.clone());
             CandidateStatus::Loaded
         };
         let entry = file.and_then(|file| file.document.get(variable)).cloned();
@@ -561,6 +567,29 @@ mod tests {
             assert_eq!(winner(&resolution), Some(file), "{id}");
             assert_eq!(resolution.candidates[0].file, file, "{id}");
         }
+    }
+
+    #[test]
+    fn wrangler_merges_env_files_without_dev_vars() {
+        let wrangler = framework("cloudflare-workers").unwrap();
+        let dir = project(&[
+            (".env", "A=base\nB=base\n"),
+            (".env.local", "A=local\n"),
+            (".env.staging", "A=staging\n"),
+        ]);
+        let files = discover(dir.path()).unwrap();
+        let find = |name: &str, mode: Option<&str>| resolve_with(wrangler, &files, name, mode);
+        assert_eq!(winner(&find("A", None)), Some(".env.local"));
+        assert_eq!(winner(&find("B", None)), Some(".env"));
+        assert_eq!(winner(&find("A", Some("staging"))), Some(".env.staging"));
+
+        write(dir.path(), ".dev.vars", "A=vars\n");
+        let files = discover(dir.path()).unwrap();
+        assert_eq!(
+            winner(&resolve_with(wrangler, &files, "A", None)),
+            Some(".dev.vars")
+        );
+        assert_eq!(winner(&resolve_with(wrangler, &files, "B", None)), None);
     }
 
     #[test]

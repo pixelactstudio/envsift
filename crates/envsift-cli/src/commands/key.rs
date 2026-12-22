@@ -15,8 +15,7 @@ use envsift_crypto::identity::{generate, identity_file_text, public_key_of_file_
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::setup::EXAMPLE_FILES;
-use super::{CommandResult, Context};
+use super::{CommandResult, Context, setup};
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, write_private};
@@ -136,10 +135,7 @@ pub fn run_init(ctx: &Context, args: &InitArgs) -> CommandResult {
     let status = create(ctx, args.force)?;
     let out = ctx.output;
     out.note("\n`envsift init` is now called `envsift key`.");
-    if EXAMPLE_FILES
-        .iter()
-        .any(|name| ctx.root.join(name).is_file())
-    {
+    if setup::example_file(&ctx.root).is_some() {
         out.next_step("envsift setup", "fills in .env from the example file");
     }
     Ok(status)

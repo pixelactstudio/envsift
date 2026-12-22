@@ -88,7 +88,7 @@ fn errors_are_json_with_the_json_flag() {
 
     let (error, stderr) = json_error(&project, &["scan", "--detials", "--json"], 2);
     assert_eq!(error["next"], "did you mean `--details`?");
-    assert_eq!(error["usage"], "envsift scan [OPTIONS]");
+    assert_eq!(error["usage"], "envsift scan [OPTIONS] [NAME]...");
     assert_says_the_same(&error, &stderr);
 
     let (error, stderr) = json_error(&project, &["--json"], 2);

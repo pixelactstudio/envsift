@@ -12,6 +12,7 @@ use envsift_core::trace::{Access, Runtime};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
+use crate::share::files::write_public;
 
 /// Where the allow file lives unless a path is given.
 pub const DEFAULT_ALLOW_FILE: &str = ".envsift/packages.toml";
@@ -19,12 +20,16 @@ pub const DEFAULT_ALLOW_FILE: &str = ".envsift/packages.toml";
 /// Entry that lets a package see every variable: list them, or open an env file.
 const ANY: &str = "*";
 
+/// Prefix of an entry that lets a package start a program with secrets.
+const RUN: &str = "run:";
+
 /// Version of the file format.
 const VERSION: u32 = 1;
 
 const HEADER: &str = "\
 # Which package may read which variable. `envsift trace --check` fails on anything
-# else; `--save` adds what a run did. \"*\" lets a package see them all.
+# else; `--save` adds what a run did. \"*\" lets a package see them all, and
+# \"run:NAME\" lets it start the program NAME with secrets.
 # Saving rewrites this file, so comments are not kept.
 ";
 
@@ -87,12 +92,7 @@ impl AllowFile {
             kind: "allow_file",
             message: format!("could not write the allow file: {error}"),
         })?;
-        let context = format!("could not write {}", path.display());
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder).map_err(|error| CliError::io(context.clone(), error))?;
-        }
-        let text = format!("{HEADER}\n{body}");
-        fs::write(path, text).map_err(|error| CliError::io(context, error))
+        write_public(path, format!("{HEADER}\n{body}").as_bytes())
     }
 
     fn packages(&self, runtime: Runtime) -> &Packages {
@@ -106,10 +106,7 @@ impl AllowFile {
     /// Whether the file allows what `access` did.
     pub fn allows(&self, access: &Access) -> bool {
         let names = self.packages(access.runtime).get(&access.package);
-        names.is_some_and(|names| {
-            let variable = access.variable.as_ref();
-            names.contains(ANY) || variable.is_some_and(|name| names.contains(name))
-        })
+        names.is_some_and(|names| names.contains(ANY) || names.contains(&entry_for(access)))
     }
 
     /// Allows what `access` did from now on.
@@ -120,12 +117,11 @@ impl AllowFile {
             &mut self.npm
         };
         let names = packages.entry(access.package.clone()).or_default();
-        match &access.variable {
-            None => *names = BTreeSet::from([ANY.to_owned()]),
-            Some(name) if !names.contains(ANY) => {
-                names.insert(name.clone());
-            }
-            Some(_) => {}
+        let entry = entry_for(access);
+        if entry == ANY {
+            *names = BTreeSet::from([entry]);
+        } else if !names.contains(ANY) {
+            names.insert(entry);
         }
     }
 
@@ -134,18 +130,24 @@ impl AllowFile {
         let mut unused = 0;
         for (runtime, packages) in [(Runtime::Node, &self.npm), (Runtime::Python, &self.python)] {
             for (package, names) in packages {
-                let seen: BTreeSet<&str> = accesses
+                let seen: BTreeSet<String> = accesses
                     .iter()
                     .filter(|access| access.runtime == runtime && &access.package == package)
-                    .map(|access| access.variable.as_deref().unwrap_or(ANY))
+                    .map(entry_for)
                     .collect();
-                unused += names
-                    .iter()
-                    .filter(|name| !seen.contains(name.as_str()))
-                    .count();
+                unused += names.difference(&seen).count();
             }
         }
         unused
+    }
+}
+
+/// The entry that allows `access`: a program, a variable, or all of them.
+fn entry_for(access: &Access) -> String {
+    match (&access.program, &access.variable) {
+        (Some(program), _) => format!("{RUN}{program}"),
+        (None, Some(variable)) => variable.clone(),
+        (None, None) => ANY.to_owned(),
     }
 }
 
@@ -159,6 +161,7 @@ mod tests {
             runtime: Runtime::Node,
             variable: variable.map(str::to_owned),
             env_file: None,
+            program: None,
             unexpected: false,
             count: 1,
             file: None,
@@ -201,6 +204,23 @@ mod tests {
         file.add(&access("debug", None));
         assert!(file.allows(&access("debug", Some("ANY_NAME"))));
         assert_eq!(file.unused_entries(&[access("debug", None)]), 1);
+    }
+
+    #[test]
+    fn allows_programs_by_name() {
+        let starts = |program: &str| Access {
+            program: Some(program.to_owned()),
+            ..access("esbuild", None)
+        };
+        let mut file = AllowFile::default();
+        file.add(&starts("esbuild"));
+        assert!(file.allows(&starts("esbuild")));
+        assert!(!file.allows(&starts("sh")));
+        assert!(!file.allows(&access("esbuild", None)));
+        assert_eq!(file.unused_entries(&[starts("esbuild")]), 0);
+        // Seeing every variable covers what a program would get.
+        file.add(&access("esbuild", None));
+        assert!(file.allows(&starts("sh")));
     }
 
     #[test]

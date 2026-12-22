@@ -9,7 +9,6 @@ use crate::output::Output;
 use crate::tui;
 
 pub mod agent;
-pub mod chaos;
 pub mod check;
 pub mod completions;
 pub mod drift;
@@ -21,6 +20,7 @@ pub mod mask;
 pub mod mcp;
 pub mod open;
 pub mod panic;
+pub mod project;
 pub mod report;
 pub mod scan;
 pub mod send;
@@ -67,7 +67,6 @@ pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
         Command::Setup(args) => setup::run(ctx, args),
         Command::Drift(args) => drift::run(ctx, args),
         Command::Check(args) => check::run(ctx, args),
-        Command::Chaos(args) => chaos::run(ctx, args),
         Command::Telemetry(args) => telemetry::run(ctx, args),
         Command::Completions(args) => completions::run(ctx, args),
     }

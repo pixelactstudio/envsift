@@ -1,8 +1,8 @@
 # GitHub Action
 
 The EnvSift action runs `envsift check` on pull requests. It finds environment variables that
-the changed files start to use and that are not documented in `.env.example`, `.env.schema` or
-the team files in `.envsift/`, and keeps one comment on the pull request up to date.
+the code starts to read and that are not documented in `.env.example`, `.env.schema` or the team
+files in `.envsift/`, and keeps one comment on the pull request up to date.
 
 Only variable names are read and posted. Values never leave the runner.
 
@@ -48,14 +48,30 @@ arm64) and verifies it against the release's `checksums.txt` before running it.
 The comment starts with the hidden marker `<!-- envsift-check -->`. Later runs edit that
 comment instead of adding new ones. It lists:
 
-- each new variable with the file and line of its first use and where it runs (server,
-  client, CI),
-- whether `.env.example` or a team file documents it,
+- each new variable that is not documented, with the example file it belongs in, the file and line
+  of its first use, where it runs (server, client) and whether the app stops without it,
+- new variables that are documented already,
+- names in example files that nothing reads any more, and new variables that `turbo.json` does not
+  list. They do not fail the step,
 - missing and extra variables on deploy platforms, when their tokens are set in the job
   environment (see `envsift drift`).
 
 The step fails (exit code 1) when a new variable is undocumented or a platform drifted. The same
-markdown goes to the job summary.
+markdown goes to the job summary, and the lines with new variables get annotations.
+
+## Several apps
+
+In a repository with several apps, one run covers all of them, and each variable is compared with
+the example file of the app that reads it. To give an app a step and a comment of its own, name it:
+
+```yaml
+      - uses: pixelactstudio/envsift@v1
+        with:
+          args: --app apps/web
+```
+
+The comment of such a run has its own marker, `<!-- envsift-check:apps/web -->`, so the runs do not
+overwrite each other.
 
 ## Platform drift
 

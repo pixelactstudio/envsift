@@ -63,6 +63,34 @@ fn in_terminal(project: &Project, args: &str, steps: &[(&str, &str)]) -> Output 
 }
 
 #[test]
+fn asks_which_app_when_there_are_several() {
+    let project = Project::empty();
+    project.write("package.json", r#"{ "workspaces": ["apps/*"] }"#);
+    for (app, port) in [("api", "4000"), ("web", "3000")] {
+        let manifest = format!(r#"{{ "name": "{app}", "scripts": {{ "dev": "vite" }} }}"#);
+        project.write(&format!("apps/{app}/package.json"), &manifest);
+        project.write(
+            &format!("apps/{app}/.env.example"),
+            &format!("PORT={port}\n"),
+        );
+    }
+    let run = in_terminal(
+        &project,
+        "setup",
+        &[
+            ("Which ones do you want to set up?", "web"),
+            ("apps/web/.env", " \r"),
+            ("Write these to apps/web/.env?", "\r"),
+        ],
+    );
+    let screen = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert!(screen.contains("1 variable, not set up yet"), "{screen}");
+    assert_eq!(project.read("apps/web/.env"), "PORT=3000\n");
+    assert!(!project.root.join("apps/api/.env").exists());
+}
+
+#[test]
 fn answers_are_saved_and_the_next_run_goes_on() {
     let project = Project::empty();
     project.write(

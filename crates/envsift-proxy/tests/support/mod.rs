@@ -31,6 +31,7 @@ pub const PAUSE: Duration = Duration::from_secs(3);
 
 /// What the server wants to hear before it acts as a company proxy.
 pub const COMPANY_USER: &str = "ann:secret";
+const COMPANY_REFUSAL: &[u8] = b"HTTP/1.1 407 Who are you\r\nContent-Length: 4\r\n\r\nstop";
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -82,6 +83,11 @@ impl Server {
     }
 }
 
+fn is_company_user(head: &str) -> bool {
+    let user = format!("Basic {}", STANDARD.encode(COMPANY_USER));
+    header(head, "proxy-authorization") == Some(user)
+}
+
 fn accept(
     mut socket: TcpStream,
     authority: &Authority,
@@ -92,12 +98,10 @@ fn accept(
     let mut read = socket.peek(&mut first).ok()?;
     if &first == b"CONNECT" {
         let head = read_bytes(&mut socket);
-        let user = format!("Basic {}", STANDARD.encode(COMPANY_USER));
-        let known = header(&head, "proxy-authorization") == Some(user);
+        let known = is_company_user(&head);
         requests.lock().unwrap().push(head);
         if !known {
-            let answer = b"HTTP/1.1 407 Who are you\r\nContent-Length: 4\r\n\r\nstop";
-            socket.write_all(answer).ok()?;
+            socket.write_all(COMPANY_REFUSAL).ok()?;
             return None;
         }
         socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").ok()?;
@@ -153,6 +157,10 @@ fn converse(stream: Box<dyn Duplex>, requests: &Mutex<Vec<String>>) -> std::io::
         let request = format!("{head}{}", String::from_utf8_lossy(&body));
         requests.lock().unwrap().push(request.clone());
         let out = stream.get_mut();
+        if path.starts_with("http://") && !is_company_user(&head) {
+            out.write_all(COMPANY_REFUSAL)?;
+            return out.flush();
+        }
         let length = request.len();
         match path {
             "/chunked" => {

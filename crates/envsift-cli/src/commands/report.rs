@@ -11,12 +11,12 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use clap::Args;
-use envsift_core::report::{Report, ReportBuilder, Trace, TraceLoad, TraceRead};
+use envsift_core::report::{Report, ReportBuilder, ReportError, Trace, TraceLoad, TraceRead};
 use envsift_core::trace;
 use tiny_http::{Header, Request, Response, Server};
 
 use super::exposed::{new_fingerprinter, scan_options};
-use super::scan::{plural, report_error};
+use super::scan::plural;
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::ops;
@@ -105,6 +105,18 @@ pub fn run(ctx: &Context, args: &ReportArgs) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     serve(ctx, args, &json)
+}
+
+/// Report errors as CLI errors: a bad root is a usage error.
+fn report_error(error: ReportError) -> CliError {
+    match error {
+        ReportError::EnvFiles(error) => CliError::Usage(error.to_string()),
+        ReportError::Scan(error) => CliError::Usage(error.to_string()),
+        ReportError::Fingerprint(error) => {
+            let source = io::Error::other(error);
+            CliError::io("could not create a fingerprint salt", source)
+        }
+    }
 }
 
 /// `Score 72 (C): 4 findings, 9 variables, 3 env files`.
