@@ -94,7 +94,10 @@ When a command needs approval, envsift asks the person who can give it:
 
 - **You, in your own terminal**: `envsift exec --env production -- npm run migrate` shows the
   command and asks `[y] once  [t] yes, for 15 minutes  [N] no`.
-- **An agent over MCP**: the client shows the question, when it supports elicitation.
+- **An agent over MCP**: the client shows the question, when it supports elicitation. Its answer
+  only counts when a known agent started `envsift mcp` itself. For everything else that speaks MCP,
+  and when Claude Code has a hook that answers such questions (`Elicitation`), envsift asks as for
+  an agent in a shell.
 - **An agent in a shell**: the command waits for up to 60 seconds. Answer in another terminal:
 
   ```sh
@@ -124,10 +127,27 @@ OpenCode, GitHub Copilot and others) or by a command that envsift itself runs. T
 
 ### CI and servers
 
-In a CI job nobody can answer, and the job has the keys on purpose. On GitHub Actions, GitLab,
-Buildkite, CircleCI, Azure Pipelines, Jenkins, TeamCity and Bitbucket, `exec` runs without asking.
-On a server or in a container, set `ENVSIFT_UNATTENDED=1`. `deny` still counts, and an agent is
-asked for approval there too.
+In a CI job or on a server nobody can answer, and the job has the keys on purpose. There, `exec`
+runs without asking when `ENVSIFT_UNATTENDED=1` or the variable of the CI service is set. `deny`
+still counts, and an agent is asked for approval there too.
+
+Any program can set a variable, so the variable alone is not enough. One of these has to confirm it:
+
+| Where              | What confirms it                                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| CI job             | The runner of GitHub Actions, Azure Pipelines, GitLab or Buildkite started the command.                                    |
+| Container          | The container was started with the variable (`docker run -e`, `environment:`, a Kubernetes `env`).                         |
+| Service of systemd | The unit sets the variable (`Environment=ENVSIFT_UNATTENDED=1`). User units and services such as cron or SSH do not count. |
+| Any other machine  | A person switched it on: `envsift agent unattended on`, once, in a terminal.                                               |
+
+On other CI services, start the job's container or the service of their agent with the variable.
+
+On a computer people work on, everything they or their agents start belongs to their login session,
+so envsift keeps asking there. When it cannot tell, it asks. `envsift agent unattended off` ends
+what `on` allowed.
+
+Someone who may start containers on a machine can start one with the variable. Access to Docker is
+access to everything on that machine, for an agent too.
 
 ## Running commands
 
@@ -218,8 +238,8 @@ time-limited human decision.
 - **Casual direct reads.** The deny rules stop Claude Code from reading `.env` files, `~/.ssh` and
   `~/.aws` with its file tools and with commands such as `cat`.
 - **Silent use of production or live keys.** They need a person, and the agent cannot answer for
-  that person by passing a flag, editing the policy, writing a grant file or opening a terminal of
-  its own.
+  that person by passing a flag, editing the policy, writing a grant file, opening a terminal of
+  its own, playing the MCP client or claiming to be a CI job.
 - **Untraceable use.** The audit log records which environment and which variables each run
   received.
 

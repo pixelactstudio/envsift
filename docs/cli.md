@@ -300,19 +300,21 @@ envsift agent approve [ID]
 envsift agent grant <ENV> [--minutes <MINUTES>]
 envsift agent trust
 envsift agent revoke [ENV]
+envsift agent unattended <on|off>
 envsift agent log [--limit <N>]
 ```
 
-| Subcommand | What it does                                                                                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init`     | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
-| `approve`  | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request.                                                                          |
-| `grant`    | Let agents use a protected environment, and live keys in it, for a limited time (default 15 minutes, at most 1440).                                                                                     |
-| `trust`    | Review rules in `.envsift/agent.toml` that give agents more access, and let them count.                                                                                                                 |
-| `revoke`   | Revoke the grant for one environment, or all grants.                                                                                                                                                    |
-| `log`      | Print the audit log of agent runs; `--limit` shows the last N entries, `--verbose` adds the variable names.                                                                                             |
+| Subcommand   | What it does                                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init`       | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
+| `approve`    | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request.                                                                          |
+| `grant`      | Let agents use a protected environment, and live keys in it, for a limited time (default 15 minutes, at most 1440).                                                                                     |
+| `trust`      | Review rules in `.envsift/agent.toml` that give agents more access, and let them count.                                                                                                                 |
+| `revoke`     | Revoke the grant for one environment, or all grants.                                                                                                                                                    |
+| `unattended` | Let commands that set `ENVSIFT_UNATTENDED=1` run without asking on this machine. Only needed on servers that envsift does not recognize, see [CI and servers](./agents.md#ci-and-servers).              |
+| `log`        | Print the audit log of agent runs; `--limit` shows the last N entries, `--verbose` adds the variable names.                                                                                             |
 
-`approve`, `grant` and `trust` only work for a person: in a terminal, and not when an agent or a
+`approve`, `grant`, `trust` and `unattended on` only work for a person: in a terminal, and not when an agent or a
 command run by envsift started them.
 
 Exit codes: 0; 2 for an invalid environment name, an unknown request, out-of-range `--minutes`, or
@@ -320,7 +322,7 @@ a grant for an environment that the policy denies; 3 when no person is there to 
 
 `--json`: `init` prints `{ changed }`, `approve` the waiting requests without asking (with an id,
 the answered request), `grant` the grant (`env`, `project`, `grantedAt`, `expiresAt`), `trust`
-`{ trusted }`, `revoke` `{ revoked }`, `log` the list of entries.
+`{ trusted }`, `revoke` `{ revoked }`, `unattended` `{ unattended }`, `log` the list of entries.
 
 ```sh
 envsift agent approve
@@ -348,10 +350,10 @@ log (names only).
 | `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values.                                             |
 | `--raw`                   | Leave the output alone and connect the command to your terminal. Only for a person, not agents. |
 
-| Variable                | Effect                                                                                                                  |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `ENVSIFT_APPROVAL_WAIT` | Seconds to wait for an approval from another terminal. Default: 60.                                                     |
-| `ENVSIFT_UNATTENDED`    | Set it to `1` on servers and in containers, where nobody can approve. See [CI and servers](./agents.md#ci-and-servers). |
+| Variable                | Effect                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `ENVSIFT_APPROVAL_WAIT` | Seconds to wait for an approval from another terminal. Default: 60.                                                                      |
+| `ENVSIFT_UNATTENDED`    | Set it to `1` where nobody can approve. It counts in CI jobs, containers and services, see [CI and servers](./agents.md#ci-and-servers). |
 
 Exit codes: the command's exit code; 2 when the environment does not exist; 3 when the policy
 denies it or nobody approved.
