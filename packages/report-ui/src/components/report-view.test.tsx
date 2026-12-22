@@ -264,6 +264,20 @@ describe("ReportView", () => {
     expect(screen.getByText("~/.zsh_history:1043")).toBeTruthy()
     expect(screen.getByText("2 places")).toBeTruthy()
   })
+
+  it("says what the search of the machine left out", () => {
+    const skipped = { tooLarge: 2, unreadable: 1, cutShort: false }
+    const machine = { findings: [], skipped }
+    render(<ReportView report={{ ...report, machine }} initialTab="machine" />)
+    expect(
+      screen.getByText("No exposed secrets found in what could be read.")
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        "Not checked: 2 files over the size limit, 1 path that cannot be read."
+      )
+    ).toBeTruthy()
+  })
 })
 
 describe("ReportView with a version 2 report", () => {

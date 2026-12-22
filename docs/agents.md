@@ -201,8 +201,9 @@ is a secret and a part of its name is `LIVE`, `PROD` or `PRODUCTION`.
 
 **Subfolders** follow the policies of the folders above them. When several files mention an
 environment, the strictest rule counts. An app of a monorepo can have a file of its own, which
-belongs to its folder. An agent that moves the folder leaves the rule behind, so put a rule that has
-to hold in any case at the root of the repository.
+belongs to its folder. It also counts for another app that loads an env file of that folder, through
+a link or `env_file:` in a compose file. An agent that moves the folder leaves the rule behind, so
+put a rule that has to hold in any case at the root of the repository.
 
 **Changes to the file** are treated differently, because an agent can edit it:
 
