@@ -6,6 +6,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::thread;
 
 use crate::error::CliError;
 use crate::share::failed;
@@ -52,6 +53,50 @@ impl Git {
             return Ok(output.stdout);
         }
         Err(failure(args, &output.stderr))
+    }
+
+    /// Stdout of a command that is given `input`.
+    pub fn fed(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CliError> {
+        let not_run = |error| CliError::io("could not run git", error);
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(not_run)?;
+        let stdin = child.stdin.take();
+        let output = thread::scope(|scope| {
+            // Written from a second thread: git answers while it still reads. When it stops
+            // early, the write fails and its status says why.
+            scope.spawn(move || stdin.map(|mut stdin| stdin.write_all(input)));
+            child.wait_with_output()
+        });
+        let output = output.map_err(not_run)?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        Err(failure(args, &output.stderr))
+    }
+
+    /// Stdout of a command that lists files, and the folders git says it could not open.
+    pub fn listing(&self, args: &[&str]) -> Result<(Vec<u8>, Vec<String>), CliError> {
+        let output = self
+            .command(args)
+            // The warnings are read below, so they must not be translated.
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| CliError::io("could not run git", error))?;
+        if !output.status.success() {
+            return Err(failure(args, &output.stderr));
+        }
+        let warnings = String::from_utf8_lossy(&output.stderr);
+        let unopened = warnings.lines().filter_map(|line| {
+            let rest = line.strip_prefix("warning: could not open directory '")?;
+            rest.rsplit_once("': ").map(|(folder, _)| folder.to_owned())
+        });
+        let unopened = unopened.collect();
+        Ok((output.stdout, unopened))
     }
 
     /// Hands the stdout of a command to `read` as it comes, for output too large to hold.
@@ -109,13 +154,40 @@ impl Git {
         self.text(args).ok()
     }
 
+    /// Stdout of the command `to`, fed with what the command `from` prints.
+    pub fn piped(&self, from: &[&str], to: &[&str]) -> Result<Vec<u8>, CliError> {
+        let not_run = |error| CliError::io("could not run git", error);
+        let mut first = self
+            .command(from)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(not_run)?;
+        let input = first.stdout.take().map_or_else(Stdio::null, Stdio::from);
+        let second = self.command(to).stdin(input).output();
+        let first = first.wait_with_output().map_err(not_run)?;
+        let second = second.map_err(not_run)?;
+        // A second command that failed also breaks the pipe of the first: report it first.
+        for (args, output) in [(to, &second), (from, &first)] {
+            if !output.status.success() {
+                return Err(failure(args, &output.stderr));
+            }
+        }
+        Ok(second.stdout)
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command
+            // A command that the config of the repository names, which must not run here.
+            .args(["-c", "core.fsmonitor=false"])
             .arg("-C")
             .arg(&self.dir)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
+            // A partial clone would fetch what it lacks from a remote that its config names,
+            // and start the program that talks to it.
+            .env("GIT_ALLOW_PROTOCOL", "none")
             // It would override the `-U0` that says which lines a commit adds.
             .env_remove("GIT_DIFF_OPTS")
             .stderr(Stdio::piped());
@@ -141,7 +213,7 @@ impl Blobs {
     /// The content of the blob `id`, or `None` when it is larger than `limit` bytes.
     pub fn read(&mut self, id: &str, limit: u64) -> Result<Option<Vec<u8>>, CliError> {
         self.request(id, limit)
-            .map_err(|error| CliError::io("could not read a staged file", error))
+            .map_err(|error| CliError::io("could not read a file from git", error))
     }
 
     fn request(&mut self, id: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {

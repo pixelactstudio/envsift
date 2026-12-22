@@ -117,7 +117,7 @@ pub struct Checked {
     pub files_checked: usize,
     /// Findings that `.guard-allow` lets through.
     pub allowed: usize,
-    /// Files that were not checked: binary, or too large.
+    /// What was not checked: binary or oversized files, and what cannot be read.
     pub skipped: Vec<String>,
 }
 
@@ -140,7 +140,7 @@ pub fn is_blocked_env_path(path: &str) -> bool {
     !is_team_path(path) && is_secret_env_file(file_name(path))
 }
 
-fn is_team_path(path: &str) -> bool {
+pub fn is_team_path(path: &str) -> bool {
     path.starts_with(".envsift/") || path.contains("/.envsift/")
 }
 
@@ -212,7 +212,7 @@ fn unread_env_file(path: String) -> Issue {
 
 /// The work tree, and the main one when this is a linked worktree: env files often live only
 /// there.
-fn worktrees(git: &Git) -> Vec<PathBuf> {
+pub fn worktrees(git: &Git) -> Vec<PathBuf> {
     let mut roots = vec![git.dir().to_path_buf()];
     let Some(common) = git.optional(&["rev-parse", "--git-common-dir"]) else {
         return roots;
@@ -693,17 +693,27 @@ pub fn check_tree(git: &Git, below: Option<&str>) -> Result<Checked, CliError> {
     let spec = below.map(|path| format!(":(literal){path}"));
     let mut args = vec!["ls-files", "-z", "-c", "-o", "--exclude-standard", "--"];
     args.extend(spec.as_deref());
-    let mut paths = nul_fields(&git.bytes(&args)?);
+    let (listed, unopened) = git.listing(&args)?;
+    let mut paths = nul_fields(&listed);
     // A file with a merge conflict is listed once per version.
     paths.dedup();
     let searcher = searcher(git, &HashSet::new());
     let allowed = AllowList::load(git.dir());
-    let mut checked = Checked::default();
+    let mut checked = Checked {
+        skipped: unopened,
+        ..Checked::default()
+    };
     for path in paths {
         let full = git.dir().join(&path);
         // Links are not followed: what they point to is checked where it is.
-        let Ok(meta) = fs::symlink_metadata(&full) else {
-            continue;
+        let meta = match fs::symlink_metadata(&full) {
+            Ok(meta) => meta,
+            // Still listed, but gone: a file that was deleted and not yet staged.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                checked.skipped.push(path);
+                continue;
+            }
         };
         if !meta.is_file() || is_team_path(&path) {
             continue;

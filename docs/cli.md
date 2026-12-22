@@ -824,7 +824,9 @@ It says a model provider has received a secret only when it is in a chat; what a
 configs, logs and file copies is listed apart. VS Code's local history is no AI tool's and only
 shows in the full scan. Tools change their formats, so finding nothing is not proof. Stores that
 cannot be read (compressed ones, Windsurf's chat files) are named, so they do not count as
-checked.
+checked. Files over the size limit, paths your user cannot read and a search that hit its file
+limit are counted too, and then there is no check mark for finding nothing. `--verbose` names the
+first of those paths.
 
 **The rest.** Shell profiles, shell and database client histories, cloud and package manager
 configs (`~/.aws/credentials`, `~/.npmrc`, `gh`, Terraform, gcloud, Azure, Stripe, Vercel,
@@ -849,9 +851,10 @@ sees everything in their own terminal.
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
 
-`--json`: `{ score, exposures, files, roots, ai, fakes }`. Each exposure has `locations`
-(`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`, `file`), `inUse`
-and `action`. For an agent: `{ secrets, seenByAi, places, severities, unreadableAiStores, note }`.
+`--json`: `{ score, exposures, files, roots, ai, fakes, skipped, skippedPaths }`. Each exposure
+has `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`,
+`file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
+`{ secrets, seenByAi, places, severities, unreadableAiStores, skipped, note }`.
 
 ```sh
 envsift exposed --ai
@@ -881,8 +884,8 @@ your hooks. `uninstall` removes only what envsift installed.
   values that only their name marks as secret, copies of other generated values, public browser
   keys, provider keys in tests and stories, and private keys, tokens and database URLs in tests or
   documentation. In lock files, translations and vendored code only provider keys and env copies
-  count; sample keys, ids and typed filler are left alone. UTF-16 files are read; files it cannot
-  check (binary, or over 10 MB) are named.
+  count; sample keys, ids and typed filler are left alone. UTF-16 files are read; what it cannot
+  check (binary, over 10 MB or unreadable) is named.
 - A false positive: `envsift guard allow <path>:<line>` writes it to `.guard-allow` with a
   fingerprint of the value, so that the same value in that file is let through and a new one is
   not. Commit the file. `envsift:allow` on a line works too, also in env files. `git commit
@@ -910,12 +913,23 @@ envsift guard scan
 
 ```text
 envsift panic [--file <PATH>] [-y]
+envsift panic done <VARIABLE>...
 ```
 
 For when an `.env` file was committed. Finds every env file (`.env*`, `*.env`, `.dev.vars*`) ever
-committed on any ref, lists the commits, authors and dates and the secrets in those blobs, prints
-the commands to purge them (`git filter-repo`, force-push, what collaborators must do), then walks
-you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored).
+committed on any ref or stash, including on branches that were merged and in merge commits, lists
+the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
+(`git filter-repo`, force-push, what collaborators must do), warning first when there are stashes,
+which a rewrite can delete, then walks you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
+shallow clone lacks older commits: `panic` says so instead of calling the history clean. It never
+fetches, so for a partial clone it says how many versions it could not read, and how to get them.
+
+For each file it also says, from this clone alone, which remote branches (as of the last fetch),
+tags and local branches still lead to it, which of them still have a secret in their files, and
+which leaked values an env file of yours still holds.
+
+`panic done <VARIABLE>` ticks a secret off the checklist, or `path:VARIABLE` for one file only,
+and warns when an env file still holds the committed value. An AI agent cannot run it.
 
 | Flag            | Effect                                                         |
 | --------------- | -------------------------------------------------------------- |
@@ -924,7 +938,9 @@ you through a rotation checklist with revoke links. Progress is saved in `.envsi
 
 Exit codes: 0 when no env file with real values is in history, 1 when one is.
 
-`--json`: `{ files, commands, checklist }`.
+`--json`: `{ files, commands, checklist, shallow }`. Each file has `unread`, `reach`
+(`{ pushed, tags, local, holding }`), and each of its `leaks` has `inUse`, the env file, when the
+value is still there.
 
 ```sh
 envsift panic --file .env.production
