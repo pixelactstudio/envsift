@@ -2,7 +2,9 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+use envsift_core::git;
 
 use super::files::{folder_of, name_in, read_optional, write_public};
 use crate::error::CliError;
@@ -99,11 +101,7 @@ pub(crate) fn git_ignores(root: &Path, name: &str) -> Option<bool> {
 
 /// Runs git in `root` and returns its exit code, or `None` without git.
 fn git(root: &Path, args: &[&str]) -> Option<i32> {
-    let status = Command::new("git")
-        // A command that the config of the repository names, which must not run here.
-        .args(["-c", "core.fsmonitor=false"])
-        .arg("-C")
-        .arg(root)
+    let status = git::command(root)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -115,6 +113,7 @@ fn git(root: &Path, args: &[&str]) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::process::Command;
 
     use super::*;
 

@@ -18,8 +18,9 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
+use envsift_core::git;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -929,9 +930,7 @@ pub fn github_repository(root: &Path, env: &dyn Fn(&str) -> Option<String>) -> O
     if let Some(repository) = env("GITHUB_REPOSITORY").filter(|repo| repo.contains('/')) {
         return Some(repository.trim().to_owned());
     }
-    let output = Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(root)
+    let output = git::command(root)
         .args(["remote", "get-url", "origin"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
