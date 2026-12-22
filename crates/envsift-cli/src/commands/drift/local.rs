@@ -48,7 +48,16 @@ impl Needed {
         let listed = listed(inventory, app, &own);
         let items = items(inventory, app)?;
         let mut names: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
-        names.extend(unseen(inventory, app, &items));
+        // An example file for several apps does not say which of them needs a name.
+        let folder = example(inventory, app).map(|(folder, _)| folder);
+        if app.is_none_or(|app| folder == Some(app.dir.as_str())) {
+            if names.is_empty() {
+                // The code can be in a language that the scanner does not know.
+                names.extend(items.iter().map(|item| item.name.as_str()));
+            } else {
+                names.extend(unseen(inventory, &items));
+            }
+        }
         let wanted = names.iter().chain(&listed).map(|name| (*name).to_owned());
         let wanted: BTreeSet<String> = wanted.collect();
         let needs = needs::find(root, &reads, &wanted, &others);
@@ -139,22 +148,11 @@ fn items(inventory: &Inventory, app: Option<&App>) -> Result<Vec<SchemaItem>, Cl
     Ok(schema.items)
 }
 
-/// Names in the example file of the app itself that the scanner does not find but that the code
-/// has as a word, for example as a string. One that is required in so many words always counts.
-/// A file for several apps does not say which of them needs such a name.
-fn unseen<'a>(
-    inventory: &Inventory,
-    app: Option<&App>,
-    items: &'a [SchemaItem],
-) -> BTreeSet<&'a str> {
-    let folder = example(inventory, app).map(|(folder, _)| folder);
-    if app.is_some_and(|app| folder != Some(app.dir.as_str())) {
-        return BTreeSet::new();
-    }
-    let items = items.iter();
-    let items: Vec<&SchemaItem> = items
-        .filter(|item| !inventory.mentions_name(&item.name))
-        .collect();
+/// Names in an example file that the scanner does not find but that the code has as a word, for
+/// example as a string. One that is required in so many words always counts.
+fn unseen<'a>(inventory: &Inventory, items: &'a [SchemaItem]) -> BTreeSet<&'a str> {
+    let is_unseen = |item: &&SchemaItem| !inventory.mentions_name(&item.name);
+    let items: Vec<&SchemaItem> = items.iter().filter(is_unseen).collect();
     let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
     let found = inventory.all_named_in_code(&names);
     let is_used = |item: &SchemaItem| {
@@ -431,6 +429,28 @@ mod tests {
         let all = needed(&inventory, None);
         assert_eq!(all.required, set(&["A"]));
         assert_eq!(all.optional, set(&["B"]));
+    }
+
+    #[test]
+    fn code_that_the_scanner_does_not_know_leaves_the_example() {
+        let api = (
+            "apps/api/package.json",
+            r#"{ "name": "api", "scripts": { "start": "dart run" } }"#,
+        );
+        let (_dir, inventory) = repository(&[
+            ROOT,
+            WEB,
+            api,
+            ("apps/web/index.js", "use(process.env.WEB_KEY);\n"),
+            ("apps/web/.env.example", "WEB_KEY=\nGONE=\n"),
+            ("apps/api/main.dart", "Platform.environment['API_KEY'];\n"),
+            ("apps/api/.env.example", "API_KEY=\n# optional\nREGION=\n"),
+        ]);
+        let api = needed(&inventory, Some("apps/api"));
+        assert_eq!(api.required, set(&["API_KEY"]));
+        assert_eq!(api.optional, set(&["REGION"]));
+        let web = needed(&inventory, Some("apps/web"));
+        assert_eq!(web.required, set(&["WEB_KEY"]));
     }
 
     #[test]
