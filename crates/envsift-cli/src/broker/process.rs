@@ -125,8 +125,9 @@ fn stream<O: Write + Send, E: Write + Send>(
         let out = stdout.map(|source| scope.spawn(move || pump(source, output, scrubber)));
         let err = stderr.map(|source| scope.spawn(move || pump(source, errors, scrubber)));
         let (running, ended) = mpsc::channel::<()>();
+        let pid = child.id();
         if let Some(screen) = &screen {
-            scope.spawn(move || screen.follow(&ended));
+            scope.spawn(move || screen.follow(pid, &ended));
         }
         let code = child::wait_for(&mut child, program, launch.is_locked);
         let pumps = [out, err].into_iter().flatten();
@@ -157,7 +158,7 @@ impl Screen {
         match *self {}
     }
 
-    fn follow(&self, _ended: &Receiver<()>) {
+    fn follow(&self, _pid: u32, _ended: &Receiver<()>) {
         match *self {}
     }
 }

@@ -10,7 +10,8 @@ use std::io::{self, IsTerminal};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::process::Command;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -85,8 +86,9 @@ impl Screen {
         &self.inner
     }
 
-    /// Keeps the size of the real terminal until `ended` closes.
-    pub fn follow(&self, ended: &Receiver<()>) {
+    /// Keeps the size of the real terminal, and an eye on the command `pid`, until `ended` closes.
+    pub fn follow(&self, pid: u32, ended: &Receiver<()>) {
+        let watcher = watch(pid);
         while ended.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
             let Ok(size) = tcgetwinsize(&self.real) else {
                 continue;
@@ -99,7 +101,26 @@ impl Screen {
                 .and_then(|()| tcgetpgrp(&self.real))
                 .and_then(|group| kill_process_group(group, Signal::WINCH));
         }
+        if let Ok(mut watcher) = watcher {
+            let _killed = watcher.kill();
+            let _status = watcher.wait();
+        }
     }
+}
+
+/// Ends the command `pid` when envsift gets killed. A write to a pipe that nobody reads would end
+/// it, but a write to a terminal that is gone only fails, and many programs ignore that.
+fn watch(pid: u32) -> io::Result<Child> {
+    Command::new("/bin/sh")
+        .args(["-c", "read -r end; kill -HUP \"$1\"", "sh"])
+        .arg(pid.to_string())
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Ctrl-C is for the command.
+        .process_group(0)
+        .spawn()
 }
 
 /// A new terminal: the end for envsift, and the end for the command.

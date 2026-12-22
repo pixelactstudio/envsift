@@ -206,6 +206,26 @@ fn a_command_sees_a_terminal_where_a_person_does() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_command_ends_when_envsift_is_killed() {
+    let project = Project::empty();
+    project.write(".env", "GREETING=hello\n");
+    // The shell goes on after a write that fails.
+    project.write(
+        "server.sh",
+        "echo $$ > pid; kill -KILL $PPID; while :; do echo line; sleep 0.1; done\n",
+    );
+    let line = format!(
+        "'{}' exec -- sh server.sh; sleep 2; \
+         grep -qs 'State:.[RSD]' /proc/$(cat pid)/status && echo still there; echo looked",
+        env!("CARGO_BIN_EXE_envsift")
+    );
+    let (_, shown) = project.shell_in_terminal(&line, "", |_| {});
+    assert!(shown.contains("looked"), "{shown}");
+    assert!(!shown.contains("still there"), "{shown}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn looser_rules_count_after_a_person_trusts_them() {
     let project = Project::empty();
     project.write(".env.production", "API_TOKEN=production-token-value\n");
