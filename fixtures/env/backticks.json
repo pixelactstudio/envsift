@@ -1,0 +1,13 @@
+{
+  "name": "backtick quotes",
+  "input": "QUOTES=`he said \"hi\", it's fine`\nLINES=`one\ntwo`\nNEXT=1",
+  "expected": {
+    "entries": [
+      { "key": "QUOTES", "value": "he said \"hi\", it's fine", "line": 1 },
+      { "key": "LINES", "value": "one\ntwo", "line": 2 },
+      { "key": "NEXT", "value": "1", "line": 4 }
+    ],
+    "issues": [],
+    "duplicateKeys": []
+  }
+}

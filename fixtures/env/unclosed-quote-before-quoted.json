@@ -1,0 +1,19 @@
+{
+  "name": "an unclosed quote does not end at the next opening quote",
+  "input": "BROKEN=\"never closed\nTOKEN=\"abc\"\nLAST=1",
+  "expected": {
+    "entries": [
+      { "key": "BROKEN", "value": "\"never closed", "line": 1 },
+      { "key": "TOKEN", "value": "abc", "line": 2 },
+      { "key": "LAST", "value": "1", "line": 3 }
+    ],
+    "issues": [
+      { "severity": "error", "line": 1, "key": "BROKEN" }
+    ],
+    "duplicateKeys": []
+  },
+  "node": {
+    "BROKEN": "never closed\nTOKEN=",
+    "TOKEN": null
+  }
+}

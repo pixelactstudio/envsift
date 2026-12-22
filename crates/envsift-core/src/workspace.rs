@@ -1,0 +1,545 @@
+//! The apps of a repository and the env files each one really loads.
+//!
+//! [`Workspace::discover`] starts anywhere inside a repository. It finds every app and package,
+//! and collects the env files an app gets from its framework, from code
+//! (`dotenv.config({ path: "../../.env" })`), from scripts (`dotenv -e ../.env -- next dev`,
+//! `node --env-file`) and from `env_file:` in compose files.
+
+mod loads;
+mod packages;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use serde::Serialize;
+use zeroize::Zeroizing;
+
+use self::loads::{Hint, Load, Target};
+use crate::envfiles::{self, EnvFile, EnvFilesError, canonical, is_home_or_top, repository_of};
+use crate::expand::expand;
+use crate::frameworks::{Framework, framework, frameworks};
+use crate::parser::Entry;
+use crate::scanner::{MAX_FILE_BYTES, relative_path};
+
+/// The tool that ties the packages of a repository together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceKind {
+    /// `turbo.json`
+    Turborepo,
+    /// `nx.json`
+    Nx,
+    /// `packages:` in `pnpm-workspace.yaml`
+    Pnpm,
+    /// `workspaces` in `package.json`
+    Npm,
+    /// The same with a `yarn.lock`
+    Yarn,
+    /// The same with a `bun.lock`
+    Bun,
+    /// `[workspace]` in `Cargo.toml`
+    Cargo,
+    /// `go.work`
+    Go,
+    /// `[tool.uv.workspace]` in `pyproject.toml`
+    Uv,
+}
+
+/// A repository, its apps and its env files.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    /// The repository root, or the workspace root when there is no repository.
+    pub root: PathBuf,
+    /// The workspace tool, if any.
+    pub kind: Option<WorkspaceKind>,
+    /// Every app and package, sorted by folder. The root comes first and is always there.
+    pub apps: Vec<App>,
+    /// Every env file of the repository, sorted by path. Holds values.
+    pub env_files: Vec<EnvFile>,
+}
+
+/// One app or library.
+#[derive(Debug, Clone)]
+pub struct App {
+    /// Package name, else the folder name.
+    pub name: String,
+    /// Folder relative to the root, `""` for the root itself.
+    pub dir: String,
+    /// The framework that decides which env files are loaded.
+    pub framework: Option<&'static Framework>,
+    /// Whether this runs by itself. False for libraries, and for the root of a repository that
+    /// only holds other packages.
+    pub is_app: bool,
+    /// Folders of the other packages in the repository this one depends on, also indirectly.
+    /// Their code reads the env of this app.
+    pub uses: Vec<String>,
+    /// Every env file this app loads in the framework's default mode, highest precedence first.
+    /// See [`Workspace::env_files_of`] for other modes.
+    pub env_files: Vec<AppEnvFile>,
+    /// The template that documents its variables: its own, else the closest one above it.
+    pub example: Option<String>,
+    frameworks: Vec<&'static Framework>,
+    loads: Vec<Load>,
+}
+
+/// An env file an app loads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppEnvFile {
+    /// Path relative to the root, as the app opens it.
+    pub path: String,
+    /// Why the app loads it.
+    pub reason: LoadReason,
+    /// The real file when `path` is a link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_to: Option<String>,
+}
+
+impl AppEnvFile {
+    /// Path of the file with the values: `path`, or what it links to.
+    pub fn real_path(&self) -> &str {
+        self.link_to.as_deref().unwrap_or(&self.path)
+    }
+}
+
+/// Why an app loads an env file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum LoadReason {
+    /// The load order of its framework.
+    Framework,
+    /// Code or a config file names it, for example `dotenv.config({ path })`.
+    Code {
+        /// The file that does, relative to the root.
+        file: String,
+    },
+    /// A script passes it, for example `dotenv -e ../.env -- next dev` or `node --env-file`.
+    Script {
+        /// The `package.json` with the script, relative to the root.
+        file: String,
+        /// Name of the script.
+        script: String,
+    },
+    /// `env_file:` of a compose service.
+    Compose {
+        /// The compose file, relative to the root.
+        file: String,
+        /// Name of the service.
+        service: String,
+    },
+    /// The workspace tool loads it for every package (Nx).
+    Workspace,
+}
+
+/// The assignment an app gets for a variable.
+#[derive(Debug, Clone)]
+pub struct AppVariable<'a> {
+    /// The winning assignment. Holds the value.
+    pub entry: &'a Entry,
+    /// The file it is in.
+    pub file: &'a EnvFile,
+    /// Other files the app loads that set the variable too, but lose.
+    pub overridden: Vec<&'a EnvFile>,
+}
+
+/// File names that say something about a package, besides env files.
+static MARKERS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
+    let detected = frameworks()
+        .iter()
+        .flat_map(|framework| &framework.detect.files)
+        .filter_map(|file| file.rsplit('/').next());
+    let known = packages::MANIFESTS.iter().chain(packages::APP_FILES);
+    detected.chain(known.copied()).collect()
+});
+
+/// What one walk over the repository finds.
+#[derive(Debug, Default)]
+struct Files {
+    /// Paths of env files.
+    env: Vec<String>,
+    /// Paths of manifests, framework configs and other files that describe a package.
+    known: BTreeSet<String>,
+    /// Code and compose files that load env files.
+    loaders: BTreeMap<String, Vec<Hint>>,
+}
+
+struct Found {
+    path: String,
+    is_env: bool,
+    is_marker: bool,
+    hints: Vec<Hint>,
+}
+
+impl Files {
+    fn read(root: &Path) -> Self {
+        let mut files = Self::default();
+        let found = envfiles::walk_files(root, |path, full| {
+            let name = file_name(path);
+            let found = Found {
+                is_env: envfiles::is_env_file_name(name),
+                is_marker: MARKERS.contains(name),
+                hints: loads::hints(path, || read_small(full)),
+                path: path.to_owned(),
+            };
+            (found.is_env || found.is_marker || !found.hints.is_empty()).then_some(found)
+        });
+        for found in found {
+            if !found.hints.is_empty() {
+                files.loaders.insert(found.path.clone(), found.hints);
+            }
+            if found.is_marker {
+                files.known.insert(found.path.clone());
+            }
+            if found.is_env {
+                files.env.push(found.path);
+            }
+        }
+        files
+    }
+}
+
+impl Workspace {
+    /// Finds the workspace around `start`, which may be any folder inside it.
+    pub fn discover(start: &Path) -> Result<Self, EnvFilesError> {
+        if !start.is_dir() {
+            return Err(EnvFilesError::NotADirectory(start.to_path_buf()));
+        }
+        let root = find_root(&canonical(start));
+        let mut files = Files::read(&root);
+        let mut env_files = envfiles::read_all(&root, std::mem::take(&mut files.env));
+        let apps = packages::read(&root, &files, &env_files);
+        let missed = missed_files(&root, &apps, &env_files);
+        if !missed.is_empty() {
+            let mut missed = envfiles::read_all(&root, missed);
+            // An app really loads these, so their values count, also in `urls.defaults`.
+            for file in missed.iter_mut().filter(|file| file.is_example()) {
+                "default".clone_into(&mut file.environment);
+            }
+            env_files.extend(missed);
+            env_files.sort_by(|left, right| left.path.cmp(&right.path));
+        }
+        let mut workspace = Self {
+            kind: workspace_kind(&root),
+            root,
+            apps,
+            env_files,
+        };
+        let app_files: Vec<Vec<AppEnvFile>> = workspace
+            .apps
+            .iter()
+            .map(|app| workspace.env_files_of(app, None))
+            .collect();
+        for (app, env_files) in workspace.apps.iter_mut().zip(app_files) {
+            app.env_files = env_files;
+        }
+        Ok(workspace)
+    }
+
+    /// The app with this folder or name. `web` also finds `apps/web` and `@acme/web`; when
+    /// several match, apps come before libraries.
+    pub fn app(&self, name_or_dir: &str) -> Option<&App> {
+        let wanted = name_or_dir.replace('\\', "/");
+        let wanted = wanted.trim_start_matches("./").trim_end_matches('/');
+        let wanted = if wanted == "." { "" } else { wanted };
+        let suffix = format!("/{wanted}");
+        let find = |matches: &dyn Fn(&App) -> bool| {
+            let found = self.apps.iter().filter(|app| matches(app));
+            found.min_by_key(|app| !app.is_app)
+        };
+        find(&|app| app.dir == wanted)
+            .or_else(|| find(&|app| app.name == wanted))
+            .or_else(|| find(&|app| app.dir.ends_with(&suffix) || app.name.ends_with(&suffix)))
+    }
+
+    /// The app or package a file belongs to: the closest one above it.
+    pub fn app_for_path(&self, path: &str) -> Option<&App> {
+        let path = path.replace('\\', "/");
+        let path = path.trim_start_matches("./");
+        self.apps
+            .iter()
+            .filter(|app| contains(&app.dir, path))
+            .max_by_key(|app| app.dir.len())
+    }
+
+    /// The app around a folder on disk. `None` at the root of a repository with several apps,
+    /// where commands look at all of them.
+    pub fn app_at(&self, folder: &Path) -> Option<&App> {
+        match relative_path(&self.root, &canonical(folder)) {
+            Some(path) => self
+                .app_for_path(&path)
+                .filter(|app| !app.dir.is_empty() || app.is_app),
+            None => self.apps.first().filter(|_| self.apps.len() == 1),
+        }
+    }
+
+    /// The env file at `path` (relative to the root).
+    pub fn env_file(&self, path: &str) -> Option<&EnvFile> {
+        let index = self
+            .env_files
+            .binary_search_by(|file| file.path.as_str().cmp(path));
+        index.ok().map(|index| &self.env_files[index])
+    }
+
+    /// Every env file `app` loads in `mode` (the framework's default when `None`), highest
+    /// precedence first. Files that do not exist are left out.
+    pub fn env_files_of(&self, app: &App, mode: Option<&str>) -> Vec<AppEnvFile> {
+        let mut found = Vec::new();
+        for load in app.loads.iter().filter(|load| load.first) {
+            self.add_load(&mut found, app, load, mode);
+        }
+        let is_off = app.loads.iter().any(|load| load.target == Target::Nothing);
+        let moved = |load: &&Load| load.target == Target::Folder { replaces: true };
+        let mut folders: Vec<&str> = app
+            .loads
+            .iter()
+            .filter(moved)
+            .map(|load| load.path.as_str())
+            .collect();
+        if folders.is_empty() && !is_off {
+            folders.push(&app.dir);
+        }
+        for folder in folders {
+            self.add_load_order(&mut found, app, folder, mode, &LoadReason::Framework);
+        }
+        for load in app.loads.iter().filter(|load| !load.first) {
+            self.add_load(&mut found, app, load, mode);
+        }
+        if self.kind == Some(WorkspaceKind::Nx) {
+            for path in [".env.local", ".env"] {
+                self.add_file(&mut found, path, &LoadReason::Workspace);
+            }
+        }
+        found
+    }
+
+    /// The variables `app` gets from its env files in `mode`, sorted by name. Values are as
+    /// written; see [`Workspace::values_of`].
+    pub fn variables_of(&self, app: &App, mode: Option<&str>) -> Vec<AppVariable<'_>> {
+        let mut variables: BTreeMap<&str, AppVariable<'_>> = BTreeMap::new();
+        let files = self.env_files_of(app, mode);
+        for file in files.iter().filter_map(|file| self.env_file(&file.path)) {
+            for entry in file.document.unique_entries() {
+                variables
+                    .entry(entry.key.as_str())
+                    .and_modify(|variable| variable.overridden.push(file))
+                    .or_insert_with(|| AppVariable {
+                        entry,
+                        file,
+                        overridden: Vec::new(),
+                    });
+            }
+        }
+        variables.into_values().collect()
+    }
+
+    /// Names and values as `app` sees them in `mode`, sorted by name: like
+    /// [`Workspace::variables_of`], with `$VAR` expanded when its framework does that. `shell`
+    /// returns the value of a variable that is set in the shell.
+    pub fn values_of(
+        &self,
+        app: &App,
+        mode: Option<&str>,
+        shell: &dyn Fn(&str) -> Option<String>,
+    ) -> Vec<(String, Zeroizing<String>)> {
+        let variables = self.variables_of(app, mode);
+        let entries: Vec<&Entry> = variables.iter().map(|variable| variable.entry).collect();
+        if let Some(syntax) = app.framework.and_then(|framework| framework.expand) {
+            return expand(&entries, syntax, shell);
+        }
+        entries
+            .into_iter()
+            .map(|entry| (entry.key.clone(), entry.value.clone()))
+            .collect()
+    }
+
+    fn add_load(&self, found: &mut Vec<AppEnvFile>, app: &App, load: &Load, mode: Option<&str>) {
+        match load.target {
+            Target::File => self.add_file(found, &load.path, &load.reason),
+            Target::Upward => {
+                let closest = ancestors(&load.path)
+                    .map(|folder| join(folder, ".env"))
+                    .find(|path| self.env_file(path).is_some());
+                if let Some(path) = closest {
+                    self.add_file(found, &path, &load.reason);
+                }
+            }
+            Target::Folder { replaces: false } => {
+                self.add_load_order(found, app, &load.path, mode, &load.reason);
+            }
+            Target::Folder { replaces: true } | Target::Nothing => {}
+        }
+    }
+
+    fn add_load_order(
+        &self,
+        found: &mut Vec<AppEnvFile>,
+        app: &App,
+        folder: &str,
+        mode: Option<&str>,
+        reason: &LoadReason,
+    ) {
+        let generic = framework("generic");
+        let detected = app.frameworks.iter().copied();
+        for framework in detected.chain(generic.filter(|_| app.framework.is_none())) {
+            let mode = mode.unwrap_or(&framework.default_mode);
+            let paths = framework.files_for(mode);
+            for (template, path) in framework.load_order.iter().zip(paths) {
+                let path = join(folder, &path);
+                let skipped = mode == "test" && framework.skip_in_test.contains(template);
+                if skipped || self.env_file(&path).is_none() {
+                    continue;
+                }
+                self.add_file(found, &path, reason);
+                if framework.exclusive {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Adds a file that exists, once, also when a link leads to it.
+    fn add_file(&self, found: &mut Vec<AppEnvFile>, path: &str, reason: &LoadReason) {
+        let Some(file) = self.env_file(path) else {
+            return;
+        };
+        let added = AppEnvFile {
+            path: file.path.clone(),
+            reason: reason.clone(),
+            link_to: file.link_to.clone(),
+        };
+        let is_known = found
+            .iter()
+            .any(|known| known.real_path() == added.real_path());
+        if !is_known {
+            found.push(added);
+        }
+    }
+}
+
+/// Files that scripts and compose files load as env files although their name says nothing, for
+/// example `env_file: ./urls.defaults`.
+fn missed_files(root: &Path, apps: &[App], env_files: &[EnvFile]) -> Vec<String> {
+    let known: BTreeSet<&str> = env_files.iter().map(|file| file.path.as_str()).collect();
+    let missed: BTreeSet<&str> = apps
+        .iter()
+        .flat_map(|app| &app.loads)
+        .filter(|load| {
+            matches!(
+                load.reason,
+                LoadReason::Script { .. } | LoadReason::Compose { .. }
+            )
+        })
+        .map(|load| load.path.as_str())
+        .filter(|path| !known.contains(path) && root.join(path).is_file())
+        .collect();
+    missed.into_iter().map(str::to_owned).collect()
+}
+
+/// The repository around `start`; without one, the highest workspace folder above it. Never
+/// the home folder, which some people keep in git.
+fn find_root(start: &Path) -> PathBuf {
+    let is_fine = |folder: &Path| folder == start || !is_home_or_top(folder);
+    let repository = repository_of(start);
+    if repository != start && is_fine(repository) {
+        return repository.to_path_buf();
+    }
+    if start.join(".git").exists() {
+        return start.to_path_buf();
+    }
+    start
+        .ancestors()
+        .take_while(|folder| is_fine(folder))
+        .filter(|folder| workspace_kind(folder).is_some())
+        .last()
+        .unwrap_or(start)
+        .to_path_buf()
+}
+
+fn workspace_kind(folder: &Path) -> Option<WorkspaceKind> {
+    let has = |name: &str| folder.join(name).is_file();
+    let read = |name: &str| read_small(&folder.join(name)).unwrap_or_default();
+    let has_line = |name: &str, start: &str| read(name).lines().any(|line| line.starts_with(start));
+    if has("turbo.json") || has("turbo.jsonc") {
+        return Some(WorkspaceKind::Turborepo);
+    }
+    if has("nx.json") {
+        return Some(WorkspaceKind::Nx);
+    }
+    if has_line("pnpm-workspace.yaml", "packages:") {
+        return Some(WorkspaceKind::Pnpm);
+    }
+    let package: serde_json::Value =
+        serde_json::from_str(&read("package.json")).unwrap_or_default();
+    if package.get("workspaces").is_some() {
+        return Some(if has("bun.lock") || has("bun.lockb") {
+            WorkspaceKind::Bun
+        } else if has("yarn.lock") {
+            WorkspaceKind::Yarn
+        } else {
+            WorkspaceKind::Npm
+        });
+    }
+    if has_line("Cargo.toml", "[workspace") {
+        return Some(WorkspaceKind::Cargo);
+    }
+    if has("go.work") {
+        return Some(WorkspaceKind::Go);
+    }
+    has_line("pyproject.toml", "[tool.uv.workspace").then_some(WorkspaceKind::Uv)
+}
+
+/// Text of a file that is not unreasonably large.
+fn read_small(path: &Path) -> Option<String> {
+    let is_small = fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_FILE_BYTES);
+    let bytes = is_small.then(|| fs::read(path).ok()).flatten()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Folder of a relative path, `""` for the root.
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// `folder`, the folder above it, and so on up to the root (`""`).
+fn ancestors(folder: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(folder), |folder| {
+        (!folder.is_empty()).then(|| folder_of(folder))
+    })
+}
+
+/// Whether `path` is `folder` or below it. Both are relative to the root.
+fn contains(folder: &str, path: &str) -> bool {
+    folder.is_empty()
+        || path
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `path` as seen from `folder`, relative to the root. `path` stays inside the root.
+fn join(folder: &str, path: &str) -> String {
+    resolve(folder, path).unwrap_or_default()
+}
+
+/// The same for a path from the user's files: `None` when it leaves the root.
+fn resolve(folder: &str, path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+#[cfg(test)]
+mod tests;

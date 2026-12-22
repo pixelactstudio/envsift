@@ -1,0 +1,17 @@
+{
+  "name": "KEY: value",
+  "input": "HOST: localhost\nPORT=3000",
+  "expected": {
+    "entries": [
+      { "key": "HOST", "value": "localhost", "line": 1 },
+      { "key": "PORT", "value": "3000", "line": 2 }
+    ],
+    "issues": [
+      { "severity": "warning", "line": 1, "key": "HOST" }
+    ],
+    "duplicateKeys": []
+  },
+  "node": {
+    "HOST": null
+  }
+}

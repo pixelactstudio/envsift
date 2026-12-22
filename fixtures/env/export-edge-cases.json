@@ -1,0 +1,15 @@
+{
+  "name": "export as a name",
+  "input": "export =1\nexport A=2\nexporter=3\nexport",
+  "expected": {
+    "entries": [
+      { "key": "export", "value": "1", "line": 1 },
+      { "key": "A", "value": "2", "line": 2 },
+      { "key": "exporter", "value": "3", "line": 3 }
+    ],
+    "issues": [
+      { "severity": "error", "line": 4 }
+    ],
+    "duplicateKeys": []
+  }
+}
