@@ -23,11 +23,13 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 `envsift` without a command opens the terminal app; `envsift ui` does the same. Without a terminal,
 for example in a script, `envsift` prints its help.
 
-| Screen    | What it shows                                                                        |
-| --------- | ------------------------------------------------------------------------------------ |
-| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing. |
+| Screen    | What it shows                                                                         |
+| --------- | ------------------------------------------------------------------------------------- |
+| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing.  |
 | Variables | Every name, where each app gets its value from, who reads it and which files list it. |
 | Agents    | What AI agents run, live, and the commands that wait for you to allow them.           |
+| Trace     | Runs a command and shows live who reads which variable, and what packages can see.    |
+| Leaks     | Secrets that lie around on this machine, and which of them AI tools have seen.        |
 
 Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
 works too; hold Shift to select text. Env files are read again when they change; press `R` after
@@ -41,6 +43,12 @@ ignores it.
 Only a person can open the app. For an AI agent, or a command that an agent runs, it does not start.
 An answer to an agent counts like one in `envsift agent approve`, and only when the whole question
 was on the screen for a moment.
+
+A traced command gets no input. `s` stops it, and it also ends when you quit the app. Afterwards `w`
+saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`.
+
+Leaks looks through your home folder only after you press Enter. Secrets are always masked there, and
+the ones that an AI got and that your env files still have come first.
 
 `o` opens a file with `$VISUAL` or `$EDITOR`.
 

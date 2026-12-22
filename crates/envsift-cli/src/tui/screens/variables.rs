@@ -10,7 +10,7 @@ use ratatui_core::layout::Rect;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 use zeroize::Zeroizing;
 
-use super::step_for;
+use super::{search_line, step_for};
 use crate::tui::app::{Action, Effect, View};
 use crate::tui::fuzzy;
 use crate::tui::input::Input;
@@ -416,15 +416,7 @@ impl Variables {
 
         let mut top = inner;
         if self.is_typing || !self.query.is_empty() {
-            let mut field = inner;
-            field.x += 2;
-            field.width = field.width.saturating_sub(2);
-            canvas.text(inner, 0, &accent("/ "));
-            let (shown, column) = self.query.shown(usize::from(field.width), false);
-            canvas.text(field, 0, &shown);
-            if self.is_typing {
-                canvas.cursor(field, column, 0);
-            }
+            search_line(canvas, inner, &self.query, self.is_typing);
             top.y += 1;
             top.height = top.height.saturating_sub(1);
         }

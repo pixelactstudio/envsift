@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use envsift_core::report::Score;
+use envsift_core::rules::Severity;
 use envsift_core::time::{iso_from_unix, now_unix};
+use envsift_core::trace::{Access, CallerKind, LoadSummary, ReadSummary, Runtime, TraceSummary};
 use ratatui_core::backend::TestBackend;
 use ratatui_core::buffer::Cell;
 use ratatui_core::terminal::Terminal;
@@ -18,8 +21,13 @@ use super::look::Look;
 use super::project::{Project, tests::sample};
 use super::screens::agents::{News, Setup};
 use super::screens::variables::Revealed;
+use super::screens::{leaks, trace};
 use crate::broker::approvals::{self, Decision, Request};
 use crate::broker::audit::{Approval, Entry, Outcome};
+use crate::commands::trace::TraceData;
+use crate::error::CliError;
+use crate::ops::ai::{How, Seen, Tool};
+use crate::ops::exposed::{AiSummary, Exposed, Exposure, Location, Source};
 use crate::ui::Theme;
 
 /// The app with a clock that tests move.
@@ -178,6 +186,113 @@ fn log() -> Msg {
     ]))
 }
 
+/// A run in which one package did something that nobody allowed.
+fn traced() -> Box<TraceData> {
+    let read = |variable: &str, by: &str, file: &str, count| ReadSummary {
+        variable: variable.into(),
+        by: by.into(),
+        caller: CallerKind::of(by, Runtime::Node),
+        runtime: Runtime::Node,
+        count,
+        file: Some(file.into()),
+        line: Some(8),
+    };
+    let listing = Access {
+        package: "left-pad".into(),
+        runtime: Runtime::Node,
+        variable: None,
+        env_file: None,
+        program: None,
+        unexpected: true,
+        count: 1,
+        file: Some("node_modules/left-pad/index.js".into()),
+        line: Some(3),
+        version: Some("1.3.0".into()),
+    };
+    let summary = TraceSummary {
+        hooked: 1,
+        loads: vec![LoadSummary {
+            file: ".env.local".into(),
+            loader: "dotenv".into(),
+            runtime: Runtime::Node,
+            variables: 2,
+            overrides: Vec::new(),
+            count: 1,
+        }],
+        reads: vec![
+            read("DATABASE_URL", "app", "src/env.ts", 1),
+            read("DATABASE_URL", "pg", "node_modules/pg/lib/defaults.js", 3),
+            read("NODE_DEBUG", "node", "node:util", 1),
+            read("STRIPE_SECRET_KEY", "app", "src/pay.ts", 1),
+        ],
+        accesses: vec![listing.clone()],
+        ..TraceSummary::default()
+    };
+    Box::new(TraceData {
+        trace_file: String::new(),
+        exit_code: 0,
+        needs_review: vec![listing],
+        check: None,
+        saved: None,
+        allow_file: None,
+        traced: true,
+        stopped_after_seconds: None,
+        summary,
+    })
+}
+
+/// One secret that an AI got, and a worse one that it did not.
+fn exposed() -> Box<Exposed> {
+    let place = |source, path: &str, seen| Location {
+        source,
+        path: path.into(),
+        line: Some(12),
+        seen,
+    };
+    let chat = Seen {
+        tool: Tool::ClaudeCode,
+        project: Some("/work/shop".into()),
+        date: Some("2026-11-03".into()),
+        how: How::AgentRead,
+        file: Some("/work/shop/.env".into()),
+    };
+    let github = Exposure {
+        fingerprint: "a".into(),
+        label: "GitHub personal access token".into(),
+        provider: Some("GitHub".into()),
+        severity: Severity::Critical,
+        masked: "ghp_••••7Kd".into(),
+        revoke_url: None,
+        locations: vec![place(Source::ShellHistory, "~/.zsh_history", None)],
+        fixes: Vec::new(),
+        in_use: Vec::new(),
+        action: "Rotate it, then delete the line from your shell history.".into(),
+    };
+    let stripe = Exposure {
+        fingerprint: "b".into(),
+        label: "Stripe live secret key".into(),
+        provider: Some("Stripe".into()),
+        severity: Severity::High,
+        masked: "sk_l••••9F2".into(),
+        revoke_url: Some("https://dashboard.stripe.com/apikeys".into()),
+        locations: vec![
+            place(Source::AiChat, "~/.claude/projects/shop/1.jsonl", Some(chat)),
+            place(Source::EnvFile, "~/code/shop/.env", None),
+        ],
+        in_use: vec!["STRIPE_SECRET_KEY in ~/code/shop/.env".into()],
+        action: "Rotate it, then delete the chat: the model provider has received it.".into(),
+        ..github.clone()
+    };
+    Box::new(Exposed {
+        score: Score::from_value(40),
+        exposures: vec![github, stripe],
+        files: 1200,
+        roots: Vec::new(),
+        ai: AiSummary::default(),
+        fakes: 0,
+    })
+}
+
 /// Opens each screen and overlay and hands it to `check`.
 fn every_picture(project: &Arc<Project>, theme: Theme, check: &mut dyn FnMut(&str, &mut Driver)) {
     let mut driver = Driver::with(project, theme);
@@ -220,6 +335,30 @@ fn every_picture(project: &Arc<Project>, theme: Theme, check: &mut dyn FnMut(&st
         loose_rules: vec!["production: grant → auto".to_owned()],
     })));
     check("agents", &mut driver);
+    driver.keys("4");
+    check("trace-before", &mut driver);
+    driver.press(KeyCode::Enter);
+    check("trace-command", &mut driver);
+    driver.keys("npm run dev");
+    driver.press(KeyCode::Enter);
+    driver.receive(Msg::Trace(trace::News::Data(traced())));
+    let output = ["> next dev", "ready on http://localhost:3000"];
+    let output = output.map(str::to_owned).to_vec();
+    driver.receive(Msg::Trace(trace::News::Output(output)));
+    check("trace-running", &mut driver);
+    driver.wait(Duration::from_secs(12));
+    driver.receive(Msg::Trace(trace::News::Ended(Ok(traced()))));
+    driver.press(KeyCode::Tab);
+    check("trace-ended", &mut driver);
+    driver.keys("5");
+    check("leaks-before", &mut driver);
+    driver.press(KeyCode::Enter);
+    driver.receive(Msg::Leaks(leaks::News::Progress(40)));
+    check("leaks-looking", &mut driver);
+    driver.receive(Msg::Leaks(leaks::News::Found(Ok(exposed()))));
+    check("leaks", &mut driver);
+    driver.press(KeyCode::Enter);
+    check("leak-places", &mut driver);
 }
 
 /// Every screen and overlay, one below the other.
@@ -666,4 +805,142 @@ fn keeps_the_selection_when_the_project_changes() {
     smaller.variables.remove(0);
     driver.receive(Msg::Project(Arc::new(smaller)));
     assert!(driver.screen().contains("› STRIPE_SECRET_KEY"));
+}
+
+/// Starts to trace a command that has done something already.
+fn trace_running() -> Driver {
+    let mut driver = driver();
+    driver.keys("4");
+    assert_eq!(driver.press(KeyCode::Enter), None);
+    // An empty line runs nothing.
+    assert_eq!(driver.press(KeyCode::Enter), None);
+    driver.keys("npm run dev");
+    let effect = driver.press(KeyCode::Enter);
+    let wanted = Effect::Trace {
+        command: "npm run dev".to_owned(),
+        folder: String::new(),
+    };
+    assert_eq!(effect, Some(wanted));
+    driver.receive(Msg::Trace(trace::News::Data(traced())));
+    driver
+}
+
+#[test]
+fn traces_a_command_while_it_runs() {
+    let mut driver = trace_running();
+    assert!(driver.wait(Duration::from_secs(3)));
+    let screen = driver.screen();
+    for shown in [
+        "● running  3 s",
+        "2 variables read",
+        "Loaded .env.local by dotenv",
+        "! left-pad@1.3.0 lists every variable",
+        "your code, pg",
+    ] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+    // What Node.js reads for itself.
+    assert!(!screen.contains("NODE_DEBUG"), "{screen}");
+    // Nothing can be allowed before it is over, and there is only one command at a time.
+    assert_eq!(driver.keys("w"), None);
+    assert_eq!(driver.keys("n"), None);
+    assert!(driver.screen().contains("One command at a time"));
+    assert_eq!(driver.keys("s"), Some(Effect::StopTrace));
+    driver.receive(Msg::Trace(trace::News::Ended(Ok(traced()))));
+    assert!(driver.screen().contains("■ stopped  after 3 s"));
+    let again = driver.keys("r");
+    assert!(matches!(again, Some(Effect::Trace { .. })));
+}
+
+#[test]
+fn finds_and_opens_the_code_that_read_a_variable() {
+    let mut driver = trace_running();
+    driver.keys("/stripe");
+    let screen = driver.screen();
+    assert!(!screen.contains("DATABASE_URL"), "{screen}");
+    // Letters are text here.
+    assert_eq!(driver.app.tab, Tab::Trace);
+    driver.press(KeyCode::Enter);
+    let effect = driver.press(KeyCode::Enter);
+    let file = "src/pay.ts".to_owned();
+    assert_eq!(effect, Some(Effect::Edit { file, line: 8 }));
+    driver.press(KeyCode::Esc);
+    driver.press(KeyCode::Down);
+    let screen = driver.screen();
+    let place = "node_modules/pg/lib/defaults.js:8  3 times";
+    assert!(screen.contains(place), "{screen}");
+}
+
+#[test]
+fn what_packages_did_can_be_allowed() {
+    let mut driver = trace_running();
+    driver.receive(Msg::Trace(trace::News::Ended(Ok(traced()))));
+    assert!(driver.screen().contains("1 package can see secrets"));
+    let effect = driver.keys("w");
+    assert!(matches!(effect, Some(Effect::Allow { accesses, .. }) if accesses.len() == 1));
+    driver.receive(Msg::Trace(trace::News::Allowed));
+    let screen = driver.screen();
+    assert!(screen.contains("Saved in"), "{screen}");
+    assert!(!screen.contains("left-pad"), "{screen}");
+    assert_eq!(driver.keys("w"), None);
+}
+
+#[test]
+fn a_command_that_cannot_start_is_an_error() {
+    let mut driver = driver();
+    driver.keys("4");
+    driver.press(KeyCode::Enter);
+    driver.keys("nmp run dev");
+    driver.press(KeyCode::Enter);
+    let error = CliError::failed("spawn", "could not find `nmp`");
+    driver.receive(Msg::Trace(trace::News::Ended(Err(error))));
+    let screen = driver.screen();
+    assert!(screen.contains("could not find `nmp`"), "{screen}");
+    // The next try starts with the line that was wrong.
+    driver.press(KeyCode::Enter);
+    assert!(driver.screen().contains("nmp run dev"));
+}
+
+#[test]
+fn looks_for_leaks_only_when_asked() {
+    let mut driver = driver();
+    assert!(driver.screen().contains("Leaks   not checked"));
+    assert_eq!(driver.keys("5"), None);
+    assert_eq!(driver.press(KeyCode::Enter), Some(Effect::FindLeaks));
+    // Not twice at the same time.
+    assert_eq!(driver.press(KeyCode::Enter), None);
+    assert_eq!(driver.keys("r"), None);
+    driver.receive(Msg::Leaks(leaks::News::Progress(40)));
+    assert!(driver.screen().contains("40%"));
+    driver.receive(Msg::Leaks(leaks::News::Found(Ok(exposed()))));
+    let screen = driver.screen();
+    // Known to an AI and in use counts more than how bad a leak of this kind can be.
+    let place = |label: &str| screen.find(label).unwrap();
+    assert!(place("Stripe live") < place("GitHub personal"), "{screen}");
+    assert!(screen.contains("rotate first"), "{screen}");
+    assert!(screen.contains("seen by Claude Code"), "{screen}");
+    let url = "https://dashboard.stripe.com/apikeys".to_owned();
+    assert_eq!(driver.keys("d"), Some(Effect::Browse(url)));
+    driver.keys("1");
+    assert!(driver.screen().contains("Leaks   2 found"));
+}
+
+#[test]
+fn opens_the_place_of_a_leak() {
+    let mut driver = driver();
+    driver.keys("5");
+    driver.press(KeyCode::Enter);
+    driver.receive(Msg::Leaks(leaks::News::Found(Ok(exposed()))));
+    driver.press(KeyCode::Enter);
+    let screen = driver.screen();
+    assert!(screen.contains("~/code/shop/.env:12"), "{screen}");
+    driver.press(KeyCode::Down);
+    let effect = driver.press(KeyCode::Enter);
+    let Some(Effect::Edit { file, line: 12 }) = &effect else {
+        panic!("{effect:?}");
+    };
+    // An editor does not know what `~` is.
+    assert!(file.ends_with("shop/.env") && !file.starts_with('~'), "{file}");
+    driver.press(KeyCode::Esc);
+    assert!(driver.screen().contains("GitHub personal"));
 }

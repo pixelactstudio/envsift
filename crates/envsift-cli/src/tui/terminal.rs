@@ -39,9 +39,10 @@ static LAST_WORDS: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(unix)]
 const WATCH: Duration = Duration::from_millis(500);
 
-/// How long the app gets to end in order after a signal, or when its terminal is gone.
+/// How long the app gets to end in order after a signal, or when its terminal is gone. Also
+/// enough to end a traced command, whatever it does about signals.
 #[cfg(unix)]
-const GRACE: Duration = Duration::from_secs(1);
+const GRACE: Duration = Duration::from_millis(1500);
 
 /// How long stopping may take. Nothing stops an app that no shell looks after.
 #[cfg(unix)]
@@ -224,6 +225,11 @@ impl Stop {
         #[cfg(windows)]
         let _listening = ctrlc::set_handler(|| {});
         stop
+    }
+
+    /// Is set when the app has to end, also while reading a key does not return.
+    pub fn ended(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.ended)
     }
 
     /// Whether the program was told to stop.

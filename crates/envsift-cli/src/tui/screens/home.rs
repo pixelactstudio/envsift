@@ -101,13 +101,13 @@ impl Home {
         vec![("↵", enter), ("tab", "other box"), ("/", "search")]
     }
 
-    /// `agents` says how the agents are doing, for the box below the apps.
+    /// `others` says how the other screens are doing, for the box below the apps.
     pub fn draw(
         &mut self,
         canvas: &mut Canvas<'_, '_>,
         area: Rect,
         view: &View<'_>,
-        agents: &Text,
+        others: &[(&str, Text)],
     ) {
         let left = Rect {
             width: APPS,
@@ -118,7 +118,7 @@ impl Home {
             width: area.width - APPS,
             ..area
         };
-        self.draw_apps(canvas, left, view, agents);
+        self.draw_apps(canvas, left, view, others);
         self.draw_problems(canvas, right, view);
     }
 
@@ -127,7 +127,7 @@ impl Home {
         canvas: &mut Canvas<'_, '_>,
         area: Rect,
         view: &View<'_>,
-        agents: &Text,
+        others: &[(&str, Text)],
     ) {
         let choices = choices(view.project);
         self.apps.at = position(&choices, view.app);
@@ -164,7 +164,7 @@ impl Home {
             height: inner.height - list.height,
             ..inner
         };
-        canvas.lines(below, &health(view, agents));
+        canvas.lines(below, &health(view, others));
     }
 
     fn draw_problems(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect, view: &View<'_>) {
@@ -252,7 +252,7 @@ fn position(choices: &[Option<usize>], app: Option<usize>) -> usize {
 }
 
 /// The numbers below the list of apps.
-fn health(view: &View<'_>, agents: &Text) -> Vec<Text> {
+fn health(view: &View<'_>, others: &[(&str, Text)]) -> Vec<Text> {
     let project = view.project;
     let is_here = |app: &usize| view.app.is_none_or(|chosen| chosen == *app);
     let variables = project.variables.iter();
@@ -288,7 +288,7 @@ fn health(view: &View<'_>, agents: &Text) -> Vec<Text> {
         dim("no values yet")
     };
     let row = |label: &str, value: Text| dim(format!("{label:<8}")) + value;
-    vec![
+    let mut lines = vec![
         Text::new(),
         row(
             "Names",
@@ -296,8 +296,9 @@ fn health(view: &View<'_>, agents: &Text) -> Vec<Text> {
         ),
         row("State", state),
         row("Files", Text::from(plural(files, "env file"))),
-        row("Agents", agents.clone()),
-    ]
+    ];
+    lines.extend(others.iter().map(|(label, value)| row(label, value.clone())));
+    lines
 }
 
 /// What stands there when nothing needs attention.

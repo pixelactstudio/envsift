@@ -40,6 +40,7 @@ pub enum Overlay {
     Picker(Picker),
     Document(Document),
     Send(SendTo),
+    Command(Command),
     Help,
 }
 
@@ -79,6 +80,14 @@ impl Overlay {
         })
     }
 
+    /// Which command to trace in a folder. `last` is the one from before.
+    pub fn command(last: &str, folder: String) -> Self {
+        Self::Command(Command {
+            input: Input::new(Zeroizing::new(last.to_owned())),
+            folder,
+        })
+    }
+
     /// Names that go into a template.
     pub fn document(file: String, names: Vec<String>) -> Self {
         Self::Document(Document {
@@ -97,6 +106,7 @@ impl Overlay {
             Self::Picker(picker) => picker.key(key),
             Self::Document(document) => document.key(key),
             Self::Send(send) => send.key(key),
+            Self::Command(command) => command.key(key),
             Self::Help => Outcome::Close,
         }
     }
@@ -109,6 +119,7 @@ impl Overlay {
                 picker.search();
             }
             Self::Send(send) => send.user.insert(text),
+            Self::Command(command) => command.input.insert(text),
             Self::Document(_) | Self::Help => {}
         }
     }
@@ -127,7 +138,11 @@ impl Overlay {
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
         match self {
             Self::Picker(_) => vec![("↵", "choose"), ("↑↓", "move"), ("esc", "close")],
-            Self::Edit(_) | Self::Document(_) | Self::Send(_) | Self::Help => Vec::new(),
+            Self::Edit(_)
+            | Self::Document(_)
+            | Self::Send(_)
+            | Self::Command(_)
+            | Self::Help => Vec::new(),
         }
     }
 
@@ -137,6 +152,7 @@ impl Overlay {
             Self::Picker(picker) => picker.draw(canvas),
             Self::Document(document) => document.draw(canvas),
             Self::Send(send) => send.draw(canvas),
+            Self::Command(command) => command.draw(canvas),
             Self::Help => draw_help(canvas),
         }
     }
@@ -461,6 +477,52 @@ impl SendTo {
     }
 }
 
+/// Asks which command to trace.
+pub struct Command {
+    input: Input,
+    /// Relative to the repository.
+    folder: String,
+}
+
+impl Command {
+    fn key(&mut self, key: KeyEvent) -> Outcome {
+        if key.code == KeyCode::Enter {
+            let command = self.input.text().trim().to_owned();
+            if command.is_empty() {
+                return Outcome::Stay;
+            }
+            return Outcome::Act(Action::Trace {
+                command,
+                folder: self.folder.clone(),
+            });
+        }
+        self.input.key(key);
+        Outcome::Stay
+    }
+
+    fn draw(&self, canvas: &mut Canvas<'_, '_>) {
+        let (width, _) = popup_width(canvas);
+        let title = strong("Trace a command");
+        let area = canvas.popup(width, 8, &title, &dim(&self.folder));
+        let about = "It runs without input. Its output stays on this screen.";
+        canvas.text(area, 0, &dim(about));
+        let mut field = area;
+        field.y += 2;
+        field.height = 1;
+        canvas.text(field, 0, &dim("Command"));
+        field.x += 9;
+        field.width = field.width.saturating_sub(9);
+        let (shown, column) = self.input.shown(usize::from(field.width), false);
+        if self.input.is_empty() {
+            canvas.text(field, 0, &dim("npm run dev"));
+        } else {
+            canvas.text(field, 0, &shown);
+        }
+        canvas.cursor(field, column, 0);
+        canvas.text(area, 5, &keys(&[("↵", "run"), ("esc", "cancel")]));
+    }
+}
+
 /// One thing to pick.
 struct Item {
     label: String,
@@ -622,6 +684,8 @@ fn commands() -> Vec<Item> {
         Item::new("Home", "1", Action::Open(Tab::Home)),
         Item::new("Variables", "2", Action::Open(Tab::Variables)),
         Item::new("Agents", "3", Action::Open(Tab::Agents)),
+        Item::new("Trace", "4", Action::Open(Tab::Trace)),
+        Item::new("Leaks", "5", Action::Open(Tab::Leaks)),
         Item::new("Look at one app", "a", Action::PickApp),
         Item::new("Show missing variables", "", list(Filter::Missing)),
         Item::new(
@@ -659,7 +723,7 @@ fn commands() -> Vec<Item> {
             run(&["drift"]),
         ),
         Item::new("Open the report", "envsift report", run(&["report"])),
-        Item::new("Find leaked secrets", "envsift exposed", run(&["exposed"])),
+        Item::new("Trace a command", "envsift trace", Action::AskCommand),
         Item::new(
             "Block secrets in commits",
             "envsift guard",
@@ -680,7 +744,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Everywhere",
         &[
-            ("1 2 3", "screens"),
+            ("1 to 5", "screens"),
             (":", "do or find anything"),
             ("↑ ↓", "move, or j and k"),
             ("a", "look at one app"),
@@ -714,6 +778,15 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Trace and Leaks",
+        &[
+            ("s", "stop the command"),
+            ("w", "save as allowed"),
+            ("tab", "output or details"),
+            ("d", "where to rotate a secret"),
+        ],
+    ),
+    (
         "In the table",
         &[
             ("not set", "read, but nothing sets it"),
@@ -740,8 +813,8 @@ fn draw_help(canvas: &mut Canvas<'_, '_>) {
         }
         lines
     };
-    let left = column(&[0, 2]);
-    let mut right = column(&[1, 3]);
+    let left = column(&[0, 2, 3]);
+    let mut right = column(&[1, 4]);
     right.push(Text::new());
     right.push(dim("Hold shift to select text."));
     let height = cells(left.len().max(right.len()) + 2);

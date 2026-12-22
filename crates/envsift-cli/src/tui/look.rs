@@ -96,6 +96,9 @@ pub enum ListId {
     Variables,
     Places,
     Activity,
+    /// Who read what in a traced command.
+    Reads,
+    Leaks,
     Picker,
 }
 

@@ -1061,7 +1061,11 @@ pub mod tests {
             ("package.json", r#"{"dependencies":{"next":"15"}}"#),
             (
                 ".env.local",
-                &format!("NEXT_PUBLIC_STRIPE_KEY={}\nSTRIPE_KEY={}\n", live("pk"), live("sk")),
+                &format!(
+                    "NEXT_PUBLIC_STRIPE_KEY={}\nSTRIPE_KEY={}\n",
+                    live("pk"),
+                    live("sk")
+                ),
             ),
             (
                 "pay.ts",

@@ -1,14 +1,18 @@
-//! What the app does outside of itself: reads and writes env files, answers agents, and starts
-//! editors, browsers and envsift commands.
+//! What the app does outside of itself: reads and writes env files, answers agents, traces
+//! commands, looks for leaks, and starts editors, browsers and envsift commands.
 
 use std::fmt::Write as _;
+use std::fs;
 use std::io::{self, BufRead, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::thread;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
+use anstream::adapter::StripBytes;
 use envsift_core::envfiles::in_git_repo;
 use envsift_core::parser::parse;
 use envsift_core::schema;
@@ -16,21 +20,37 @@ use envsift_core::time::now_unix;
 use zeroize::Zeroizing;
 
 use super::app::{Effect, Msg};
+use super::caught;
 use super::screens::agents::{News, Setup};
 use super::screens::variables::Revealed;
+use super::screens::{leaks, trace};
 use crate::broker::approvals::{Approvals, Decision};
 use crate::broker::caller::Person;
 use crate::broker::grants::Grants;
 use crate::broker::policy::{self, FolderPolicy};
 use crate::broker::setup;
 use crate::commands::Context;
+use crate::commands::exposed::{new_fingerprinter, scan_options};
 use crate::commands::report::browser;
 use crate::commands::setup::random_for;
+use crate::commands::trace::live::{Live, Update};
+use crate::commands::trace::{TraceArgs, accept};
 use crate::config::process_env;
 use crate::error::CliError;
+use crate::ops::exposed::{self, Exposed};
 use crate::share::files::{read_optional, write_private, write_public};
 use crate::share::{gitignore, merge};
 use crate::ui::plural;
+
+/// How often a traced command is asked for news.
+const FOLLOW: Duration = Duration::from_millis(60);
+
+/// Most updates of a traced command at once, so that one that never stops writing cannot keep the
+/// screen from changing.
+const UPDATES: usize = 1000;
+
+/// Longest line of a traced command in bytes.
+const LONGEST: usize = 64 * 1024;
 
 /// What an effect says when it worked, and whether files changed.
 type Report = Result<(String, bool), CliError>;
@@ -39,18 +59,32 @@ type Report = Result<(String, bool), CliError>;
 pub struct Work {
     /// The repository that paths are relative to. Empty until it was found.
     root: PathBuf,
-    state: PathBuf,
+    /// Settings for commands that run behind the screen.
+    ctx: Context,
     person: Arc<Person>,
     sender: Sender<Msg>,
+    /// Is set when the app has to end at once.
+    ended: Arc<AtomicBool>,
+    tracing: Option<Tracing>,
 }
 
 impl Work {
-    pub fn new(ctx: &Context, person: Arc<Person>, sender: Sender<Msg>) -> Self {
+    pub fn new(
+        ctx: &Context,
+        person: Arc<Person>,
+        sender: Sender<Msg>,
+        ended: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             root: PathBuf::new(),
-            state: ctx.paths.state.clone(),
+            ctx: Context {
+                output: ctx.output.silent(),
+                ..ctx.clone()
+            },
             person,
             sender,
+            ended,
+            tracing: None,
         }
     }
 
@@ -77,7 +111,7 @@ impl Work {
     }
 
     /// Starts an effect. The ones that need the terminal are not for this function.
-    pub fn start(&self, effect: Effect) {
+    pub fn start(&mut self, effect: Effect) {
         let root = self.root.clone();
         match effect {
             Effect::Reveal { file, name } => self.send(move || {
@@ -105,12 +139,12 @@ impl Work {
             Effect::Browse(url) => self.send(move || Msg::Done(browse(&url))),
             Effect::Answer { id, decision } => {
                 let person = Arc::clone(&self.person);
-                let queue = Approvals::new(&self.state);
+                let queue = Approvals::new(&self.ctx.paths.state);
                 self.send(move || Msg::Done(answer(&queue, &person, &id, decision)));
                 self.look_at_grants();
             }
             Effect::Revoke => {
-                let grants = Grants::for_project(&self.state, &root);
+                let grants = Grants::for_project(&self.ctx.paths.state, &root);
                 self.send(move || {
                     let revoked = grants.revoke(None);
                     Msg::Done(revoked.map(|envs| {
@@ -122,6 +156,26 @@ impl Work {
                 });
                 self.look_at_grants();
             }
+            Effect::Trace { command, folder } => self.trace(&command, &folder),
+            Effect::StopTrace => {
+                if let Some(tracing) = &self.tracing {
+                    tracing.stop.store(true, Ordering::SeqCst);
+                }
+            }
+            Effect::Allow { accesses, folder } => self.send(move || {
+                accept(&root.join(folder), &accesses)
+                    .map_or_else(failed, |_| Msg::Trace(trace::News::Allowed))
+            }),
+            Effect::FindLeaks => {
+                let sender = self.sender.clone();
+                self.send(move || {
+                    let tell = |percent| {
+                        let _sent = sender.send(Msg::Leaks(leaks::News::Progress(percent)));
+                    };
+                    let found = caught("look for secrets", || find_leaks(&root, &tell));
+                    Msg::Leaks(leaks::News::Found(found.map(Box::new)))
+                });
+            }
             Effect::Quit
             | Effect::Refresh
             | Effect::Edit { .. }
@@ -131,19 +185,49 @@ impl Work {
         }
     }
 
+    /// Runs a command in a folder of the repository under the hooks of `envsift trace`.
+    fn trace(&mut self, command: &str, folder: &str) {
+        let ctx = Context {
+            root: self.root.join(folder),
+            ..self.ctx.clone()
+        };
+        let mut args = TraceArgs::of(words(command));
+        // Not in the repository, and not the file of another app.
+        let name = format!("app-trace-{}.jsonl", std::process::id());
+        args.out = ctx.paths.state.join(name);
+        // The one before is over, but it may still remove its file.
+        self.tracing = None;
+        let mut tracing = Tracing::default();
+        let (stop, left) = (Arc::clone(&tracing.stop), Arc::clone(&tracing.left));
+        let ended = Arc::clone(&self.ended);
+        let sender = self.sender.clone();
+        tracing.thread = Some(thread::spawn(move || {
+            let is_over = || left.load(Ordering::SeqCst) || ended.load(Ordering::SeqCst);
+            let tell = |news| {
+                let _sent = sender.send(Msg::Trace(news));
+            };
+            let work = || follow(&ctx, &args, &stop, &is_over, &tell);
+            if let Err(error) = caught("trace this command", work) {
+                tell(trace::News::Ended(Err(error)));
+            }
+            let _removed = fs::remove_file(&args.out);
+        }));
+        self.tracing = Some(tracing);
+    }
+
     /// Reads which environments agents may use right now.
     fn look_at_grants(&self) {
-        let grants = Grants::for_project(&self.state, &self.root);
+        let grants = Grants::for_project(&self.ctx.paths.state, &self.root);
         self.send(move || {
             // The change that made this necessary is being written at the same time.
-            thread::sleep(std::time::Duration::from_millis(300));
+            thread::sleep(Duration::from_millis(300));
             Msg::News(News::Grants(grants.list(now_unix())))
         });
     }
 
     /// Reads how well the project is set up for agents, and what they may use.
     pub fn look_at_setup(&self) {
-        let (state, root) = (self.state.clone(), self.root.clone());
+        let (state, root) = (self.ctx.paths.state.clone(), self.root.clone());
         self.send(move || match look_at_setup(&state, &root) {
             Ok(setup) => Msg::News(News::Setup(setup)),
             Err(error) => Msg::Done(Err(error)),
@@ -173,6 +257,134 @@ impl Work {
         let _line = io::stdin().lock().read_line(&mut String::new());
         Ok(())
     }
+}
+
+/// A traced command and the thread that follows it. Dropping it stops the command and waits for
+/// that, two seconds at most.
+#[derive(Default)]
+struct Tracing {
+    /// Ctrl-C for the command.
+    stop: Arc<AtomicBool>,
+    /// Nobody wants to know more about it.
+    left: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Tracing {
+    fn drop(&mut self) {
+        self.left.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            // A panic was reported already.
+            let _ended = thread.join();
+        }
+    }
+}
+
+/// The words of a typed command. A plain line runs as it is, so that the trace knows the program.
+/// Everything else is for the shell.
+fn words(command: &str) -> Vec<String> {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || " -_./:@,+=".contains(c);
+    let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+    let sets_variable = words.first().is_some_and(|word| word.contains('='));
+    if command.chars().all(is_plain) && !sets_variable {
+        return words;
+    }
+    let shell = if cfg!(windows) {
+        ["cmd", "/C", command]
+    } else {
+        ["sh", "-c", command]
+    };
+    shell.map(str::to_owned).to_vec()
+}
+
+/// Runs a traced command and tells what it does until it ends or `is_over`.
+fn follow(
+    ctx: &Context,
+    args: &TraceArgs,
+    stop: &AtomicBool,
+    is_over: &dyn Fn() -> bool,
+    tell: &dyn Fn(trace::News),
+) -> Result<(), CliError> {
+    fs::create_dir_all(&ctx.paths.state)
+        .map_err(|error| CliError::io("could not create the state folder", error))?;
+    // Dropping it ends the command.
+    let mut live = Live::start(ctx, args)?;
+    let mut lines = Lines::default();
+    while !is_over() {
+        if stop.swap(false, Ordering::SeqCst) {
+            live.stop();
+        }
+        let mut output = Vec::new();
+        let mut has_events = false;
+        for update in std::iter::from_fn(|| live.try_next()).take(UPDATES) {
+            match update {
+                Update::Output(bytes) => output.extend(lines.add(&bytes)),
+                Update::Events(_) => has_events = true,
+                Update::Done(result) => {
+                    let result = *result;
+                    output.extend(lines.add(b"\n").into_iter().filter(|it| !it.is_empty()));
+                    tell(trace::News::Output(output));
+                    tell(trace::News::Ended(result.map(Box::new)));
+                    return Ok(());
+                }
+            }
+        }
+        if !output.is_empty() {
+            tell(trace::News::Output(output));
+        }
+        if has_events {
+            tell(trace::News::Data(Box::new(live.data())));
+        }
+        thread::sleep(FOLLOW);
+    }
+    Ok(())
+}
+
+/// Makes lines of the raw output of a program, without escape codes.
+#[derive(Default)]
+struct Lines {
+    strip: StripBytes,
+    /// A line that has no end yet.
+    open: Vec<u8>,
+}
+
+impl Lines {
+    /// The lines that `bytes` complete.
+    fn add(&mut self, bytes: &[u8]) -> Vec<String> {
+        for part in self.strip.strip_next(bytes) {
+            self.open.extend_from_slice(part);
+        }
+        let end = self.open.iter().rposition(|byte| *byte == b'\n');
+        let is_long = self.open.len() > LONGEST;
+        let Some(end) = end.or(is_long.then(|| self.open.len() - 1)) else {
+            return Vec::new();
+        };
+        let rest = self.open.split_off(end + 1);
+        let whole = std::mem::replace(&mut self.open, rest);
+        let text = String::from_utf8_lossy(&whole);
+        let lines = text.lines().map(|line| {
+            // A program writes over a line to show progress.
+            let shown = line.trim_end_matches('\r').rsplit('\r').next();
+            shown.unwrap_or_default().to_owned()
+        });
+        lines.collect()
+    }
+}
+
+/// Looks for secrets on this machine. `tell` gets the percentage while files of AI tools are read.
+fn find_leaks(root: &Path, tell: &dyn Fn(u8)) -> Result<Exposed, CliError> {
+    let options = scan_options(root, &[], None, true)?;
+    let fingerprinter = new_fingerprinter()?;
+    let mut last = None;
+    let mut progress = |done: u64, total: u64| {
+        let percent = done.saturating_mul(100).checked_div(total);
+        let percent = percent.and_then(|percent| u8::try_from(percent).ok());
+        if let Some(percent) = percent.filter(|_| percent != last) {
+            last = Some(percent);
+            tell(percent);
+        }
+    };
+    Ok(exposed::scan_with(&options, &fingerprinter, &mut progress))
 }
 
 /// Prints outside of the app. Nothing depends on it.
@@ -389,6 +601,31 @@ mod tests {
         assert_eq!(random.len(), 8);
         let random = propose(root, "OTHER_SECRET", None).unwrap();
         assert!(random.len() >= 32, "{}", random.len());
+    }
+
+    #[test]
+    fn makes_lines_of_raw_output() {
+        let mut lines = Lines::default();
+        assert_eq!(lines.add(b"\x1b[32mrea"), [] as [&str; 0]);
+        // A color code and a letter can be in two parts.
+        assert_eq!(lines.add(b"dy\x1b[3"), [] as [&str; 0]);
+        assert_eq!(lines.add(b"9m\r\n10%\r50%\r100%\nnext "), ["ready", "100%"]);
+        assert_eq!(lines.add("é".as_bytes().split_at(1).0), [] as [&str; 0]);
+        assert_eq!(lines.add(&[0xa9, b'\n']), ["next é"]);
+        // Without an end a line does not take all memory.
+        let long = lines.add(&vec![b'x'; LONGEST + 1]);
+        assert_eq!(long.len(), 1);
+        assert!(lines.open.is_empty());
+    }
+
+    #[test]
+    fn runs_plain_commands_without_a_shell() {
+        assert_eq!(words("npm run  dev"), ["npm", "run", "dev"]);
+        let line = "NODE_ENV=test node 'a b.js' && echo done";
+        let shell = words(line);
+        assert_eq!(shell.len(), 3);
+        assert_eq!(shell[2], line);
+        assert_eq!(words("A=1 node a.js").len(), 3);
     }
 
     #[test]

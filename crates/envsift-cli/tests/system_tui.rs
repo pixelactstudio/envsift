@@ -334,6 +334,50 @@ fn opens_the_editor_at_the_line() {
 }
 
 #[test]
+fn traces_a_command_and_ends_it_when_the_app_quits() {
+    let (project, _) = project();
+    // Goes on like a server, and does not care about Ctrl-C.
+    let server = "require('fs').writeFileSync('../server', String(process.pid))\n\
+                  process.on('SIGINT', () => {})\n\
+                  console.log('port', process.env.SHOP_PORT || 'unknown')\n\
+                  setInterval(() => {}, 1000)\n";
+    project.write("server.js", server);
+    let mut session = Session::start(&project, &[ENVSIFT], |_| {});
+    session.expect("Needs attention");
+    session.press("4\r", "Trace a command");
+    session.press("node server.js\r", "running");
+    session.expect("SHOP_PORT");
+    session.expect("your code");
+    session.expect("port unknown");
+    let pid = fs::read_to_string(project.root.join("../server")).unwrap();
+    let server = Path::new("/proc").join(pid.trim());
+    assert!(server.exists());
+    session.keyboard.write_all(b"q").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_restored(&shown);
+    wait_until(|| !server.exists());
+    // The trace stays out of the repository.
+    assert!(!project.root.join("envsift-trace.jsonl").exists());
+}
+
+#[test]
+fn finds_leaks_without_showing_them() {
+    let (project, token) = project();
+    let key = format!("sk_{}_{}", "live", &token[token.len() - 24..]);
+    project.write("../.bash_history", &format!("export STRIPE_KEY={key}\n"));
+    let mut session = Session::start(&project, &[ENVSIFT], |_| {});
+    session.expect("Needs attention");
+    session.press("5", "look for them");
+    session.press("\r", "Stripe live secret key");
+    session.press("\r", ".bash_history:1");
+    session.keyboard.write_all(b"q").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_hidden(&shown, &[&key]);
+}
+
+#[test]
 fn does_not_open_for_an_agent_or_without_a_terminal() {
     let (project, token) = project();
     let session = Session::start(&project, &[ENVSIFT], mark_as_agent);
