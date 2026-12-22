@@ -352,7 +352,10 @@ fn files_that_the_shell_left_open_do_not_get_in() {
     for redirects in ["<.env", "<.", "<>.env >&0"] {
         let (stdout, stderr) = run(redirects, "cat; cat /proc/self/fd/0/.env; echo ran");
         assert!(!stdout.contains("ran"), "{redirects}: {stdout}");
-        assert!(stderr.contains("of the command is"), "{redirects}: {stderr}");
+        assert!(
+            stderr.contains("of the command is"),
+            "{redirects}: {stderr}"
+        );
     }
 }
 
@@ -368,10 +371,15 @@ fn old_versions_in_git_are_named() {
     git(&["commit", "--quiet", "--allow-empty", "--message", "start"]);
     let shown = repository.locked("true");
     assert!(!shown.contains("old versions"), "{shown}");
-    git(&["add", "--force", "apps/web/.env.local"]);
+    // The other names that hold values, too.
+    repository.project.write("docker.env", "A=1\n");
+    git(&["add", "--force", "apps/web/.env.local", "docker.env"]);
     git(&["stash", "--quiet"]);
     let shown = repository.locked("true");
-    assert!(shown.contains("old versions of apps/web/.env.local"), "{shown}");
+    assert!(
+        shown.contains("old versions of apps/web/.env.local and 1 more file"),
+        "{shown}"
+    );
 }
 
 // --------------------------------------------------------------------------------------------

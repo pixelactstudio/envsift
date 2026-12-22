@@ -83,7 +83,12 @@ impl EnvFiles {
         let (mut found, links) = Self::below(project, None);
         for target in links.iter().filter_map(|link| fs::canonicalize(link).ok()) {
             if target.is_file() {
-                found.add(target.file_name().is_some_and(holds_values).then_some(target));
+                found.add(
+                    target
+                        .file_name()
+                        .is_some_and(holds_values)
+                        .then_some(target),
+                );
             } else if !target.starts_with(project) && !project.starts_with(&target) {
                 let (linked, _) = Self::below(&target, Some(LINKED_DEPTH));
                 found.files.extend(linked.files);
@@ -458,7 +463,7 @@ mod tests {
         let notes = root.join("home/notes.txt");
         fs::hard_link(&env, &notes).unwrap();
         assert_eq!(links().found, BTreeSet::from([notes, env.clone()]));
-        assert!(links().incomplete.is_empty());
+        assert_eq!(links().incomplete, Vec::<PathBuf>::new());
         // A place that is not searched.
         fs::hard_link(&other, root.join("repo/node_modules/copy")).unwrap();
         assert_eq!(links().incomplete, [other]);

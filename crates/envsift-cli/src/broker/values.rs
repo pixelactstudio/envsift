@@ -222,7 +222,9 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
 fn folder_in(workspace: &Workspace, folder: &Path) -> String {
     let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let folder = real(folder);
-    let below = folder.strip_prefix(real(&workspace.root)).unwrap_or(&folder);
+    let below = folder
+        .strip_prefix(real(&workspace.root))
+        .unwrap_or(&folder);
     let parts = below.iter().map(|part| part.to_string_lossy());
     parts.collect::<Vec<_>>().join("/")
 }
@@ -255,7 +257,7 @@ fn load_order<'a>(workspace: &'a Workspace, here: &str, env: &str) -> Vec<&'a En
         file.environment == canonical && !is_listed && !name.starts_with(".dev.vars")
     };
     let mut found: Vec<&EnvFile> = own.iter().filter(is_extra).copied().collect();
-    found.sort_by_key(|file| !file.file_name().ends_with(".local"));
+    found.sort_by_key(|file| file.file_name().strip_suffix(".local").is_none());
     if framework.is_some_and(|framework| framework.exclusive) && !found.is_empty() {
         found.truncate(1);
         return found;

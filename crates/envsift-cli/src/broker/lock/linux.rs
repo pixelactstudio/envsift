@@ -56,7 +56,7 @@ const GIT_PATIENCE: Duration = Duration::from_secs(3);
 const MAX_HISTORY: usize = 1024 * 1024;
 /// Asks git for every env file that any commit has, also one that is only in a stash or that was
 /// replaced since.
-const OLD_VERSIONS: [&str; 11] = [
+const OLD_VERSIONS: [&str; 13] = [
     "log",
     "--all",
     "--reflog",
@@ -69,6 +69,8 @@ const OLD_VERSIONS: [&str; 11] = [
     "-z",
     "--",
     ":(glob)**/.env*",
+    ":(glob)**/*.env",
+    ":(glob)**/.dev.vars*",
 ];
 
 /// What a lock is for and what it hides besides env files. Kept outside the lock, for the
