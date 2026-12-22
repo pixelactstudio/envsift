@@ -5,10 +5,263 @@
 mod common;
 
 use std::fs;
+use std::path::Path;
+use std::process::Output;
 
-use common::{ed25519_key, envsift, mock_user, stdout_of};
+use common::{TestKey, ed25519_key, envsift, git_repo, mock_user, stdout_of};
+use serde_json::{Value, json};
+use ssh_key::LineEnding;
+use ssh_key::private::Ed25519Keypair;
 
 const ENV_TEXT: &str = "API_URL=https://api.example.test\nTOKEN=not-a-real-token\n";
+
+/// Bob, his key on a mock GitHub, and a git repository to send from and to open in.
+struct Setup {
+    config: tempfile::TempDir,
+    work: tempfile::TempDir,
+    server: mockito::ServerGuard,
+    bob: TestKey,
+    _mocks: Vec<mockito::Mock>,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let config = tempfile::tempdir().unwrap();
+        let mut server = mockito::Server::new();
+        let bob = ed25519_key(2, config.path(), "bob");
+        Self {
+            _mocks: mock_user(&mut server, "bob", &[&bob.public]),
+            work: git_repo(),
+            config,
+            server,
+            bob,
+        }
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.work.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.work.path().join(name)).unwrap()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        envsift(self.config.path(), &self.server.url())
+            .args(args)
+            .current_dir(self.work.path())
+            .output()
+            .unwrap()
+    }
+
+    /// `envsift send --to bob` with more arguments. Returns the JSON report.
+    fn send(&self, args: &[&str]) -> Value {
+        let output = self.run(&[&["send", "--to", "bob", "--json"][..], args].concat());
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// `envsift open` with the key of bob.
+    fn open(&self, args: &[&str]) -> Output {
+        let key = self.bob.private.to_str().unwrap();
+        self.run(&[&["open", "-i", key][..], args].concat())
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The links that both the command line and the website open, and the key for them.
+fn shared_links(dir: &Path) -> (Value, TestKey) {
+    let links = include_str!("../../../fixtures/crypto/links.json");
+    let links: Value = serde_json::from_str(links).unwrap();
+    let seed = u8::try_from(links["seed"].as_u64().unwrap()).unwrap();
+    let key = ssh_key::PrivateKey::from(Ed25519Keypair::from_seed(&[seed; 32]));
+    let private = dir.join("shared");
+    let text = key.to_openssh(LineEnding::LF).unwrap();
+    fs::write(&private, text.as_bytes()).unwrap();
+    let public = key.public_key().to_openssh().unwrap();
+    (links, TestKey { private, public })
+}
+
+#[test]
+fn opens_old_links_and_refuses_expired_ones() {
+    let mut setup = Setup::new();
+    let (shared, key) = shared_links(setup.config.path());
+    setup.bob = key;
+    let mut refused = 0;
+    for link in shared["links"].as_array().unwrap() {
+        let made = &link["made"];
+        let opened = setup.open(&[link["link"].as_str().unwrap()]);
+        if link["expires"]
+            .as_u64()
+            .is_some_and(|at| at < 2_000_000_000)
+        {
+            refused += 1;
+            assert_eq!(opened.status.code(), Some(3), "{made}");
+            assert_eq!(stdout(&opened), "", "{made}");
+            assert!(stderr(&opened).contains("expired on 2001-09-09"), "{made}");
+            continue;
+        }
+        assert!(opened.status.success(), "{made}: {}", stderr(&opened));
+        assert_eq!(stdout(&opened), shared["text"].as_str().unwrap(), "{made}");
+        if let Some(note) = link["note"].as_str() {
+            assert!(stderr(&opened).contains(note), "{made}");
+        }
+    }
+    assert_eq!(refused, 1);
+}
+
+#[test]
+fn sends_only_the_chosen_variables() {
+    let setup = Setup::new();
+    setup.write(
+        ".env",
+        "# API_KEY=an-old-one\nAPI_KEY=a-new-one # since May\nDB_URL=x\nDB_NAME=y\n",
+    );
+    let sent = setup.send(&["--only", "API_KEY,DB_*", "--except", "DB_NAME"]);
+    assert_eq!(sent["names"], json!(["API_KEY", "DB_URL"]));
+    assert_eq!(sent["vars"], json!(2));
+    let opened = setup.open(&[sent["link"].as_str().unwrap()]);
+    assert_eq!(stdout(&opened), "API_KEY=a-new-one\nDB_URL=x\n");
+
+    // The whole file has its comments, and the preview says so.
+    let whole = setup.run(&["send", "--to", "bob"]);
+    let shown = stderr(&whole);
+    for expected in [
+        "3 variables from .env",
+        "API_KEY, DB_URL, DB_NAME",
+        "SHA256:",
+    ] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+    assert!(shown.contains("Comments go along"), "{shown}");
+    let has_value = shown.contains("an-old-one") || shown.contains("a-new-one");
+    assert!(!has_value, "{shown}");
+    let opened = setup.open(&[stdout(&whole).trim(), "--only", "DB_NAME"]);
+    assert_eq!(stdout(&opened), "DB_NAME=y\n");
+
+    let unknown = setup.run(&["send", "--to", "bob", "--only", "API_KEI"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("did you mean `API_KEY`"));
+}
+
+#[test]
+fn an_end_date_and_a_note_travel_with_the_values() {
+    let setup = Setup::new();
+    setup.write(".env", ENV_TEXT);
+    let note = "Only for\nstaging";
+    let sent = setup.send(&["--expires", "7d", "--note", note]);
+    let link = sent["link"].as_str().unwrap();
+    let expires_at = sent["expiresAt"].as_str().unwrap();
+
+    let opened = setup.open(&["--json", link]);
+    let report: Value = serde_json::from_slice(&opened.stdout).unwrap();
+    assert_eq!(report["note"], json!(note));
+    assert_eq!(report["expiresAt"], json!(expires_at));
+    assert_eq!(report["text"], json!(ENV_TEXT));
+
+    let shown = setup.run(&["send", "--to", "bob", "--expires", "2h"]);
+    let shown = stderr(&shown);
+    assert!(shown.contains("No server can delete"), "{shown}");
+    for args in [["--expires", "7y"], ["--expires", "0d"]] {
+        let bad = setup.run(&[&["send", "--to", "bob"][..], &args].concat());
+        assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
+    }
+    let raw = ["send", "--to", "bob", "--out", "x.age", "--note", "hello"];
+    let raw = setup.run(&raw);
+    assert_eq!(raw.status.code(), Some(2), "{}", stderr(&raw));
+}
+
+#[test]
+fn several_people_can_open_one_link() {
+    let mut setup = Setup::new();
+    let carol = ed25519_key(8, setup.config.path(), "carol");
+    let _carol = mock_user(&mut setup.server, "carol", &[&carol.public]);
+    setup.write(".env", ENV_TEXT);
+    let sent = setup.send(&["--to", "carol,@Bob"]);
+    assert_eq!(sent["to"], json!(["bob", "carol"]));
+    let link = sent["link"].as_str().unwrap();
+    assert_eq!(stdout(&setup.open(&[link])), ENV_TEXT);
+    setup.bob = carol;
+    assert_eq!(stdout(&setup.open(&[link])), ENV_TEXT);
+
+    // Somebody else learns what to do.
+    setup.bob = ed25519_key(9, setup.config.path(), "dave");
+    let refused = setup.open(&[link]);
+    let refused = stderr(&refused);
+    assert!(refused.contains("bob, carol"), "{refused}");
+    assert!(refused.contains("envsift key publish"), "{refused}");
+}
+
+#[test]
+fn helps_to_find_the_file_to_send() {
+    let setup = Setup::new();
+    setup.write(".env.local", ENV_TEXT);
+    setup.write(".env.example", "API_URL=\n");
+    let missing = setup.run(&["send", "--to", "bob"]);
+    let shown = stderr(&missing);
+    let next = "name the file to send: .env.local";
+    assert!(shown.contains(next), "{shown}");
+    assert!(!shown.contains(".env.example"), "{shown}");
+
+    let same = ["send", ".env.local", "--to", "bob", "--out", ".env.local"];
+    assert_eq!(setup.run(&same).status.code(), Some(2));
+    assert_eq!(setup.read(".env.local"), ENV_TEXT);
+}
+
+#[test]
+fn merges_a_part_and_keeps_the_file_out_of_git() {
+    let setup = Setup::new();
+    setup.write("incoming.env", "A=new\nB=new\nC=new\n");
+    setup.write(".env", "A=old\nB=old # why\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    // Without a name the file is `.env`, also when the link comes last.
+    let merged = setup.open(&["--yes", "--except", "A", "--merge", link]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert!(stdout(&merged).contains("1 new, 1 changed, 0 same"));
+    assert_eq!(setup.read(".env"), "A=old\nB=new # why\nC=new\n");
+    assert!(setup.read(".gitignore").contains("/.env\n"));
+
+    let asked = setup.open(&[link, "--merge"]);
+    assert_eq!(asked.status.code(), Some(2), "{}", stderr(&asked));
+    assert!(stderr(&asked).contains("--yes"));
+    assert!(setup.read(".env").starts_with("A=old"));
+}
+
+#[test]
+fn merges_into_the_file_of_an_app() {
+    let setup = Setup::new();
+    setup.write(
+        "package.json",
+        r#"{"private":true,"workspaces":["apps/*"]}"#,
+    );
+    setup.write(
+        "apps/web/package.json",
+        r#"{"name":"web","scripts":{"dev":"next dev"},"dependencies":{"next":"16.0.0"}}"#,
+    );
+    setup.write("apps/web/.env.example", "A=\n");
+    setup.write("apps/web/.env.local", "OTHER=1\n");
+    setup.write("incoming.env", "A=1\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let merged = setup.open(&[link, "--app", "web", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert_eq!(setup.read("apps/web/.env.local"), "OTHER=1\nA=1\n");
+    assert!(!setup.work.path().join(".env").exists());
+
+    let unknown = setup.open(&[link, "--app", "wep"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("did you mean `web`"));
+}
 
 #[test]
 fn send_then_open_round_trip() {
@@ -26,7 +279,7 @@ fn send_then_open_round_trip() {
             .current_dir(work.path()),
     );
     let link = link.trim();
-    assert!(link.contains("v1."), "{link}");
+    assert!(link.contains("/o#v2."), "{link}");
     assert!(!link.contains("not-a-real-token"));
 
     let opened = stdout_of(

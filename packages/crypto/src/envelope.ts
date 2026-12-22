@@ -3,7 +3,9 @@ import { toAgeBinary } from "./age"
 import { EnvsiftCryptoError } from "./errors"
 
 export const DEFAULT_LINK_BASE = "https://envsift.damnlabs.com"
-export const ENVELOPE_PREFIX = "v1."
+
+/** The version tag of an encoded envelope. */
+const VERSION = /^v\d+\./
 
 export type EnvelopeKind = "env" | "value" | "request-response"
 
@@ -23,6 +25,8 @@ export type Envelope = {
   header: EnvelopeHeader
   /** The binary age file. */
   age: Uint8Array
+  /** `v2`: `sealText` made the age file. In `v1` it holds only the text. */
+  packed?: boolean
 }
 
 export type PayloadFormat = "link" | "envsift" | "age" | "armored"
@@ -30,6 +34,7 @@ export type PayloadFormat = "link" | "envsift" | "age" | "armored"
 export type ParsedPayload = {
   header?: EnvelopeHeader
   age: Uint8Array
+  packed?: boolean
   format: PayloadFormat
 }
 
@@ -124,10 +129,10 @@ export function parseHeader(json: string): EnvelopeHeader {
   })
 }
 
-/** `v1.<base64url(header JSON)>.<base64url(age bytes)>` */
+/** `v2.<base64url(header JSON)>.<base64url(age bytes)>` */
 export function encodeEnvelope(envelope: Envelope) {
   return [
-    "v1",
+    envelope.packed ? "v2" : "v1",
     toBase64Url(utf8(serializeHeader(envelope.header))),
     toBase64Url(envelope.age),
   ].join(".")
@@ -142,13 +147,17 @@ export function envelopeFile(envelope: Envelope) {
   return `${encodeEnvelope(envelope)}\n`
 }
 
-/** Decodes `v1.<h>.<a>`, optionally inside a link or after a `#`. */
+/** Decodes `v2.<h>.<a>` or `v1.<h>.<a>`, optionally inside a link or after a `#`. */
 export function decodeEnvelope(text: string): Envelope {
   const trimmed = text.trim()
   const hash = trimmed.indexOf("#")
   const encoded = hash >= 0 ? trimmed.slice(hash + 1) : trimmed
   const parts = encoded.split(".")
-  if (parts.length !== 3 || parts[0] !== "v1") throw invalid()
+  const [version] = parts
+  if (parts.length !== 3 || !VERSION.test(encoded)) throw invalid()
+  if (version !== "v1" && version !== "v2") {
+    throw invalid("This link was made by a newer EnvSift version.")
+  }
   let headerJson: string
   try {
     headerJson = fromUtf8(fromBase64Url(parts[1]))
@@ -158,7 +167,7 @@ export function decodeEnvelope(text: string): Envelope {
   const header = parseHeader(headerJson)
   const age = fromBase64Url(parts[2])
   if (!age.length) throw invalid()
-  return { header, age }
+  return version === "v2" ? { header, age, packed: true } : { header, age }
 }
 
 /**
@@ -173,15 +182,15 @@ export function parsePayload(input: string | Uint8Array): ParsedPayload {
     } catch {
       text = undefined
     }
-    if (text !== undefined && text.trim().startsWith(ENVELOPE_PREFIX)) {
+    if (text !== undefined && VERSION.test(text.trim())) {
       return { ...decodeEnvelope(text), format: "envsift" }
     }
     const age = toAgeBinary(input)
     return { age, format: age === input ? "age" : "armored" }
   }
   const text = input.trim()
-  if (text.includes("#v1.")) return { ...decodeEnvelope(text), format: "link" }
-  if (text.startsWith(ENVELOPE_PREFIX)) {
+  if (/#v\d+\./.test(text)) return { ...decodeEnvelope(text), format: "link" }
+  if (VERSION.test(text)) {
     return { ...decodeEnvelope(text), format: "envsift" }
   }
   const age = toAgeBinary(text)

@@ -4,6 +4,7 @@ import type {
   Finding,
   FindingKind,
   Report,
+  SetupState,
   Severity,
   ShapeKind,
   Variable,
@@ -12,7 +13,10 @@ import type {
 const EXAMPLE_FILE = /\.(example|sample|template|dist|defaults)$/i
 
 export function isExampleFile(file: EnvFile) {
-  return file.environment === "example" || EXAMPLE_FILE.test(file.path)
+  return (
+    file.example ??
+    (file.environment === "example" || EXAMPLE_FILE.test(file.path))
+  )
 }
 
 export type VariableFlags = {
@@ -43,7 +47,10 @@ export type VariableSummary = {
   worstSeverity?: Severity
 }
 
-const MISSING_KINDS = new Set<Finding["kind"]>(["missing-in-example"])
+const MISSING_KINDS = new Set<Finding["kind"]>([
+  "missing-in-example",
+  "needed-not-set",
+])
 const UNUSED_KINDS = new Set<Finding["kind"]>(["unused"])
 const EXPOSED_KINDS = new Set<Finding["kind"]>(["public-secret", "exposed"])
 
@@ -61,13 +68,19 @@ export function worstSeverity(findings: readonly Finding[]) {
   return worst
 }
 
+/** The names a finding is about: one, several or none. */
+export function findingNames(finding: Finding): readonly string[] {
+  return finding.variable ? [finding.variable] : (finding.variables ?? [])
+}
+
 export function findingsByVariable(findings: readonly Finding[]) {
   const map = new Map<string, Finding[]>()
   for (const finding of findings) {
-    if (!finding.variable) continue
-    const list = map.get(finding.variable)
-    if (list) list.push(finding)
-    else map.set(finding.variable, [finding])
+    for (const name of findingNames(finding)) {
+      const list = map.get(name)
+      if (list) list.push(finding)
+      else map.set(name, [finding])
+    }
   }
   return map
 }
@@ -90,7 +103,8 @@ function mostCommon<T>(values: readonly T[]) {
 export function summarizeVariable(
   variable: Variable,
   envFiles: readonly EnvFile[],
-  findings: readonly Finding[]
+  findings: readonly Finding[],
+  setup?: SetupState
 ): VariableSummary {
   const exampleFiles = new Set(
     envFiles.filter(isExampleFile).map((file) => file.path)
@@ -127,14 +141,17 @@ export function summarizeVariable(
     variable.public ||
     variable.usages.some((usage) => usage.context === "client")
 
+  // Version 1 has no status, so it is worked out from the files and reads. In a
+  // project that is not set up every name lacks a value, so that is not flagged.
+  const { status } = variable
+  const lacksValue = status
+    ? setup !== "not-set-up" && (status === "missing" || status === "partly")
+    : (used && definedIn.length === 0) || (used && !inExample)
+  const neverRead = status ? status === "unused" : !used && definedIn.length > 0
+
   const flags: VariableFlags = {
-    missing:
-      (used && definedIn.length === 0) ||
-      (used && !inExample) ||
-      [...kinds].some((kind) => MISSING_KINDS.has(kind)),
-    unused:
-      (!used && definedIn.length > 0) ||
-      [...kinds].some((kind) => UNUSED_KINDS.has(kind)),
+    missing: lacksValue || [...kinds].some((kind) => MISSING_KINDS.has(kind)),
+    unused: neverRead || [...kinds].some((kind) => UNUSED_KINDS.has(kind)),
     secret: variable.secretLike,
     exposed:
       (variable.secretLike && client) ||
@@ -165,7 +182,8 @@ export function summarizeVariables(report: Report): VariableSummary[] {
     summarizeVariable(
       variable,
       report.envFiles,
-      byVariable.get(variable.name) ?? []
+      byVariable.get(variable.name) ?? [],
+      report.setup
     )
   )
 }
@@ -286,6 +304,9 @@ export const KIND_LABELS: Record<FindingKind, string> = {
   unused: "Never read",
   exposed: "Secrets exposed outside the project",
   "trace-unexpected-read": "Unexpected reads by packages",
+  "needed-not-set": "Needed to start, but not set",
+  misspelled: "Names that look misspelled",
+  "missing-in-turbo": "Not listed in turbo.json",
 }
 
 /** Used when the findings of a group do not share one fix. */
@@ -304,6 +325,9 @@ const KIND_ACTIONS: Record<FindingKind, string> = {
   unused: "Remove what nothing outside this project needs.",
   exposed: "Rotate these keys and delete the copies.",
   "trace-unexpected-read": "Check why each package needs these values.",
+  "needed-not-set": "Set them: `envsift setup` asks for each one.",
+  misspelled: "Rename each one to the name the code reads.",
+  "missing-in-turbo": "List them under `env` or `globalEnv` in turbo.json.",
 }
 
 export type FindingGroup = {
@@ -353,7 +377,7 @@ export function groupFindings(findings: readonly Finding[]): FindingGroup[] {
     ])
     if (command) group.command = command
     if (kind === "missing-in-example") {
-      const names = new Set(list.flatMap((finding) => finding.variable ?? []))
+      const names = new Set(list.flatMap(findingNames))
       if (names.size > 0) {
         group.lines = [...names].map((name) => `${name}=`).join("\n")
       }

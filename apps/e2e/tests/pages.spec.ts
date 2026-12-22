@@ -15,6 +15,10 @@ const SAMPLE_REPORT = new URL(
   "../../../fixtures/reports/sample.json",
   import.meta.url
 )
+const SAMPLE_REPORT_V2 = new URL(
+  "../../../fixtures/reports/sample-v2.json",
+  import.meta.url
+)
 // The single file the CLI embeds, built before the website.
 const STANDALONE_REPORT = new URL(
   "../../../packages/report-ui/dist/report.html",
@@ -29,7 +33,6 @@ const PAGES = [
   "/",
   "/compare",
   "/example",
-  "/validator",
   "/merge",
   "/format",
   "/convert",
@@ -39,6 +42,7 @@ const PAGES = [
   "/request",
   "/o",
   "/report",
+  "/agents",
   "/cli",
   "/guides",
   "/guides/compare-env-and-env-example",
@@ -209,6 +213,19 @@ for (const { device, viewport, touch } of DEVICES) {
       await shootTabs(page, `report-sample-${device}`)
     })
 
+    test("every section of a version 2 report fits", async ({ page }) => {
+      await page.goto("/report")
+      await page.waitForLoadState("networkidle")
+      await page
+        .locator('input[type="file"]')
+        .setInputFiles(fileURLToPath(SAMPLE_REPORT_V2))
+      await expect(
+        page.getByRole("heading", { level: 1, name: "lumen-notes" })
+      ).toBeVisible()
+
+      await shootTabs(page, `report-v2-${device}`)
+    })
+
     test("the standalone report holds a large project", async ({ page }) => {
       const errors: Error[] = []
       page.on("pageerror", (error) => errors.push(error))
@@ -234,7 +251,7 @@ for (const { device, viewport, touch } of DEVICES) {
 test.describe("light theme", () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
-  for (const path of ["/", "/compare", "/send", "/cli"]) {
+  for (const path of ["/", "/agents", "/compare", "/send", "/cli"]) {
     test(`${path} in light`, async ({ page }) => {
       await page.addInitScript(() =>
         window.localStorage.setItem("envsift-theme", "light")

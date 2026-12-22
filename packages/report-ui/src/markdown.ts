@@ -1,7 +1,12 @@
-import { groupBySeverity, reportStats, summarizeVariables } from "./derive"
+import {
+  findingNames,
+  groupBySeverity,
+  reportStats,
+  summarizeVariables,
+} from "./derive"
 import type { VariableSummary } from "./derive"
 import { VARIABLE_FILTERS } from "./filters"
-import { location, plural } from "./format"
+import { appName, location, plural, setupCommand } from "./format"
 import { SEVERITIES } from "./report"
 import type { Finding, Report, Severity } from "./report"
 
@@ -23,7 +28,7 @@ function code(text: string) {
 
 function findingLines(finding: Finding) {
   const context = [
-    finding.variable ? code(finding.variable) : undefined,
+    ...findingNames(finding).map(code),
     finding.file ? code(location(finding.file, finding.line) ?? "") : undefined,
   ].filter(Boolean)
   const lines = [
@@ -37,6 +42,50 @@ function findingLines(finding: Finding) {
 function flagLabels(summary: VariableSummary) {
   const active = VARIABLE_FILTERS.filter((filter) => summary.flags[filter.id])
   return active.map((filter) => filter.label.toLowerCase())
+}
+
+/** What version 2 reports add above the findings. */
+function overviewLines(report: Report) {
+  const lines: string[] = []
+  if (report.setup === "not-set-up") {
+    lines.push(
+      "",
+      `Not set up: no env file with values exists. Run ${code(setupCommand())}.`
+    )
+  }
+  const apps = report.apps ?? []
+  if (apps.length > 1) {
+    lines.push(
+      "",
+      "## Apps",
+      "",
+      "| App | Score | Variables | Without a value |",
+      "| --- | --- | --- | --- |"
+    )
+    for (const app of apps) {
+      const score = app.score
+        ? `${Math.round(app.score.value)} (${app.score.grade})`
+        : "?"
+      lines.push(
+        `| ${cell(code(appName(app.app)))} | ${score} | ${app.variables ?? "?"} | ${app.withoutValue ?? "?"} |`
+      )
+    }
+  }
+  const losses = report.score.losses ?? []
+  if (losses.length > 0) {
+    lines.push("", "## Where the points went", "")
+    for (const loss of losses) {
+      lines.push(`- ${plural(loss.points, "point")}: ${loss.title}`)
+      if (loss.command) lines.push(`  - Run: ${code(loss.command)}`)
+    }
+  }
+  if (report.unreadable?.length) {
+    lines.push("", "## Files that could not be read", "")
+    for (const { file, reason } of report.unreadable) {
+      lines.push(`- ${code(file)}${reason ? `: ${reason}` : ""}`)
+    }
+  }
+  return lines
 }
 
 /** A short GitHub-flavored markdown summary. Names only, never values. */
@@ -59,6 +108,7 @@ export function reportToMarkdown(report: Report): string {
     `- Code references: ${plural(stats.usages, "read")} in ${plural(stats.usageFiles, "file")}`,
     `- Findings: ${findingCounts.join(", ") || "none"}`,
   ]
+  lines.push(...overviewLines(report))
 
   const groups = groupBySeverity(report.findings)
   if (groups.length > 0) {

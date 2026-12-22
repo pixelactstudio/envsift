@@ -15,7 +15,13 @@ test("CLI page lists install commands and the command reference", async ({
   ).toBeVisible()
   await expect(page.getByText("npm i -g @envsift/cli")).toBeVisible()
 
-  for (const anchor of ["cmd-scan", "cmd-report", "cmd-team-rotate-key"]) {
+  for (const anchor of [
+    "cmd-exec",
+    "cmd-agent-init",
+    "cmd-scan",
+    "cmd-report",
+    "cmd-team-rotate-key",
+  ]) {
     await expect(page.locator(`#${anchor}`)).toBeAttached()
   }
 

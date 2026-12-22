@@ -39,8 +39,8 @@ import { cn, plural } from "@/lib/utils"
 export const Route = createFileRoute("/score")({
   head: () =>
     seoHead(
-      ".env Hygiene Score — Grade Your ENV File",
-      "Score a .env file from 0 to 100 for leaked secrets, public-prefix exposure, weak values, duplicates, and drift from .env.example. Runs in your browser.",
+      "Free .env Validator — Check and Score an ENV File",
+      "Validate a .env file in your browser: syntax errors, leaked and weak secrets, public prefixes, duplicates and drift from .env.example, with a score.",
       "/score",
       { image: "validator", kind: "tool" }
     ),
@@ -132,8 +132,8 @@ function ScorePage() {
   return (
     <ToolPage
       tool="score"
-      title="ENV Hygiene Score"
-      description="Grade a .env file from 0 to 100. Every finding names the variable and the fix, never the value, and everything runs in this tab."
+      title="ENV Validator"
+      description="Find errors and leaked secrets in a .env file and grade it from 0 to 100. Every finding names the variable and the fix, never the value, and everything runs in this tab."
     >
       <div className="mb-4 flex flex-wrap items-center gap-3 border bg-muted/30 p-3">
         <Button

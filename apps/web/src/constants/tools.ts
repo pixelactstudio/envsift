@@ -2,7 +2,6 @@ import {
   BugIcon,
   CombineIcon,
   FileKeyIcon,
-  FileSearchIcon,
   GaugeIcon,
   GitCompareArrowsIcon,
   InboxIcon,
@@ -31,20 +30,19 @@ export const TOOLS = [
     icon: FileKeyIcon,
   },
   {
-    id: "inspect",
-    to: "/validator",
+    id: "score",
+    to: "/score",
     nav: "Validate",
     title: "ENV Validator",
-    description:
-      "Catch invalid lines, duplicates, blanks, and missing references.",
-    icon: FileSearchIcon,
+    description: "Find errors and leaked secrets, and grade the file.",
+    icon: GaugeIcon,
   },
   {
     id: "merge",
     to: "/merge",
     nav: "Merge",
     title: "Merge & Clean",
-    description: "Combine files with explicit precedence and stable ordering.",
+    description: "Add new variables to your .env without losing comments.",
     icon: CombineIcon,
   },
   {
@@ -62,15 +60,6 @@ export const TOOLS = [
     title: "Format Converter",
     description: "Convert ENV or JSON to JSON, shell, ENV, or Compose syntax.",
     icon: RefreshCwIcon,
-  },
-  {
-    id: "score",
-    to: "/score",
-    nav: "Score",
-    title: "ENV Hygiene Score",
-    description:
-      "Grade a .env file from 0 to 100 and get a fix for every finding.",
-    icon: GaugeIcon,
   },
   {
     id: "why",

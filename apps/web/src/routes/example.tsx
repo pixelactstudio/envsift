@@ -41,7 +41,7 @@ function ExamplePage() {
     <ToolPage
       tool="example"
       title=".env.example Generator"
-      description="Turn a real ENV file into a shareable template. Assignment values are removed locally before you copy or download anything."
+      description="Turn a real ENV file into a shareable template. Values are removed locally, also from commented-out lines, before you copy or download anything."
     >
       <div className="mb-4 flex flex-wrap items-center gap-3 border bg-muted/30 p-3">
         <label htmlFor="example-mode" className="text-xs font-medium">
@@ -82,7 +82,7 @@ function ExamplePage() {
           tool="example"
           id="example-output"
           label="Safe template"
-          description="Review comments for manually written secrets before committing."
+          description="Keys and passwords in comments are blanked. Still read the comments before committing."
           value={output}
           filename=".env.example"
         />

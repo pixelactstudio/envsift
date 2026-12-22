@@ -32,7 +32,7 @@ it("loads a file dropped anywhere on the editor card", async () => {
 it("uses native wrapped textarea text so the caret and selection stay aligned", () => {
   const { container } = render(
     <EnvEditor
-      tool="inspect"
+      tool="score"
       fileCount={1}
       id="native-env"
       label="Native editor"

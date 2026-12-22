@@ -8,9 +8,12 @@ The CLI embeds a report as JSON before the last `</body>`:
 
 ```html
 <script type="application/json" id="envsift-report">
-  { "schemaVersion": 1, ... }
+  { "schemaVersion": 2, ... }
 </script>
 ```
+
+Version 1 files open too. Everything version 2 added is optional: a missing
+field means unknown, and the part that would show it is left out.
 
 Escape every `<` in the JSON as `<` so the data cannot close the script
 element. Without embedded data the page shows a drop zone for a report JSON
