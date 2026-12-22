@@ -154,6 +154,10 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift guard install", "check every commit from now on"),
             ("envsift guard scan", "check every file of this repository"),
+            (
+                "envsift guard allow src/app.ts:12",
+                "let a false finding through",
+            ),
         ],
     ),
     (
