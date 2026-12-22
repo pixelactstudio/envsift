@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use envsift_core::parser::parse;
+use envsift_core::quote::quote_name;
 use envsift_core::redact::mask;
 use envsift_core::rules::{Severity, rules};
 use serde::Serialize;
@@ -225,42 +226,22 @@ fn parse_name_status(fields: &[String]) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// `git filter-repo` command that removes the paths from every commit.
-pub fn filter_repo_command(paths: &[String]) -> String {
+/// `git filter-repo` command that removes the paths from every commit. `None` when a path cannot
+/// be part of a command.
+pub fn filter_repo_command(paths: &[String]) -> Option<String> {
     let mut command = "git filter-repo --invert-paths".to_owned();
     for path in paths {
-        command.push_str(" --path ");
-        command.push_str(&shell_quote(path));
+        let quoted = quote_name(path)?;
+        if path.starts_with(['-', ':']) {
+            // It compares paths as git writes them, so without the `./`.
+            command.push_str(" --path=");
+            command.push_str(&quoted.replacen("./", "", 1));
+        } else {
+            command.push_str(" --path ");
+            command.push_str(&quoted);
+        }
     }
-    command
-}
-
-/// BFG alternative (matches file names, not paths).
-pub fn bfg_command(paths: &[String]) -> String {
-    let mut names: Vec<&str> = paths
-        .iter()
-        .map(|path| path.rsplit('/').next().unwrap_or(path))
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    let pattern = if names.len() == 1 {
-        names[0].to_owned()
-    } else {
-        format!("{{{}}}", names.join(","))
-    };
-    format!("bfg --delete-files {}", shell_quote(&pattern))
-}
-
-/// Quotes a word for POSIX shells when it needs it.
-fn shell_quote(word: &str) -> String {
-    let plain = word
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || "._-/".contains(character));
-    if plain {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
+    Some(command)
 }
 
 #[cfg(test)]
@@ -288,14 +269,19 @@ mod tests {
     }
 
     #[test]
-    fn builds_purge_commands() {
-        let paths = vec![".env".to_owned(), "apps/x y/.env.local".to_owned()];
-        let filter = filter_repo_command(&paths);
-        let expected = "git filter-repo --invert-paths --path .env --path 'apps/x y/.env.local'";
-        assert_eq!(filter, expected);
-        let bfg = "bfg --delete-files '{.env,.env.local}'";
-        assert_eq!(bfg_command(&paths), bfg);
-        assert_eq!(bfg_command(&paths[..1]), "bfg --delete-files .env");
+    fn builds_the_purge_command() {
+        let command = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+            filter_repo_command(&paths)
+        };
+        let quote = if cfg!(windows) { '"' } else { '\'' };
+        let expected = format!(
+            "git filter-repo --invert-paths --path .env --path {quote}apps/x y/.env.local{quote}"
+        );
+        assert_eq!(command(&[".env", "apps/x y/.env.local"]), Some(expected));
+        let expected = "git filter-repo --invert-paths --path=-rf/.env";
+        assert_eq!(command(&["-rf/.env"]).as_deref(), Some(expected));
+        assert_eq!(command(&[".env", "new\nline/.env"]), None);
     }
 
     #[test]

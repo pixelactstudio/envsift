@@ -135,7 +135,7 @@ fn a_dry_run_changes_nothing() {
     assert!(!text.contains(&token), "{text}");
     assert!(text.contains("+ STRIPE_SECRET_KEY="), "{text}");
     assert!(text.contains("- WEB_ORGIN=…"), "{text}");
-    assert!(text.contains("$ git rm --cached apps/api/.env"), "{text}");
+    assert!(text.contains("$ git rm --cached -- apps/api/.env"), "{text}");
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{line}");
     }
@@ -167,6 +167,44 @@ fn a_person_can_make_the_other_changes() {
     let env = format!("# Mine\nexport WEB_ORIGIN={token} # {token}\n");
     assert_eq!(project.read("apps/web/.env"), env);
     assert_eq!(project.read("apps/web/.env.example"), "WEB_ORIGIN=\n");
+}
+
+/// A repository decides what its folders are called.
+#[cfg(unix)]
+#[test]
+fn shown_commands_do_what_they_say_and_nothing_else() {
+    let project = Project::empty();
+    let env = format!("API_KEY={}\n", fake_token("sk_live_"));
+    for folder in ["a b", "it's", "$(touch x)", "-rf", "new\nline"] {
+        project.write(&format!("{folder}/.env"), &env);
+    }
+    project.git(&["init", "--quiet"]);
+    project.git(&["add", "."]);
+    let (root, fixes) = planned(&project, &[FixKind::Git]);
+    let commands = fixes.iter().filter_map(|fix| fix.command.as_deref());
+    let mut commands: Vec<&str> = commands.collect();
+    commands.sort_unstable();
+    let expected = [
+        "git rm --cached -- '$(touch x)/.env'",
+        "git rm --cached -- 'a b/.env'",
+        r"git rm --cached -- 'it'\''s/.env'",
+        "git rm --cached -- ./-rf/.env",
+    ];
+    assert_eq!(commands, expected);
+    for command in commands {
+        let mut shell = std::process::Command::new("sh");
+        let shell = shell.args(["-c", command]).current_dir(&root);
+        let output = shell.output().unwrap();
+        assert!(output.status.success(), "{}", describe(&output));
+    }
+    assert!(!root.join("x").exists());
+    assert_eq!(project.git(&["ls-files", "-z"]), "new\nline/.env\0");
+
+    // No command is safe for the last one. The change itself needs no shell.
+    let fix = fixes.iter().find(|fix| fix.command.is_none()).unwrap();
+    apply(&root, fix).unwrap();
+    assert_eq!(project.git(&["ls-files", "-z"]), "");
+    assert!(!root.join(".gitignore").exists());
 }
 
 #[test]

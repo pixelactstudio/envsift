@@ -9,6 +9,7 @@ use crate::automatic;
 use crate::envfiles::{EnvFile, in_git_repo};
 use crate::inventory::{Inventory, Misspelled, Reader, Status, Unread, label};
 use crate::parser;
+use crate::quote::quote_name;
 use crate::rules::{Severity, rules};
 use crate::workspace::App;
 
@@ -261,8 +262,9 @@ impl<'a> Facts<'a> {
             // The app needs a file like this from git, so it has to stay.
             return Some(if is_shared_by_design(file) {
                 let fix = "Move the secrets to a file that git ignores, then replace them.";
-                let command = format!("envsift panic --file {path}");
-                finding.fix(fix).command(command)
+                let mut finding = finding.fix(fix);
+                finding.command = quote_name(path).map(|it| format!("envsift panic --file {it}"));
+                finding
             } else {
                 let fix = "Take the file out of git, then replace every secret in it.";
                 finding.fix(fix).command("envsift fix --only git")
@@ -460,10 +462,12 @@ impl<'a> Facts<'a> {
             let finding = Finding::new(kind, Severity::Medium, title, detail.into());
             let mut finding = finding.variable(&name).file(&need.file).line(need.line);
             finding.fix = Some("Set it in the env file of the app.".to_owned());
-            finding.command = Some(match (lacking.as_slice(), self.has_many()) {
-                ([app], true) => format!("envsift setup --app {}", label(app)),
-                _ => "envsift setup".to_owned(),
-            });
+            finding.command = match (lacking.as_slice(), self.has_many()) {
+                ([app], true) => {
+                    quote_name(label(app)).map(|app| format!("envsift setup --app {app}"))
+                }
+                _ => Some("envsift setup".to_owned()),
+            };
             if self.has_many() {
                 finding.apps = labels(lacking);
             }
@@ -730,6 +734,23 @@ mod tests {
         let needed = find(&found, "needed-not-set:src/env.ts:API_KEY:2");
         assert_eq!(needed.command.as_deref(), Some("envsift setup"));
         assert_eq!(found.len(), 2, "{:?}", ids(&found));
+    }
+
+    #[test]
+    fn the_folder_of_an_app_is_quoted_in_a_command() {
+        let package = r#"{"name": "x", "scripts": {"start": "node index.js"}}"#;
+        let (_dir, inventory) = inventory_of(&[
+            ("package.json", r#"{"name": "acme", "workspaces": ["apps/*"]}"#),
+            ("apps/a b/package.json", package),
+            ("apps/a b/.env", "OTHER=1\n"),
+            ("apps/a b/env.ts", NEEDS_KEY),
+            ("apps/c/package.json", package),
+        ]);
+        let found = findings(&inventory, None);
+        let needed = find(&found, "needed-not-set:apps/a b/env.ts:API_KEY:2");
+        let quote = if cfg!(windows) { '"' } else { '\'' };
+        let command = format!("envsift setup --app {quote}apps/a b{quote}");
+        assert_eq!(needed.command, Some(command));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{self, EnvFile, environment_of, main_example};
 use envsift_core::parser::Document;
+use envsift_core::quote::quote_name;
 use envsift_core::schema::{self, Schema};
 
 use crate::commands::Context;
@@ -166,10 +167,17 @@ pub fn no_example(ctx: &Context) -> CliError {
     let commands: Vec<String> = files
         .iter()
         .filter(|file| without_ending(Path::new(file.file_name())).is_some())
-        .map(|file| match (file.directory(), file.file_name()) {
-            ("", name) => format!("`envsift setup {name} --out .env`"),
-            (folder, EXAMPLE_FILE) => format!("`envsift -C {folder} setup`"),
-            (folder, name) => format!("`envsift -C {folder} setup {name}`"),
+        .filter_map(|file| {
+            let name = quote_name(file.file_name())?;
+            if file.directory().is_empty() {
+                return Some(format!("`envsift setup {name} --out .env`"));
+            }
+            let folder = quote_name(file.directory())?;
+            Some(if name == EXAMPLE_FILE {
+                format!("`envsift -C {folder} setup`")
+            } else {
+                format!("`envsift -C {folder} setup {name}`")
+            })
         })
         .take(MAX_LISTED)
         .collect();

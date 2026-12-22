@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use envsift_core::quote::quote;
 use envsift_core::trace::{
     Access, CallerKind, CallerSummary, TraceSummary, is_env_loader, is_sensitive_name,
 };
@@ -46,15 +47,6 @@ pub fn command_line(flag: &str, root: &Path, file: Option<&Path>, command: &[Str
     words.push("--".to_owned());
     words.extend(command.iter().map(|word| quote(word)));
     words.join(" ")
-}
-
-fn quote(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_=./:@,+".contains(c);
-    if !word.is_empty() && word.chars().all(plain) {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
 }
 
 /// The whole result.

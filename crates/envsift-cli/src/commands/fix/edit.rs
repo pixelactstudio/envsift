@@ -115,7 +115,9 @@ fn document(text: &str, names: &[(String, Option<String>)]) -> String {
 fn ignore(text: &str, paths: &[String]) -> String {
     let newline = newline_of(text);
     let mut added = closed(text);
-    for path in paths {
+    // A line break in a name would start another pattern.
+    let paths = paths.iter();
+    for path in paths.filter(|path| !path.contains(['\n', '\r'])) {
         let mut line = "/".to_owned();
         for c in path.chars() {
             // Folders such as `app/[slug]` are not patterns.
@@ -367,6 +369,8 @@ mod tests {
         let expected = "node_modules\n/.env\n/app/\\[slug]/.env\n";
         assert_eq!(edit.apply(text).unwrap(), expected);
         assert_eq!(shown(&edit, text), ["3 + /app/\\[slug]/.env"]);
+        let edit = Edit::Ignore(owned(&["new\n!*/.env"]));
+        assert_eq!(edit.apply(text).unwrap(), "node_modules\n/.env\n");
     }
 
     #[test]

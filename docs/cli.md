@@ -66,6 +66,10 @@ example `\u{1b}`.
 Apart from `envsift open`, which prints what you decrypt, commands never print values in full.
 Where one shows a value it is masked, for example `sk_t••••abc`.
 
+Names of files, folders and variables are quoted in the commands that EnvSift shows for copying,
+also in `--json`. Where no quotes make a name safe, such as one with a line break, there is no
+command.
+
 ## Env files
 
 These files count as env files, up to eight folders below the root:

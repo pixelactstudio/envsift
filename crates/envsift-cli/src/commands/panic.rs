@@ -117,10 +117,11 @@ fn purge_commands(paths: &[String]) -> Vec<String> {
     if paths.is_empty() {
         return Vec::new();
     }
-    vec![
-        history::filter_repo_command(paths),
-        "git push --force --all && git push --force --tags".to_owned(),
-    ]
+    let Some(filter) = history::filter_repo_command(paths) else {
+        return Vec::new();
+    };
+    let push = "git push --force --all && git push --force --tags";
+    vec![filter, push.to_owned()]
 }
 
 fn print_file(output: Output, file: &CommittedFile) {
@@ -156,6 +157,9 @@ fn print_file(output: Output, file: &CommittedFile) {
 
 fn print_purge(output: Output, commands: &[String]) {
     output.line("Remove the files from every commit (install git-filter-repo first):");
+    if commands.is_empty() {
+        output.line("    There is no command to copy: a file has a name that is not safe in one.");
+    }
     for command in commands {
         output.line(&format!("    {command}"));
     }

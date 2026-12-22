@@ -2,13 +2,13 @@
 //! sets it.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
 use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
 use envsift_core::inventory::{AppSource, Inventory, Mention, Place, Status};
+use envsift_core::quote::quote_name;
 use envsift_core::scanner::{Scope, Unreadable, Usage, UsageContext};
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::App;
@@ -186,10 +186,12 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
     }
     let variables = scan.variables.iter();
     let most_used = variables.max_by_key(|variable| variable.usages.len());
-    if let Some(variable) = most_used.filter(|_| !args.unused) {
-        let command = format!("envsift why {}", variable.name);
-        ctx.output
-            .next_step(&command, "see where a value comes from");
+    let most_used = most_used.filter(|_| !args.unused);
+    if let Some(name) = most_used.and_then(|variable| quote_name(&variable.name)) {
+        ctx.output.next_step(
+            &format!("envsift why {name}"),
+            "see where a value comes from",
+        );
     }
     Ok(ExitStatus::Success)
 }
@@ -630,14 +632,17 @@ fn total(scan: &Scan) -> Text {
 
 /// Counts of what deserves a look, with the command that lists it.
 fn more_to_see(scan: &Scan, args: &ScanArgs) -> Pairs {
-    let mut command = "envsift scan".to_owned();
-    for name in &args.names {
-        let _ = write!(command, " {name}");
-    }
-    if let Some(app) = &args.app.app {
-        let _ = write!(command, " --app {app}");
-    }
     let mut pairs = Pairs::new();
+    let mut command = "envsift scan".to_owned();
+    let names = args.names.iter().map(|name| (" ", name));
+    let app = args.app.app.iter().map(|app| (" --app ", app));
+    for (before, word) in names.chain(app) {
+        let Some(word) = quote_name(word) else {
+            return pairs;
+        };
+        command.push_str(before);
+        command.push_str(&word);
+    }
     let mut add = |count: usize, what: &str, flag: &str| {
         if count > 0 {
             let command = next_step(&format!("{command} {flag}"), "");

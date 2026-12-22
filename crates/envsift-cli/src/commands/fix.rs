@@ -15,6 +15,7 @@ use clap::{Args, ValueEnum};
 use envsift_core::envfiles::EnvFile;
 use envsift_core::findings::{Facts, Finding};
 use envsift_core::inventory::Reader;
+use envsift_core::quote::quote_name;
 use envsift_core::rules::known_var;
 use envsift_core::time::now_unix;
 use envsift_core::workspace::App;
@@ -127,7 +128,7 @@ pub struct Fix {
     /// What to know before saying yes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
-    /// The git command that is part of it.
+    /// The git command that is part of it, when it is safe to copy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// The file whose lines change. Not `file` when a file goes out of git.
@@ -301,7 +302,9 @@ pub fn apply(root: &Path, fix: &Fix) -> Result<(), CliError> {
     }
     if fix.kind == FixKind::Git {
         let git = Git::new(root);
-        git.bytes(&["rm", "--cached", "--quiet", "--", &fix.file])?;
+        // Git reads a plain name as a pattern, and one with `:` in front as an instruction.
+        let file = format!(":(literal){}", fix.file);
+        git.bytes(&["rm", "--cached", "--quiet", "--", &file])?;
     }
     let Some(text) = changed else {
         return Ok(());
@@ -461,10 +464,13 @@ impl Planner<'_> {
                 fix = fix.clone().with(self.root(), edit)?.unwrap_or(fix);
             }
             fix.names.clone_from(&finding.variables);
-            fix.command = Some(format!("git rm --cached {file}"));
+            let quoted = quote_name(file);
+            let option = quoted.as_ref().map(|file| format!(" --file {file}"));
+            fix.command = quoted.map(|file| format!("git rm --cached -- {file}"));
             fix.warning = Some(format!(
                 "Other people lose their copy when they pull this. The secrets stay in the \
-                 history, so replace them: `envsift panic --file {file}` helps."
+                 history, so replace them: `envsift panic{}` helps.",
+                option.unwrap_or_default()
             ));
             fixes.push(fix);
         }

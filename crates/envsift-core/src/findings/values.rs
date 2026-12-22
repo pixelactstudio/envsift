@@ -4,6 +4,7 @@ use super::{DEPLOYED_ENVIRONMENTS, Finding, FindingKind};
 use crate::automatic;
 use crate::envfiles::EnvFile;
 use crate::parser::Entry;
+use crate::quote::quote_name;
 use crate::rules::{Severity, rules};
 use crate::shape::{KeyMode, ShapeKind, shape};
 use crate::time::iso_from_unix;
@@ -162,12 +163,13 @@ pub(super) fn value_findings(
             Severity::Low
         };
         let finding = Finding::new(FindingKind::WeakValue, severity, title, detail.into());
-        let finding = located(finding).fix("Generate a random value.");
-        findings.push(if is_deployed {
-            finding.command("openssl rand -base64 32")
+        let mut finding = located(finding).fix("Generate a random value.");
+        finding.command = if is_deployed {
+            Some("openssl rand -base64 32".to_owned())
         } else {
-            finding.command(format!("envsift setup --only {name}"))
-        });
+            quote_name(name).map(|name| format!("envsift setup --only {name}"))
+        };
+        findings.push(finding);
     }
     let shape = shape(name, value);
     let severity = match environment {
