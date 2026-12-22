@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::envfiles::EnvFile;
-use crate::findings::{self, Facts, Finding, FindingKind, is_secret_like};
+use crate::findings::{self, Fact, Facts, Finding, FindingKind, is_secret_like};
 use crate::fingerprint::{FingerprintError, Fingerprinter};
 use crate::inventory::{AppSource, Inventory, Status, label};
 use crate::parser::Entry;
