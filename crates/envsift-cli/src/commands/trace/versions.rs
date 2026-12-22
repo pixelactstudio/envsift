@@ -12,9 +12,20 @@ pub fn find(root: &Path, access: &Access) -> Option<String> {
     let file = access.file.as_deref().unwrap_or(&usual);
     match access.runtime {
         Runtime::Node => node(root, &access.package, file),
+        Runtime::Deno => node(root, &access.package, file).or_else(|| deno(&access.package, file)),
         Runtime::Python => python(root, &access.package, file),
-        Runtime::Native => None,
+        Runtime::Native | Runtime::Bun => None,
     }
+}
+
+/// Deno keeps packages in folders named by version: `.../<name>/<version>/`, in its cache and on
+/// `jsr.io`.
+fn deno(package: &str, file: &str) -> Option<String> {
+    let folder = format!("/{package}/");
+    let (_, rest) = file.rsplit_once(&folder)?;
+    let version = rest.split('/').next()?;
+    let numbered = version.starts_with(|c: char| c.is_ascii_digit());
+    numbered.then(|| version.to_owned())
 }
 
 /// From the `package.json` of the `node_modules` folder the file is in.
@@ -63,6 +74,15 @@ mod tests {
             line: Some(1),
             version: None,
         }
+    }
+
+    #[test]
+    fn reads_versions_from_denos_folders() {
+        let jsr = "https://jsr.io/@std/dotenv/0.225.8/mod.ts";
+        assert_eq!(deno("@std/dotenv", jsr).as_deref(), Some("0.225.8"));
+        let cached = "/c/deno/npm/registry.npmjs.org/debug/4.4.3/src/node.js";
+        assert_eq!(deno("debug", cached).as_deref(), Some("4.4.3"));
+        assert_eq!(deno("debug", "/p/node_modules/debug/src/node.js"), None);
     }
 
     #[test]

@@ -72,7 +72,10 @@ fn prints_json_for_the_vite_app() {
     assert_eq!(token["apps"], source);
     let example = json!([{ "file": ".env.example", "line": 4 }]);
     assert_eq!(token["documentedIn"], example);
+    assert_eq!(token["optional"], false);
+    // `process.env.PORT ?? 5173`
     assert_eq!(output["variables"][2]["status"], "missing");
+    assert_eq!(output["variables"][2]["optional"], true);
     let app = json!([
         { "app": ".", "name": "vite-app", "framework": "Vite", "isApp": true },
     ]);
@@ -188,6 +191,18 @@ fn filters_by_name_and_by_what_is_wrong() {
     assert_eq!(names(&["--undocumented"]), ["BUILD_ID", "JWT_SIGNING_KEY"]);
     assert_eq!(names(&["--unused"]), ["NEXT_PUBLIC_ADMIN_SECRET"]);
     assert_eq!(names(&["STRIPE_*", "--missing"]), [""; 0]);
+}
+
+#[test]
+fn a_default_in_the_code_is_enough() {
+    let project = fixture("vite-app");
+    let mut command = envsift(&project);
+    let text = stdout(command.env_remove("PORT").args(["scan", "PORT"]), 0);
+    assert!(text.contains("not set, optional"), "{text}");
+    let mut command = envsift(&project);
+    command.env_remove("PORT").args(["scan", "--undocumented"]);
+    let text = stdout(command.arg("--missing"), 0);
+    assert!(!text.contains("PORT"), "{text}");
 }
 
 #[test]
