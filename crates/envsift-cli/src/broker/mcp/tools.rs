@@ -220,6 +220,7 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
         refuse_if_denied(&ctx, &env)?;
         let (loaded, _) = values::load(&ctx, &env, None)?;
+        gate::refuse_if_denied_there(&ctx, &loaded)?;
         Ok(text_result(&answers::described(&loaded, &filter), false))
     }
 

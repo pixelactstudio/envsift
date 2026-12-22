@@ -53,6 +53,10 @@ pub fn page(report: &Report) -> Page {
         let title = " This machine was not searched completely. ";
         page.line(ui::mark(Tone::Warn) + title + line);
     }
+    if let Some(ignored) = machine.and_then(|machine| machine.ignored) {
+        let secrets = plural(ignored, "ignored secret");
+        page.line(dim(format!("Left out of the machine search: {secrets}.")));
+    }
     page
 }
 
@@ -214,7 +218,11 @@ Only you can fix
         let mut skipped = Skipped::default();
         let shown = |report: &mut Report, skipped| {
             let findings = Vec::new();
-            report.machine = Some(Machine { findings, skipped });
+            report.machine = Some(Machine {
+                findings,
+                skipped,
+                ignored: None,
+            });
             page(report).to_plain(100)
         };
         for skipped in [None, Some(skipped)] {
@@ -226,6 +234,15 @@ Only you can fix
         let text = shown(&mut report, Some(skipped));
         assert!(!text.contains("Nothing to complain about."), "{text}");
         let left = "Not checked: 1 file over the size limit.";
+        assert!(text.contains(left), "{text}");
+
+        let machine = Machine {
+            ignored: Some(2),
+            ..Machine::default()
+        };
+        report.machine = Some(machine);
+        let text = page(&report).to_plain(100);
+        let left = "Left out of the machine search: 2 ignored secrets.";
         assert!(text.contains(left), "{text}");
     }
 

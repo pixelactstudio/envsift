@@ -212,7 +212,7 @@ fn starts_from_the_code_without_an_example_file() {
     let reason = |at: usize| missing["missing"][at]["reason"].as_str().unwrap();
     assert_eq!(reason(0), "src/server.js:1 stops without it");
     assert_eq!(reason(1), "src/server.js:2 reads it");
-    assert_eq!(missing["skipped"], json!(["PORT"]), "it has a default");
+    assert_eq!(missing["skipped"], json!([]), "PORT has a default");
     assert_eq!(missing["unlisted"], json!(["DATABASE_URL", "MAIL_KEY"]));
 
     // The next person gets the names from an example file.
@@ -235,6 +235,46 @@ fn starts_from_the_code_without_an_example_file() {
     let run = output(nothing.envsift().args(["setup", "--yes"]), 2);
     let printed = describe(&run);
     assert!(printed.contains("reads no variables"), "{printed}");
+
+    // Of many names, nothing says which ones the app needs.
+    let many: String = (0..12).fold(String::new(), |mut text, at| {
+        writeln!(text, "use(process.env.FEATURE_{at});").unwrap();
+        text
+    });
+    nothing.write("features.js", &many);
+    let run = output(nothing.envsift().args(["setup", "--yes"]), 0);
+    let printed = describe(&run);
+    assert!(printed.contains("Nothing to write to .env."), "{printed}");
+    assert!(printed.contains("Left blank  12 values"), "{printed}");
+    assert!(!nothing.root.join(".env").exists());
+}
+
+#[test]
+fn what_a_person_emptied_stays_empty() {
+    let project = Project::empty();
+    project.write(
+        ".env.example",
+        "PORT=3000\nTRACKING=on\nMAIL_KEY=\nAUTH_URL=http://localhost:3000\nSESSION_SECRET=\n",
+    );
+    project.write(
+        "server.js",
+        "if (!process.env.AUTH_URL) throw new Error('AUTH_URL');\n\
+         start(process.env.PORT, process.env.TRACKING, process.env.MAIL_KEY);\n\
+         sign(process.env.SESSION_SECRET);\n",
+    );
+    let emptied = "PORT=4000\nTRACKING=\nMAIL_KEY=\n";
+    project.write(".env", &format!("{emptied}AUTH_URL=\nSESSION_SECRET=\n"));
+    let left = report(&project, &["--yes"], 0);
+    // The app stops without the first one, and a copy of the example has no secret yet.
+    assert_eq!(names(&left["filled"]), ["AUTH_URL", "SESSION_SECRET"]);
+    assert_eq!(left["skipped"], json!(["TRACKING", "MAIL_KEY"]));
+    assert_eq!(left["missing"], json!([]));
+    let env = project.read(".env");
+    let kept = format!("{emptied}AUTH_URL=http://localhost:3000\n");
+    assert!(env.starts_with(&kept), "{env}");
+    // Whoever names it wants the value.
+    report(&project, &["--yes", "--only", "TRACKING"], 0);
+    assert!(project.read(".env").contains("\nTRACKING=on\n"));
 }
 
 #[test]
@@ -245,6 +285,10 @@ fn asks_for_what_the_example_forgot() {
     let small = report(&project, &["--dry-run"], 0);
     assert_eq!(names(&small["missing"]), ["MAIL_KEY"]);
     assert_eq!(small["missing"][0]["reason"], json!("mail.js:1 reads it"));
+    // Without anybody to ask, that alone does not make it a value that is missing.
+    let written = report(&project, &["--yes"], 0);
+    assert_eq!(written["missing"], json!([]));
+    assert_eq!(written["unlisted"], json!(["MAIL_KEY"]));
 
     // Of many names it only asks for the ones that the app needs.
     let project = large_project();
@@ -264,6 +308,11 @@ fn asks_for_what_the_example_forgot() {
 fn lists_values_that_only_stand_in_for_a_key() {
     let project = Project::empty();
     project.write(".env.example", "PORT=3000\nRESEND_API_KEY=resend-api-key\n");
+    // It only hands the value on, so that says nothing about it.
+    project.write(
+        "compose.yaml",
+        "services:\n  app:\n    environment:\n      RESEND_API_KEY: ${RESEND_API_KEY:-}\n",
+    );
     let run = output(project.envsift().args(["setup", "--yes"]), 0);
     let printed = describe(&run);
     assert!(printed.contains("Stand-ins  1 value"), "{printed}");
@@ -562,6 +611,7 @@ fn a_file_in_git_gets_no_values() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains(".env is tracked by git"), "{stderr}");
     assert_eq!(project.read(".env"), "PORT=4000\nREGION=eu\n");
+    assert!(!project.root.join(".gitignore").exists());
     // With nothing to write there is nothing to refuse.
     report(&project, &["--yes"], 0);
 }

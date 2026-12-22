@@ -237,7 +237,7 @@ expression: "pictures((120, 40))"
 │                       │ File   apps/web/.env.local                                           │                       │
 │                       │        only on this machine                                          │                       │
 │                       │                                                                      │                       │
-│                       │ ↵ save   tab other file   ^r show   ^g random   esc cancel           │                       │
+│                       │ ↵ save   tab other file   ^r show   esc cancel                       │                       │
 │                       ╰──────────────────────────────────────────────────────────────────────╯                       │
 │                                                                              ││                                      │
 │                                                                              ││                                      │

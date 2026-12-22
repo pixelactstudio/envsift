@@ -33,12 +33,14 @@ for example in a script, `envsift` prints its help.
 
 Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
 works too; hold Shift to select text. Env files are read again when they change; press `R` after
-changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 columns and 16 lines.
+changing code. Colors follow `NO_COLOR` and `--no-color`. Where the locale is not a UTF-8 one, such
+as `C`, the app draws with ASCII characters only. The window needs 60 columns and 16 lines.
 
 The app shows names, files and what values look like. `r` shows the value of the selected variable
 for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
 New values are written like `envsift setup` writes them: only your user can read the file, and git
-ignores it. The app does not write through a link that leads out of the repository.
+ignores it. The app does not write through a link that leads out of the repository. `g` proposes a
+random value, but not for a key that comes from a provider.
 
 For a name that an example file or `turbo.json` lacks, an env file that git does not ignore, and a
 misspelled name, Enter on Home first shows the lines that `envsift fix` would change. A second Enter
@@ -842,13 +844,14 @@ not for one package.
 ### `envsift exposed`
 
 ```text
-envsift exposed [--ai] [--roots <DIR>...] [--no-history]
+envsift exposed [--ai] [--roots <DIR>...] [--no-history] [--only <KIND>...] [--since <DAY>]
+                [--ignore <ID>...] [--no-ignore]
 ```
 
-Has your AI already seen your secrets? A read-only, offline scan of this machine that answers
-that and finds the other places secrets lie around. Values are only ever shown masked: of a key in
-a provider's format, at most its first four and last three characters; of a password or a private
-key, nothing.
+Has your AI already seen your secrets? An offline scan of this machine that answers that and
+finds the other places secrets lie around. It changes nothing but its own list of ignored
+secrets. Values are only ever shown masked: of a key in a provider's format, at most its first
+four and last three characters; of a password or a private key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
 Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
@@ -882,14 +885,25 @@ sees everything in their own terminal.
 | `--ai`             | Only check what AI coding tools hold.                                                                                                                      |
 | `--roots <DIR>...` | Folders to search for `.env` files. Default: the project folder plus `~/code`, `~/projects`, `~/dev`, `~/src`, `~/Developer` and `~/work` when they exist. |
 | `--no-history`     | Skip shell history files.                                                                                                                                  |
+| `--only <KIND>...` | Only report these kinds of places, such as `ai-chat,shell-history`. `--help` lists them.                                                                   |
+| `--since <DAY>`    | Only report what was seen or changed since a day: `2026-11-03`, or `7d`. Chats say when; other places go by the file's date.                               |
+| `--ignore <ID>...` | Leave secrets out from now on, by the id each has in the result. Refused to AI agents.                                                                     |
+| `--no-ignore`      | Report the ignored secrets too.                                                                                                                            |
+
+**Ignoring.** An id is made from the value with a salt of your machine, so the list in envsift's
+config folder (`ignored-secrets`) does not say what the values are. Delete a line there to see
+that secret again. An ignored secret is listed again when an env file still holds it and an AI
+tool's chat of a later day has it (a chat without dates goes by its file). `report --machine` and
+the app leave ignored secrets out too, and say how many.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
 
-`--json`: `{ score, exposures, files, roots, ai, fakes, skipped, skippedPaths }`. Each exposure
-has `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`,
-`file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
-`{ secrets, seenByAi, places, severities, unreadableAiStores, skipped, note }`.
+`--json`: `{ score, exposures, files, roots, ai, fakes, ignored, skipped, skippedPaths }`. Each
+exposure has an `id`, `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`,
+`date`, `how`, `file`), `inUse`, `action` and, for one listed although ignored, `ignoredOn`.
+`skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent: `{ secrets, seenByAi, places,
+severities, unreadableAiStores, ignored, skipped, note }`.
 
 ```sh
 envsift exposed --ai
@@ -902,13 +916,15 @@ envsift guard install
 envsift guard uninstall
 envsift guard scan [PATH]
 envsift guard allow <PATH[:LINE]>... [--reason <TEXT>]
-envsift guard run <pre-commit|post-merge|post-checkout>
+envsift guard run <pre-commit|commit-msg|pre-push|post-merge|post-checkout>
 ```
 
-Git hooks that keep secrets out of commits. `install` writes `pre-commit`, `post-merge` and
-`post-checkout` hooks that call `envsift guard run <hook>`. It chains existing hooks, writes into
-`.husky/` or `core.hooksPath` when you use them, and prints config to paste when Lefthook manages
-your hooks. `uninstall` removes only what envsift installed.
+Git hooks that keep secrets out of commits and pushes. `install` writes `pre-commit`,
+`commit-msg`, `pre-push`, `post-merge` and `post-checkout` hooks that call `envsift guard run
+<hook>`. It chains existing hooks, writes into `.husky/` or `core.hooksPath` when you use them,
+and prints config to paste when Lefthook or the pre-commit framework manages your hooks.
+`uninstall` removes only what envsift installed. If you installed the hooks with an earlier
+version, run `install` again to add the new ones.
 
 - `pre-commit` checks the lines the commit adds; in a merge, only those new against both sides.
   It **blocks** a **copy of a secret from a local env file**, also encoded, live provider keys,
@@ -921,6 +937,11 @@ your hooks. `uninstall` removes only what envsift installed.
   documentation. In lock files, translations and vendored code only provider keys and env copies
   count; sample keys, ids and typed filler are left alone. UTF-16 files are read; what it cannot
   check (binary, over 10 MB or unreadable) is named.
+- `commit-msg` blocks the same secrets in the commit message.
+- `pre-push` checks the lines added by each commit that the remote does not have, so a secret
+  that a later commit removed is still found, and names the commit. It reads the newest 500
+  commits of a push and says when there are more. With the pre-commit framework only the first
+  branch of a push is checked. `git push --no-verify` skips it once.
 - A false positive: `envsift guard allow <path>:<line>` writes it to `.guard-allow` with a
   fingerprint of the value, so that the same value in that file is let through and a new one is
   not. Commit the file. `envsift:allow` on a line works too, also in env files. `git commit
@@ -936,8 +957,10 @@ your hooks. `uninstall` removes only what envsift installed.
 `guard scan` runs the same checks on every file git tracks or would add, in the repository or
 below `PATH`.
 
-Exit codes: 0; `guard run pre-commit` and `guard scan` exit 1 when something is blocked.
-`--json`: `{ blocked, warnings, filesChecked, allowed, skipped }`.
+Exit codes: 0; `guard run pre-commit`, `commit-msg`, `pre-push` and `guard scan` exit 1 when
+something is blocked.
+`--json`: `{ blocked, warnings, filesChecked, allowed, skipped, commitsNotChecked }`. A finding
+of `pre-push` has the `commit` that added it.
 
 ```sh
 envsift guard install
@@ -996,15 +1019,18 @@ Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what 
 2. It asks for the values the app needs to start, with a link to get each one.
 3. It offers the other blank variables by group. Skip them if you like.
 
-**Without an example file** it starts from the variables that the code reads. At the end it offers
-to write `.env.example` with their names and no values, so that the next person gets them from
-there. An example file that is not complete works the same way: `setup` also asks for a name that
-only the code has when the app stops without it, or when there are only a few of them, and offers to
-add it to the example file. `envsift fix --only example` adds all of them.
+**Without an example file** it starts from the variables that the code reads and has no default for.
+At the end it offers to write `.env.example` with their names and no values, so that the next person
+gets them from there. An example file that is not complete works the same way: `setup` also asks for
+a name that only the code has when the app stops without it, or when there are only a few of them,
+and offers to add it to the example file. `envsift fix --only example` adds all of them. With
+`--yes`, a name that is not in the example file only counts as missing when the app stops without
+it.
 
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
-random secret, as long as the comment above the variable asks for (`must be 32 characters`).
+random secret where one works, as long as the comment above the variable asks for (`must be 32
+characters`).
 
 A value is checked when you enter it. One that does not have the declared type is refused. When a
 well known variable gets something that does not look like its usual value, such as a publishable
@@ -1054,6 +1080,8 @@ secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRE
 random value comes first. Placeholders such as `your-api-key` are not used; a secret with a
 placeholder gets a random value when the comment or its name says how to make one. For a blank
 variable the app does not need, guesses are only suggested, because a value can switch a feature on.
+For the same reason, a variable that is in the env file without a value counts as left blank when
+nothing says that the app needs it, and a value in the example file does not come back.
 
 `.env.example` comments can carry decorators:
 

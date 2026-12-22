@@ -22,14 +22,16 @@ use envsift_core::needs::Need;
 use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::scan_source;
-use envsift_core::schema::{self, Certainty, Generate, GenerateError, SchemaItem, split_url};
+use envsift_core::schema::{
+    self, Certainty, Generate, GenerateError, SchemaItem, ValueType, split_url,
+};
 use regex::Regex;
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
 use super::apps::Job;
 use super::code::Code;
-use super::stand_in::is_stand_in;
+use super::stand_in::{Local, is_stand_in};
 use crate::commands::Context;
 use crate::config::process_env;
 use crate::error::CliError;
@@ -229,6 +231,7 @@ struct Sources<'a> {
     private: &'a [(String, Values)],
     team: Option<&'a Values>,
     composes: &'a [ComposeFile],
+    local: &'a Local,
     /// Variables the compose files read, such as `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}`.
     compose_reads: &'a BTreeSet<String>,
 }
@@ -262,7 +265,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let current = read_files(&job.base, std::iter::once(target).chain(beside))?;
     let public = read_files(&job.base, &job.public)?;
     let blank = undecided(&items);
-    let shows_all = items.is_empty() || !args.only.is_empty();
+    let is_start = items.is_empty();
     let unlisted = unlisted(job, code, &items, &current, &public);
     let names: Vec<String> = unlisted.keys().map(|name| format!("{name}=")).collect();
     items.extend(schema::parse(&names.join("\n")).items);
@@ -285,37 +288,44 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let others = read_files(&job.base, &job.others)?;
     let private = without_public(&others, &public);
     let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
+    let local = read_local(job);
     let team = read_team(ctx, args, &mut warnings);
     let is_open =
         |name: &&String| !evidence.contains_key(*name) && find_value(&current, name).is_none();
+    // With `--yes` nobody can say whether the app needs a name that its example does not have.
+    let asks_unlisted = is_from_code || !args.yes;
     let file = relative(&job.base, target);
     let known = Known {
+        is_named: !args.only.is_empty(),
         example: &example,
         file: &file,
         current: &current,
         evidence: &evidence,
         unlisted: &unlisted,
         ask_listed: blank <= ASK_ALL_LIMIT,
-        ask_unlisted: blank + unlisted.keys().filter(is_open).count() <= ASK_ALL_LIMIT,
+        ask_unlisted: asks_unlisted
+            && blank + unlisted.keys().filter(is_open).count() <= ASK_ALL_LIMIT,
         sources: Sources {
             files: &from,
             others: &others,
             private: &private,
             team: team.as_ref(),
             composes: &composes,
+            local: &local,
             compose_reads: &compose_reads,
         },
     };
+    let is_wanted = |name: &String| evidence.get(name).is_none_or(|need| need.required);
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
         let entry = known.entry(item)?;
         // Large repositories read hundreds of names that no example has and that nobody misses.
         let is_unlisted = unlisted.contains_key(&entry.item.name);
-        if shows_all || !is_unlisted || entry.state != State::Optional {
+        let is_shown = known.is_named || (is_start && is_wanted(&entry.item.name));
+        if is_shown || !is_unlisted || entry.state != State::Optional {
             entries.push(entry);
         }
     }
-    let is_wanted = |name: &String| evidence.get(name).is_none_or(|need| need.required);
     let unlisted = unlisted.keys().filter(|name| is_wanted(name));
     Ok(Plan {
         command: job.command(ctx, args),
@@ -336,6 +346,8 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
 
 /// Everything that decides about one variable.
 struct Known<'a> {
+    /// Whether the person named the variables with `--only`.
+    is_named: bool,
     example: &'a str,
     /// The file to write.
     file: &'a str,
@@ -351,7 +363,7 @@ struct Known<'a> {
 
 impl Known<'_> {
     fn entry(&self, item: SchemaItem) -> Result<Entry, CliError> {
-        let composes = self.sources.composes;
+        let local = self.sources.local;
         if let Some((holder, value)) = find_value(self.current, &item.name) {
             let proposal = (holder == self.file).then(|| Proposal {
                 value: value.clone(),
@@ -360,7 +372,7 @@ impl Known<'_> {
             });
             return Ok(Entry {
                 state: State::Set(holder.to_owned()),
-                is_stand_in: proposal.is_some() && is_stand_in(&item, value, composes),
+                is_stand_in: proposal.is_some() && is_stand_in(&item, value, local),
                 proposal,
                 item,
             });
@@ -368,12 +380,20 @@ impl Known<'_> {
         let example = self.example;
         let evidence = self.evidence.get(&item.name);
         let place = self.unlisted.get(&item.name);
+        let is_emptied = self.is_emptied(&item, evidence);
+        // The example has a value, and the person does not want it.
+        let is_off = is_emptied && !item.example.trim().is_empty();
         let reason = match place {
+            _ if is_off => None,
             Some(place) => unlisted_reason(place, evidence, self.ask_unlisted),
             None => needed(&item, evidence, self.ask_listed, example),
         };
         let proposal = propose(&item, reason.is_some(), &self.sources, &Generate::generate)
-            .map_err(|error| failed("generate", error.to_string()))?;
+            .map_err(|error| failed("generate", error.to_string()))?
+            .map(|it| Proposal {
+                offer: it.offer || is_off,
+                ..it
+            });
         let ready = proposal.as_ref().filter(|proposal| !proposal.offer);
         let state = match (reason, ready) {
             (Some(reason), Some(_)) => State::Ready(reason),
@@ -381,16 +401,30 @@ impl Known<'_> {
                 Some(place) => format!("{place} reads it"),
                 None => format!("{example} has a value for it"),
             }),
-            (Some(reason), None) => State::Needed(reason),
-            (None, None) => State::Optional,
+            (Some(reason), None) if !is_emptied => State::Needed(reason),
+            (_, None) => State::Optional,
         };
         let default = ready.filter(|proposal| proposal.source == Source::Default);
         Ok(Entry {
-            is_stand_in: default.is_some_and(|it| is_stand_in(&item, &it.value, composes)),
+            is_stand_in: default.is_some_and(|it| is_stand_in(&item, &it.value, local)),
             item,
             state,
             proposal,
         })
+    }
+
+    /// Whether a person left the variable empty, for example to switch something off: the file has
+    /// it without a value, and nothing says that the app needs one. Whoever names it, or hands in
+    /// a value for it, wants one.
+    fn is_emptied(&self, item: &SchemaItem, evidence: Option<&Need>) -> bool {
+        let has = |values: &Values| values.iter().any(|(name, _)| *name == item.name);
+        let mut own = self.current.iter().filter(|(file, _)| file == self.file);
+        let is_given = self.sources.files.iter().any(|(_, values)| has(values))
+            || self.sources.team.is_some_and(has);
+        own.any(|(_, values)| has(values))
+            && !self.is_named
+            && !is_given
+            && needed(item, evidence, false, self.example).is_none()
     }
 }
 
@@ -527,6 +561,32 @@ fn read_composes(
             Some(value.as_str().to_owned())
         })
     };
+    parse_composes(job, &lookup, warnings)
+}
+
+/// The same files without the values that are there, to tell what a service takes by itself.
+fn read_local(job: &Job) -> Local {
+    let items = &job.template.schema.items;
+    let example = |name: &str| {
+        let item = items.iter().find(|item| item.name == name)?;
+        item.default_value().map(str::to_owned)
+    };
+    // Whoever reads the files first tells what is wrong with them.
+    let read = |lookup: &dyn Fn(&str) -> Option<String>| {
+        let (composes, _) = parse_composes(job, lookup, &mut Vec::new());
+        composes
+    };
+    Local {
+        fixed: read(&|_| None),
+        filled: read(&example),
+    }
+}
+
+fn parse_composes(
+    job: &Job,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    warnings: &mut Vec<String>,
+) -> (Vec<ComposeFile>, BTreeSet<String>) {
     let mut composes = Vec::new();
     let mut reads = BTreeSet::new();
     let paths = job
@@ -762,6 +822,15 @@ pub fn random_value(item: &SchemaItem) -> Result<Zeroizing<String>, GenerateErro
     Ok(with_prefix(prefix, spec.generate()?))
 }
 
+/// Whether a random value can be the right one. Nobody can make up the key of a provider or the
+/// address of a database.
+pub fn can_be_random(item: &SchemaItem) -> bool {
+    let is_handed_out = known_var(&item.name)
+        .is_some_and(|known| known.format.is_some() && known.generate.is_none());
+    item.generate.or(item.generate_hint).is_some()
+        || (item.value_type == ValueType::String && !is_handed_out)
+}
+
 fn random_for(item: &SchemaItem) -> (Generate, &'static str) {
     let wanted = item.generate.or(item.generate_hint);
     wanted
@@ -859,6 +928,7 @@ mod tests {
             files,
             team: Some(team),
             composes: &composes,
+            local: &Local::default(),
             compose_reads: &compose_reads,
         };
         schema::parse(example)
@@ -1017,6 +1087,16 @@ mod tests {
             Generate::Base64(24)
         );
         assert_eq!(spec("Signs cookies", "APP_TOKEN"), Generate::Hex(32));
+    }
+
+    #[test]
+    fn a_random_value_is_only_offered_where_it_works() {
+        let text = "SESSION_SECRET=\nPAY_TOKEN=\n# @generate hex:8\nRESEND_API_KEY=\n\
+                    DATABASE_URL=\nSTRIPE_SECRET_KEY=\n# @type=url\nHOOK_SECRET=\n";
+        let items = schema::parse(text).items;
+        let fitting = items.iter().filter(|item| can_be_random(item));
+        let names: Vec<&str> = fitting.map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["SESSION_SECRET", "PAY_TOKEN", "RESEND_API_KEY"]);
     }
 
     #[test]

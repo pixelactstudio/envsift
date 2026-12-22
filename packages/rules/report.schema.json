@@ -240,7 +240,8 @@
             "unreadable": { "type": "integer", "minimum": 0 },
             "cutShort": { "type": "boolean" }
           }
-        }
+        },
+        "ignored": { "type": "integer", "minimum": 0 }
       }
     },
     "score": { "$ref": "#/$defs/score" }

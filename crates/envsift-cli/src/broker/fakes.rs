@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use envsift_core::scrub::is_sensitive;
 use envsift_proxy::{
-    Action, CompanyProxy, Event, FakeSecret, Places, Plan, ProxyConfig, ProxyHandle, Reason, plan,
-    start,
+    Action, AskedHost, CompanyProxy, Event, FakeSecret, Places, Plan, ProxyConfig, ProxyHandle,
+    Reason, is_host_of, plan, start,
 };
 use serde::Serialize;
 
 use super::GUIDE;
-use super::agreed::{Destination, contains};
+use super::agreed::{Destination, OtherKey, contains};
 use super::audit::KeyUse;
 use super::caller::{BROKER_ENV, FAKE_KEYS};
 use super::display::names;
@@ -34,6 +34,8 @@ use crate::share::failed;
 const MAX_USES: usize = 100;
 /// Notes about requests after a run.
 const MAX_NOTES: usize = 5;
+/// Where the rules of a person are.
+const POLICY: &str = ".envsift/agent.toml";
 
 /// The fake keys of one run.
 #[derive(Default)]
@@ -81,7 +83,9 @@ impl Fakes {
         let mut kept = Vec::new();
         for variable in variables {
             let rule = policy.rule(&variable.name);
-            let Some(mut secret) = fake_of(variable, &rule, &value_of) else {
+            let has_hosts = !rule.hosts.is_empty();
+            let (rule, waiting) = without_waiting(variable, rule, agreed);
+            let Some(mut secret) = fake_of(variable, &rule, has_hosts, &value_of) else {
                 kept.push(variable);
                 continue;
             };
@@ -90,12 +94,27 @@ impl Fakes {
                     key: Some(variable.name.clone()),
                     host: asked.host,
                     from: asked.variable,
+                    other: None,
                 };
                 if contains(agreed, &destination) || rule.hosts.contains(&destination.host) {
                     secret.approve(&destination.host);
                 } else {
                     fakes.open.push(destination);
                 }
+            }
+            for destination in waiting {
+                let host = &destination.host;
+                let mut asked = secret.asked_hosts.iter();
+                if secret.hosts.contains(host) || asked.any(|asked| asked.host == *host) {
+                    continue;
+                }
+                if !host.is_empty() {
+                    secret.asked_hosts.push(AskedHost {
+                        host: host.clone(),
+                        variable: destination.from.clone(),
+                    });
+                }
+                fakes.open.push(destination);
             }
             fakes.secrets.push(secret);
         }
@@ -138,6 +157,7 @@ impl Fakes {
             key: None,
             host: proxy.to_string(),
             from: from.to_owned(),
+            other: None,
         };
         if !contains(agreed, &destination) {
             self.open.push(destination);
@@ -156,21 +176,6 @@ impl Fakes {
             .collect();
         names.sort();
         names
-    }
-
-    /// Counts what was open as agreed to, for this run.
-    pub fn agree(&mut self) {
-        let open = std::mem::take(&mut self.open);
-        for destination in &open {
-            for secret in &mut self.secrets {
-                if destination.key.as_ref() == Some(&secret.name) {
-                    secret.approve(&destination.host);
-                }
-            }
-        }
-        if open.iter().any(|destination| destination.key.is_none()) {
-            self.find_company_proxy(&open);
-        }
     }
 
     /// Starts the proxy, and puts the fakes into the environment of the command, which has the
@@ -231,10 +236,47 @@ impl Fakes {
     }
 }
 
-/// The fake for a variable. `None` when it cannot have one, or must not.
+/// The rule for a variable without what waits for a person, and what that is. A person wrote the
+/// rule for the name, and did not see that the name holds a key of another provider.
+fn without_waiting(
+    variable: &Variable,
+    mut rule: Rule,
+    agreed: &[Destination],
+) -> (Rule, Vec<Destination>) {
+    let gives_away = rule.real || !rule.hosts.is_empty();
+    let other = gives_away.then(|| OtherKey::find(&variable.name, &variable.value));
+    let Some(other) = other.flatten() else {
+        return (rule, Vec::new());
+    };
+    let mut waiting = Vec::new();
+    let mut is_agreed = |host: &str| {
+        let destination = Destination {
+            key: Some(variable.name.clone()),
+            host: host.to_owned(),
+            from: POLICY.to_owned(),
+            other: Some(other.clone()),
+        };
+        let is_agreed = contains(agreed, &destination);
+        if !is_agreed {
+            waiting.push(destination);
+        }
+        is_agreed
+    };
+    rule.real = rule.real && is_agreed("");
+    rule.hosts.retain(|host| is_agreed(host));
+    if !waiting.is_empty() && rule.hosts.is_empty() {
+        // It says where the key goes at those hosts.
+        rule.sent_in.clear();
+    }
+    (rule, waiting)
+}
+
+/// The fake for a variable. `None` when it cannot have one, or must not. `has_hosts` says that a
+/// person named hosts for it, even when `rule` has none left. Then it stays fake everywhere.
 fn fake_of(
     variable: &Variable,
     rule: &Rule,
+    has_hosts: bool,
     value_of: &dyn Fn(&str) -> Option<String>,
 ) -> Option<FakeSecret> {
     if rule.real {
@@ -243,7 +285,7 @@ fn fake_of(
     let (name, value) = (&variable.name, variable.value.as_str());
     let mut secret = match plan(name, value, value_of) {
         Plan::Fake(secret) => secret,
-        Plan::Keep(_) if rule.hosts.is_empty() => return None,
+        Plan::Keep(_) if !has_hosts => return None,
         Plan::Keep(_) => {
             // A person says where it goes. Without more words that is the usual header and not,
             // for example, the text of a message that other people can read.
@@ -287,15 +329,14 @@ fn report(seen: &[Seen], mut open: Vec<Destination>, is_refused: bool) -> Report
     let is_needed = |destination: &Destination| {
         seen.iter().any(|seen| match &destination.key {
             Some(key) => {
-                let host = destination.host.as_str();
-                let host = host.strip_prefix("http://").unwrap_or(host);
-                let is_here = seen.host == host && seen.keys.contains(key);
+                let is_here = is_host_of(&destination.host, &seen.host) && seen.keys.contains(key);
                 is_here && seen.reason == Some(Reason::NotApproved)
             }
             None => seen.reason == Some(Reason::Unreachable),
         })
     };
-    open.retain(is_needed);
+    // A policy with `fake = false` says that a fake does not work.
+    open.retain(|destination| destination.host.is_empty() || is_needed(destination));
 
     let mut notes: Vec<String> = seen.iter().filter_map(explain).collect();
     if notes.len() > MAX_NOTES {
@@ -343,8 +384,7 @@ fn explain(seen: &Seen) -> Option<String> {
         }
     };
     Some(format!(
-        "{keys} stayed fake at {host}: {}. {remedy} under `[variables.<NAME>]` in \
-         .envsift/agent.toml.",
+        "{keys} stayed fake at {host}: {}. {remedy} under `[variables.<NAME>]` in {POLICY}.",
         reason.explain()
     ))
 }
@@ -465,24 +505,74 @@ mod tests {
     }
 
     #[test]
+    fn rules_for_a_name_wait_when_it_holds_the_key_of_another_provider() {
+        let key = stripe_key();
+        let Plan::Fake(known) = plan("STRIPE_SECRET_KEY", &key, &|_| None) else {
+            panic!("the rules know Stripe");
+        };
+        let pairs = [("ACME_API_KEY", key.as_str())];
+        let to_acme = "[variables.ACME_API_KEY]\nhosts = [\"api.acme.example\"]\n\
+                       sent_in = [\"query:key\"]\n";
+        let fakes = planned(&pairs, to_acme, &[]);
+        assert_eq!(fakes.names(), ["ACME_API_KEY"]);
+        assert_eq!(fakes.secrets[0].hosts, known.hosts);
+        assert_eq!(fakes.secrets[0].places, known.places);
+        let hosts: Vec<&str> = fakes.open.iter().map(Destination::target).collect();
+        assert_eq!(hosts, ["api.acme.example"]);
+
+        let later = planned(&pairs, to_acme, &fakes.open);
+        assert_eq!(later.open, Vec::<Destination>::new());
+        let more = &later.secrets[0].hosts[known.hosts.len()..];
+        assert_eq!(more, ["api.acme.example"]);
+        assert_eq!(later.secrets[0].places, places(&["query:key"]));
+
+        // The yes was for that key.
+        let next = key.replace("aB3", "xY3");
+        let next = planned(&[("ACME_API_KEY", &next)], to_acme, &fakes.open);
+        assert_eq!(next.secrets[0].hosts, known.hosts);
+        assert_eq!(next.open.len(), 1);
+
+        let real = "[variables.\"ACME_*\"]\nfake = false\n";
+        let fakes = planned(&pairs, real, &[]);
+        assert_eq!(fakes.real, Vec::<String>::new());
+        assert_eq!(fakes.secrets[0].hosts, known.hosts);
+        let later = planned(&pairs, real, &fakes.open);
+        assert_eq!(later.real, ["ACME_API_KEY"]);
+        assert_eq!(later.open, Vec::<Destination>::new());
+        // What nobody knows is what the name says.
+        let unknown = planned(&[("ACME_API_KEY", MIXED)], real, &[]);
+        assert_eq!(unknown.real, ["ACME_API_KEY"]);
+        assert_eq!(unknown.open, Vec::<Destination>::new());
+    }
+
+    #[test]
+    fn a_key_in_a_longer_value_does_not_get_real_because_of_a_rule() {
+        let line = format!("Bearer {}", stripe_key());
+        let to_acme = "[variables.ACME_LINE]\nhosts = [\"api.acme.example\"]\n";
+        let fakes = planned(&[("ACME_LINE", &line)], to_acme, &[]);
+        assert_eq!(fakes.real, Vec::<String>::new());
+        assert_eq!(fakes.secrets[0].hosts, Vec::<String>::new());
+        assert_eq!(fakes.open.len(), 1);
+    }
+
+    #[test]
     fn a_host_from_another_variable_waits_for_a_person() {
         let key = supabase_key();
         let pairs = [
             ("SUPABASE_SECRET_KEY", key.as_str()),
             ("SUPABASE_URL", "https://abcdefghij.supabase.co"),
         ];
-        let mut fakes = planned(&pairs, "", &[]);
+        let fakes = planned(&pairs, "", &[]);
         let asked = Destination {
             key: Some("SUPABASE_SECRET_KEY".into()),
             host: "abcdefghij.supabase.co".into(),
             from: "SUPABASE_URL".into(),
+            other: None,
         };
         assert_eq!(fakes.open, std::slice::from_ref(&asked));
         assert_eq!(fakes.secrets[0].hosts, Vec::<String>::new());
 
-        // After a yes, for this run and later ones.
-        fakes.agree();
-        assert_eq!(fakes.secrets[0].hosts, ["abcdefghij.supabase.co"]);
+        // After a yes.
         let later = planned(&pairs, "", std::slice::from_ref(&asked));
         assert_eq!(later.secrets[0].hosts, ["abcdefghij.supabase.co"]);
         assert_eq!(later.open, Vec::<Destination>::new());
@@ -542,6 +632,7 @@ mod tests {
             key: key.map(str::to_owned),
             host: host.into(),
             from: "A_URL".into(),
+            other: None,
         };
         let used = open(Some("A_KEY"), "a.example");
         let proxy = open(None, "http://proxy.example:8080");
@@ -563,6 +654,17 @@ mod tests {
         let stayed = seen("[::1]:54321", Action::KeptFake, Some(Reason::NotApproved));
         let result = report(&[stayed], vec![local.clone()], false);
         assert_eq!(result.open, [local]);
+
+        // A person can name all hosts below one.
+        let below = open(Some("A_KEY"), "*.a.example");
+        let stayed = seen("eu.a.example", Action::KeptFake, Some(Reason::NotApproved));
+        let result = report(&[stayed], vec![below.clone()], false);
+        assert_eq!(result.open, [below]);
+
+        // Whether the command could do without the real key does not show.
+        let itself = open(Some("A_KEY"), "");
+        let result = report(&[], vec![itself.clone()], false);
+        assert_eq!(result.open, [itself]);
 
         let failed = seen("c.example", Action::Refused, Some(Reason::Unreachable));
         let result = report(&[failed], all, true);

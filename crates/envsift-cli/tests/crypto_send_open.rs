@@ -609,6 +609,27 @@ fn does_not_write_through_a_link_that_came_with_the_repository() {
 
 #[cfg(unix)]
 #[test]
+fn a_key_from_the_example_keeps_its_last_line_break() {
+    let setup = Setup::new();
+    let ssh = fs::read_to_string(&setup.bob.private).unwrap();
+    let ssh = format!("{}\n", ssh.trim_end());
+    let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+    let pem = format!("{begin}\nMIIEdGFpbA==\n{end}\n");
+    let one_line = ssh.replace('\n', "\\n");
+    let example = format!("DEPLOY_KEY=\"{one_line}\"\nINVOICE_PEM=\"{pem}\"\n");
+    setup.write(".env.example", &example);
+    let written = setup.run(&["setup", "--yes"]);
+    assert_eq!(written.status.code(), Some(0), "{}", stderr(&written));
+    for (name, key) in [("DEPLOY_KEY", &ssh), ("INVOICE_PEM", &pem)] {
+        let script = format!("printf %s \"${name}\" > arrived");
+        let ran = setup.run(&["exec", "--", "sh", "-c", &script]);
+        assert_eq!(ran.status.code(), Some(0), "{}", stderr(&ran));
+        assert_eq!(&setup.read("arrived"), key, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_project_behind_a_link_is_the_same_project() {
     let setup = next_app();
     let linked = setup.config.path().join("linked");

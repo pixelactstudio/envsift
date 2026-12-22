@@ -201,8 +201,9 @@ is a secret and a part of its name is `LIVE`, `PROD` or `PRODUCTION`.
 
 **Subfolders** follow the policies of the folders above them. When several files mention an
 environment, the strictest rule counts. An app of a monorepo can have a file of its own, which
-belongs to its folder. An agent that moves the folder leaves the rule behind, so put a rule that has
-to hold in any case at the root of the repository.
+belongs to its folder. It also counts for another app that loads an env file of that folder, through
+a link or `env_file:` in a compose file. An agent that moves the folder leaves the rule behind, so
+put a rule that has to hold in any case at the root of the repository.
 
 **Changes to the file** are treated differently, because an agent can edit it:
 
@@ -317,6 +318,11 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
   for it and run `envsift agent trust`.
 - **Changes to the policy** that give a key away (`hosts`, `sent_in`, `fake = false`) only count after
   `envsift agent trust`, like every looser rule.
+- **A key under another name.** The policy is about names, and an agent that can write to `.env` can
+  put any key under a name. So when `ACME_API_KEY` holds a Stripe key, `hosts` and `fake = false` for
+  `ACME_API_KEY` wait until you confirm that with `envsift agent approve`, once for every such key.
+  Until then the key stays fake and only goes to Stripe. A name that says whose key it is, such as
+  `STRIPE_SECRET_KEY`, needs no question.
 
 Your own commands get real values, and so do programs that nobody can tell apart from them, such as a
 cron job or an editor. Agents are recognized by the variables they set and by their name: Claude
