@@ -116,6 +116,8 @@ impl Git {
             .arg(&self.dir)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
+            // It would override the `-U0` that says which lines a commit adds.
+            .env_remove("GIT_DIFF_OPTS")
             .stderr(Stdio::piped());
         command
     }

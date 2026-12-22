@@ -370,6 +370,74 @@ fn pre_commit_follows_renames() {
     assert!(!stderr.contains("new.js:1:"), "{stderr}");
 }
 
+#[test]
+fn pre_commit_reads_the_diff_whatever_git_is_set_to() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join("app.js"), "const a = 1;\nconst b = 2;\n");
+    write(&repo.join("dep.js"), "const c = 3;\n");
+    commit_all(&sandbox, &repo, "base");
+    let settings = [
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.renames", "copies"),
+        ("diff.submodule", "log"),
+        ("diff.interHunkContext", "8"),
+        ("core.quotePath", "true"),
+    ];
+    for (name, value) in settings {
+        sandbox.git(&repo, &["config", name, value]);
+    }
+    let line = format!("const key = \"{}\";\n", stripe_live());
+    write(
+        &repo.join("app.js"),
+        &format!("const a = 1;\nconst b = 2;\n{line}"),
+    );
+    write(&repo.join("café.js"), &line);
+    write(&repo.join("empty.js"), "");
+    sandbox.git(&repo, &["add", "-A"]);
+    write(&repo.join("later.js"), &line);
+    sandbox.git(&repo, &["add", "-N", "later.js"]);
+    // A submodule that is added, and a file that becomes one, without cloning any.
+    let gitlink = "160000,0123456789012345678901234567890123456789";
+    let added = format!("{gitlink},vendor");
+    sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &added]);
+    sandbox.git(&repo, &["rm", "-q", "--cached", "dep.js"]);
+    let replaced = format!("{gitlink},dep.js");
+    sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &replaced]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("app.js:3:"), "{stderr}");
+    assert!(stderr.contains("café.js:1:"), "{stderr}");
+    assert!(!stderr.contains("later.js"), "{stderr}");
+}
+
+#[test]
+fn pre_commit_is_not_widened_by_the_environment() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let line = format!("const a = \"{}\";\n", stripe_live());
+    write(&repo.join("config.js"), &line);
+    commit_all(&sandbox, &repo, "old");
+    write(&repo.join("config.js"), &format!("{line}const b = 1;\n"));
+    sandbox.git(&repo, &["add", "config.js"]);
+    let mut command = sandbox.envsift(&repo);
+    command
+        .args(["guard", "run", "pre-commit"])
+        .env("GIT_DIFF_OPTS", "--unified=3");
+    run(&mut command, 0);
+}
+
+#[test]
+fn pre_commit_stops_a_commit_it_cannot_check() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join("app.js"), "const a = 1;\n");
+    sandbox.git(&repo, &["add", "app.js"]);
+    sandbox.git(&repo, &["config", "diff.algorithm", "none such"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 3);
+    assert!(stderr.contains("git commit --no-verify"), "{stderr}");
+}
+
 #[cfg(unix)]
 #[test]
 fn pre_commit_checks_a_link_that_became_a_file() {

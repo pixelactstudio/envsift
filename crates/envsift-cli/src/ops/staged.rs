@@ -463,6 +463,8 @@ struct Staged {
     id: String,
     /// The numbers of the lines it adds.
     added: Vec<Range<usize>>,
+    /// It is a commit of another repository, so there is no content to read.
+    submodule: bool,
 }
 
 /// The files that differ from `parent`, or from HEAD, and the lines each adds: one `git diff`
@@ -480,6 +482,7 @@ fn staged_changes(git: &Git, parent: Option<&str>) -> Result<Vec<Staged>, CliErr
         "--find-renames",
         "--diff-filter=ACMRT",
         "--ignore-submodules=all",
+        "--submodule=short",
         "--text",
         "--no-color",
         "--no-ext-diff",
@@ -491,17 +494,23 @@ fn staged_changes(git: &Git, parent: Option<&str>) -> Result<Vec<Staged>, CliErr
 /// Reads `git diff --raw -z --patch`: an entry for every file, an empty field, then the patches
 /// in the same order.
 fn read_diff(diff: &mut impl BufRead) -> io::Result<Vec<Staged>> {
-    let unexpected = || io::Error::new(io::ErrorKind::InvalidData, "unexpected diff");
+    let unexpected = || {
+        let message = "git printed a diff that envsift cannot read";
+        io::Error::new(io::ErrorKind::InvalidData, message)
+    };
     let mut files = Vec::new();
     // The file each patch is of. A file that became a link, or the reverse, has two.
     let mut patches = Vec::new();
     while let Some(entry) = nul_field(diff)?.filter(|entry| !entry.is_empty()) {
         // `:<mode> <mode> <id> <id> <status>`
-        let mut parts = entry.split(' ').skip(3);
-        let (Some(id), Some(status)) = (parts.next(), parts.next()) else {
+        let parts: Vec<&str> = entry.split(' ').collect();
+        let &[first, mode, _, id, status] = parts.as_slice() else {
             return Err(unexpected());
         };
-        if status.starts_with('R') {
+        if !first.starts_with(':') {
+            return Err(unexpected());
+        }
+        if status.starts_with(['R', 'C']) {
             nul_field(diff)?;
         }
         let path = nul_field(diff)?.ok_or_else(unexpected)?;
@@ -513,6 +522,7 @@ fn read_diff(diff: &mut impl BufRead) -> io::Result<Vec<Staged>> {
             path,
             id: id.to_owned(),
             added: Vec::new(),
+            submodule: mode == SUBMODULE_MODE,
         });
     }
     let mut patches = patches.into_iter();
@@ -530,6 +540,8 @@ fn read_diff(diff: &mut impl BufRead) -> io::Result<Vec<Staged>> {
     if patches.next().is_some() {
         return Err(unexpected());
     }
+    // A file that became a submodule is listed even though submodules are ignored.
+    files.retain(|file| !file.submodule);
     Ok(files)
 }
 
@@ -589,6 +601,9 @@ fn both(first: &[Range<usize>], second: &[Range<usize>]) -> Vec<Range<usize>> {
 
 /// The other parent of a merge that is being committed.
 const MERGE_PARENT: &str = "MERGE_HEAD";
+
+/// The file mode git gives a submodule.
+const SUBMODULE_MODE: &str = "160000";
 
 /// How much of a diff line is read: enough for any hunk header.
 const LINE_START: usize = 128;
@@ -934,6 +949,14 @@ mod tests {
         assert_eq!(files[1].added.len(), 1);
         assert_eq!(files[1].added[0], 1..2);
         assert_eq!(files[2].added.len(), 0);
+        // A file that became a submodule has a commit, not content.
+        let diff = [
+            ":100644 160000 a1 b2 T\0x\0\0".to_owned(),
+            "diff --git a/x b/x\n@@ -1 +0,0 @@\n-x\n".to_owned(),
+            "diff --git a/x b/x\n@@ -0,0 +1 @@\n+Subproject commit b2\n".to_owned(),
+        ]
+        .concat();
+        assert_eq!(read_diff(&mut diff.as_bytes()).unwrap().len(), 0);
         // A patch that is missing is an error, not a file that adds nothing.
         let cut = entry("M") + "x\0\0";
         assert!(read_diff(&mut cut.as_bytes()).is_err());
