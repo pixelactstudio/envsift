@@ -202,6 +202,7 @@ function parseVariable(value: unknown, path: string): Variable {
       status: optional(input.status, `${path}.status`, (status, statusPath) =>
         oneOf(status, statusPath, VARIABLE_STATUSES)
       ),
+      optional: optional(input.optional, `${path}.optional`, boolean),
       apps: optional(input.apps, `${path}.apps`, (apps, appsPath) =>
         array(apps, appsPath, parseVariableApp)
       ),

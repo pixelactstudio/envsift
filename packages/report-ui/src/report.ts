@@ -104,6 +104,8 @@ export type VariableApp = {
 export type Variable = {
   name: string
   status?: VariableStatus
+  /** The code can do without it: a schema or a default says so. */
+  optional?: boolean
   apps?: VariableApp[]
   /** Keyed by `envFiles[].path`. */
   perFile: Record<string, PerFileEntry>

@@ -1,0 +1,29 @@
+[
+  {
+    "key": "DATABASE_URL",
+    "scopes": ["builds", "functions", "runtime", "post-processing"],
+    "values": [
+      { "id": "00000000-0000-4000-8000-000000000001", "value": "sample-database-url", "context": "all" }
+    ],
+    "is_secret": false,
+    "updated_at": "2025-01-01T00:00:00.000Z",
+    "updated_by": { "id": "sample-user", "full_name": "Sample User", "email": "user@example.com", "avatar_url": "" }
+  },
+  {
+    "key": "STRIPE_KEY",
+    "scopes": ["functions"],
+    "values": [
+      { "id": "00000000-0000-4000-8000-000000000002", "value": "sample-live-value", "context": "production" },
+      { "id": "00000000-0000-4000-8000-000000000003", "value": "sample-local-value", "context": "dev" },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "value": "sample-branch-value",
+        "context": "branch",
+        "context_parameter": "feature-x"
+      }
+    ],
+    "is_secret": true,
+    "updated_at": "2025-01-01T00:00:00.000Z",
+    "updated_by": { "id": "sample-user", "full_name": "Sample User", "email": "user@example.com", "avatar_url": "" }
+  }
+]

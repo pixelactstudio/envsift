@@ -164,7 +164,8 @@ fn hides_names_that_only_tests_and_ci_use() {
     assert!(text.contains(hidden), "{text}");
     let json = stdout(envsift(&project).args(["scan", "--json"]), 0);
     let output: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(output["hidden"], json!({ "tests": 1, "ci": 1 }));
+    let hidden = json!({ "tests": 1, "ci": 1, "optional": 0 });
+    assert_eq!(output["hidden"], hidden);
 
     let text = stdout(envsift(&project).args(["scan", "--all"]), 0);
     assert!(text.contains("\nTests  1 variable\n"), "{text}");
@@ -203,6 +204,10 @@ fn a_default_in_the_code_is_enough() {
     command.env_remove("PORT").args(["scan", "--undocumented"]);
     let text = stdout(command.arg("--missing"), 0);
     assert!(!text.contains("PORT"), "{text}");
+    let mut command = envsift(&project);
+    let text = stdout(command.env_remove("PORT").args(["scan", "--missing"]), 0);
+    let rest = "Not shown: 1 variable, not set but optional";
+    assert!(text.contains(rest), "{text}");
 }
 
 #[test]
