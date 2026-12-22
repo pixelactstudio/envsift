@@ -369,17 +369,18 @@ fn a_long_dry_run_is_counted_and_shows_no_secret() {
     project.write(".env.example", &example);
     let long = stdout(project.envsift().args(["setup", "--dry-run"]), 0);
     assert!(long.contains("from the example file"), "{long}");
-    assert!(long.contains("and 38 more"), "{long}");
+    assert!(long.contains("and 39 more"), "{long}");
     assert!(long.lines().count() < 20, "{long}");
 
-    // A password that everybody knows is asked for: the report would count it as a problem.
+    // A password that everybody knows gets the app started, and is named to be replaced.
     let dry = report(&project, &["--dry-run"], 0);
-    let written = report(&project, &["--yes"], 1);
-    for list in ["filled", "missing", "skipped"] {
+    let written = report(&project, &["--yes"], 0);
+    for list in ["filled", "missing", "skipped", "standIns"] {
         assert_eq!(dry[list], written[list]);
     }
-    assert_eq!(names(&written["missing"]), ["E2E_QA_PASSWORD"]);
-    assert!(!project.read(".env").contains("E2E_QA_PASSWORD"));
+    assert_eq!(written["missing"], json!([]));
+    assert_eq!(written["standIns"], json!(["E2E_QA_PASSWORD"]));
+    assert!(project.read(".env").contains("E2E_QA_PASSWORD=password"));
 }
 
 #[cfg(unix)]

@@ -1053,14 +1053,14 @@ does not ask one what is rotated.
 | `-y`, `--yes`   | Do not ask about each secret; print the checklist and save it. |
 
 It judges a file by what it holds, as `guard` does. An env file with only comments or settings is
-named, not counted as a leak, and a link to an env file is left out. With `--file` that file is shown
-whatever it holds.
+named as one in which no secret was found, not counted as a leak, and a link to an env file is left
+out. With `--file` that file is shown whatever it holds.
 
-Exit codes: 0 when no env file with a secret is in history, 1 when one is or when a partial clone
-lacks versions of one, and 1 for a `--file` that was committed.
+Exit codes: 0 when no secret is found in an env file in history, 1 when one is or when a partial
+clone lacks versions of such a file, and 1 for a `--file` that was committed.
 
 `--json`: `{ files, harmless, commands, checklist, shallow }`. `harmless` are the paths of committed
-env files without a secret. Each file has `unread`, `reach`
+env files in which no secret was found. Each file has `unread`, `reach`
 (`{ pushed, tags, local, holding }`), and each of its `leaks` has `inUse`, the env file, when the
 value is still there.
 
@@ -1101,8 +1101,9 @@ well known variable gets something that does not look like its usual value, such
 key for `STRIPE_SECRET_KEY`, or a key that works on live data, `setup` says so; Enter again uses the
 value anyway. At the end it offers to check that the local databases and services answer.
 
-**Stand-ins** are example values that are no real keys, such as `RESEND_API_KEY=resend-api-key`. The
-app starts with them, so they are written like other values, and `setup` lists them: replace them
+**Stand-ins** are example values that are no real keys, such as `RESEND_API_KEY=resend-api-key`, and
+passwords that everybody knows, such as `ADMIN_PASSWORD=password`, unless a local service takes
+them. The app starts with them, so they are written like other values, and `setup` lists them: replace them
 when you use what they are for. The next `envsift setup` asks for them; Enter keeps them.
 
 Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
@@ -1145,8 +1146,7 @@ nothing says so and only a few variables are blank, it asks for all of them.
 `@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
 Compose service that fits the name and publishes its port, and a random value for well known
 secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRET:-secret}`), the
-random value comes first. Placeholders such as `your-api-key` are not used, nor is a password
-that everybody knows (`password`), unless a local service takes it; a secret with a
+random value comes first. Placeholders such as `your-api-key` are not used; a secret with a
 placeholder gets a random value when the comment or its name says how to make one. For a blank
 variable the app does not need, guesses are only suggested, because a value can switch a feature on.
 For the same reason, a variable that is in the env file without a value counts as left blank when

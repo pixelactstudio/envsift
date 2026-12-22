@@ -63,7 +63,7 @@ impl PanicArgs {
 #[derive(Debug, Serialize)]
 struct PanicReport<'a> {
     files: &'a [CommittedFile],
-    /// Committed env files without a secret in any version.
+    /// Committed env files in which no secret was found.
     harmless: &'a [String],
     commands: Vec<String>,
     checklist: &'a Checklist,
@@ -174,7 +174,7 @@ fn save(output: Output, checklist: &Checklist, root: &Path) -> Result<(), CliErr
 fn note_harmless(output: Output, harmless: &[String]) {
     if !harmless.is_empty() {
         let files = names(harmless);
-        output.note(&format!("In git, with no secret in any version: {files}."));
+        output.note(&format!("In git, and no secret found in any version: {files}."));
     }
 }
 

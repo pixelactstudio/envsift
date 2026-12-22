@@ -502,7 +502,7 @@ fn judges_committed_env_files_by_what_they_hold() {
     let (stdout, stderr) = run(&mut command, 0);
     assert!(stdout.contains("No env files with real values"), "{stdout}");
     assert!(
-        stderr.contains("no secret in any version: gh.env, test/.env.test."),
+        stderr.contains("no secret found in any version: gh.env, test/.env.test."),
         "{stderr}"
     );
     assert!(!stderr.contains("rotate"), "{stderr}");

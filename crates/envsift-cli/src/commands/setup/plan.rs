@@ -32,7 +32,7 @@ use zeroize::Zeroizing;
 use super::SetupArgs;
 use super::apps::Job;
 use super::code::Code;
-use super::stand_in::{Local, is_stand_in, is_weak_secret};
+use super::stand_in::{Local, is_stand_in};
 use crate::commands::Context;
 use crate::config::process_env;
 use crate::error::CliError;
@@ -404,7 +404,7 @@ impl Known<'_> {
         let proposal = propose(&item, reason.is_some(), &self.sources, &Generate::generate)
             .map_err(|error| failed("generate", error.to_string()))?
             .map(|it| Proposal {
-                offer: it.offer || is_off || self.is_weak_default(&item, &it),
+                offer: it.offer || is_off,
                 ..it
             });
         let ready = proposal.as_ref().filter(|proposal| !proposal.offer);
@@ -424,14 +424,6 @@ impl Known<'_> {
             state,
             proposal,
         })
-    }
-
-    /// Whether the value is a password from the example that everybody knows, and nothing on this
-    /// machine takes it. The report counts it as a problem, so nobody gets it without asking.
-    fn is_weak_default(&self, item: &SchemaItem, proposal: &Proposal) -> bool {
-        proposal.source == Source::Default
-            && !self.sources.compose_reads.contains(&item.name)
-            && is_weak_secret(item, &proposal.value, self.sources.local)
     }
 
     /// Whether a person left the variable empty, for example to switch something off: the file has
