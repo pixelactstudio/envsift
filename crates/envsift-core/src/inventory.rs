@@ -283,7 +283,7 @@ impl Inventory {
 
     /// What the code says about which of `names` it needs to start. See [`needs::find`].
     pub fn needs(&self, names: &BTreeSet<String>) -> BTreeMap<String, Need> {
-        needs::find_with(&self.workspace.root, &self.usages, names)
+        needs::find(&self.workspace.root, &self.usages, names, &[])
     }
 
     /// The first place in the code that has `name` as a word. Finds names that the scanner does

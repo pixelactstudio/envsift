@@ -14,7 +14,7 @@ use envsift_core::writer::{Unwritable, format_entry};
 use zeroize::Zeroizing;
 
 use super::plan::{Entry, Plan, Proposal, Source, State, random_for};
-use super::template::is_inside;
+use super::template::{is_inside, relative};
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::files::{read_optional, write_private};
@@ -296,8 +296,10 @@ impl<'a> Session<'a> {
 
     /// Makes sure that git ignores the file, when it is inside the project.
     pub fn keep_out_of_git(&mut self) -> Result<(), CliError> {
-        if is_inside(&self.ctx.root, &self.plan.target) {
-            self.gitignore_updated |= gitignore::ensure_ignored(&self.ctx.root, &self.plan.file)?;
+        let repository = &self.plan.repository;
+        if is_inside(repository, &self.plan.target) {
+            let name = relative(repository, &self.plan.target);
+            self.gitignore_updated |= gitignore::ensure_ignored(repository, &name)?;
         }
         Ok(())
     }
@@ -393,7 +395,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::commands::setup::{SetupArgs, plan};
+    use crate::commands::setup::{SetupArgs, apps, plan};
     use crate::config::Paths;
     use crate::output::Output;
 
@@ -460,7 +462,8 @@ mod tests {
     }
 
     fn run(ctx: &Context, args: &SetupArgs, script: &mut Script) -> bool {
-        let plan = plan::collect(ctx, args).unwrap();
+        let picked = apps::pick(ctx, args).unwrap();
+        let plan = plan::collect(ctx, args, &picked.jobs[0]).unwrap();
         let mut session = Session::new(ctx, &plan);
         session.run(script, !args.only.is_empty()).unwrap();
         session.stopped

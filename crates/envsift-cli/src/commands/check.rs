@@ -30,6 +30,7 @@ use super::drift::http::Http;
 use super::drift::providers::Provider;
 use super::drift::{self, Drift, Local, Request};
 use super::project::{AppArg, Project, label};
+use super::setup::EXAMPLE_FILE;
 use super::{CommandResult, Context};
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
@@ -214,7 +215,7 @@ pub fn collect(project: &Project, base: Option<&str>) -> Result<CheckOutcome, Cl
         app: app.map(|app| label(app).to_owned()),
         base: base.short().to_owned(),
         base_ref: base.reference,
-        example: example.unwrap_or_else(|| ".env.example".to_owned()),
+        example: example.unwrap_or_else(|| EXAMPLE_FILE.to_owned()),
         changed_files: present.filter(|file| project.is_in_focus(file)).count(),
         variables: new_variables(project, &before),
         stale: stale_names(project, &before),

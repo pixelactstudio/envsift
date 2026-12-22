@@ -15,7 +15,7 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore};
 use crate::company::CompanyProxy;
 use crate::event::Reason;
 use crate::hosts::{Target, is_local, is_local_name};
-use crate::stream::Stream;
+use crate::stream::{Stream, is_timeout};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the first exchange on a new connection may take.
@@ -236,9 +236,19 @@ pub fn dial(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
 }
 
 fn unreachable(target: &Target, error: &io::Error) -> Refusal {
+    let error = in_words(error);
     Refusal {
         reason: Reason::Unreachable,
         detail: format!("Could not connect to {target}: {error}."),
+    }
+}
+
+/// What went wrong with a connection. Systems call a timeout "resource temporarily unavailable".
+pub fn in_words(error: &io::Error) -> String {
+    if is_timeout(error) {
+        "it took too long".to_owned()
+    } else {
+        error.to_string()
     }
 }
 
@@ -268,6 +278,16 @@ mod tests {
     fn reads_the_settings_of_the_administrator() {
         for certificate in administrator_roots() {
             assert_ne!(certificate.len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_timeout_is_called_one() {
+        let target = Target::parse("api.example.test", 443).unwrap();
+        for kind in [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut] {
+            let refusal = unreachable(&target, &kind.into());
+            let expected = "Could not connect to api.example.test: it took too long.";
+            assert_eq!(refusal.detail, expected);
         }
     }
 
