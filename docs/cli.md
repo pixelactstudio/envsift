@@ -1145,7 +1145,8 @@ In GitHub Actions it also adds annotations to the changed lines and writes the m
 summary.
 
 Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a platform drifted, 2
-outside a git repository or when the base is not found.
+outside a git repository or when the base is not found, 3 in a partial clone that lacks files of the
+base. `git fetch --refetch --no-filter` loads them; `check` lets git do that only in a CI job.
 
 `--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
 apps, documented, optional, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
