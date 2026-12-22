@@ -344,6 +344,28 @@ fn merges_every_variable_into_the_file_that_wins() {
     assert!(setup.read(".env").starts_with("DB_URL=newer\n"));
 }
 
+#[test]
+fn reads_only_one_env_file_without_a_project() {
+    let mut setup = Setup::new();
+    setup.work = tempfile::tempdir().unwrap();
+    // In a project, this example would say that new values go to `.env.local`.
+    setup.write(".env.local.example", "TOKEN=\n");
+    setup.write("a/b/c/d/package.json", "{}");
+    setup.write("a/b/c/d/.env", "TOKEN=deep\n");
+    setup.write("incoming.env", "TOKEN=t\n");
+    let sent = setup.send(&["incoming.env"]);
+    let link = sent["link"].as_str().unwrap();
+    let merged = setup.open(&[link, "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert_eq!(setup.read(".env"), "TOKEN=t\n");
+
+    fs::remove_file(setup.work.path().join(".env")).unwrap();
+    setup.write("package.json", r#"{"dependencies":{"next":"16.0.0"}}"#);
+    let merged = setup.open(&[link, "--merge", "--yes"]);
+    assert!(merged.status.success(), "{}", stderr(&merged));
+    assert_eq!(setup.read(".env.local"), "TOKEN=t\n");
+}
+
 /// A message without its line breaks.
 fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

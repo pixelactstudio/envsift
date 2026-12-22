@@ -79,7 +79,7 @@ pub fn check_link(root: &Path, file: &Path, can_ask: bool) -> Result<(), CliErro
     let leads = format!("{} leads to {}", shown(file), real.display());
     if !can_ask {
         return Err(
-            CliError::failed("outside_project", format!("{leads}, outside of the project"))
+            CliError::failed("outside", format!("{leads}, outside of the project"))
                 .why("a repository can have links to any file on this machine")
                 .next_step(
                     "if the link is yours, run this in a terminal without `--yes`, or name the \

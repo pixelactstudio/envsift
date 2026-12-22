@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of};
 use envsift_core::parser::Document;
-use envsift_core::workspace::App;
+use envsift_core::workspace::{App, has_project};
 
 use super::SetupArgs;
 use super::apps::{ENV, Repository, join};
@@ -60,7 +60,15 @@ impl Place {
 
 impl AppFiles {
     /// The files of the app that `name` means, or of the one around the folder of the command.
+    /// People open links anywhere, also in a folder like `~/Downloads`. Without a project it is
+    /// only `.env`, and nothing below the folder is read.
     pub fn of(ctx: &Context, name: Option<&str>) -> Result<Self, CliError> {
+        if name.is_none() && !has_project(&ctx.root) {
+            return Ok(Self {
+                is_named: false,
+                ..Self::named(ctx, Path::new(ENV))
+            });
+        }
         let _spinner = Spinner::start(ctx.output, "Reading the project");
         let args = SetupArgs::default();
         let repository = Repository::read(ctx, &args)?;
