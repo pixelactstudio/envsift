@@ -270,6 +270,16 @@ fn says_which_package_may_read_a_name() {
     let text = stdout(envsift(&project).args(["scan", "--unused"]), 0);
     let line = ".env.example:2  maybe read by stripe";
     assert!(text.contains(line), "{text}");
+
+    // Without much room the file stays, not the package.
+    let package = r#"{ "dependencies": { "@stripe/react-stripe-js": "5" } }"#;
+    project.write("package.json", package);
+    let example = "A=\nNEXT_PUBLIC_STRIPE_PREMIUM_NEW_PLAN_PRICE=\n";
+    project.write(".env.example", example);
+    let mut command = envsift(&project);
+    command.args(["scan", "--unused"]).env("COLUMNS", "80");
+    let text = stdout(&mut command, 0);
+    assert!(text.contains(".env.example:2  maybe read by"), "{text}");
 }
 
 #[test]

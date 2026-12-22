@@ -602,10 +602,8 @@ fn overview(scan: &Scan, unused: &[ScannedVariable], args: &ScanArgs) -> Page {
             Column::new("").shorten().optional(),
         ]);
         for variable in variables.iter().take(LISTED) {
-            let package = variable.maybe_read_by.as_deref();
-            let package = package.map(|package| dim(format!("maybe read by {package}")));
             let cells = [strong(&variable.name), reason(variable, scan)];
-            table.row(cells.into_iter().chain(package));
+            table.row(cells.into_iter().chain(maybe(variable)));
         }
         let left = variables.len().saturating_sub(LISTED);
         if left > 0 {
@@ -743,6 +741,10 @@ impl Group<'_> {
                 Column::new("Uses").right().optional(),
             ]);
         }
+        let mut variables = self.variables.iter();
+        if variables.any(|it| it.maybe_read_by.is_some()) {
+            columns.push(Column::new("").shorten());
+        }
         let mut table = Table::new(columns);
         for variable in &self.variables {
             let mut row = vec![strong(&variable.name), origin(variable, scan)];
@@ -758,10 +760,17 @@ impl Group<'_> {
                     Text::from(variable.usages.len()),
                 ]);
             }
+            row.extend(maybe(variable));
             table.row(row);
         }
         table
     }
+}
+
+/// The package that may read a variable that nothing here reads.
+fn maybe(variable: &ScannedVariable) -> Option<Text> {
+    let package = variable.maybe_read_by.as_deref()?;
+    Some(dim(format!("maybe read by {package}")))
 }
 
 /// Where a variable gets its value, or that it has none.
@@ -806,11 +815,7 @@ fn origin(variable: &ScannedVariable, scan: &Scan) -> Text {
         Status::Unset => dim("-"),
         Status::Unused => {
             let all = variable.set_in.iter().chain(&variable.documented_in);
-            let all = places(all.collect());
-            match &variable.maybe_read_by {
-                Some(package) => all + dim(format!("  maybe read by {package}")),
-                None => all,
-            }
+            places(all.collect())
         }
     }
 }
