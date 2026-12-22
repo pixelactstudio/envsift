@@ -5,18 +5,22 @@
 //! [`scan_source`] does the same for one file already in memory.
 
 mod extract;
+mod javascript;
+mod python;
+mod shell;
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ignore::{DirEntry, WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 
 pub use extract::Language;
 
-/// Files larger than this are skipped by default.
+/// Files larger than this are not read by default.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Folders that are never scanned: dependencies, build output, caches and virtualenvs.
@@ -37,6 +41,27 @@ pub const SKIP_DIRS: &[&str] = &[
     "vendor",
     "venv",
 ];
+
+/// Folders with tests.
+const TEST_DIRS: &[&str] = &[
+    "__fixtures__",
+    "__mocks__",
+    "__tests__",
+    "cypress",
+    "e2e",
+    "fixtures",
+    "playwright",
+    "spec",
+    "test",
+    "testdata",
+    "tests",
+];
+
+/// First words of the config and setup files of test runners.
+const TEST_RUNNERS: &[&str] = &["cypress", "jest", "karma", "playwright", "vitest"];
+
+/// Folders with the config of a CI service.
+const CI_DIRS: &[&str] = &[".buildkite", ".circleci", ".github", ".gitlab"];
 
 /// Where a usage runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -67,6 +92,18 @@ impl UsageContext {
     }
 }
 
+/// What the code around a usage is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// The app: its code, build and deployment.
+    App,
+    /// Tests and their setup.
+    Test,
+    /// CI workflows.
+    Ci,
+}
+
 /// One mention of an env var.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,10 +120,41 @@ pub struct Usage {
     pub context: UsageContext,
 }
 
+impl Usage {
+    /// What the file is for. Someone who runs the app does not need a variable whose usages are
+    /// all [`Scope::Test`] or [`Scope::Ci`], so the smallest scope of a name tells.
+    pub fn scope(&self) -> Scope {
+        let path = self.file.to_ascii_lowercase();
+        let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let is_in = |names: &[&str]| folders.split('/').any(|folder| names.contains(&folder));
+        if is_in(CI_DIRS) || matches!(name, "action.yml" | "action.yaml") {
+            return Scope::Ci;
+        }
+        let word = name.split(['.', '-']).next().unwrap_or_default();
+        let is_marked = |marks: &[&str]| marks.iter().any(|mark| name.contains(mark));
+        let is_test = is_in(TEST_DIRS)
+            || TEST_RUNNERS.contains(&word)
+            || is_marked(&[".test.", ".spec.", ".e2e.", "_test.", "_spec."])
+            || name.starts_with("test_")
+            || word == "conftest";
+        if is_test { Scope::Test } else { Scope::App }
+    }
+}
+
+/// A file or folder with code that could not be read, so usages in it are missing.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unreadable {
+    /// Path relative to the project root, `.` for the root itself.
+    pub file: String,
+    /// Why, for example `no permission` or `larger than 1024 KB`.
+    pub reason: String,
+}
+
 /// Options for [`scan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanOptions {
-    /// Files larger than this many bytes are skipped.
+    /// Files larger than this many bytes are not read, see [`ScanResult::unreadable`].
     pub max_file_bytes: u64,
     /// Worker threads; 0 picks a number from the available CPUs.
     pub threads: usize,
@@ -111,6 +179,8 @@ pub struct ScanResult {
     pub usages: Vec<Usage>,
     /// Number of files read.
     pub files_scanned: usize,
+    /// Files and folders that should have been read but were not, sorted.
+    pub unreadable: Vec<Unreadable>,
 }
 
 impl ScanResult {
@@ -158,17 +228,20 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
         .parents(respect)
         .require_git(false)
         .threads(options.threads)
-        .max_filesize(Some(options.max_file_bytes))
         .filter_entry(|entry| !is_skipped_dir(entry));
 
-    let collected: Mutex<Vec<Usage>> = Mutex::new(Vec::new());
+    let collected: Mutex<ScanResult> = Mutex::default();
     let files_scanned = AtomicUsize::new(0);
     builder.build_parallel().run(|| {
         let collected = &collected;
         let files_scanned = &files_scanned;
         Box::new(move |result| {
-            let Ok(entry) = result else {
-                return WalkState::Continue;
+            let entry = match result {
+                Ok(entry) => entry,
+                Err(error) => {
+                    lock(collected).unreadable.extend(walk_error(root, &error));
+                    return WalkState::Continue;
+                }
             };
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 return WalkState::Continue;
@@ -179,27 +252,72 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
             let Some(language) = Language::detect(&relative) else {
                 return WalkState::Continue;
             };
-            let Ok(bytes) = fs::read(entry.path()) else {
-                return WalkState::Continue;
+            let bytes = match read(entry.path(), options.max_file_bytes) {
+                Ok(bytes) => bytes,
+                Err(reason) => {
+                    let file = relative;
+                    let missing = Unreadable { file, reason };
+                    lock(collected).unreadable.push(missing);
+                    return WalkState::Continue;
+                }
             };
             files_scanned.fetch_add(1, Ordering::Relaxed);
             let text = String::from_utf8_lossy(&bytes);
             let usages = extract::extract(language, &relative, &text);
             if !usages.is_empty() {
-                let mut all = collected.lock().unwrap_or_else(PoisonError::into_inner);
-                all.extend(usages);
+                lock(collected).usages.extend(usages);
             }
             WalkState::Continue
         })
     });
 
-    let usages = collected.into_inner();
-    let mut usages = usages.unwrap_or_else(PoisonError::into_inner);
-    sort_usages(&mut usages);
-    Ok(ScanResult {
-        usages,
-        files_scanned: files_scanned.into_inner(),
-    })
+    let result = collected.into_inner();
+    let mut result = result.unwrap_or_else(PoisonError::into_inner);
+    sort_usages(&mut result.usages);
+    result.unreadable.sort();
+    result.files_scanned = files_scanned.into_inner();
+    Ok(result)
+}
+
+fn lock(collected: &Mutex<ScanResult>) -> MutexGuard<'_, ScanResult> {
+    collected.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The bytes of a file, or why there are none.
+fn read(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let size = fs::metadata(path).map_err(|error| reason(&error))?.len();
+    if size > max_bytes {
+        return Err(format!("larger than {} KB", max_bytes / 1024));
+    }
+    fs::read(path).map_err(|error| reason(&error))
+}
+
+fn reason(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => "no permission".to_owned(),
+        _ => error.to_string(),
+    }
+}
+
+/// The folder or file that the walk could not open.
+fn walk_error(root: &Path, error: &ignore::Error) -> Option<Unreadable> {
+    let mut error = error;
+    let mut path = root;
+    loop {
+        match error {
+            ignore::Error::WithPath { path: at, err } => {
+                path = at;
+                error = err;
+            }
+            ignore::Error::WithDepth { err, .. } => error = err,
+            ignore::Error::Io(error) => {
+                let file = relative_path(root, path).unwrap_or_else(|| ".".to_owned());
+                let reason = reason(error);
+                return Some(Unreadable { file, reason });
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Finds env var mentions in one file. `path` is relative to the project root and decides the
@@ -288,6 +406,75 @@ mod tests {
         };
         let result = scan(root, &options).unwrap();
         assert_eq!(result.variables(), ["FROM_IGNORED"]);
+        let expected = Unreadable {
+            file: "big.js".to_owned(),
+            reason: "larger than 1 KB".to_owned(),
+        };
+        assert_eq!(result.unreadable, [expected]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tells_what_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "src/a.js", "process.env.A\n");
+        write(root, "src/b.js", "process.env.B\n");
+        write(root, "secret/c.js", "process.env.C\n");
+        write(root, "notes.txt", "");
+        let lock = |path: &str, mode: u32| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(root.join(path), mode).unwrap();
+        };
+        for path in ["src/b.js", "secret", "notes.txt"] {
+            lock(path, 0o000);
+        }
+        // Root can read everything.
+        let is_root = fs::read(root.join("src/b.js")).is_ok();
+        let result = scan(root, &ScanOptions::default()).unwrap();
+        lock("secret", 0o700);
+        if is_root {
+            return;
+        }
+        assert_eq!(result.variables(), ["A"]);
+        let unreadable: Vec<(&str, &str)> = result
+            .unreadable
+            .iter()
+            .map(|each| (each.file.as_str(), each.reason.as_str()))
+            .collect();
+        let expected = [("secret", "no permission"), ("src/b.js", "no permission")];
+        assert_eq!(unreadable, expected);
+    }
+
+    #[test]
+    fn files_decide_the_scope() {
+        let cases = [
+            ("src/app.ts", Scope::App),
+            ("src/latest.ts", Scope::App),
+            ("Dockerfile", Scope::App),
+            ("scripts/test.sh", Scope::App),
+            ("src/a.test.ts", Scope::Test),
+            ("tests/run.py", Scope::Test),
+            ("api/conftest.py", Scope::Test),
+            ("api/test_app.py", Scope::Test),
+            ("pkg/env_test.go", Scope::Test),
+            ("apps/web/playwright.config.ts", Scope::Test),
+            (".github/workflows/ci.yml", Scope::Ci),
+            ("actions/setup/action.yml", Scope::Ci),
+        ];
+        for (path, scope) in cases {
+            let usage = Usage {
+                variable: "A".to_owned(),
+                file: path.to_owned(),
+                line: 1,
+                language: String::new(),
+                context: UsageContext::Unknown,
+            };
+            assert_eq!(usage.scope(), scope, "{path}");
+        }
+        assert!(Scope::App < Scope::Test && Scope::Test < Scope::Ci);
     }
 
     #[test]
