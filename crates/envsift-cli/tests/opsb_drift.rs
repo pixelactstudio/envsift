@@ -468,6 +468,43 @@ fn compares_github_secrets_with_workflows() {
     assert_eq!(github["commands"], json!(["gh variable set DEPLOY_REGION"]));
 }
 
+#[cfg(unix)]
+#[test]
+fn starts_no_program_that_the_git_config_names() {
+    let project = project();
+    project.write(
+        ".github/workflows/deploy.yml",
+        "on: push\njobs:\n  deploy:\n    env:\n      KEY: ${{ secrets.DEPLOY_KEY }}\n",
+    );
+    project.init_git();
+    let remote = "https://github.com/acme/shop.git";
+    project.git(&["remote", "add", "origin", remote]);
+    project.name_programs();
+    // A changed file makes git look closer.
+    project.write("src/server.js", "listen(process.env.DATABASE_URL);\n");
+    let mut server = Server::new();
+    let secrets = json!({ "total_count": 1, "secrets": [{ "name": "DEPLOY_KEY" }] });
+    let variables = json!({ "total_count": 0, "variables": [] });
+    let _mocks = [("secrets", secrets), ("variables", variables)].map(|(kind, body)| {
+        let path = format!("/repos/acme/shop/actions/{kind}");
+        let mock = server.mock("GET", path.as_str());
+        let mock = mock.match_query(Matcher::Any);
+        mock.with_body(body.to_string()).create()
+    });
+    let mut command = project.envsift();
+    command
+        .args(["drift", "--github", "--json"])
+        .env("GITHUB_TOKEN", fake_token("gh_test_"))
+        .env("ENVSIFT_GITHUB_API", server.url());
+    let report: Value = serde_json::from_str(&stdout(&mut command, 0)).unwrap();
+    // The name of the repository comes from git.
+    assert_eq!(report["providers"][0]["target"], json!("acme/shop"));
+    assert_eq!(project.started(), [""; 0]);
+    // git alone does start them.
+    project.git(&["add", "src"]);
+    assert!(project.started().contains(&"monitor"));
+}
+
 #[test]
 fn explains_api_errors() {
     let project = project();
