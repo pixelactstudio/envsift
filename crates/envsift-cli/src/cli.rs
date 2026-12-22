@@ -121,7 +121,7 @@ impl Command {
             Self::Trace(_) => "trace",
             Self::Exposed(_) => "exposed",
             Self::Guard(args) => args.command.name(),
-            Self::Panic(_) => "panic",
+            Self::Panic(args) => args.name(),
             Self::Setup(_) => "setup",
             Self::Drift(_) => "drift",
             Self::Check(_) => "check",

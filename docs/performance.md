@@ -150,3 +150,14 @@ speed-up from them. The criterion benches below are the baseline for future runs
 | `scrubber/scrub 4 MiB at once`          | 13.71 ms |  292 MiB/s |
 | `scrubber/scrub 4 MiB in 64 KiB chunks` | 11.50 ms |  348 MiB/s |
 | `build a scrubber for 50 variables`     | 617.7 µs |            |
+
+### Pre-commit hook
+
+`guard run pre-commit` in a repository of 3,000 files, 20 runs each. Before is Performance run
+`51129491045`, when the hook started `git` for every staged file. After is run `51129660381`,
+with one `git diff` and one `git cat-file` for the whole commit.
+
+| Staged files |        Before |         After |
+| -----------: | ------------: | ------------: |
+|            5 | 35.2 ms ± 0.8 | 22.5 ms ± 0.5 |
+|          500 |  1278 ms ± 13 |    112 ms ± 2 |
