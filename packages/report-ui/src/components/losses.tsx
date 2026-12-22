@@ -25,9 +25,7 @@ export function LossList({
               <h3>
                 <RichText text={loss.title} />
               </h3>
-              <span className="esr-points">
-                {plural(loss.points, "point")}
-              </span>
+              <span className="esr-points">{plural(loss.points, "point")}</span>
             </div>
             {loss.command ? <CommandBlock command={loss.command} /> : null}
             {findings.length > 0 ? (

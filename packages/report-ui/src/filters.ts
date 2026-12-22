@@ -78,8 +78,7 @@ export function filterVariables(
   return summaries
     .filter(
       ({ variable }) =>
-        app === undefined ||
-        variable.apps?.some((reader) => reader.app === app)
+        app === undefined || variable.apps?.some((reader) => reader.app === app)
     )
     .filter((summary) => matchesSearch(summary, query.search))
     .filter((summary) => query.filters.every((filter) => summary.flags[filter]))
