@@ -90,7 +90,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     let saved = Checklist::load(git.dir());
     let mut checklist = Checklist::build(&files, saved.as_ref());
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-    let purge = Purge::new(git.dir(), &paths, remotes_with(&git, &files));
+    let (remotes, unsure) = remotes_with(&git, &files);
+    let purge = Purge::new(git.dir(), &paths, remotes);
 
     if ctx.output.is_json() {
         if !files.is_empty() {
@@ -127,7 +128,7 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     }
     let stashed = history::has_stash(&git);
     let worktrees = other_worktrees(&git, &files);
-    print_purge(ctx.output, purge.as_ref(), stashed, &worktrees);
+    print_purge(ctx.output, purge.as_ref(), stashed, &worktrees, &unsure);
     checklist.save(git.dir())?;
     if !args.yes && interactive() && checklist.pending() > 0 {
         ask(ctx.output, &mut checklist, git.dir())?;
@@ -306,10 +307,10 @@ impl Purge {
     }
 }
 
-/// The remotes that may have the files, `origin` first.
-fn remotes_with(git: &Git, files: &[CommittedFile]) -> Vec<String> {
+/// The remotes to clean, `origin` first, and those that may only have a tag with the files.
+fn remotes_with(git: &Git, files: &[CommittedFile]) -> (Vec<String>, Vec<String>) {
     let Ok(listed) = git.text(&["remote"]) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let holds = |remote: &str| {
         let mut pushed = files.iter().flat_map(|file| &file.reach.pushed);
@@ -318,13 +319,21 @@ fn remotes_with(git: &Git, files: &[CommittedFile]) -> Vec<String> {
             rest.is_some_and(|branch| branch.starts_with('/'))
         })
     };
-    let mut remotes: Vec<&str> = listed.lines().filter(|remote| holds(remote)).collect();
-    // A tag may have been pushed while no branch of a remote has the files.
-    if remotes.is_empty() && files.iter().any(|file| !file.reach.tags.is_empty()) {
-        remotes = listed.lines().collect();
+    let mut all: Vec<String> = listed.lines().map(str::to_owned).collect();
+    all.sort_by_key(|remote| remote != "origin");
+    let (with, without): (Vec<String>, Vec<String>) =
+        all.into_iter().partition(|remote| holds(remote));
+    if !with.is_empty() {
+        return (with, Vec::new());
     }
-    remotes.sort_by_key(|remote| *remote != "origin");
-    remotes.into_iter().map(str::to_owned).collect()
+    if files.iter().all(|file| file.reach.tags.is_empty()) {
+        return (Vec::new(), Vec::new());
+    }
+    // A tag may have been pushed while no branch of a remote has the files, and which remote has
+    // it is not known here. Only one is cleaned: a rewrite drops signatures, so it gives new ids
+    // to commits that never had the files.
+    let mut without = without.into_iter();
+    (without.next().into_iter().collect(), without.collect())
 }
 
 /// The other worktrees that have a branch checked out whose history the steps rewrite.
@@ -441,7 +450,13 @@ fn names(all: &[String]) -> String {
     }
 }
 
-fn print_purge(output: Output, purge: Option<&Purge>, stashed: bool, worktrees: &[String]) {
+fn print_purge(
+    output: Output,
+    purge: Option<&Purge>,
+    stashed: bool,
+    worktrees: &[String],
+    unsure: &[String],
+) {
     output.line("");
     // Said before the commands: what they delete does not come back.
     if stashed {
@@ -461,6 +476,12 @@ fn print_purge(output: Output, purge: Option<&Purge>, stashed: bool, worktrees: 
         let remotes = names(remotes);
         output.warn(&format!(
             "More than one remote may have the files ({remotes}): the steps clean each."
+        ));
+    }
+    if !unsure.is_empty() {
+        let unsure = names(unsure);
+        output.warn(&format!(
+            "{unsure} may have the tag; check with `git ls-remote --tags <name>`."
         ));
     }
     output.line("Remove the files from every commit (install git-filter-repo first):");

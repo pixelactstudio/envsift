@@ -397,7 +397,10 @@ fn the_steps_for_what_was_pushed_clean_the_remote() {
     let repo = leaked_and_changed(&sandbox);
     let remote = sandbox.work.join("remote.git");
     sandbox.git(&sandbox.work, &["init", "-q", "--bare", "remote.git"]);
-    sandbox.git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    sandbox.git(
+        &repo,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
     sandbox.git(&repo, &["push", "-q", "origin", "main", "v1"]);
     follow(&sandbox, &repo);
     kept_and_cleaned(&sandbox, &repo, &remote);
@@ -450,4 +453,28 @@ fn names_the_other_worktrees_that_the_steps_leave_to_reset() {
         .find(|line| line.starts_with("Run `git reset` in "));
     let line = line.expect("a line about the other worktree");
     assert!(line.contains("side") && !line.contains("apart"), "{line}");
+}
+
+/// No branch of a remote says which has the tag, and rewriting one that never had it changes
+/// its commit ids for nothing.
+#[cfg(unix)]
+#[test]
+fn rewrites_only_origin_when_only_a_tag_leads_to_the_files() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_and_changed(&sandbox);
+    for name in ["upstream", "origin"] {
+        let bare = format!("{name}.git");
+        sandbox.git(&sandbox.work, &["init", "-q", "--bare", &bare]);
+        let url = sandbox.work.join(&bare);
+        sandbox.git(&repo, &["remote", "add", name, url.to_str().unwrap()]);
+    }
+    sandbox.git(&repo, &["push", "-q", "origin", "v1"]);
+    let (report, _) = panic_json(&sandbox, &repo, 1);
+    let commands = report["commands"].to_string();
+    assert!(commands.contains("get-url origin"), "{commands}");
+    assert!(!commands.contains("get-url upstream"), "{commands}");
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (_, stderr) = run(&mut command, 1);
+    assert!(stderr.contains("upstream may have the tag"), "{stderr}");
 }
