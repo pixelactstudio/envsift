@@ -549,6 +549,15 @@ mod tests {
         assert_eq!(shown, "30 100\n[TOKEN]\noops\n");
     }
 
+    /// No key comes from a screen, so a pager must not open it to wait for one.
+    #[cfg(unix)]
+    #[test]
+    fn a_screen_can_only_be_opened_to_write() {
+        let script = "screen=$(tty <&2); (: < \"$screen\") 2> /dev/null || echo closed; \
+                      echo written > \"$screen\"";
+        assert_eq!(on_a_screen(script, (30, 100)).1, "closed\nwritten\n");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_screen_has_the_size_of_the_terminal() {

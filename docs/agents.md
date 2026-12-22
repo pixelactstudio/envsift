@@ -349,7 +349,8 @@ is logged. `envsift run` is another name for it.
 In a terminal the command sees a terminal too, so colors, progress and prompts work as usual. On
 Windows it does not yet. Programs that take over the whole screen, such as `htop`, need
 `envsift exec --raw -- <command>`, which leaves the output alone and connects the command to your
-terminal. Agents cannot use it.
+terminal. So does the pager `more`, which `psql` starts unless `PAGER` names another one, such as
+`less`. Agents cannot use `--raw`.
 
 To hide secrets in the output of a command that already has its environment (a dev server, a
 deploy script), use `mask`:

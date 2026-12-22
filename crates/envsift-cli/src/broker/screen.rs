@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use rustix::fs::{OFlags, fstat};
+use rustix::fs::{Access, Mode, OFlags, access, fchmod, fstat};
 use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{Signal, kill_process_group};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -68,6 +68,12 @@ impl Screen {
         let (inner, user) = open()?;
         tcsetattr(&user, OptionalActions::Now, &settings)?;
         tcsetwinsize(&inner, tcgetwinsize(&real)?)?;
+        // `less` reads the keys from the terminal of the errors, which it opens by name, and no key
+        // ever comes to this one. When it cannot open that, it takes the real terminal. Root can
+        // open everything, so the errors go through a pipe there.
+        fchmod(&user, Mode::WUSR)?;
+        let can_read = access(ptsname(&inner, Vec::new())?, Access::READ_OK).is_ok();
+        let shows_errors = shows_errors && !can_read;
         let copy = user.try_clone()?;
         if shows_output {
             command.stdout(user);
