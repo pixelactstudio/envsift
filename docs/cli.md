@@ -902,13 +902,15 @@ envsift guard install
 envsift guard uninstall
 envsift guard scan [PATH]
 envsift guard allow <PATH[:LINE]>... [--reason <TEXT>]
-envsift guard run <pre-commit|post-merge|post-checkout>
+envsift guard run <pre-commit|commit-msg|pre-push|post-merge|post-checkout>
 ```
 
-Git hooks that keep secrets out of commits. `install` writes `pre-commit`, `post-merge` and
-`post-checkout` hooks that call `envsift guard run <hook>`. It chains existing hooks, writes into
-`.husky/` or `core.hooksPath` when you use them, and prints config to paste when Lefthook manages
-your hooks. `uninstall` removes only what envsift installed.
+Git hooks that keep secrets out of commits and pushes. `install` writes `pre-commit`,
+`commit-msg`, `pre-push`, `post-merge` and `post-checkout` hooks that call `envsift guard run
+<hook>`. It chains existing hooks, writes into `.husky/` or `core.hooksPath` when you use them,
+and prints config to paste when Lefthook or the pre-commit framework manages your hooks.
+`uninstall` removes only what envsift installed. If you installed the hooks with an earlier
+version, run `install` again to add the new ones.
 
 - `pre-commit` checks the lines the commit adds; in a merge, only those new against both sides.
   It **blocks** a **copy of a secret from a local env file**, also encoded, live provider keys,
@@ -921,6 +923,11 @@ your hooks. `uninstall` removes only what envsift installed.
   documentation. In lock files, translations and vendored code only provider keys and env copies
   count; sample keys, ids and typed filler are left alone. UTF-16 files are read; what it cannot
   check (binary, over 10 MB or unreadable) is named.
+- `commit-msg` blocks the same secrets in the commit message.
+- `pre-push` checks the lines added by each commit that the remote does not have, so a secret
+  that a later commit removed is still found, and names the commit. It reads the newest 500
+  commits of a push and says when there are more. With the pre-commit framework only the first
+  branch of a push is checked. `git push --no-verify` skips it once.
 - A false positive: `envsift guard allow <path>:<line>` writes it to `.guard-allow` with a
   fingerprint of the value, so that the same value in that file is let through and a new one is
   not. Commit the file. `envsift:allow` on a line works too, also in env files. `git commit
@@ -936,8 +943,10 @@ your hooks. `uninstall` removes only what envsift installed.
 `guard scan` runs the same checks on every file git tracks or would add, in the repository or
 below `PATH`.
 
-Exit codes: 0; `guard run pre-commit` and `guard scan` exit 1 when something is blocked.
-`--json`: `{ blocked, warnings, filesChecked, allowed, skipped }`.
+Exit codes: 0; `guard run pre-commit`, `commit-msg`, `pre-push` and `guard scan` exit 1 when
+something is blocked.
+`--json`: `{ blocked, warnings, filesChecked, allowed, skipped, commitsNotChecked }`. A finding
+of `pre-push` has the `commit` that added it.
 
 ```sh
 envsift guard install
