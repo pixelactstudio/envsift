@@ -649,9 +649,8 @@ mod tests {
     #[test]
     fn a_ci_job_has_nobody_to_ask() {
         let machine = Place::of_ci_job();
-        let identify = |own: &Process, ancestors: &[Process]| {
-            super::identify(own, ancestors, false, &machine)
-        };
+        let identify =
+            |own: &Process, ancestors: &[Process]| super::identify(own, ancestors, false, &machine);
         let own = process(&[], &[("GITHUB_ACTIONS", "true")]);
         let runner = process(&["/actions-runner/bin/Runner.Worker"], &[]);
         let job = [process(&["bash"], &[]), runner.clone()];
