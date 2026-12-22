@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::detect::{
     self, ALLOW_MARKER, DATABASE_RULE, Detection, JWT_RULE, Jwt, Names, PRIVATE_KEY_RULE,
 };
-use super::exposed::{Hit, Location, Source, display_path};
+use super::exposed::{Hit, LeftOut, Location, Source, display_path};
 use super::sshkey::{KeyState, key_state};
 
 /// Files larger than this are not read.
@@ -166,6 +166,7 @@ pub struct Collector {
     files: usize,
     entries: usize,
     seen: HashSet<PathBuf>,
+    left_out: LeftOut,
 }
 
 impl Collector {
@@ -180,6 +181,7 @@ impl Collector {
             files: 0,
             entries: 0,
             seen: HashSet::new(),
+            left_out: LeftOut::default(),
         }
     }
 
@@ -189,8 +191,8 @@ impl Collector {
     }
 
     /// The hits found and what the walk saw.
-    pub fn into_parts(self) -> (Vec<Hit>, Survey) {
-        (self.hits, self.survey)
+    pub fn into_parts(self) -> (Vec<Hit>, Survey, LeftOut) {
+        (self.hits, self.survey, self.left_out)
     }
 
     /// Everything in the home directory except the roots.
@@ -241,12 +243,17 @@ impl Collector {
     }
 
     fn walk(&mut self, directory: &Path, depth: usize, max_depth: usize) {
-        let Ok(entries) = fs::read_dir(directory) else {
-            return;
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.left_out.failed(directory, &error);
+                return;
+            }
         };
         for entry in entries.flatten() {
             self.entries += 1;
             if self.entries > MAX_ENTRIES {
+                self.left_out.cut_short();
                 return;
             }
             // `file_type` does not follow symlinks, so linked folders are not walked twice.
@@ -312,11 +319,22 @@ impl Collector {
         if !self.report {
             return None;
         }
-        let metadata = fs::metadata(path).ok()?;
-        if !metadata.is_file() || metadata.len() > limit || !self.first_visit(path) {
+        let metadata = fs::metadata(path)
+            .map_err(|error| self.left_out.failed(path, &error))
+            .ok()?;
+        if !metadata.is_file() {
             return None;
         }
-        let bytes = fs::read(path).ok()?;
+        if metadata.len() > limit {
+            self.left_out.too_large(path);
+            return None;
+        }
+        if !self.first_visit(path) {
+            return None;
+        }
+        let bytes = fs::read(path)
+            .map_err(|error| self.left_out.failed(path, &error))
+            .ok()?;
         self.files += 1;
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -397,7 +415,7 @@ impl Collector {
             .map(|relative| self.home.join(relative))
             .collect();
         for folder in PROFILE_FOLDERS {
-            paths.extend(files_in(&self.home.join(folder)));
+            paths.extend(files_in(&self.home.join(folder), &mut self.left_out));
         }
         for path in paths {
             let Some(mut text) = self.read(&path, MAX_FILE_BYTES) else {
@@ -532,7 +550,7 @@ impl Collector {
     }
 
     fn ssh_keys(&mut self) {
-        for path in files_in(&self.home.join(".ssh")) {
+        for path in files_in(&self.home.join(".ssh"), &mut self.left_out) {
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned());
@@ -552,7 +570,7 @@ impl Collector {
 
     /// `~/.env` and its relatives, which no root holds.
     fn home_env_files(&mut self) {
-        for path in files_in(&self.home) {
+        for path in files_in(&self.home, &mut self.left_out) {
             let name = path.file_name().map(|name| name.to_string_lossy());
             if name.is_some_and(|name| is_secret_env_file(&name)) {
                 self.survey.env_files.insert(canonical(&path));
@@ -562,7 +580,7 @@ impl Collector {
     }
 
     fn downloads(&mut self) {
-        for path in files_in(&self.home.join("Downloads")) {
+        for path in files_in(&self.home.join("Downloads"), &mut self.left_out) {
             let name = path.file_name().map(|name| name.to_string_lossy());
             if name.is_some_and(|name| is_secret_env_file(&name)) {
                 self.survey.env_files.insert(canonical(&path));
@@ -624,9 +642,13 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// The files directly in `folder`, sorted.
-fn files_in(folder: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
+fn files_in(folder: &Path, left_out: &mut LeftOut) -> Vec<PathBuf> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) => {
+            left_out.failed(folder, &error);
+            return Vec::new();
+        }
     };
     let mut paths: Vec<PathBuf> = entries
         .flatten()

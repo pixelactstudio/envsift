@@ -109,6 +109,35 @@ test("send passes on the chosen variables with a note and an end date", async ({
   await expect(reader.getByText("EnvSift stops showing this on")).toBeVisible()
 })
 
+test("send refuses a key without quotes", async ({ context, page }) => {
+  const key = generateTestKey()
+  await mockGitHub(page, { [USER]: key })
+  // Joined here, so that no key stands in the file, not even a made-up one.
+  const block = [
+    ["-----BEGIN", "PRIVATE KEY-----"].join(" "),
+    "dGFpbA==",
+    ["-----END", "PRIVATE KEY-----"].join(" "),
+  ].join("\n")
+
+  await page.goto("/send")
+  await page
+    .locator("#send-source")
+    .fill(`API_URL=https://api.example.test\nTLS_KEY=${block}`)
+  await addRecipient(page, "send")
+  const encrypt = page.getByRole("button", { name: "Encrypt", exact: true })
+  await expect(
+    page.getByRole("alert").filter({ hasText: "TLS_KEY on line 2" })
+  ).toBeVisible()
+  await expect(encrypt).toBeDisabled()
+
+  await page.getByRole("checkbox", { name: "TLS_KEY" }).uncheck()
+  await encrypt.click()
+  const fragment = await fragmentOf(page, "#send-link")
+  const reader = await context.newPage()
+  const plaintext = await openAndDecrypt(reader, fragment, key)
+  await expect(plaintext).toHaveValue("API_URL=https://api.example.test\n")
+})
+
 test("a request is filled in and the answers open", async ({
   context,
   page,

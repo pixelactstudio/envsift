@@ -11,6 +11,7 @@ import {
   parseEnv,
   pickAssignments,
 } from "./env"
+import { isCutKey } from "./key-block"
 
 /**
  * What dotenv 16 reads. Its `LINE` pattern and steps, with one change: spaces do not run over
@@ -268,6 +269,17 @@ describe("ENV helpers", () => {
     const source = `${key}\nB=1\nA=2`
     expect(formatEnvFile(source, "smart", false).output).toBe(source)
     expect(formatEnvFile(source).output).toBe(`A=2\n\n${key}\nB=1`)
+  })
+
+  it("finds a key that programs would only get the first line of", () => {
+    const begin = ["-----BEGIN", "PRIVATE KEY-----"].join(" ")
+    const end = ["-----END", "PRIVATE KEY-----"].join(" ")
+    const cut = (source: string) =>
+      parseEnv(source).entries.map(({ value }) => isCutKey(value))
+    expect(cut(`A=${begin}\ndGFpbA==\n${end}\nB=1`)).toEqual([true, false])
+    expect(cut(`A=${begin}`)).toEqual([true])
+    expect(cut(`A="${begin}\ndGFpbA==\n${end}"`)).toEqual([false])
+    expect(cut(`A=${begin}\\ndGFpbA==\\n${end}`)).toEqual([false])
   })
 
   it("merges into File A's layout", () => {
