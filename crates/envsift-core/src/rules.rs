@@ -63,6 +63,18 @@ pub struct PublicPrefix {
     pub framework: String,
 }
 
+/// Why a proxy cannot put a key into a request on its way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unswappable {
+    /// The program computes signatures with it, so the key itself is never sent.
+    Signing,
+    /// It is used to open a database or queue connection, not a web request.
+    Connection,
+    /// It names a key, and the secret half is another value.
+    Identifier,
+}
+
 /// One compiled secret rule.
 #[derive(Debug, Clone)]
 pub struct SecretRule {
@@ -90,6 +102,17 @@ pub struct SecretRule {
     pub jwt_claims: BTreeMap<String, String>,
     /// A generic shape (JWT, PEM, database URL) rather than a provider key.
     pub generic: bool,
+    /// Hosts the provider's documentation tells you to send the key to. `*.` covers subdomains
+    /// and `{claim}` stands for a claim of the key when it is a JWT; see
+    /// [`SecretRule::hosts_for`].
+    pub hosts: Vec<String>,
+    /// Variables that hold the URL of the project the key belongs to.
+    pub host_vars: Vec<String>,
+    /// Where in a request the key belongs: `header:<name>`, `query:<name>`, `path` or `body`.
+    /// Empty means the `Authorization` header.
+    pub sent_in: Vec<String>,
+    /// Why the key cannot be swapped into a request.
+    pub unswappable: Option<Unswappable>,
     regex: Regex,
 }
 
@@ -102,6 +125,27 @@ impl SecretRule {
     /// Whether a leak of this value matters (everything but `info` rules).
     pub fn is_secret(&self) -> bool {
         self.severity != Severity::Info
+    }
+
+    /// The hosts `value` may be sent to, with JWT claims filled in. A host whose claim is
+    /// missing or is not a plain host label is left out.
+    pub fn hosts_for(&self, value: &str) -> Vec<String> {
+        self.hosts
+            .iter()
+            .filter_map(|host| {
+                let Some((before, rest)) = host.split_once('{') else {
+                    return Some(host.clone());
+                };
+                let (claim, after) = rest.split_once('}')?;
+                let payload = jwt_payload(value)?;
+                let label = payload.get(claim)?.as_str()?;
+                let plain = !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+                plain.then(|| format!("{before}{label}{after}"))
+            })
+            .collect()
     }
 
     fn applies_to(&self, name: &str) -> bool {
@@ -189,6 +233,14 @@ struct RuleDefinition {
     jwt_claims: BTreeMap<String, String>,
     #[serde(default)]
     generic: bool,
+    #[serde(default)]
+    hosts: Vec<String>,
+    #[serde(default)]
+    host_vars: Vec<String>,
+    #[serde(default)]
+    sent_in: Vec<String>,
+    #[serde(default)]
+    unswappable: Option<Unswappable>,
 }
 
 impl RuleDefinition {
@@ -210,6 +262,10 @@ impl RuleDefinition {
             names: self.names,
             jwt_claims: self.jwt_claims,
             generic: self.generic,
+            hosts: self.hosts,
+            host_vars: self.host_vars,
+            sent_in: self.sent_in,
+            unswappable: self.unswappable,
             regex,
         })
     }
@@ -590,6 +646,40 @@ mod tests {
         let found = detect_secrets(&token);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule.id, "supabase-service-role-key");
+    }
+
+    /// Every secret says where it may go or why it cannot be swapped. Only a JWT of unknown
+    /// origin has neither.
+    #[test]
+    fn every_secret_has_hosts_or_a_reason() {
+        for rule in rules().rules.iter().filter(|rule| rule.is_secret()) {
+            let swappable = !rule.hosts.is_empty() || !rule.host_vars.is_empty();
+            let id = rule.id.as_str();
+            assert!(!(swappable && rule.unswappable.is_some()), "{id}");
+            assert!(
+                swappable || rule.unswappable.is_some() || id == "jwt",
+                "{id}"
+            );
+            for place in &rule.sent_in {
+                let known = matches!(place.as_str(), "path" | "body")
+                    || place.starts_with("header:")
+                    || place.starts_with("query:");
+                assert!(known, "{id}: {place}");
+                assert_eq!(place, &place.to_ascii_lowercase(), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn hosts_can_name_a_jwt_claim() {
+        let rule = rules().rule("supabase-service-role-key").unwrap();
+        let token = expand(r#"<jwt:{"iss":"supabase","ref":"abcdefgh","role":"service_role"}>"#);
+        assert_eq!(rule.hosts_for(&token), vec!["abcdefgh.supabase.co"]);
+        // A claim that would point somewhere else is not a host label.
+        let token = expand(r#"<jwt:{"iss":"supabase","ref":"evil.test/","role":"service_role"}>"#);
+        assert_eq!(rule.hosts_for(&token).len(), 0);
+        let stripe = rules().rule("stripe-live-secret").unwrap();
+        assert!(stripe.hosts_for("x").contains(&"api.stripe.com".to_owned()));
     }
 
     #[test]
