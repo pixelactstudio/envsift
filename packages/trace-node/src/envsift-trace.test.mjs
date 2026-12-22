@@ -364,7 +364,8 @@ describe("envsift-trace.mjs in a Node.js process", () => {
       const ownLoads = loads.filter((event) => event.file === ".env.local")
       expect(ownLoads).toHaveLength(2)
       expect(ownLoads.every((event) => event.by === "app")).toBe(true)
-      expect(events[0]).toMatchObject({ t: "start", by: "node" })
+      const start = { t: "start", by: "node", file: "main.mjs" }
+      expect(events[0]).toMatchObject(start)
       const secretRead = events.find(
         (item) => item.by === "fake-pkg" && item.t === "read"
       )

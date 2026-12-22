@@ -210,9 +210,9 @@ exports.config = () => {
 "#;
 
 /// A `debug` that, like the real one, lists the environment as it loads.
-const DEBUG: &str = r#"const names = Object.keys(process.env).filter((name) => /^debug_/i.test(name))
+const DEBUG: &str = r"const names = Object.keys(process.env).filter((name) => /^debug_/i.test(name))
 exports.count = () => names.length
-"#;
+";
 
 const ANALYTICS: &str = "export function init() {
   return process.env.STRIPE_SECRET_KEY
@@ -235,7 +235,10 @@ dotenv.config()
 process.env.DATABASE_URL
 init()
 debug.count()
+// Newer Node.js copies the environment for a child natively unless `env` is given, so only
+// the second call can be seen. Neither one is a listing.
 spawnSync(process.execPath, ["-e", ""])
+spawnSync(process.execPath, ["-e", ""], { env: process.env })
 console.log("app output")
 "#;
 
@@ -286,6 +289,11 @@ fn tells_loaders_listings_and_spawns_apart() {
     assert_eq!(names(&summary["unused"]), ["OLD_UNUSED_VAR"]);
     assert_eq!(variables_of(&summary, "app"), ["DATABASE_URL"]);
     assert_eq!(summary["spawns"][0]["by"], "app", "{summary:#}");
+    let listings = summary["enumerations"].as_array().unwrap();
+    assert!(
+        listings.iter().all(|listing| listing["by"] != "app"),
+        "{summary:#}"
+    );
 }
 
 #[test]
@@ -359,12 +367,18 @@ fn keeps_python_library_reads_out_of_packages() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
-    write(&root.join(".env"), "DEMO_API_TOKEN=placeholder\nDEMO_UNUSED=1\n");
+    write(
+        &root.join(".env"),
+        "DEMO_API_TOKEN=placeholder\nDEMO_UNUSED=1\n",
+    );
     write(&root.join("app.py"), PYTHON_WATCHED_APP);
     let site = home.path().join("site-packages");
     write(&site.join("dotenv/__init__.py"), PYTHON_LOADER);
     write(&site.join("fakehttp/__init__.py"), PYTHON_CLIENT);
-    write(&site.join("fakehttp-1.5.dist-info/METADATA"), "Name: fakehttp\n");
+    write(
+        &site.join("fakehttp-1.5.dist-info/METADATA"),
+        "Name: fakehttp\n",
+    );
 
     let summary = summary(
         envsift(&home, root)

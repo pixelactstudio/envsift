@@ -36,8 +36,8 @@ const NATIVE_UNSUPPORTED: &str = "Native tracing needs Linux; tracing Node.js an
 
 /// A check or a save of a run without a hooked process would say nothing is wrong.
 const NOTHING_TRACED: &str = "nothing was traced, so no package could be checked. The hooks \
-                              need a Node.js or Python process; some task runners drop \
-                              PYTHONPATH.";
+                              need a Node.js or Python process besides the package manager; \
+                              some task runners drop PYTHONPATH.";
 
 /// Arguments for `envsift trace`.
 #[derive(Debug, Clone, Args)]
@@ -156,13 +156,16 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
     let allow_file = allow
         .is_some()
         .then(|| allow_name(args).display().to_string());
-    let check = allow.as_ref().filter(|_| args.check.is_some()).map(|allow| {
-        let denied = summary.accesses.iter().filter(|a| !allow.allows(a));
-        Check {
-            violations: denied.cloned().collect(),
-            unused_entries: allow.unused_entries(&summary.accesses),
-        }
-    });
+    let check = allow
+        .as_ref()
+        .filter(|_| args.check.is_some())
+        .map(|allow| {
+            let denied = summary.accesses.iter().filter(|a| !allow.allows(a));
+            Check {
+                violations: denied.cloned().collect(),
+                unused_entries: allow.unused_entries(&summary.accesses),
+            }
+        });
     let saved = match &mut allow {
         Some(allow) if args.save.is_some() && traced => {
             Some(save(allow, &allow_path, &summary.accesses)?)
@@ -305,8 +308,8 @@ fn status(args: &TraceArgs, data: &TraceData) -> CommandResult {
             message: NOTHING_TRACED.to_owned(),
         });
     }
-    let violations = data.check.as_ref().map(|check| check.violations.len());
-    if violations.unwrap_or(0) > 0 {
+    let failed = |check: &Check| !check.violations.is_empty();
+    if data.check.as_ref().is_some_and(failed) {
         Ok(ExitStatus::Findings)
     } else {
         Ok(ExitStatus::Success)

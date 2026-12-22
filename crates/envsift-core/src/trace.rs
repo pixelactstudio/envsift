@@ -352,7 +352,8 @@ pub struct TraceSummary {
     pub skipped_lines: usize,
     /// Distinct process ids.
     pub processes: usize,
-    /// Processes in which the Node.js or Python hook ran. Zero means nothing was traced.
+    /// Processes in which the Node.js or Python hook ran, package managers' own aside. Zero
+    /// means nothing was traced.
     pub hooked: usize,
     /// Hooks that wrote at least one event.
     pub runtimes: Vec<Runtime>,
@@ -491,7 +492,7 @@ pub fn summarize_project(
         events: totals.events,
         skipped_lines: 0,
         processes: totals.pids.len(),
-        hooked: totals.hooked.len(),
+        hooked: totals.hooked.difference(&totals.managers).count(),
         runtimes: totals.runtimes.iter().copied().collect(),
         loads: totals.load_summaries(),
         callers: caller_summaries(&reads),
@@ -619,6 +620,8 @@ struct Totals {
     events: u64,
     pids: BTreeSet<u32>,
     hooked: BTreeSet<u32>,
+    /// Processes running a package manager.
+    managers: BTreeSet<u32>,
     runtimes: BTreeSet<Runtime>,
     reads: BTreeMap<ReadKey, Total>,
     loads: BTreeMap<LoadKey, LoadTotal>,
@@ -635,6 +638,10 @@ impl Totals {
             self.hooked.insert(event.pid);
         }
         if event.kind == EventKind::Start {
+            // npm only runs the script: a run that hooked nothing else checked nothing.
+            if event.file.as_deref().is_some_and(is_package_manager) {
+                self.managers.insert(event.pid);
+            }
             return;
         }
         self.events += event.count;
@@ -899,7 +906,9 @@ pub fn is_secret_name(name: &str) -> bool {
 fn is_public_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let prefixes = &name_rules().public_prefixes;
-    prefixes.iter().any(|prefix| upper.starts_with(prefix.as_str()))
+    prefixes
+        .iter()
+        .any(|prefix| upper.starts_with(prefix.as_str()))
 }
 
 /// Whether a variable holds a secret: marked so in the known variables, or named like one.
@@ -1246,12 +1255,19 @@ mod tests {
         let events = vec![
             read_from("GITHUB_TOKEN", "@npmcli/config", global),
             read_from("NPM_TOKEN", "npm", windows),
-            read_from("PNPM_TOKEN", "app", "/home/x/.cache/node/corepack/v1/pnpm/9/dist/pnpm.cjs"),
+            read_from(
+                "PNPM_TOKEN",
+                "app",
+                "/home/x/.cache/node/corepack/v1/pnpm/9/dist/pnpm.cjs",
+            ),
             // A project that depends on npm itself.
             read_from("API_TOKEN", "npm", "node_modules/npm/index.js"),
         ];
         let summary = summarize(&events, std::iter::empty(), None);
-        let tools = summary.reads.iter().filter(|r| r.caller == CallerKind::Tool);
+        let tools = summary
+            .reads
+            .iter()
+            .filter(|r| r.caller == CallerKind::Tool);
         assert_eq!(tools.count(), 3, "{summary:?}");
         assert_eq!(summary.accesses.len(), 1);
         assert_eq!(summary.accesses[0].variable.as_deref(), Some("API_TOKEN"));
@@ -1296,6 +1312,22 @@ mod tests {
     }
 
     #[test]
+    fn hooking_only_the_package_manager_traces_nothing() {
+        let start = |file: &str, pid: u32| TraceEvent {
+            pid,
+            file: Some(file.to_owned()),
+            ..event(EventKind::Start, None, "node", Runtime::Node)
+        };
+        let npm = start("/usr/lib/node_modules/npm/bin/npm-cli.js", 1);
+        let alone = std::slice::from_ref(&npm);
+        let summary = summarize(alone, std::iter::empty(), None);
+        assert_eq!(summary.hooked, 0);
+        let events = [npm, start("test.mjs", 2)];
+        let summary = summarize(&events, std::iter::empty(), None);
+        assert_eq!(summary.hooked, 1);
+    }
+
+    #[test]
     fn a_hook_start_is_not_an_access() {
         let events = vec![event(EventKind::Start, None, "node", Runtime::Node)];
         let summary = summarize(&events, std::iter::empty(), None);
@@ -1303,5 +1335,4 @@ mod tests {
         let line = "{\"t\":\"spawn\",\"by\":\"app\",\"runtime\":\"node\"}";
         assert_eq!(parse_jsonl(line).events[0].kind, EventKind::Spawn);
     }
-
 }

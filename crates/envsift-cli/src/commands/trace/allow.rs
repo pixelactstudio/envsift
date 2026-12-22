@@ -139,7 +139,10 @@ impl AllowFile {
                     .filter(|access| access.runtime == runtime && &access.package == package)
                     .map(|access| access.variable.as_deref().unwrap_or(ANY))
                     .collect();
-                unused += names.iter().filter(|name| !seen.contains(name.as_str())).count();
+                unused += names
+                    .iter()
+                    .filter(|name| !seen.contains(name.as_str()))
+                    .count();
             }
         }
         unused

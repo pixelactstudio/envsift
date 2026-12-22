@@ -203,7 +203,10 @@ fn summarizes_the_trace() {
     assert!(text.starts_with(start), "{text}");
     assert!(text.contains("Env files loaded:"), "{text}");
     assert!(text.contains("  .env by dotenv (2 variables)"), "{text}");
-    assert!(text.contains("Never read in this run: UNUSED_VAR"), "{text}");
+    assert!(
+        text.contains("Never read in this run: UNUSED_VAR"),
+        "{text}"
+    );
     // `sh` reading PATH is noise, counted rather than listed.
     assert!(text.contains("Also 1 variable read by"), "{text}");
     assert!(!text.contains("sh (native)"), "{text}");
@@ -309,11 +312,21 @@ fn saves_package_access_and_checks_it() {
     assert!(text.contains("envsift trace --save -- sh -c"), "{text}");
 
     // `--quiet` still says what failed, and `--json` lists it.
-    let quiet = replay(&home, root, &["--check", "--quiet"], "access.jsonl more.jsonl");
+    let quiet = replay(
+        &home,
+        root,
+        &["--check", "--quiet"],
+        "access.jsonl more.jsonl",
+    );
     assert_eq!(quiet.status.code(), Some(1), "{quiet:?}");
     let text = String::from_utf8_lossy(&quiet.stderr);
     assert!(text.contains("DATABASE_URL"), "{text}");
-    let json = replay(&home, root, &["--check", "--json"], "access.jsonl more.jsonl");
+    let json = replay(
+        &home,
+        root,
+        &["--check", "--json"],
+        "access.jsonl more.jsonl",
+    );
     assert_eq!(json.status.code(), Some(1), "{json:?}");
     let summary: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     let violation = &summary["check"]["violations"][0];
@@ -354,4 +367,10 @@ fn a_run_that_was_not_traced_is_not_checked_or_saved() {
         .assert()
         .code(3)
         .stderr(predicate::str::contains("nothing was traced"));
+
+    // `npm test` with a runner the hooks do not reach: only npm itself was traced.
+    let npm = r#"{"t":"start","by":"node","file":"/usr/lib/node_modules/npm/bin/npm-cli.js","runtime":"node","pid":1,"ts":1}"#;
+    fs::write(root.join("npm.jsonl"), format!("{npm}\n")).unwrap();
+    let output = replay(&home, root, &["--check", "allow.toml"], "npm.jsonl");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
 }

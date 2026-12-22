@@ -453,7 +453,6 @@ function patchFs(recorder) {
     }
     return content
   }
-
 }
 
 // `process.loadEnvFile` reads natively, past the patched `fs` functions.
@@ -508,7 +507,10 @@ export function install(traceFile) {
     return globalThis[INSTALLED]
   }
   const recorder = createRecorder(traceFile)
-  recorder.record("start", undefined, { by: "node" })
+  // The script tells a package manager's own process apart.
+  const main = process.argv[1]
+  const file = main ? displayFile(realPath(main)) : undefined
+  recorder.record("start", undefined, { by: "node", file })
   for (const file of envFileArgs(process.execArgv)) {
     noteEnvFile(recorder, file, { by: "node" })
   }

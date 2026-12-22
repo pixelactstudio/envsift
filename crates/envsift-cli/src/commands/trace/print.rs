@@ -305,14 +305,11 @@ fn changes(summary: &TraceSummary, lines: &mut Vec<String>) {
 
 /// Variables read only by the runtime, package managers and native code.
 fn noise_names(summary: &TraceSummary) -> BTreeSet<&str> {
-    let noisy = summary
-        .callers
-        .iter()
-        .filter(|caller| match caller.caller {
-            CallerKind::Tool | CallerKind::Runtime => true,
-            CallerKind::Program => !caller.variables.iter().any(|name| is_sensitive_name(name)),
-            CallerKind::App | CallerKind::Package => false,
-        });
+    let noisy = summary.callers.iter().filter(|caller| match caller.caller {
+        CallerKind::Tool | CallerKind::Runtime => true,
+        CallerKind::Program => !caller.variables.iter().any(|name| is_sensitive_name(name)),
+        CallerKind::App | CallerKind::Package => false,
+    });
     let mut names = BTreeSet::new();
     for caller in noisy {
         names.extend(caller.variables.iter().map(String::as_str));
@@ -335,7 +332,10 @@ pub fn noise(summary: &TraceSummary) -> Vec<String> {
     }
     if !summary.spawns.is_empty() {
         let spawns: Vec<String> = summary.spawns.iter().map(|s| s.by.clone()).collect();
-        lines.extend(wrapped("Passed every variable to a child process: ", &spawns));
+        lines.extend(wrapped(
+            "Passed every variable to a child process: ",
+            &spawns,
+        ));
     }
     lines
 }
@@ -447,12 +447,18 @@ mod tests {
         assert!(text.contains("  .env by dotenv (1 variable)"), "{text}");
         assert!(text.contains("  app       PORT"), "{text}");
         assert!(text.contains("  fake-pkg  API_TOKEN"), "{text}");
-        assert!(text.contains("1 variable while loading env files"), "{text}");
+        assert!(
+            text.contains("1 variable while loading env files"),
+            "{text}"
+        );
         assert!(text.contains("Set or deleted: FOO by app"), "{text}");
         assert!(text.contains("Never read in this run: UNUSED"), "{text}");
         assert!(text.contains("Also 1 variable read by Node.js"), "{text}");
         assert!(text.contains("envsift report --trace trace.jsonl"));
-        assert_eq!(noise(&data(&sample(), &[]).summary), ["node (runtime): LANG"]);
+        assert_eq!(
+            noise(&data(&sample(), &[]).summary),
+            ["node (runtime): LANG"]
+        );
     }
 
     #[test]
@@ -498,11 +504,16 @@ mod tests {
 
     #[test]
     fn wraps_and_shortens_long_lists() {
-        let list: Vec<String> = (0..10).map(|n| format!("A_LONG_VARIABLE_NAME_{n}")).collect();
+        let list: Vec<String> = (0..10)
+            .map(|n| format!("A_LONG_VARIABLE_NAME_{n}"))
+            .collect();
         let lines = wrapped("  some-package reads ", &list);
         assert!(lines.len() > 1);
         assert!(lines.iter().all(|line| line.len() <= WIDTH), "{lines:?}");
-        assert!(lines[1].starts_with("                     A_LONG"), "{lines:?}");
+        assert!(
+            lines[1].starts_with("                     A_LONG"),
+            "{lines:?}"
+        );
         let short: Vec<String> = (0..10).map(|n| format!("V{n}")).collect();
         assert_eq!(capped(&short).last().unwrap(), "and 2 more");
         assert_eq!(plural(1, "file", "files"), "1 file");

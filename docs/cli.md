@@ -407,7 +407,8 @@ and listed with `--verbose`.
 
 Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
 read something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
-Node.js or Python process could be traced.
+Node.js or Python process besides the package manager could be traced, for example when
+`npm test` runs Bun.
 
 `--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
 standard output then goes to stderr, so stdout holds one JSON document. Use `--summary` to keep
@@ -440,9 +441,10 @@ Public variables and plain settings such as `NODE_ENV` and `PORT` are left out. 
 and never removes, so delete the entries you no longer want. A failed check names the package,
 version, file and line, and the command that accepts it.
 
-Not checked yet: code a bundler copies into your app's own output counts as your app; native
-programs and package managers are not packages; Bun and Deno are not traced; and Turborepo's
-strict mode drops `PYTHONPATH`, so Python tasks under it are not traced.
+Not checked yet: code a bundler copies into your app's own output counts as your app; what a
+package passes to a program it starts is not looked at; native programs and package managers
+are not packages; Bun and Deno are not traced; and Turborepo's strict mode drops `PYTHONPATH`,
+so Python tasks under it are not traced.
 
 ## Protect this machine and repository
 
