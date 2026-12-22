@@ -18,7 +18,7 @@ use std::io::Write as _;
 use clap::Args;
 use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
-use envsift_core::inventory::{Inventory, Place, Reader};
+use envsift_core::inventory::{Inventory, Place};
 use envsift_core::parser::parse;
 use envsift_core::scanner::{Scope, Unreadable, scan_source};
 use envsift_core::workspace::App;
@@ -86,6 +86,9 @@ pub struct NewVariable {
     pub apps: Vec<String>,
     /// Whether an example file or a team file lists it.
     pub documented: bool,
+    /// Whether the code can do without it. An empty line for it in an env file would take the
+    /// place of its default, so it can stay out of the example file.
+    pub optional: bool,
     /// The example file it belongs in. `None` when the project has none.
     pub example: Option<String>,
     /// Whether the code stops when it is not set.
@@ -135,11 +138,11 @@ pub struct CheckOutcome {
 }
 
 impl CheckOutcome {
-    /// New variables that are not documented.
+    /// New variables that belong in an example file and are in none.
     pub fn missing(&self) -> Vec<&NewVariable> {
         self.variables
             .iter()
-            .filter(|variable| !variable.documented)
+            .filter(|variable| !variable.documented && !variable.optional)
             .collect()
     }
 
@@ -288,6 +291,7 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
             continue;
         };
         let readers = inventory.readers(name);
+        let not_in_turbo = inventory.not_in_turbo(name, &readers).into_iter();
         found.push(NewVariable {
             name: name.to_owned(),
             file: first.usage.file.clone(),
@@ -298,9 +302,10 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
                 .map(|reader| label(reader.app).to_owned())
                 .collect(),
             documented: inventory.is_documented(name, &readers),
+            optional: inventory.is_optional(name),
             example: inventory.template_for(name).map(str::to_owned),
             required: false,
-            not_in_turbo: not_in_turbo(inventory, name, &readers),
+            not_in_turbo: not_in_turbo.map(|app| label(app).to_owned()).collect(),
         });
     }
     let names = found.iter().map(|variable| variable.name.clone());
@@ -311,17 +316,6 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
         variable.required = need.is_some_and(|need| need.required);
     }
     found
-}
-
-/// The apps that read `name` without a line in `turbo.json`. Apps that only run a shared package
-/// count when no app reads it in its own code.
-fn not_in_turbo(inventory: &Inventory, name: &str, readers: &[Reader<'_>]) -> Vec<String> {
-    let is_direct = readers.iter().any(|reader| reader.direct);
-    let readers = readers.iter().filter(|reader| reader.direct == is_direct);
-    readers
-        .filter(|reader| inventory.is_missing_in_turbo(reader.app, name))
-        .map(|reader| label(reader.app).to_owned())
-        .collect()
 }
 
 /// Whether a compose file takes the value from outside (`${NAME}`). A name under `environment:`

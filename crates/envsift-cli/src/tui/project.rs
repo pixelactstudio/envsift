@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use envsift_core::envfiles::{EnvFile, in_git_repo};
-use envsift_core::findings::{self, Finding, FindingInput, FindingKind, is_secret_like};
-use envsift_core::inventory::Inventory;
+use envsift_core::envfiles::EnvFile;
+use envsift_core::findings::{Facts, Finding, FindingKind, is_secret_like};
 pub use envsift_core::inventory::Place;
+use envsift_core::inventory::{Inventory, Status};
 use envsift_core::rules::{Severity, known_var, rules};
 use envsift_core::scanner::{ScanOptions, ScanResult, Scope, UsageContext, scan};
 use envsift_core::shape::{Shape, shape};
@@ -19,7 +19,7 @@ use envsift_core::time::now_unix;
 use envsift_core::workspace::{App, Workspace};
 
 use crate::commands::project::{self, inventory_error};
-use crate::commands::scan::{Scan, ScanArgs, Status, collect};
+use crate::commands::scan::{Scan, ScanArgs, collect};
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::ui::{Tone, plural};
@@ -596,14 +596,7 @@ fn problems(inventory: &Inventory, project: &Project) -> Vec<Problem> {
         }
         problems.extend(not_in_turbo(project));
     }
-    let input = FindingInput {
-        env_files: &inventory.workspace.env_files,
-        usages: &inventory.usages,
-        in_git_repo: in_git_repo(&inventory.workspace.root),
-        now: now_unix(),
-    };
-    let findings = findings::compute(&input);
-    for finding in &findings {
+    for finding in &Facts::of_env_files(inventory).findings(now_unix()) {
         let mut problem = from_finding(finding, project);
         if finding.kind == FindingKind::LiveKeyInDev && is_publishable(inventory, finding) {
             if let Some(problem) = &mut problem {
@@ -785,6 +778,8 @@ fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
             "a line that no app can read".to_owned(),
             Fix::Edit(place),
         ),
+        // In git and without a secret in it.
+        FindingKind::CommittedEnvFile if finding.severity == Severity::Info => return None,
         FindingKind::CommittedEnvFile if finding.severity > Severity::High => (
             file.clone(),
             "not ignored by git".to_owned(),
@@ -795,8 +790,12 @@ fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
             "in git, so everybody with access has it".to_owned(),
             Fix::Run(&["panic"]),
         ),
-        // Counted together, see `undocumented` and `unused`; the others belong to reports.
+        // Found without the core, see `missing`, `not_in_turbo`, `undocumented` and `unused`; the
+        // others belong to reports.
         FindingKind::MissingInExample
+        | FindingKind::MissingInTurbo
+        | FindingKind::Misspelled
+        | FindingKind::NeededNotSet
         | FindingKind::Unused
         | FindingKind::Exposed
         | FindingKind::TraceUnexpectedRead => return None,

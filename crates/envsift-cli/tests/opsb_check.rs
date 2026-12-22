@@ -118,8 +118,25 @@ fn passes_once_the_example_lists_them() {
         "DATABASE_URL=\nSTRIPE_KEY=\nPAYMENTS_URL=\n",
     );
     let out = stdout(project.envsift().args(["check", "--base", "main"]), 0);
-    let title = "✓ 2 new variables, all in an example file";
+    let title = "✓ 2 new variables, none is missing";
     assert!(out.contains(title), "{out}");
+}
+
+#[test]
+fn a_variable_with_a_default_can_stay_out_of_the_example() {
+    let project = repository();
+    project.git(&["checkout", "--quiet", "main"]);
+    let schema = "export const env = z.object({\n  LIMIT: z.string().default(\"5\"),\n})\n\
+                  .parse(process.env);\nuse(process.env.LIMIT);\n";
+    project.write("src/env.ts", schema);
+    project.git(&["add", "."]);
+    let args = ["check", "--base", "main", "--json"];
+    let out = stdout(project.envsift().args(args), 0);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(names(&report), [("LIMIT".to_owned(), false)]);
+    let limit = &report["variables"][0];
+    assert_eq!(limit["optional"], json!(true));
+    assert_eq!(limit["required"], json!(false));
 }
 
 #[test]
