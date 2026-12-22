@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use serde::Serialize;
 
-use super::scan::plural;
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::ops::checklist::{Checklist, Item, STATE_PATH};
@@ -14,6 +13,10 @@ use crate::ops::git::Git;
 use crate::ops::history::{self, CommittedFile};
 use crate::output::Output;
 use crate::share::prompt::interactive;
+use crate::ui::{Page, Text, dim, plural, strong};
+
+/// Commits listed for one file.
+const LISTED_COMMITS: usize = 10;
 
 /// Arguments for `envsift panic`.
 #[derive(Debug, Clone, Args)]
@@ -65,10 +68,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
             .success("No env files with real values in the history of any branch.");
         return Ok(ExitStatus::Success);
     }
-    for file in &files {
-        print_file(ctx.output, file);
-    }
-    print_purge(ctx.output, &commands);
+    ctx.output.page(&file_page(&files));
+    print_purge(ctx.output, &commands, &history::bfg_command(&paths));
     checklist.save(git.dir())?;
     if !args.yes && interactive() && checklist.pending() > 0 {
         ask(ctx.output, &mut checklist, git.dir())?;
@@ -123,62 +124,76 @@ fn purge_commands(paths: &[String]) -> Vec<String> {
     ]
 }
 
-fn print_file(output: Output, file: &CommittedFile) {
-    let commits = plural(file.commits.len(), "commit");
-    let state = if file.tracked {
-        "still in the current commit"
-    } else {
-        "deleted since, but still in history"
-    };
-    output.error(&format!("{} was committed ({commits}, {state})", file.path));
-    for commit in &file.commits {
-        let sha: String = commit.sha.chars().take(10).collect();
-        let date = commit.date.get(..10).unwrap_or(&commit.date);
-        let author = &commit.author;
-        let change = commit.change;
-        let subject = &commit.subject;
-        output.line(&format!("    {sha}  {date}  {author}  {change}  {subject}"));
-    }
-    if file.leaks.is_empty() {
-        output.line("    No known secret formats in it, but treat every value as leaked.");
-    } else {
-        output.line("    Secrets in the committed versions (masked):");
-        for leak in &file.leaks {
-            let masked = leak.masked.join(", ");
-            output.line(&format!(
-                "      {}  {}  {masked}",
-                leak.variable, leak.label
-            ));
+/// One section per committed file: its commits and what they held.
+fn file_page(files: &[CommittedFile]) -> Page {
+    let mut page = Page::new();
+    for file in files {
+        let commits = plural(file.commits.len(), "commit");
+        let state = if file.tracked {
+            "still in the current commit"
+        } else {
+            "deleted since, but still in history"
+        };
+        page.section(&file.path, &format!("was committed ({commits}, {state})"));
+        for commit in file.commits.iter().take(LISTED_COMMITS) {
+            let sha: String = commit.sha.chars().take(10).collect();
+            let date = commit.date.get(..10).unwrap_or(&commit.date);
+            let what = format!("{}  {}  {}", commit.author, commit.change, commit.subject);
+            page.line(dim(format!("{sha}  {date}  ")) + what);
+        }
+        if file.commits.len() > LISTED_COMMITS {
+            let hidden = file.commits.len() - LISTED_COMMITS;
+            page.line(dim(format!(
+                "and {hidden} more (--json lists every commit)"
+            )));
+        }
+        if file.leaks.is_empty() {
+            page.line("No known secret formats in it, but treat every value as leaked.");
+        } else {
+            page.line("Secrets in the committed versions (masked):");
+            for leak in &file.leaks {
+                let masked = leak.masked.join(", ");
+                let variable = strong(&leak.variable);
+                page.line(Text::from("  ") + variable + format!("  {}  {masked}", leak.label));
+            }
         }
     }
-    output.line("");
+    page.end_section();
+    page
 }
 
-fn print_purge(output: Output, commands: &[String]) {
+fn print_purge(output: Output, commands: &[String], bfg: &str) {
+    output.line("");
     output.line("Remove the files from every commit (install git-filter-repo first):");
+    // Printed unwrapped, so that they can be copied.
     for command in commands {
         output.line(&format!("    {command}"));
     }
     output.line("Or with BFG (matches file names anywhere):");
-    output.line("    bfg --delete-files '.env*' && git reflog expire --expire=now --all");
+    // The files that were found: a pattern like `.env*` would delete templates too.
+    output.line(&format!(
+        "    {bfg} && git reflog expire --expire=now --all"
+    ));
     output.line("    git gc --prune=now --aggressive");
-    output.warn("History rewrites change commit IDs. Collaborators must re-clone or reset");
-    output.warn("to it; forks, open pull requests and caches can keep old copies.");
+    output.warn(
+        "History rewrites change commit IDs: collaborators must re-clone or reset to it. \
+         Forks, open pull requests and caches can keep old copies.",
+    );
     output.warn("Purging only hides the values: rotate every secret below first.");
-    output.line("");
 }
 
 fn print_checklist(output: Output, checklist: &Checklist) {
     if checklist.items.is_empty() {
         return;
     }
+    let mut page = Page::new();
     let pending = checklist.pending();
-    output.line(&format!(
-        "Rotation checklist ({pending} left, saved in {STATE_PATH}):"
-    ));
+    let note = format!("{pending} left, saved in {STATE_PATH}");
+    page.section("Rotation checklist", &note);
     for item in &checklist.items {
-        output.line(&format!("  {}", checklist_line(item)));
+        page.line(checklist_line(item));
     }
+    output.page(&page);
 }
 
 fn checklist_line(item: &Item) -> String {

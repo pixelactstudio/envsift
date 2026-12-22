@@ -338,6 +338,8 @@ time-limited human decision.
 - **Silent use of production or live keys.** They need a person, and the agent cannot answer for
   that person by passing a flag, editing the policy, writing a grant file, opening a terminal of
   its own, playing the MCP client or claiming to be a CI job.
+- **A map of your secrets.** `envsift exposed` tells an agent how many secrets this machine holds
+  and of which kind, never where. `report --machine` and `guard allow` are refused to it.
 - **Untraceable use.** The audit log records which environment and which variables each run
   received.
 
@@ -357,7 +359,7 @@ time-limited human decision.
   can read files by other means, such as a script. Deny rules are only written for Claude Code.
 - **Your own approvals.** An approval is only as good as the look you take at the command.
 - **Values already exposed.** If a secret was pasted into a chat, committed or printed before
-  the broker was set up, rotate it (`envsift exposed` and `envsift panic` help find them).
+  the broker was set up, rotate it (`envsift exposed --ai` and `envsift panic` help find them).
 - **The agent provider.** Names, shapes, file paths and scrubbed output still go to the model
   provider. They are not secret, but they describe your setup.
 
