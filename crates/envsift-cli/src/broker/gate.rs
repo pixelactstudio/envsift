@@ -190,6 +190,7 @@ pub fn release(
         return Err(refuse(ctx, entry, Outcome::Denied, error));
     }
     let (mut loaded, identities) = values::load(ctx, request.env, request.identity)?;
+    let policy = policy::in_force_for(ctx, &loaded.real_files)?;
     let scrubber = values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
     let mut left_out = Vec::new();
     loaded.variables.retain(|variable| {
@@ -265,6 +266,14 @@ pub fn refuse_when_paused(ctx: &Context) -> Result<(), CliError> {
 pub fn refuse_if_denied(ctx: &Context, env: &str) -> Result<(), CliError> {
     if policy::in_force(ctx)?.allow(env) == Allow::Deny {
         return Err(denied(env));
+    }
+    Ok(())
+}
+
+/// The same for values that are loaded: a file can be in a folder with rules of its own.
+pub fn refuse_if_denied_there(ctx: &Context, loaded: &EnvValues) -> Result<(), CliError> {
+    if policy::in_force_for(ctx, &loaded.real_files)?.allow(&loaded.env) == Allow::Deny {
+        return Err(denied(&loaded.env));
     }
     Ok(())
 }
