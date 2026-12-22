@@ -35,6 +35,9 @@ const SCHEME_PORTS: &[(&str, u16)] = &[
 /// Endings of variables with only a host name; the port is in the variable next to them.
 const HOST_ENDINGS: &[&str] = &["_HOST", "_HOSTNAME", "_SERVER"];
 
+/// Whether something accepts connections on a host and port.
+type Connect<'a> = &'a dyn Fn(&str, u16) -> bool;
+
 /// Whether an address answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -63,6 +66,16 @@ pub struct Check {
 
 /// Checks the addresses in the env file and the files loaded over it.
 pub fn check(plan: &Plan) -> Result<Vec<Check>, CliError> {
+    checks(plan, &answers)
+}
+
+/// Whether there is a service on this machine to check. Connects to nothing.
+pub fn has_local(plan: &Plan) -> Result<bool, CliError> {
+    let found = checks(plan, &|_, _| true)?;
+    Ok(found.iter().any(|check| check.status == Status::Answers))
+}
+
+fn checks(plan: &Plan, answers: Connect<'_>) -> Result<Vec<Check>, CliError> {
     // The strongest file comes first, so the first value counts.
     let files = read_files(&plan.repository, &plan.loaded)?;
     let mut values: Vec<(String, Zeroizing<String>)> = Vec::new();
@@ -71,10 +84,14 @@ pub fn check(plan: &Plan) -> Result<Vec<Check>, CliError> {
             values.push((name, value));
         }
     }
-    Ok(check_values(&values, &plan.composes))
+    Ok(check_values(&values, &plan.composes, answers))
 }
 
-fn check_values(values: &[(String, Zeroizing<String>)], composes: &[ComposeFile]) -> Vec<Check> {
+fn check_values(
+    values: &[(String, Zeroizing<String>)],
+    composes: &[ComposeFile],
+    answers: Connect<'_>,
+) -> Vec<Check> {
     let mut checks: Vec<Check> = Vec::new();
     for (name, value) in values {
         let Some((host, port)) = address(name, value, values, composes) else {
@@ -204,7 +221,7 @@ mod tests {
             ("APP_URL", "http://localhost:3000".to_owned()),
         ]);
         assert_eq!(
-            check_values(&values, &composes),
+            check_values(&values, &composes, &answers),
             [
                 Check {
                     address: format!("127.0.0.1:{closed}"),
@@ -226,6 +243,6 @@ mod tests {
                 },
             ]
         );
-        assert!(!format!("{:?}", check_values(&values, &composes)).contains("pw"));
+        assert!(!format!("{:?}", check_values(&values, &composes, &answers)).contains("pw"));
     }
 }

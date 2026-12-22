@@ -329,7 +329,9 @@ envsift open ./from-octocat.envsift --merge
 envsift key [--force]
 envsift key show
 envsift key publish [-y]
-envsift key check <USER>
+envsift key check [USER]
+envsift key backup <FILE>
+envsift key restore <FILE>
 ```
 
 Your envsift key opens what people send you. You need one when your SSH key cannot decrypt age
@@ -338,23 +340,32 @@ key for secrets.
 
 | Command       | What it does                                                                                                                                                     |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have.                                                                               |
+| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have and the other keys on this machine that open what people send you.             |
 | `key show`    | Print only the public key.                                                                                                                                       |
 | `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips). |
-| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to.                                                                                                 |
+| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own, and which of them are on this machine.                                |
+| `key backup`  | Write a copy of the private key that only a passphrase opens. Asks for the passphrase, or makes one.                                                             |
+| `key restore` | Put the key from a backup, or from a copy of `identity.txt`, in its place.                                                                                       |
 
-`--force` makes a new key. The old one is kept next to it as `identity.old-1.txt`, because
-whatever was sent to it can only be opened with it.
+`--force` makes a new key. The old one is kept next to it as `identity.old-1.txt`, and `envsift
+open` still uses it for what was sent to it. `key restore` keeps a key that it replaces in the same
+way.
+
+**To move to another machine**, run `envsift key backup envsift-key.age`, copy the file, and run
+`envsift key restore envsift-key.age` there. The public key stays the same, so there is nothing to
+publish again. The backup is an ordinary age file with a passphrase of at least 12 characters, and
+`age -d` opens it too. Without a terminal the passphrase comes from stdin.
 
 `envsift init` is the old name of this command and still works. To set a project up, use
 [`envsift setup`](#envsift-setup).
 
 Exit codes: 0, 2 for bad input, 3 on errors (no key yet, `gh` missing or signed out, a user without
-keys).
+keys, a wrong passphrase).
 
-`--json`: `key` and `key show` print `{ path, publicKey, created, previous }`, `key publish`
-`{ user, publicKey, published, alreadyPublished, url, otherKeys }`, `key check`
-`{ user, keys: [{ type, fingerprint, source }], warnings }`.
+`--json`: `key` prints `{ path, publicKey, created, previous, others }`, `key show` and `key
+restore` the same without `others`, `key publish` `{ user, publicKey, published, alreadyPublished,
+url, otherKeys }`, `key check` `{ user, keys: [{ type, fingerprint, source, onThisMachine }],
+warnings }`, `key backup` `{ file, publicKey }`.
 
 ```sh
 envsift key publish
@@ -693,7 +704,12 @@ Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what 
 
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
-random secret.
+random secret, as long as the comment above the variable asks for (`must be 32 characters`).
+
+A value is checked when you enter it. One that does not have the declared type is refused. When a
+well known variable gets something that does not look like its usual value, such as a publishable
+key for `STRIPE_SECRET_KEY`, or a key that works on live data, `setup` says so; Enter again uses the
+value anyway. At the end it offers to check that the local databases and services answer.
 
 Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
 value in the file while `setup` asks for it, that value stays and the question comes again. The file

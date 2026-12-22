@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use envsift_core::compose::{self, COMPOSE_FILES, Service};
 use envsift_core::needs::{self, Need};
@@ -19,6 +20,7 @@ use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::{ScanError, ScanOptions, Usage, scan, scan_source};
 use envsift_core::schema::{Certainty, Generate, GenerateError, SchemaItem, split_url};
+use regex::Regex;
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
@@ -639,7 +641,11 @@ fn known_generator(item: &SchemaItem, sources: &Sources<'_>) -> Option<(Generate
         .format
         .as_deref()
         .is_some_and(|format| format.starts_with("^base64:"));
-    Some((spec, if prefixed { "base64:" } else { "" }))
+    Some(if prefixed {
+        (spec, "base64:")
+    } else {
+        (fitting(item, spec), "")
+    })
 }
 
 /// Where to get a value: the example file's link, else the known variable's documentation.
@@ -659,12 +665,43 @@ pub fn description_for(item: &SchemaItem) -> Option<&str> {
 /// How to make a random value for `item` when a person asks for one.
 pub fn random_for(item: &SchemaItem) -> Generate {
     item.generate.or(item.generate_hint).unwrap_or_else(|| {
-        known_var(&item.name)
-            .and_then(|known| known.generate.as_deref())
-            .and_then(Generate::parse)
-            .unwrap_or(Generate::Hex(32))
+        let known = known_var(&item.name).and_then(|known| known.generate.as_deref());
+        let spec = known.and_then(Generate::parse);
+        fitting(item, spec.unwrap_or(Generate::Hex(32)))
     })
 }
+
+/// `spec`, or one with the number of characters that the comment above the variable asks for.
+fn fitting(item: &SchemaItem, spec: Generate) -> Generate {
+    let Some(found) = item
+        .description
+        .as_deref()
+        .and_then(|text| LENGTH.as_ref()?.captures(text))
+    else {
+        return spec;
+    };
+    let wanted: usize = found[2].parse().unwrap_or_default();
+    let has = match spec {
+        Generate::Hex(bytes) => bytes * 2,
+        Generate::Base64(bytes) => bytes.div_ceil(3) * 4,
+        Generate::Uuid => 36,
+    };
+    let fits = has == wanted || (found.get(1).is_some() && has >= wanted);
+    // Less is no secret, and hex digits come in pairs.
+    if fits || wanted < MIN_LENGTH || wanted % 2 == 1 {
+        return spec;
+    }
+    Generate::Hex(wanted / 2)
+}
+
+/// `at least 32 characters`, `32-char`. The first group says that more is fine.
+static LENGTH: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:(at least|min(?:imum)?(?: of)?|>=) ?)?\b([0-9]{2,3})[- ](?:(?:random|hex|alphanumeric) )?char(?:acter)?s?\b")
+        .ok()
+});
+
+/// Fewest characters of a random secret.
+const MIN_LENGTH: usize = 16;
 
 #[cfg(test)]
 mod tests {
@@ -848,6 +885,21 @@ mod tests {
         assert_eq!(values[1], "POSTGRES_PASSWORD=app (compose:db)");
         assert_eq!(values[2], "MYSQL_PASSWORD: none", "the server decides");
         assert!(values[3].ends_with("(generated)"), "{}", values[3]);
+    }
+
+    #[test]
+    fn random_secrets_have_the_length_that_the_comment_asks_for() {
+        let spec = |comment: &str, name: &str| {
+            let schema = schema::parse(&format!("# {comment}\n{name}=\n"));
+            random_for(&schema.items[0])
+        };
+        assert_eq!(spec("Must be 32 characters long", "ENCRYPTION_KEY"), Generate::Hex(16));
+        assert_eq!(spec("A 64-character key", "ENCRYPTION_KEY"), Generate::Hex(32));
+        assert_eq!(spec("At least 32 characters", "JWT_SECRET"), Generate::Base64(32));
+        assert_eq!(spec("Minimum of 96 chars", "JWT_SECRET"), Generate::Hex(48));
+        assert_eq!(spec("min 10 characters", "APP_TOKEN"), Generate::Hex(32));
+        assert_eq!(spec("openssl rand -base64 24, 40 characters", "A"), Generate::Base64(24));
+        assert_eq!(spec("Signs cookies", "APP_TOKEN"), Generate::Hex(32));
     }
 
     #[test]
