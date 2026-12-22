@@ -34,7 +34,7 @@ import {
 import { copyText } from "@/lib/clipboard"
 import { scoreCardData } from "@/lib/score-share"
 import { seoHead } from "@/lib/seo"
-import { cn } from "@/lib/utils"
+import { cn, plural } from "@/lib/utils"
 
 export const Route = createFileRoute("/score")({
   head: () =>
@@ -158,7 +158,7 @@ function ScorePage() {
           fileCount={1}
           id="score-env"
           label=".env file"
-          description={`${result.variableCount} variables`}
+          description={plural(result.variableCount, "variable")}
           value={source}
           onChange={setSource}
         />

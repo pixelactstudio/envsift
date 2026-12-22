@@ -1,1 +1,3 @@
 /inspect /validator 301
+/handover /send 301
+/handover/ /send 301

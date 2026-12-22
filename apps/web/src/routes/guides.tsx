@@ -51,6 +51,7 @@ function GuidesPage() {
               className="mt-5 inline-flex items-center gap-1 text-sm font-medium text-primary underline underline-offset-3"
             >
               Read guide
+              <span className="sr-only">: {guide.title}</span>
               <ArrowUpRightIcon className="size-3.5" />
             </Link>
           </article>

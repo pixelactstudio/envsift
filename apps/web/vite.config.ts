@@ -10,12 +10,18 @@ const config = defineConfig({
   plugins: [
     tailwindcss(),
     tanstackStart({
-      prerender: { enabled: true, crawlLinks: true, failOnError: true },
+      prerender: {
+        enabled: true,
+        crawlLinks: true,
+        failOnError: true,
+        // Write compare.html, not compare/index.html: Cloudflare Pages then
+        // serves /compare as is instead of redirecting it to /compare/.
+        autoSubfolderIndex: false,
+      },
       sitemap: { enabled: true, host: SITE_CONFIG.url },
       pages: [
         { path: "/send" },
         { path: "/request" },
-        { path: "/handover" },
         { path: "/o", sitemap: { exclude: true } },
         {
           path: "/404",

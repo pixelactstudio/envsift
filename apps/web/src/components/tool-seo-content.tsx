@@ -39,7 +39,7 @@ export function ToolSeoContent({ tool }: { tool: ToolName }) {
           </ol>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <h3 className="font-semibold">What this tool handles</h3>
           <ul className="mt-3 grid gap-2 text-sm/relaxed text-muted-foreground">
             {content.handles.map((item) => (

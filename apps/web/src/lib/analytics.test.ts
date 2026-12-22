@@ -65,6 +65,7 @@ it("initializes cookieless analytics and permits privacy-safe events", async () 
   const config = POSTHOG_OPTIONS as Record<string, unknown>
   expect(config).toMatchObject({
     cookieless_mode: "always",
+    disable_capture_url_hashes: true,
     person_profiles: "never",
     capture_pageview: "history_change",
     capture_pageleave: true,
@@ -76,6 +77,7 @@ it("initializes cookieless analytics and permits privacy-safe events", async () 
     respect_dnt: true,
   })
   expect(config).not.toHaveProperty("persistence")
+  expect(config).not.toHaveProperty("property_denylist")
   expect(config).not.toHaveProperty("opt_out_persistence_by_default")
 })
 
@@ -103,7 +105,7 @@ it("keeps only privacy-safe manual, route, and navigation properties", async () 
         $pathname: "/format?secret=value",
         $browser: "Chrome",
         editor_state: "SECRET=value",
-        $raw_user_agent: "sensitive-user-agent",
+        $raw_user_agent: "test-user-agent",
       },
     })
   ).toEqual({
@@ -112,6 +114,8 @@ it("keeps only privacy-safe manual, route, and navigation properties", async () 
       token: "phc_test",
       distinct_id: "anonymous-user",
       $cookieless_mode: true,
+      // PostHog drops cookieless events that arrive without it.
+      $raw_user_agent: "test-user-agent",
       $session_id: "session-id",
       $current_url: "https://envsift.damnlabs.com/format",
       $pathname: "/format",

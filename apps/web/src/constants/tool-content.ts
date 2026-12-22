@@ -349,7 +349,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       },
     ],
     guide: "prevent-environment-configuration-drift",
-    related: ["open", "request", "handover"],
+    related: ["open", "request", "example"],
   },
   open: {
     heading: "How to open an encrypted .env link",
@@ -362,7 +362,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     ],
     handles: [
       "OpenSSH ed25519 and RSA private keys, including passphrase-protected keys",
-      "age identities created by envsift init",
+      "age identities created by envsift key",
       "Links, .envsift files, binary .age files, and armored age files",
       "Merging the decrypted variables into an existing .env",
     ],
@@ -424,42 +424,5 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
     ],
     guide: "compare-env-and-env-example",
     related: ["open", "send", "example"],
-  },
-  handover: {
-    heading: "How to hand over a project's environment",
-    intro:
-      "When a project changes hands, send its environment encrypted to the new owner and give them a checklist of the accounts and keys that need to move or be rotated.",
-    steps: [
-      "Paste the project's .env and the client's GitHub username.",
-      "Review the detected providers and add notes to the checklist.",
-      "Send the encrypted link and the markdown checklist together.",
-    ],
-    handles: [
-      "Provider detection from variable names and key formats",
-      "A markdown checklist ready for an issue, README, or email",
-      "Encryption to every SSH key on the client's GitHub account",
-      "Rotation reminders for secrets you keep access to",
-    ],
-    example:
-      "## Stripe\n- [ ] Transfer the Stripe account or invite the client\n- [ ] Rotate STRIPE_SECRET_KEY after handover",
-    faqs: [
-      {
-        question: "Does the checklist include secret values?",
-        answer:
-          "No. It lists variable names and providers only. Values travel only inside the encrypted link.",
-      },
-      {
-        question: "Why rotate keys after a handover?",
-        answer:
-          "Anyone who had the old values can still use them. Rotating after the client takes over leaves them as the only holder.",
-      },
-      {
-        question: "Which providers are detected?",
-        answer:
-          "EnvSift recognizes common providers from variable names and key formats, such as Stripe, AWS, GitHub, OpenAI, and database URLs. Anything else is listed under other variables.",
-      },
-    ],
-    guide: "prevent-environment-configuration-drift",
-    related: ["send", "request", "example"],
   },
 }

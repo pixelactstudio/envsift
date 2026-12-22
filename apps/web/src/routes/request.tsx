@@ -4,6 +4,7 @@ import type { Recipient, RequestSpec } from "@envsift/crypto"
 import { LinkIcon, LockIcon } from "lucide-react"
 
 import {
+  LongLinkNote,
   PrivacyNote,
   RecipientPicker,
   ShareResult,
@@ -55,10 +56,12 @@ type Incoming = { spec: RequestSpec; recipients: Recipient[] }
 function RequestPage() {
   const [incoming, setIncoming] = useState<Incoming>()
   const [linkError, setLinkError] = useState("")
+  const [loading, setLoading] = useState(false)
 
   useEffect(() => {
     const hash = readHash()
     if (!hash.startsWith("r1.")) return
+    setLoading(true)
     void loadCrypto()
       .then((crypto) => {
         const spec = crypto.decodeRequest(hash)
@@ -67,6 +70,7 @@ function RequestPage() {
       .catch((error: unknown) => {
         setLinkError(errorMessage(error, "This request link is damaged."))
       })
+      .finally(() => setLoading(false))
   }, [])
 
   return (
@@ -87,7 +91,11 @@ function RequestPage() {
           {linkError}
         </p>
       ) : null}
-      {incoming ? (
+      {loading ? (
+        <p className="text-sm text-muted-foreground" role="status">
+          Reading the request…
+        </p>
+      ) : incoming ? (
         <FillRequest spec={incoming.spec} recipients={incoming.recipients} />
       ) : (
         <CreateRequest />
@@ -161,7 +169,7 @@ function CreateRequest() {
               reset()
             }}
             label="Encrypt answers to"
-            description="Your GitHub username, or your age public key from envsift init."
+            description="Your GitHub username, or your age public key from envsift key."
           />
           <Card className="min-w-0">
             <CardHeader>
@@ -229,6 +237,13 @@ function CreateRequest() {
           <LinkIcon data-icon="inline-start" />
           Create request link
         </Button>
+        {!fields.length || !recipients.length ? (
+          <p className="text-xs text-muted-foreground">
+            {fields.length
+              ? "Add who the answers are encrypted to."
+              : "Paste your .env.example first."}
+          </p>
+        ) : null}
         {error ? (
           <p role="alert" className="text-xs text-destructive">
             {error}
@@ -250,7 +265,7 @@ function CreateRequest() {
               <CopyButton tool="request" text={link} label="Copy link" />
             </CardAction>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-3">
             <Textarea
               id="request-link"
               value={link}
@@ -258,6 +273,7 @@ function CreateRequest() {
               spellCheck={false}
               className="env-scrollbar field-sizing-fixed! h-28! max-h-28! min-h-28! resize-none overflow-auto bg-muted/30 font-mono text-[13px] leading-6"
             />
+            <LongLinkNote link={link} advice="Ask for fewer variables." />
           </CardContent>
         </Card>
       ) : null}
@@ -283,6 +299,7 @@ function FillRequest({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [response, setResponse] = useState<EncryptedAnswers>()
+  const [show, setShow] = useState(false)
   const requester = spec.from ? `@${spec.from}` : "the requester"
 
   async function encrypt() {
@@ -333,7 +350,16 @@ function FillRequest({
         file={response.file}
         age={response.age}
         filename="answers"
-      />
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => setResponse(undefined)}
+        >
+          Change answers
+        </Button>
+      </ShareResult>
     )
   }
 
@@ -367,7 +393,7 @@ function FillRequest({
                   <Input
                     id={id}
                     name={field.name}
-                    type={field.secret ? "password" : "text"}
+                    type={field.secret && !show ? "password" : "text"}
                     autoComplete="off"
                     spellCheck={false}
                     required={field.required}
@@ -387,6 +413,16 @@ function FillRequest({
                 </div>
               )
             })}
+            {spec.fields.some((field) => field.secret) ? (
+              <label className="flex items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={show}
+                  onChange={(event) => setShow(event.target.checked)}
+                />
+                Show hidden values
+              </label>
+            ) : null}
             <div className="flex flex-wrap items-center gap-3">
               <Button type="submit" disabled={busy}>
                 <LockIcon data-icon="inline-start" />

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import type { CSSProperties } from "react"
 import { createFileRoute } from "@tanstack/react-router"
 import { useTheme } from "next-themes"
 import {
@@ -34,6 +35,7 @@ function ReportPage() {
   const { resolvedTheme, setTheme } = useTheme()
   const [report, setReport] = useState<Report | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
   const theme: ReportTheme = resolvedTheme === "light" ? "light" : "dark"
 
   useEffect(() => {
@@ -47,8 +49,10 @@ function ReportPage() {
     const data = reportDataFromHash(window.location.hash)
     if (!data) return
     let active = true
+    setLoading(true)
     void decodeReportData(data).then((result) => {
       if (!active) return
+      setLoading(false)
       if (result.ok) {
         setReport(result.report)
       } else {
@@ -73,6 +77,7 @@ function ReportPage() {
   function openReport(next: Report, source: ReportSource) {
     setError(null)
     setReport(next)
+    window.scrollTo(0, 0)
     track("input added", { tool: "report", source, file_count: "1" })
   }
 
@@ -84,6 +89,7 @@ function ReportPage() {
     const { loadSampleReport } = await import("@envsift/report-ui/sample")
     setError(null)
     setReport(loadSampleReport())
+    window.scrollTo(0, 0)
   }
 
   function closeReport() {
@@ -95,7 +101,11 @@ function ReportPage() {
 
   if (report) {
     return (
-      <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8 lg:py-12">
+      // The viewer pads itself, and its tabs stick below the site header.
+      <main
+        className="mx-auto w-full max-w-7xl py-4 sm:px-6 lg:px-8 lg:py-8"
+        style={{ "--esr-sticky-top": "3.5rem" } as CSSProperties}
+      >
         <ReportView
           report={report}
           theme={theme}
@@ -116,9 +126,9 @@ function ReportPage() {
         See your whole env setup at a glance
       </h1>
       <p className="mt-4 max-w-3xl text-base/relaxed text-muted-foreground">
-        Drop a report from envsift report --json-file and explore its health
-        score, variables, findings and env files. The file is read in this tab
-        and never uploaded.
+        Open a report from <code>envsift report --json-file</code> and see what
+        to fix first, every variable, and the env files that set it. The file is
+        read in this tab and never uploaded.
       </p>
 
       <div className="mt-10">
@@ -128,6 +138,7 @@ function ReportPage() {
           onError={onError}
           onLoadSample={() => void loadSample()}
         >
+          {loading ? <p role="status">Opening the report…</p> : null}
           {error ? (
             <p className="esr-error" role="alert">
               {error}
@@ -140,7 +151,7 @@ function ReportPage() {
         <div className="border bg-card p-5">
           <h2 className="font-semibold">Create a report</h2>
           <p className="mt-3 text-sm/relaxed text-muted-foreground">
-            Run this in your project, then drop the file above:
+            Run this in your project, then open the file above:
           </p>
           <pre className="mt-3 overflow-x-auto border bg-muted p-3 text-xs">
             <code>envsift report --json-file report.json</code>

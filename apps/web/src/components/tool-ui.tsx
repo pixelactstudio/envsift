@@ -83,7 +83,7 @@ export function EnvEditor({
   value,
   onChange,
   placeholder = "# Paste an ENV file\nDATABASE_URL=...\nAPI_KEY=...",
-  accept = ".env,.txt,.json,text/plain,application/json",
+  accept,
   action,
   onFileLoad,
 }: {
@@ -153,9 +153,9 @@ export function EnvEditor({
             <span className="mx-auto grid size-10 place-items-center bg-primary/10 text-primary">
               <FileUpIcon className="size-5" />
             </span>
-            <p className="mt-3 text-sm font-medium">Drop your ENV file</p>
+            <p className="mt-3 text-sm font-medium">Drop the file here</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Release to load it locally
+              It is read in this tab only
             </p>
           </div>
         </div>
@@ -196,7 +196,7 @@ export function EnvEditor({
           wrap="soft"
           className="env-scrollbar field-sizing-fixed! h-64! max-h-64! min-h-64! resize-none overflow-auto font-mono text-[13px] leading-6"
         />
-        <label className="flex cursor-pointer items-center gap-2 border border-dashed border-border px-3 py-2 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground">
+        <label className="flex cursor-pointer items-center gap-2 border border-dashed border-border px-3 py-2 text-xs text-muted-foreground transition-colors focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/50 hover:border-foreground/30 hover:text-foreground">
           <FileUpIcon className="size-4" />
           <span>Load or drop a local file</span>
           <Input

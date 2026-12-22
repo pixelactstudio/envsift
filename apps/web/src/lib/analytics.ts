@@ -15,7 +15,6 @@ export type ToolName =
   | "send"
   | "open"
   | "request"
-  | "handover"
 export type ToolErrorCode =
   | "invalid_input"
   | "file_read_failed"
@@ -112,10 +111,13 @@ const EVENT_PROPERTIES: {
   "score shared": ["method"],
   "why diagnosed": ["stack", "diagnosis", "side", "when"],
 }
+// Cookieless mode needs the user agent: PostHog hashes it with the IP and a
+// daily salt into the visitor id, then drops it. Events without it are dropped.
 const REQUIRED_POSTHOG_PROPERTIES = [
   "token",
   "distinct_id",
   "$cookieless_mode",
+  "$raw_user_agent",
 ] as const
 const SAFE_CONTEXT_PROPERTIES = [
   "$session_id",
@@ -173,7 +175,6 @@ const TOOL_BY_PATH: Partial<Record<string, TrackedTool>> = {
   "/send": "send",
   "/o": "open",
   "/request": "request",
-  "/handover": "handover",
   "/report": "report",
   "/score": "score",
   "/why": "why",
@@ -232,7 +233,8 @@ export const POSTHOG_OPTIONS = {
   rageclick: false,
   person_profiles: "never",
   cookieless_mode: "always",
-  property_denylist: ["$raw_user_agent"],
+  // Heatmaps and web vitals send full URLs; `#` holds /o and /report payloads.
+  disable_capture_url_hashes: true,
   mask_all_text: true,
   respect_dnt: true,
   before_send: (event) => {
@@ -248,7 +250,6 @@ export const POSTHOG_OPTIONS = {
     else delete properties.$current_url
     if (referrer) properties.$referrer = referrer
     else delete properties.$referrer
-    delete properties.$raw_user_agent
     Object.keys(properties).forEach((property) => {
       if (property.startsWith("$geoip_") && property !== "$geoip_disable") {
         delete properties[property]
