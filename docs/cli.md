@@ -1165,12 +1165,11 @@ a token, or a link. A flag says that a platform has to answer.
 
 A name is _missing_ when an example file lists it and the code that runs in the app reads it, or
 when the app does not start without it. Those of the second kind come first in the commands. The
-code of an app is its own and that of the packages it uses, without tests, scripts and stories.
-When an app has an example file of its own, one further up only counts for names that the app's own
-code reads.
-Without an example file every name that this code reads counts, and when envsift finds no read at
-all, every name in the example file of the app. A note says so then. Names that the platform sets itself
-never do.
+code of an app is its own and that of the packages it uses, without tests, scripts and stories. When
+an app has an example file of its own, one further up only counts for names that the app's own code
+reads. Without an example file every name that this code reads counts, and when envsift finds no
+read at all, every name in the example file of the app. A note says so then, or that nothing is
+known. Names that the platform sets itself never do.
 
 A name that the code can do without is not missing. It is _optional_ (see
 [`envsift scan`](#envsift-scan)), the code asks first whether it is there, as in

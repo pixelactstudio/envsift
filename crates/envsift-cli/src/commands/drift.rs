@@ -281,20 +281,23 @@ impl Wanted {
             });
         }
         let needed = Needed::read(&project.inventory, link.app)?;
+        let note = needed.is_unread.then(|| {
+            let place = match link.label() {
+                "." => String::new(),
+                app => format!(" in {app}"),
+            };
+            let result = if needed.required.is_empty() && needed.optional.is_empty() {
+                "nothing is known to be missing"
+            } else {
+                "the names come from the example file"
+            };
+            format!("No code that reads variables was found{place}, so {result}")
+        });
         let mut wanted = Self {
             names: needed.required,
             to_start: needed.to_start,
             optional: needed.optional,
-            note: needed.is_from_example.then(|| {
-                let place = match link.label() {
-                    "." => String::new(),
-                    app => format!(" in {app}"),
-                };
-                format!(
-                    "No code that reads variables was found{place}, so the names come from the \
-                     example file"
-                )
-            }),
+            note,
             ..Self::default()
         };
         for names in [&mut wanted.names, &mut wanted.optional] {

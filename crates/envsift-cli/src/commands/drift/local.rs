@@ -25,8 +25,9 @@ pub struct Needed {
     pub to_start: BTreeSet<String>,
     /// Names that a template lists and that the code can do without.
     pub optional: BTreeSet<String>,
-    /// Whether no code reads a variable, so that the names are those of the example file.
-    pub is_from_example: bool,
+    /// Whether no code was found that reads a variable. The names are those of the example file
+    /// then, when the app has one of its own.
+    pub is_unread: bool,
 }
 
 impl Needed {
@@ -69,7 +70,7 @@ impl Needed {
 
         names.retain(|name| automatic::set_by(name).is_none());
         let mut needed = Self {
-            is_from_example: is_unread && !names.is_empty(),
+            is_unread,
             ..Self::default()
         };
         for name in names {
@@ -484,10 +485,10 @@ mod tests {
         let api = needed(&inventory, Some("apps/api"));
         assert_eq!(api.required, set(&["API_KEY"]));
         assert_eq!(api.optional, set(&["REGION"]));
-        assert!(api.is_from_example);
+        assert!(api.is_unread);
         let web = needed(&inventory, Some("apps/web"));
         assert_eq!(web.required, set(&["WEB_KEY"]));
-        assert!(!web.is_from_example);
+        assert!(!web.is_unread);
     }
 
     #[test]

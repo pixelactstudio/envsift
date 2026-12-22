@@ -4,6 +4,8 @@
 
 mod opsb_common;
 
+use std::fs;
+
 use mockito::{Matcher, Server};
 use opsb_common::{Project, fake_token, output, stdout};
 use serde_json::{Value, json};
@@ -192,6 +194,12 @@ fn an_app_in_another_language_is_compared_with_its_example_file() {
     let notes = report["notes"].as_array().unwrap();
     assert!(notes.contains(&json!(note)), "{notes:?}");
     assert!(drift(&[]).contains(note));
+
+    // Without the file nobody knows.
+    fs::remove_file(project.root.join(".env.example")).unwrap();
+    let note = "No code that reads variables was found, so nothing is known to be missing";
+    let text = drift(&[]);
+    assert!(text.contains(note), "{text}");
 }
 
 #[test]
