@@ -379,13 +379,21 @@ its name says so (`SMTP_PASS`), or when it looks generated. Secrets inside a val
 their own too: the password in a database URL, a token in a query string, a private key in JSON.
 Values shorter than 6 characters are never hidden, because they would match ordinary text.
 
+A local password that only repeats a word next to it stays readable too, such as
+`CLICKHOUSE_PASSWORD=clickhouse` or `postgres://langfuse:langfuse@localhost`. It has only letters
+and is the user name or a word of its own variable name. It is hidden as soon as anything points
+elsewhere: the host is on another computer, the file is for another environment than development
+or test, or it says `NODE_ENV=production`.
+
 **In which form.** The value itself in upper or lower case, base64 (also inside something longer,
 such as a login header or an encoded file), hex, percent-encoding, JSON, HTML and shell escaping,
 backwards, wrapped over several lines, with terminal colors in between, and longer parts of
 generated keys.
 
-Output is passed on as it arrives. Only bytes that may be the start of a secret wait for the next
-ones.
+Output is passed on as it arrives, and both outputs of a command stay in order. Only bytes that may
+be the start of a secret wait for the next ones. When a line ends, the command pauses or it writes
+to its other output, up to 7 of them are shown: they give nothing away. If they were the start of a
+secret, the rest of it is hidden.
 
 ## The audit log
 

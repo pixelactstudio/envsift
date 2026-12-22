@@ -1,7 +1,7 @@
 //! Streaming scrubber: replaces secret values in output with `[NAME]`.
 //!
-//! [`Scrubber::for_variables`] takes the variables of a project and hides the secrets among
-//! them (see [`secrets_in`]): configuration such as `development` stays readable.
+//! [`Scrubber::for_files`] takes the variables of a project and hides the secrets among them (see
+//! [`secrets_in`]): configuration such as `development` stays readable.
 //! [`Scrubber::new`] hides every value it is given. Each secret of at least [`MIN_SECRET_LEN`]
 //! bytes is searched in its raw form, in the encodings a program is likely to print it in
 //! ([`encoded_forms`]), inside longer base64 such as a login header, and, for long generated
@@ -21,6 +21,7 @@
 //! This module is pure: no I/O, no allocation beyond the output and the held-back bytes.
 
 mod forms;
+mod local;
 mod select;
 
 use std::collections::HashMap;
@@ -33,6 +34,7 @@ use memchr::{memchr3, memmem};
 pub use forms::encoded_forms;
 pub(crate) use forms::is_generated;
 use forms::{embedded_forms, fragments};
+pub use local::Together;
 pub use select::{is_secret_name, is_sensitive, secrets_in};
 
 /// Values shorter than this many bytes are not scrubbed: they match too much ordinary text.
@@ -97,18 +99,32 @@ impl Scrubber {
     }
 
     /// Builds a scrubber that hides the secrets among variables, and the secrets inside their
-    /// values, such as the password in a database URL.
+    /// values, such as the password in a database URL. Nothing is known about where they are
+    /// from.
     pub fn for_variables<I, N, V>(variables: I) -> Result<Self, ScrubError>
     where
         I: IntoIterator<Item = (N, V)>,
         N: AsRef<str>,
         V: AsRef<str>,
     {
+        let variables: Vec<(N, V)> = variables.into_iter().collect();
+        let pairs = variables.iter();
+        let together = Together {
+            environment: None,
+            variables: pairs
+                .map(|(name, value)| (name.as_ref(), value.as_ref()))
+                .collect(),
+        };
+        Self::for_files(&[together])
+    }
+
+    /// Like [`Scrubber::for_variables`], for the variables of several env files. A local password
+    /// that only repeats a word next to it (`CLICKHOUSE_PASSWORD=clickhouse`) stays readable,
+    /// unless another file has it for something that is not local.
+    pub fn for_files(files: &[Together<'_>]) -> Result<Self, ScrubError> {
         let mut patterns = Patterns::default();
-        for (name, value) in variables {
-            for secret in secrets_in(name.as_ref(), value.as_ref()) {
-                patterns.add(name.as_ref(), &secret);
-            }
+        for (name, secret) in files.iter().flat_map(Together::secrets) {
+            patterns.add(name, &secret);
         }
         patterns.build()
     }

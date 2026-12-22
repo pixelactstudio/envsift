@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use envsift_core::envfiles::{EnvFile, environment_of};
 use envsift_core::parser::parse;
 use envsift_core::rules;
-use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
+use envsift_core::scrub::{Scrubber, Together, is_secret_name, is_sensitive};
 use envsift_core::workspace::Workspace;
 use envsift_crypto::identity::Identities;
 use envsift_crypto::team::{self, Team};
@@ -367,12 +367,18 @@ pub fn scrub_set(
     identities: Option<&Identities>,
     loaded: Option<&EnvValues>,
 ) -> Result<Scrubber, CliError> {
+    // What stands together, and the environment it is for.
+    let mut files: Vec<(Option<String>, team_env::Values)> = Vec::new();
     let mut pairs: team_env::Values = Vec::new();
     for variable in loaded.into_iter().flat_map(|loaded| &loaded.variables) {
         for value in std::iter::once(&variable.value).chain(&variable.other_reading) {
             pairs.push((variable.name.clone(), value.clone()));
         }
     }
+    let environment = loaded
+        .filter(|loaded| linked_envs(loaded).is_empty())
+        .map(|loaded| canonical_env(&loaded.env));
+    files.push((environment, std::mem::take(&mut pairs)));
     let known = loaded.and_then(|loaded| loaded.workspace.as_ref());
     let mut folders = scrubbed_folders(&ctx.root);
     for folder in &folders {
@@ -402,6 +408,8 @@ pub fn scrub_set(
             if let Ok(text) = text {
                 pairs.extend(written_values(&String::from_utf8_lossy(&text)));
             }
+            let environment = (!file.is_link()).then(|| file.environment.clone());
+            files.push((environment, std::mem::take(&mut pairs)));
         }
     }
     let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
@@ -415,10 +423,18 @@ pub fn scrub_set(
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .map(|(name, value)| (name_inside(&name).to_owned(), value));
     pairs.extend(secret_process_env(process));
-    let pairs = pairs
+    files.push((None, pairs));
+    let files: Vec<Together<'_>> = files
         .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()));
-    Scrubber::for_variables(pairs).map_err(|error| failed("scrub", error.to_string()))
+        .map(|(environment, pairs)| Together {
+            environment: environment.as_deref(),
+            variables: pairs
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect(),
+        })
+        .collect();
+    Scrubber::for_files(&files).map_err(|error| failed("scrub", error.to_string()))
 }
 
 /// `name=value` on every line of an env file, without its grammar. Finds what the parser leaves
