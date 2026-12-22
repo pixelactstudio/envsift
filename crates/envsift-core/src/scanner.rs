@@ -136,7 +136,14 @@ impl Usage {
         let is_marked = |marks: &[&str]| marks.iter().any(|mark| name.contains(mark));
         let is_test = is_in(TEST_DIRS)
             || TEST_RUNNERS.contains(&word)
-            || is_marked(&[".test.", ".spec.", ".e2e.", "_test.", "_spec.", ".e2e-spec."])
+            || is_marked(&[
+                ".test.",
+                ".spec.",
+                ".e2e.",
+                "_test.",
+                "_spec.",
+                ".e2e-spec.",
+            ])
             || name.starts_with("test_")
             || word == "conftest";
         if is_test { Scope::Test } else { Scope::App }
