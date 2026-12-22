@@ -226,10 +226,10 @@ pub fn read_response(reader: &mut Reader) -> Result<Response, HeadError> {
     read_head(reader, parse_response)
 }
 
-fn read_head<T>(
-    reader: &mut Reader,
-    parse: fn(&[u8]) -> Result<Option<(T, usize)>, &'static str>,
-) -> Result<T, HeadError> {
+/// A head and how many bytes it took, `None` while it is incomplete, or what is wrong with it.
+type Parsed<T> = Result<Option<(T, usize)>, &'static str>;
+
+fn read_head<T>(reader: &mut Reader, parse: fn(&[u8]) -> Parsed<T>) -> Result<T, HeadError> {
     loop {
         if !reader.available().is_empty() {
             if let Some((head, used)) = parse(reader.available()).map_err(HeadError::Invalid)? {
@@ -246,7 +246,7 @@ fn read_head<T>(
     }
 }
 
-fn parse_request(bytes: &[u8]) -> Result<Option<(Request, usize)>, &'static str> {
+fn parse_request(bytes: &[u8]) -> Parsed<Request> {
     let mut slots = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut parsed = httparse::Request::new(&mut slots);
     let status = parsed
@@ -264,7 +264,7 @@ fn parse_request(bytes: &[u8]) -> Result<Option<(Request, usize)>, &'static str>
     Ok(Some((request, used)))
 }
 
-fn parse_response(bytes: &[u8]) -> Result<Option<(Response, usize)>, &'static str> {
+fn parse_response(bytes: &[u8]) -> Parsed<Response> {
     let mut slots = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut parsed = httparse::Response::new(&mut slots);
     let status = parsed

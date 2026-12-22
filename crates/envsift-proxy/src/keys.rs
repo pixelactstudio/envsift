@@ -628,9 +628,10 @@ mod tests {
             assert_eq!(hide(&ring, &text(real)), text(fake));
         }
         let hex = |key: &str| {
-            key.bytes()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
+            key.bytes().fold(String::new(), |mut out, byte| {
+                let _ = write!(out, "{byte:02x}");
+                out
+            })
         };
         assert_eq!(hide(&ring, &hex(REAL)), hex(FAKE));
         for before in ["", "a", "ab"] {
