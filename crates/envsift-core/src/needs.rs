@@ -233,7 +233,8 @@ fn top_level_checks(text: &str, names: &BTreeSet<String>, found: &mut Vec<(Strin
         }
         let before = found.len();
         matches(&JS_MISSING, condition, found);
-        if found.len() == before && condition.contains('!') {
+        // `a !== b` compares; only `!a` says that something is missing.
+        if found.len() == before && condition.replace("!=", "").contains('!') {
             let message = JS_WORD.find_iter(consequence);
             let wanted = message.filter(|word| names.contains(word.as_str()));
             found.extend(wanted.map(|word| (word.as_str().to_owned(), true, 0)));
@@ -345,9 +346,12 @@ fn entry_text(text: &str) -> &str {
 }
 
 static PYDANTIC_FIELD: LazyLock<Regex> =
-    LazyLock::new(|| constant_regex(r"(?m)^[ \t]+([A-Za-z_]\w*)[ \t]*:[ \t]*([^=\n#]+)(=.*)?$"));
+    LazyLock::new(|| constant_regex(r"(?m)^(?:\t| {2,4})([A-Za-z_]\w*)[ \t]*:[ \t]*([^=\n#]+)(=.*)?$"));
 
-/// `database_url: str` in a file with pydantic settings has no default, so it is required.
+/// Classes with typed fields that are not read from the environment.
+const NOT_SETTINGS: &[&str] = &["BaseModel", "Enum", "NamedTuple", "Protocol", "TypedDict"];
+
+/// `database_url: str` in a pydantic settings class has no default, so it is required.
 fn pydantic_fields(text: &str, found: &mut Vec<(String, bool, usize)>) {
     if !text.contains("BaseSettings") {
         return;
@@ -356,6 +360,9 @@ fn pydantic_fields(text: &str, found: &mut Vec<(String, bool, usize)>) {
         let Some(name) = captures.get(1) else {
             continue;
         };
+        if !in_settings_class(&text[..name.start()]) {
+            continue;
+        }
         let default = captures.get(3).map(|default| default.as_str());
         let required = match default.map(|text| text.trim_start_matches('=').trim()) {
             None => true,
@@ -373,6 +380,18 @@ fn pydantic_fields(text: &str, found: &mut Vec<(String, bool, usize)>) {
         };
         found.push((name.as_str().to_ascii_uppercase(), required, name.start()));
     }
+}
+
+/// Whether the last class that starts in `before` has a base class that may be a settings class.
+fn in_settings_class(before: &str) -> bool {
+    let class = before
+        .rfind("\nclass ")
+        .map(|at| &before[at + 1..])
+        .or_else(|| before.starts_with("class ").then_some(before));
+    let bases = class
+        .and_then(|class| class.split_once(':'))
+        .and_then(|(header, _)| header.split_once('('));
+    bases.is_some_and(|(_, bases)| !NOT_SETTINGS.iter().any(|name| bases.contains(name)))
 }
 
 #[cfg(test)]
@@ -415,6 +434,7 @@ function later() {
   if (!process.env.LAZY_KEY) throw new Error('LAZY_KEY');
 }
 const url = requireEnv('API_URL');
+if (Boolean(id) !== Boolean(secret)) throw new Error('Set both PROXY_ID and PROXY_SECRET');
 ";
         let wanted = [
             "AUTH_SECRET",
@@ -426,6 +446,7 @@ const url = requireEnv('API_URL');
             "MONGODB_URI",
             "LAZY_KEY",
             "API_URL",
+            "PROXY_ID",
         ];
         assert_eq!(
             found("next.config.ts", text, &wanted),
@@ -495,6 +516,11 @@ export const env = createEnv({
             found("config.py", pydantic, &["DATABASE_URL", "PORT", "API_KEY"]),
             ["DATABASE_URL!2", "PORT?3", "API_KEY!4"]
         );
+        let other_classes = "class Defaults(Protocol):\n    redis_user: str\n\n\n\
+                             class Settings(BaseSettings):\n    redis_url: str\n\n    \
+                             def dsn(self):\n        redis_dsn: str\n";
+        let wanted = ["REDIS_USER", "REDIS_URL", "REDIS_DSN"];
+        assert_eq!(found("config.py", other_classes, &wanted), ["REDIS_URL!6"]);
         let ruby = "a = ENV.fetch(\"A_KEY\")\nb = ENV.fetch(\"B_KEY\") { \"x\" }\n\
                     c = ENV.fetch(\"C_KEY\", 1)\n";
         assert_eq!(

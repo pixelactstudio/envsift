@@ -46,6 +46,11 @@ static WHERE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
+/// A line that sends people to a page, such as `Learn how to set this up: https://...`.
+static LEADS: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(r"(?i)\b(?:create|docs|find|get|learn|see|sign up)\b[^.]*\bhttps://\S+$")
+});
+
 /// Bytes of `secrets.token_hex()` without a number.
 const PYTHON_DEFAULT_BYTES: &str = "32";
 
@@ -77,11 +82,18 @@ pub(super) fn read(name: &str, block: &[Comment<'_>], inline: Option<&str>) -> N
         .copied()
         .filter(|line| !line.starts_with('@'))
         .collect();
-    let description = plain.join(" ");
+    let link = best_link(&lines);
+    // The link has its own place, so a line that only leads to it says nothing more.
+    let description = plain
+        .iter()
+        .copied()
+        .filter(|line| !LEADS.is_match(line) || find_link(line) != link)
+        .collect::<Vec<_>>()
+        .join(" ");
     Notes {
-        link: best_link(&lines).map(str::to_owned),
+        link: link.map(str::to_owned),
         generate: lines.iter().find_map(|line| generator(line)),
-        required: required(&description),
+        required: required(&plain.join(" ")),
         description: (!description.is_empty()).then_some(description),
     }
 }
@@ -176,9 +188,11 @@ mod tests {
             "Required for email login",
             "Get your key here: https://resend.example/keys.",
         ];
+        let resend = notes("RESEND_API_KEY", &resend);
+        assert_eq!(resend.link.as_deref(), Some("https://resend.example/keys"));
         assert_eq!(
-            notes("RESEND_API_KEY", &resend).link.as_deref(),
-            Some("https://resend.example/keys")
+            resend.description.as_deref(),
+            Some("Required for email login")
         );
         let see = [
             "@see: https://docs.example.com/a",

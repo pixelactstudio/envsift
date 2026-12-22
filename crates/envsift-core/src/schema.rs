@@ -636,7 +636,11 @@ fn looks_secret(name: &str) -> bool {
     if let Some(known) = known_var(name) {
         return known.sensitive;
     }
-    if rules().public_prefix(name).is_some() {
+    let measure = name
+        .rsplit('_')
+        .next()
+        .is_some_and(|last| MEASURES.contains(&last));
+    if measure || rules().public_prefix(name).is_some() {
         return false;
     }
     let public_key = ["PUBLIC", "PUBLISHABLE", "SITE"]
@@ -759,6 +763,12 @@ const LOCAL_PASSWORD_ENDINGS: &[&str] = &["PASSWORD", "_PASS", "_PWD"];
 
 /// Name endings of secrets, besides the names in the shared rules.
 const SECRET_ENDINGS: &[&str] = &["_PASS", "_PEPPER", "_PWD", "_SALT"];
+
+/// Last words of names that hold a number, such as `ACCESS_TOKEN_EXPIRE_MINUTES`.
+const MEASURES: &[&str] = &[
+    "COUNT", "DAYS", "HOURS", "LENGTH", "LIMIT", "MINUTES", "MS", "SECONDS", "SIZE", "TIMEOUT",
+    "TTL",
+];
 
 /// Name endings of values that are random text, besides secrets.
 const GENERATED_ENDINGS: &[&str] = &["KEY", "PEPPER", "SALT", "SECRET", "TOKEN"];
@@ -1028,6 +1038,9 @@ ADMIN_EMAIL=admin@example.com
         assert_eq!(a.generate, Some(Generate::Base64(16)));
         assert_eq!(item(&schema, "B").pattern.as_deref(), Some("^[a-z]+$"));
         assert!(!item(&schema, "API_TOKEN").sensitive);
+        let measured = parse("ACCESS_TOKEN_EXPIRE_MINUTES=60\nACCESS_TOKEN=\n");
+        assert!(!item(&measured, "ACCESS_TOKEN_EXPIRE_MINUTES").sensitive);
+        assert!(item(&measured, "ACCESS_TOKEN").sensitive);
     }
 
     #[test]

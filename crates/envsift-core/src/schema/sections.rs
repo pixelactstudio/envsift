@@ -19,9 +19,9 @@ const MAX_TITLE_WORDS: usize = 4;
 
 /// First words of a sentence about a variable, which is not a title.
 const SENTENCE_STARTS: &[&str] = &[
-    "A", "Add", "An", "Change", "Disable", "Enable", "For", "Generate", "Get", "If", "Leave",
-    "Must", "Note", "Only", "Optional", "Required", "See", "Set", "The", "This", "To", "Use",
-    "Used", "Whether", "Your",
+    "A", "Add", "An", "Change", "Default", "Defaults", "Disable", "Enable", "Example", "For",
+    "Generate", "Get", "If", "Leave", "Must", "Note", "Only", "Optional", "Required", "See", "Set",
+    "The", "This", "To", "Use", "Used", "Whether", "Your",
 ];
 
 /// A heading above a group of variables.
@@ -113,16 +113,21 @@ fn boxed_title(block: &[Comment<'_>]) -> Option<Heading> {
 
 /// `--- Stripe ---`, `DATABASE *****` or `- DATABASE`.
 fn decorated_title(text: &str) -> Option<Heading> {
-    let drawn = |c: &char| DECORATION.contains(c);
-    let leading = text.chars().take_while(drawn).count();
-    let trailing = text.chars().rev().take_while(drawn).count();
     let bullet = text.strip_prefix("- ").is_some_and(is_capitals);
-    let decorated = leading >= MIN_DECORATION || trailing >= MIN_DECORATION || bullet;
+    let decorated = is_drawn(text.chars()) || is_drawn(text.chars().rev()) || bullet;
     // `-----BEGIN PRIVATE KEY-----` in a comment shows what a value looks like.
     let is_pem = text.contains("-BEGIN ") || text.contains("-END ");
     (decorated && !is_pem)
         .then(|| heading(text, text))
         .flatten()
+}
+
+/// Whether a text starts with a line of the same decoration character.
+fn is_drawn(mut text: impl Iterator<Item = char>) -> bool {
+    text.next().is_some_and(|first| {
+        DECORATION.contains(&first)
+            && text.take_while(|next| *next == first).count() + 1 >= MIN_DECORATION
+    })
 }
 
 fn heading(title: &str, line: &str) -> Option<Heading> {
@@ -214,6 +219,7 @@ mod tests {
         assert_eq!(split(&block(&["Stripe"]), false), (Change::Keep, 0));
         assert_eq!(opened(&["The API key.", "Ask in #backend."]), None);
         assert_eq!(opened(&["-----BEGIN PRIVATE KEY-----"]), None);
+        assert_eq!(opened(&["Example: ()!*&.;+=—"]), None);
         let sentences = [
             "Set this to 1",
             "Used by the worker",
