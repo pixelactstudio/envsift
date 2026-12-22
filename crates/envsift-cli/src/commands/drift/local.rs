@@ -23,8 +23,13 @@ pub struct Needed {
     pub required: BTreeSet<String>,
     /// Those of them that the app does not start without.
     pub to_start: BTreeSet<String>,
+    /// Those of them that the code only names, in a way that the scanner does not know.
+    pub named: BTreeSet<String>,
     /// Names that a template lists and that the code can do without.
     pub optional: BTreeSet<String>,
+    /// Whether no code was found that reads a variable. The names are those of the example file
+    /// then, when the app has one of its own.
+    pub is_unread: bool,
 }
 
 impl Needed {
@@ -47,36 +52,54 @@ impl Needed {
         let reads = reads(inventory, app);
         let listed = listed(inventory, app, &own);
         let items = items(inventory, app)?;
-        let mut names: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
+        let read: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
+        let is_unread = read.is_empty();
         // An example file for several apps does not say which of them needs a name.
         let folder = example(inventory, app).map(|(folder, _)| folder);
-        if app.is_none_or(|app| folder == Some(app.dir.as_str())) {
-            if names.is_empty() {
-                // The code can be in a language that the scanner does not know.
-                names.extend(items.iter().map(|item| item.name.as_str()));
-            } else {
-                names.extend(unseen(inventory, &items));
-            }
-        }
+        let is_own = app.is_none_or(|app| folder == Some(app.dir.as_str()));
+        let is_open = |item: &&SchemaItem| is_own && !read.contains(item.name.as_str());
+        let open: Vec<&SchemaItem> = items.iter().filter(is_open).collect();
+        let by_word = if is_unread {
+            Vec::new()
+        } else {
+            let open: Vec<&str> = open.iter().map(|item| item.name.as_str()).collect();
+            inventory.named_in_app(app, &open)
+        };
+        // Without any read the code can be in a language that the scanner does not know, so every
+        // name of the example counts. One that it calls required counts when nothing mentions it.
+        let is_said = |item: &SchemaItem| {
+            is_unread || (said(item) == Some(true) && !inventory.mentions_name(&item.name))
+        };
+        let mut names = read;
+        let from_example = open.iter().filter(|item| is_said(item));
+        names.extend(from_example.map(|item| item.name.as_str()));
+        names.extend(by_word.iter().map(|it| it.variable.as_str()));
         let wanted = names.iter().chain(&listed).map(|name| (*name).to_owned());
         let wanted: BTreeSet<String> = wanted.collect();
-        let needs = needs::find(root, &reads, &wanted, &others);
+        let needs = needs::find(root, &reads, &inventory.files, &wanted, &others);
         names.extend(needs.keys().map(String::as_str));
-        let answered = needs::answered(root, &reads);
+        let mut answered = needs::answered(root, &reads);
+        answered.extend(needs::answered(root, &by_word));
 
-        let mut needed = Self::default();
         names.retain(|name| automatic::set_by(name).is_none());
+        let mut needed = Self {
+            is_unread,
+            ..Self::default()
+        };
         for name in names {
             let item = items.iter().find(|item| item.name == name);
             let decorated = item.filter(|item| item.certainty == Certainty::Decorator);
             let is_off = decorated.is_some_and(|item| !item.required);
-            let stops = !is_off && needs.get(name).is_some_and(|need| need.required);
+            let need = needs.get(name);
+            let stops = !is_off && need.is_some_and(|need| need.required_in_production);
             // The word of the template counts more than an `if` in the code, but not more than a
             // default there.
             let is_wanted = item.and_then(said).unwrap_or(!answered.contains(name));
-            let is_wanted = is_wanted && !needs.contains_key(name);
+            let is_wanted = is_wanted && need.is_none();
             if stops {
                 needed.to_start.insert(name.to_owned());
+            } else if is_wanted && by_word.iter().any(|it| it.variable == name) {
+                needed.named.insert(name.to_owned());
             }
             if stops || (is_wanted && listed.contains(name)) {
                 needed.required.insert(name.to_owned());
@@ -105,23 +128,34 @@ fn reads(inventory: &Inventory, app: Option<&App>) -> Vec<Usage> {
     reads.map(|it| it.usage.clone()).collect()
 }
 
-/// The names in the templates for the packages of an app. For an app without a template those in
-/// every template, and without any every name that the code mentions.
+/// The names in the templates of an app and of the packages it uses. A template further up, such as
+/// the one at the root, is about other apps too, so there only names count that the own code of the
+/// app reads. An app without a template gets the names in every template, and without any template
+/// every name that the code mentions counts.
 fn listed<'a>(inventory: &'a Inventory, app: Option<&App>, own: &[&App]) -> BTreeSet<&'a str> {
     let files = inventory.workspace.env_files.iter();
-    let mut files: Vec<&EnvFile> = files.filter(|file| file.is_example()).collect();
+    let files: Vec<&EnvFile> = files.filter(|file| file.is_example()).collect();
     if files.is_empty() {
         return inventory.names().collect();
     }
-    if app.is_some_and(|app| app.example.is_some()) {
-        let folders: Vec<&Path> = own.iter().map(|it| Path::new(&it.dir)).collect();
-        files.retain(|file| {
-            let is_above = |folder: &&Path| folder.starts_with(file.directory());
-            folders.iter().any(is_above)
-        });
+    let folder = example(inventory, app).map(|(folder, _)| folder);
+    let app = app.filter(|app| app.example.is_some());
+    let is_read_by_app = |name: &str| {
+        let readers = inventory.readers(name).into_iter();
+        let mut direct = readers.filter(|reader| reader.direct);
+        direct.any(|reader| app.is_some_and(|app| reader.app.dir == app.dir))
+    };
+    let mut names = BTreeSet::new();
+    for file in files {
+        let found = file.document.entries.iter().map(|entry| entry.key.as_str());
+        let above = file.directory();
+        if app.is_none() || folder == Some(above) || own.iter().any(|it| it.dir == above) {
+            names.extend(found);
+        } else if app.is_some_and(|app| Path::new(&app.dir).starts_with(above)) {
+            names.extend(found.filter(|name| is_read_by_app(name)));
+        }
     }
-    let entries = files.into_iter().flat_map(|file| &file.document.entries);
-    entries.map(|entry| entry.key.as_str()).collect()
+    names
 }
 
 /// The example file of an app, or the main one of the repository, with the folder it is in.
@@ -146,21 +180,6 @@ fn items(inventory: &Inventory, app: Option<&App>) -> Result<Vec<SchemaItem>, Cl
         schema::parse(&fs::read_to_string(root.join(path)).unwrap_or_default())
     });
     Ok(schema.items)
-}
-
-/// Names in an example file that the scanner does not find but that the code has as a word, for
-/// example as a string. One that is required in so many words always counts.
-fn unseen<'a>(inventory: &Inventory, items: &'a [SchemaItem]) -> BTreeSet<&'a str> {
-    let is_unseen = |item: &&SchemaItem| !inventory.mentions_name(&item.name);
-    let items: Vec<&SchemaItem> = items.iter().filter(is_unseen).collect();
-    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
-    let found = inventory.all_named_in_code(&names);
-    let is_used = |item: &SchemaItem| {
-        let place = found.get(&item.name);
-        said(item) == Some(true) || place.is_some_and(|place| runs_at_start(&place.file))
-    };
-    let used = items.into_iter().filter(|&item| is_used(item));
-    used.map(|item| item.name.as_str()).collect()
 }
 
 /// The names that nothing in the repository mentions.
@@ -401,6 +420,27 @@ mod tests {
     }
 
     #[test]
+    fn a_template_above_the_app_is_about_other_apps_too() {
+        let (_dir, inventory) = repository(&[
+            ROOT,
+            WEB,
+            DB,
+            (
+                "apps/web/index.js",
+                "use(process.env.DIRECT, process.env.OWN);\n",
+            ),
+            (
+                "packages/db/index.js",
+                "use(process.env.SHARED, process.env.OWN_SHARED);\n",
+            ),
+            (".env.example", "DIRECT=\nSHARED=\n"),
+            ("apps/web/.env.example", "OWN=\nOWN_SHARED=\n"),
+        ]);
+        let web = needed(&inventory, Some("apps/web"));
+        assert_eq!(web.required, set(&["DIRECT", "OWN", "OWN_SHARED"]));
+    }
+
+    #[test]
     fn names_that_the_code_asks_about_are_optional() {
         let (_dir, inventory) = repository(&[
             (
@@ -419,6 +459,7 @@ mod tests {
         let all = needed(&inventory, None);
         // Something may read `WORD`, and nothing in the code has `GONE`.
         assert_eq!(all.required, set(&["KEY", "SAID", "WORD"]));
+        assert_eq!(all.named, set(&["WORD"]));
         assert_eq!(all.optional, set(&["LOCAL", "SENTRY_DSN"]));
     }
 
@@ -449,8 +490,66 @@ mod tests {
         let api = needed(&inventory, Some("apps/api"));
         assert_eq!(api.required, set(&["API_KEY"]));
         assert_eq!(api.optional, set(&["REGION"]));
+        assert!(api.is_unread);
         let web = needed(&inventory, Some("apps/web"));
         assert_eq!(web.required, set(&["WEB_KEY"]));
+        assert!(!web.is_unread);
+    }
+
+    #[test]
+    fn names_that_only_the_getter_of_the_app_reads_count() {
+        let env = "type Env = {\n  JWT_SECRET: string;\n  API_URL: string;\n};\n\
+                   export const getEnv = (key: keyof Env, other?: string) => {\n  \
+                   const value = process.env[key] ?? other;\n  \
+                   if (value === undefined) throw new Error(key);\n  return value;\n};\n";
+        let config = "export default {\n  port: process.env.API_PORT,\n  \
+                      read: getEnv('DATABASE_READ_URL'),\n  \
+                      url: getEnv('API_URL', 'http://localhost'),\n  \
+                      secret: getEnv('JWT_SECRET'),\n};\n";
+        let (_dir, inventory) = repository(&[
+            ROOT,
+            WEB,
+            API,
+            ("apps/api/src/env.ts", env),
+            ("apps/api/src/config/app.ts", config),
+            ("apps/api/src/app.test.ts", "getEnv('TEST_KEY');\n"),
+            ("apps/api/README.md", "Set DOCS_KEY first.\n"),
+            (
+                "apps/api/.env.example",
+                "API_PORT=\nAPI_URL=\nJWT_SECRET=\n\
+                 DATABASE_READ_URL=\nTEST_KEY=\nDOCS_KEY=\nIMAGE=\nWEB_KEY=\n",
+            ),
+            // Known to the scanner, but not from code that runs in the API.
+            (
+                "compose.yaml",
+                "services:\n  api:\n    image: ${IMAGE}\n    environment:\n      \
+                 JWT_SECRET: ${JWT_SECRET}\n",
+            ),
+            (
+                "apps/web/index.js",
+                "use(process.env.JWT_SECRET, getEnv('WEB_KEY'));\n",
+            ),
+        ]);
+        let api = needed(&inventory, Some("apps/api"));
+        let required = ["API_PORT", "DATABASE_READ_URL", "JWT_SECRET"];
+        assert_eq!(api.required, set(&required));
+        assert_eq!(api.named, set(&required[1..]));
+        assert_eq!(api.to_start, set(&[]));
+        assert_eq!(api.optional, set(&["API_URL"]));
+    }
+
+    #[test]
+    fn a_deployed_app_needs_what_its_schema_asks_for_in_production() {
+        let schema = "createEnv({\n  server: {\n    AUTH_SECRET:\n      \
+                      process.env.NODE_ENV === 'production'\n        ? z.string()\n        \
+                      : z.string().optional(),\n    REGION: z.string().optional(),\n  },\n});\n";
+        let example = "AUTH_SECRET=\nREGION=\n";
+        let files = [("env.ts", schema), (".env.example", example)];
+        let (_dir, inventory) = repository(&files);
+        let all = needed(&inventory, None);
+        assert_eq!(all.to_start, set(&["AUTH_SECRET"]));
+        assert_eq!(all.required, set(&["AUTH_SECRET"]));
+        assert_eq!(all.optional, set(&["REGION"]));
     }
 
     #[test]

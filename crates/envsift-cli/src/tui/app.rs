@@ -21,7 +21,7 @@ use super::screens::home::Home;
 use super::screens::leaks::{self, Leaks};
 use super::screens::trace::{self, Trace};
 use super::screens::variables::{Revealed, Variables};
-use crate::broker::approvals::{Decision, Request};
+use crate::broker::approvals::{self, Decision, Request};
 use crate::commands::fix;
 use crate::commands::trace::DEFAULT_ALLOW_FILE;
 use crate::error::CliError;
@@ -246,7 +246,7 @@ struct Notice {
 
 /// The whole app.
 pub struct App {
-    pub look: Look,
+    look: Look,
     /// Name of the repository.
     name: String,
     branch: Option<String>,
@@ -384,7 +384,8 @@ impl App {
             }
             Msg::Reading => {
                 self.is_reading = true;
-                None
+                // Env files changed. The first time this is not known yet.
+                self.has_project.then_some(Effect::LookAtAgents)
             }
             Msg::Revealed(revealed) => {
                 // The terminal may have lost the keyboard in the meantime.
@@ -410,8 +411,11 @@ impl App {
                 None
             }
             Msg::News(news) => {
+                let is_run = matches!(&news, News::Event(event)
+                    if matches!(**event, approvals::Event::Logged(_)));
                 self.agents.receive(news);
-                None
+                // What protects the values also says how many commands ran.
+                is_run.then_some(Effect::LookAtAgents)
             }
             Msg::Trace(news) => {
                 if matches!(news, trace::News::Allowed) {

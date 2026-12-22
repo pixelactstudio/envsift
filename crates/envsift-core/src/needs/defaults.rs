@@ -10,6 +10,7 @@ use regex::Regex;
 use super::Need;
 use crate::scanner::{Language, Scope, Usage};
 use crate::schema::constant_regex;
+use crate::tree::in_parallel;
 
 /// How many alternatives are followed, as in `A ?? B ?? "x"`.
 const MAX_ALTERNATIVES: usize = 5;
@@ -21,19 +22,19 @@ pub(super) fn find<'a>(root: &Path, usages: impl Iterator<Item = &'a Usage>) -> 
     for usage in usages.filter(|usage| usage.scope() == Scope::App) {
         files.entry(&usage.file).or_default().push(usage);
     }
+    let paths: Vec<String> = files.keys().map(|file| (*file).to_owned()).collect();
+    let found = in_parallel(&paths, 0, |file| {
+        let bytes = fs::read(root.join(file)).unwrap_or_default();
+        Some(reads(&String::from_utf8_lossy(&bytes), files.get(file)?))
+    });
+    let mut found: Vec<(&Usage, bool)> = found.into_iter().flatten().collect();
+    found.sort_by_key(|&(usage, _)| (usage.file.as_str(), usage.line));
     // `None` once a read has no default.
     let mut names: BTreeMap<&str, Option<&Usage>> = BTreeMap::new();
-    for (file, usages) in files {
-        let is_decided = |usage: &&Usage| names.get(usage.variable.as_str()) == Some(&None);
-        if usages.iter().all(is_decided) {
-            continue;
-        }
-        let bytes = fs::read(root.join(file)).unwrap_or_default();
-        for (usage, has_default) in reads(&String::from_utf8_lossy(&bytes), &usages) {
-            let first = names.entry(&usage.variable).or_insert(Some(usage));
-            if !has_default {
-                *first = None;
-            }
+    for (usage, has_default) in found {
+        let first = names.entry(&usage.variable).or_insert(Some(usage));
+        if !has_default {
+            *first = None;
         }
     }
     let optional = names.into_values().flatten();
@@ -41,6 +42,7 @@ pub(super) fn find<'a>(root: &Path, usages: impl Iterator<Item = &'a Usage>) -> 
         .map(|usage| Need {
             variable: usage.variable.clone(),
             required: false,
+            required_in_production: false,
             file: usage.file.clone(),
             line: usage.line,
         })
@@ -88,9 +90,9 @@ static COMPOSE_NAME: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\$\{?([
 fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
     let patterns: &[&LazyLock<Regex>] = match language {
         Language::Compose | Language::Shell => &[&SHELL],
-        Language::Go => &[&GO],
+        Language::Go => &[&GO, &ARGUMENT],
         Language::Ruby => &[&OPERATOR, &ARGUMENT, &RUBY_BLOCK],
-        Language::Rust => &[&RUST],
+        Language::Rust => &[&RUST, &ARGUMENT],
         _ => &[&OPERATOR, &ARGUMENT],
     };
     let mut found = BTreeSet::new();
@@ -124,10 +126,12 @@ static OPERATOR: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `getenv("NAME", `, `ENV.fetch("NAME", `, `env.bool("NAME", default=`.
+/// `getenv("NAME", `, `ENV.fetch("NAME", `, `env.bool("NAME", default=`, and a getter of the app
+/// itself: `getEnv("NAME", `. The second argument of `requireEnv("NAME", ` is a message.
 static ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
-        r"(?-u:\b)(?:get|getenv|get_env|fetch|setdefault|pop|config|env(?:\.\w+)?)",
+        r"(?-u:\b)(?:get|fetch|setdefault|pop|config",
+        r"|(?:\w*(?P<not>[Rr]equire|[Aa]ssert|[Mm]ust|[Ee]nsure))?\w*[Ee]nv\w*(?:\.\w+)?)",
         r#"\s*(?:<[^()]*?>)?\s*\(?\s*["'`](?P<name>[A-Za-z_][A-Za-z0-9_]*)["'`]\s*,\s*"#,
         r"(?:[^()]*?\bdefault\s*=\s*)?",
     ))
@@ -200,7 +204,7 @@ static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
 static VALUE: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
         r#"^(?:[bfruBFRU]{0,2}["'`]|-?\.?\d|(?:true|false|True|False)\b|\["#,
-        r"|[A-Z][A-Z0-9_]+(?:$|[^\w.(\[])|[\w$.:]*(?i:default))",
+        r"|!?[A-Z][A-Z0-9_]+(?:$|[^\w.(\[])|[\w$.:]*(?i:default))",
     ))
 });
 
@@ -215,7 +219,7 @@ static ALTERNATIVE: LazyLock<Regex> = LazyLock::new(|| {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scanner::scan_source;
+    use crate::scanner::{UsageContext, scan_source};
 
     /// `NAME` for a read with a default and `NAME!` for one without.
     fn found(path: &str, text: &str) -> String {
@@ -243,6 +247,7 @@ mod tests {
             ("process.env.A?.trim() || 'x'", "A"),
             ("process.env.A?.split(',') ?? ['x']", "A"),
             ("process.env.A || DEFAULT_PORT", "A"),
+            ("process.env.A || !IS_HOSTED;", "A"),
             ("process.env.A ?? options.defaultPort", "A"),
             ("process.env.A ?? false", "A"),
             ("process.env.A ??= 'x'", "A"),
@@ -347,6 +352,31 @@ mod tests {
         ];
         for (path, text, expected) in cases {
             assert_eq!(found(path, text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_getter_of_the_app_can_take_a_default() {
+        let cases = [
+            ("a.ts", "getEnv('A', 'x')", true),
+            ("a.ts", "getEnv<string>(\n  'A',\n  'x',\n)", true),
+            ("a.go", "getEnv(\"A\", \"8080\")", true),
+            ("a.rs", "env_or(\"A\", \"x\")", true),
+            ("a.ts", "getEnv('A')", false),
+            ("a.ts", "getEnv('A', '')", false),
+            ("a.ts", "requireEnv('A', 'Set it')", false),
+            ("a.go", "mustGetEnv(\"A\", \"Set it\")", false),
+        ];
+        for (path, text, expected) in cases {
+            let before = text.split('A').next().unwrap_or_default();
+            let usage = Usage {
+                variable: "A".to_owned(),
+                file: path.to_owned(),
+                line: before.matches('\n').count() + 1,
+                language: String::new(),
+                context: UsageContext::Unknown,
+            };
+            assert_eq!(reads(text, &[&usage]), [(&usage, expected)], "{text}");
         }
     }
 

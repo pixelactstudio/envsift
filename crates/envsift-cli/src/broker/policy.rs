@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use super::caller::Person;
 use super::project_key;
 use super::seal::Seal;
+use super::values::Variable;
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::failed;
@@ -238,7 +239,7 @@ fn on_every_list(ours: &BTreeSet<Patterns>, theirs: &BTreeSet<Patterns>) -> BTre
 }
 
 /// Whether `text` fits a pattern where `*` stands for any text.
-fn matches(pattern: &str, text: &str) -> bool {
+pub(super) fn matches(pattern: &str, text: &str) -> bool {
     let Some((start, rest)) = pattern.split_once('*') else {
         return pattern == text;
     };
@@ -327,6 +328,36 @@ impl Policy {
             }
         }
         rule
+    }
+
+    /// The names in the policy, with `*` for any text, whose rules send the variable `name` to
+    /// `host`. When `host` is empty, those that give the real value to commands.
+    pub fn rules_that_give(&self, name: &str, host: &str) -> impl Iterator<Item = &str> {
+        let found = self.variables.iter().filter(move |(pattern, rule)| {
+            let gives = match host {
+                "" => rule.real,
+                _ => rule.hosts.contains(host),
+            };
+            gives && matches(pattern, name)
+        });
+        found.map(|(pattern, _)| pattern.as_str())
+    }
+
+    /// What the policy says about a variable and the ones whose secrets it holds. A person wrote
+    /// the rules, but whoever can write to an env file decides what a name stands for. So a key
+    /// goes only where the rules for both names allow it.
+    pub fn rule_for(&self, variable: &Variable) -> Rule {
+        let own = self.rule(&variable.name);
+        let held = variable.secrets_from().into_iter();
+        let held = held.map(|name| self.rule(name));
+        match held.reduce(|rule, other| rule.stricter(&other)) {
+            None => own,
+            Some(held) => Rule {
+                // The command gets the same value under the other name.
+                real: held.real,
+                ..own.stricter(&held)
+            },
+        }
     }
 
     /// The rule that is written for exactly this pattern.

@@ -8,19 +8,24 @@
 //!
 //! The rules of the policy are about names, and whoever can write an env file decides what stands
 //! under a name. So a rule that gives a key away does not count at once for a key of a provider
-//! that the name does not fit ([`OtherKey`]). A person sees whose key it is, once for every key.
+//! that the rule does not name ([`OtherKey`]). A person sees whose key it is, once for every key.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use envsift_core::fingerprint::Fingerprinter;
-use envsift_core::rules::{known_var, rules};
+use envsift_core::rules::{KnownVar, SecretRule, known_vars, rules};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use super::caller::Person;
+use super::display::names;
+use super::policy::matches;
 use super::project_key;
 use super::seal::Seal;
+use super::values::Variable;
 use crate::error::CliError;
 
 /// File extension and kind of the sealed records.
@@ -39,13 +44,13 @@ pub struct Destination {
     pub host: String,
     /// The variable that names it, or the file with the policy.
     pub from: String,
-    /// Set when the policy names the host, but the key is not one that the name stands for.
+    /// Set when the policy names the host, but not the provider of the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other: Option<OtherKey>,
 }
 
-/// A key of a provider that the name of its variable does not fit, such as a Stripe key in
-/// `ACME_API_KEY`.
+/// A key of a provider that the rules for it do not name, such as a Stripe key and a rule for
+/// `ACME_*`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OtherKey {
@@ -53,41 +58,97 @@ pub struct OtherKey {
     pub provider: String,
     /// Tells this key from the next one under the same name.
     pub fingerprint: String,
+    /// The names in the policy, with `*` for any text, whose rules give it away.
+    pub rules: Vec<String>,
 }
 
 impl OtherKey {
-    /// `None` when the value is no key that the rules know, or one that the name fits.
-    pub fn find(name: &str, value: &str) -> Option<Self> {
-        let rule = rules().provider_rule(name, value)?;
-        // `stripe` of `stripe-live-secret`.
-        let provider = rule.id.split('-').next().unwrap_or(&rule.id);
-        let plain = name.replace('_', "").to_ascii_lowercase();
-        // `GH_TOKEN` and `GEMINI_API_KEY` do not say it.
-        let known = known_var(name).and_then(|known| known.provider.as_deref());
-        let is_known = known.is_some_and(|known| rule.provider.starts_with(known));
-        let fits = plain.contains(provider) || is_known || rule.names.iter().any(|it| it == name);
-        (rule.is_secret() && !fits).then(|| Self {
-            provider: rule.provider.clone(),
-            fingerprint: Fingerprinter::with_salt(SALT).fingerprint(value),
+    /// Looks at the names of the rules that give `variable` away, and not at the name of the
+    /// variable: with a rule for `ACME_*`, whoever can write an env file can say `ACME_STRIPE`.
+    /// `None` when they name the provider of every key in it that is known.
+    pub fn find(variable: &Variable, rules: &BTreeSet<&str>) -> Option<Self> {
+        let mut keys = keys_in(variable);
+        keys.retain(|key| !rules.iter().any(|name| is_for(name, key)));
+        let mut providers: Vec<&str> = keys.iter().map(|key| key.provider.as_str()).collect();
+        providers.sort_unstable();
+        providers.dedup();
+        (!providers.is_empty()).then(|| Self {
+            provider: providers.join(" and "),
+            fingerprint: Fingerprinter::with_salt(SALT).fingerprint(&variable.value),
+            rules: rules.iter().map(|name| (*name).to_owned()).collect(),
         })
     }
+}
+
+/// The kinds of secret keys in the value of a variable.
+fn keys_in(variable: &Variable) -> Vec<&'static SecretRule> {
+    let mut found = Vec::new();
+    let mut find = |name: &str, value: &str| {
+        let mut keys = rules().find_named(name, value);
+        keys.retain(|key| !key.rule.generic);
+        // Some keys look the same, and only the name says whose it is.
+        if keys.first().is_some_and(|key| !key.rule.names.is_empty()) {
+            keys.truncate(1);
+        }
+        keys.retain(|key| key.rule.is_secret());
+        found.extend(keys.iter().map(|key| key.rule));
+    };
+    let mut rest = variable.value.clone();
+    for (name, secret) in &variable.holds {
+        find(name, secret);
+        rest = Zeroizing::new(rest.replace(secret.trim(), ""));
+    }
+    find(&variable.name, &rest);
+    found
+}
+
+/// Whether a person who writes a rule for `name`, with `*` for any text, means keys like `key`.
+fn is_for(name: &str, key: &SecretRule) -> bool {
+    // `stripe` of `stripe-live-secret`.
+    let provider = key.id.split('-').next().unwrap_or(&key.id);
+    let plain = name.replace('_', "").to_ascii_lowercase();
+    // A rule for every name is for every key.
+    if plain.contains(provider) || plain == "*" {
+        return true;
+    }
+    // `GH_*` and `GEMINI_API_KEY` do not say it, and `*_KEY` fits keys of others too.
+    let is_theirs = |known: &&KnownVar| {
+        let provider = known.provider.as_deref();
+        provider.is_some_and(|provider| key.provider.starts_with(provider))
+    };
+    let known = known_vars().iter();
+    let known = known.filter(|known| matches(name, &known.name));
+    let (theirs, others): (Vec<_>, Vec<_>) = known.partition(is_theirs);
+    let mut own = key.names.iter();
+    others.is_empty() && (!theirs.is_empty() || own.any(|own| matches(name, own)))
 }
 
 impl Destination {
     /// `send the real SUPABASE_SECRET_KEY to abc.supabase.co (from SUPABASE_URL)`.
     pub fn text(&self) -> String {
         let Self { host, from, .. } = self;
-        let key = self.key.as_ref().map(|key| match &self.other {
-            Some(other) => format!("{key}, a key of {},", other.provider),
-            None => key.clone(),
-        });
-        match key {
-            Some(key) if host.is_empty() => format!("use the real {key} and no fake (from {from})"),
-            Some(key) if host.starts_with("http://") => {
-                format!("send the real {key} to a program on this computer, {host} (from {from})")
+        let Some(key) = &self.key else {
+            return format!("use the proxy {host} (from {from})");
+        };
+        let (key, why) = match &self.other {
+            Some(other) => {
+                let (provider, rules) = (&other.provider, names(&other.rules));
+                let (rule, does) = if other.rules.len() == 1 {
+                    ("rule", "does")
+                } else {
+                    ("rules", "do")
+                };
+                let why = format!("the {rule} for {rules} in {from} {does} not name {provider}");
+                (format!("{key}, a key of {provider},"), why)
             }
-            Some(key) => format!("send the real {key} to {host} (from {from})"),
-            None => format!("use the proxy {host} (from {from})"),
+            None => (key.clone(), format!("from {from}")),
+        };
+        if host.is_empty() {
+            format!("use the real {key} and no fake ({why})")
+        } else if host.starts_with("http://") {
+            format!("send the real {key} to a program on this computer, {host} ({why})")
+        } else {
+            format!("send the real {key} to {host} ({why})")
         }
     }
 
@@ -99,9 +160,10 @@ impl Destination {
         }
     }
 
-    /// Whether both mean the same. Which variable names the host makes no difference.
+    /// Whether both mean the same. Which variable or rule names the host makes no difference.
     fn is_same(&self, other: &Self) -> bool {
-        self.key == other.key && self.host == other.host && self.other == other.other
+        let which = |it: &Self| it.other.as_ref().map(|key| key.fingerprint.clone());
+        self.key == other.key && self.host == other.host && which(self) == which(other)
     }
 }
 
@@ -198,34 +260,101 @@ mod tests {
         format!("{start}aB3dE5gH7jK9mN2pQ4rS6tU8vW1xY0zC5fG7hJ")
     }
 
+    /// A variable that has the secrets of `holds` in its value.
+    fn variable(name: &str, value: &str, holds: &[(&str, &str)]) -> Variable {
+        let secret = |text: &str| Zeroizing::new(text.to_owned());
+        let hold = |(name, held): &(&str, &str)| ((*name).to_owned(), secret(held));
+        Variable {
+            name: name.into(),
+            value: secret(value),
+            other_reading: None,
+            defined_in: vec![".env".into()],
+            holds: holds.iter().map(hold).collect(),
+            holds_changed: BTreeSet::new(),
+        }
+    }
+
+    /// Whose key `variable` has, when `rules` give it away and do not say so.
+    fn whose(variable: &Variable, rules: &[&str]) -> Option<String> {
+        let rules: BTreeSet<&str> = rules.iter().copied().collect();
+        Some(OtherKey::find(variable, &rules)?.provider)
+    }
+
     #[test]
-    fn knows_when_a_name_does_not_fit_the_key() {
+    fn knows_when_a_rule_does_not_name_the_provider() {
         let stripe = key(&["sk", "test", ""].join("_"));
         let github = key("ghp_")[..40].to_owned();
-        let whose = |name: &str, value: &str| Some(OtherKey::find(name, value)?.provider);
-        for name in ["ACME_API_KEY", "PAYMENT_KEY", "GH_TOKEN"] {
-            assert_eq!(whose(name, &stripe).as_deref(), Some("Stripe"), "{name}");
+        // The name of the variable says it, but the person only wrote the rule.
+        let stripe = variable("ACME_STRIPE_KEY", &stripe, &[]);
+        let github = variable("GITHUB_TOKEN", &github, &[]);
+        for rule in ["ACME_API_KEY", "GH_TOKEN", "ACME_*", "*_KEY", "S*"] {
+            let found = whose(&stripe, &[rule]);
+            assert_eq!(found.as_deref(), Some("Stripe"), "{rule}");
         }
-        for name in ["STRIPE_SECRET_KEY", "SHOP_STRIPE_KEY", "stripeKey"] {
-            assert_eq!(whose(name, &stripe), None, "{name}");
+        for rule in [
+            "STRIPE_SECRET_KEY",
+            "stripeKey",
+            "STRIPE_*",
+            "*STRIPE*",
+            "*",
+        ] {
+            assert_eq!(whose(&stripe, &[rule]), None, "{rule}");
         }
-        assert_eq!(whose("ACME_API_KEY", &github).as_deref(), Some("GitHub"));
-        for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
-            assert_eq!(whose(name, &github), None, "{name}");
+        for rule in ["ACME_API_KEY", "*_TOKEN", "G*"] {
+            let found = whose(&github, &[rule]);
+            assert_eq!(found.as_deref(), Some("GitHub"), "{rule}");
         }
-        // A part of a longer value counts too, and what nobody knows does not.
+        for rule in ["GITHUB_TOKEN", "GH_TOKEN", "GITHUB_*", "GH_*"] {
+            assert_eq!(whose(&github, &[rule]), None, "{rule}");
+        }
+        // One of the rules is enough.
+        assert_eq!(whose(&stripe, &["ACME_*", "*_STRIPE_*"]), None);
+        // What nobody knows is what the name says.
+        let unknown = variable("ACME_API_KEY", &key(""), &[]);
+        assert_eq!(whose(&unknown, &["ACME_*"]), None);
+    }
+
+    #[test]
+    fn every_key_in_a_value_needs_a_rule_that_names_it() {
+        let stripe = key(&["sk", "test", ""].join("_"));
         let line = format!("Bearer {stripe}");
-        assert_eq!(whose("ACME_LINE", &line).as_deref(), Some("Stripe"));
-        assert_eq!(whose("ACME_API_KEY", &key("")), None);
+        let line = variable("ACME_LINE", &line, &[]);
+        assert_eq!(whose(&line, &["ACME_*"]).as_deref(), Some("Stripe"));
+        let both = format!("{stripe} {}", &key("ghp_")[..40]);
+        let both = variable("STRIPE_LINE", &both, &[]);
+        for (rules, expected) in [
+            (&["ACME_*"][..], Some("GitHub and Stripe")),
+            (&["STRIPE_*"][..], Some("GitHub")),
+            (&["STRIPE_*", "GH_*"][..], None),
+        ] {
+            assert_eq!(whose(&both, rules).as_deref(), expected, "{rules:?}");
+        }
+
+        // The keys of Clerk look like those of Stripe, and the name that has one in a file counts.
+        let clerk = ("CLERK_SECRET_KEY", stripe.as_str());
+        let own = variable(clerk.0, clerk.1, &[]);
+        let copy = variable("AUTH_KEY", &stripe, &[clerk]);
+        for clerk in [own, copy] {
+            assert_eq!(whose(&clerk, &["CLERK_*", "AUTH_KEY"]), None);
+            assert_eq!(whose(&clerk, &["AUTH_KEY"]).as_deref(), Some("Clerk"));
+        }
+        let renamed = variable(clerk.0, &stripe, &[("ACME_API_KEY", stripe.as_str())]);
+        let found = whose(&renamed, &["ACME_*", "CLERK_SECRET_KEY"]);
+        assert_eq!(found.as_deref(), Some("Stripe"));
     }
 
     #[test]
     fn an_answer_about_another_key_is_for_that_key() {
         let stripe = key(&["sk", "test", ""].join("_"));
-        let to_acme = |value: &str| Destination {
-            other: OtherKey::find("ACME_API_KEY", value),
-            ..destination("ACME_API_KEY", "api.acme.example")
+        let by_rules = |value: &str, rules: &[&str]| {
+            let rules: BTreeSet<&str> = rules.iter().copied().collect();
+            Destination {
+                from: ".envsift/agent.toml".into(),
+                other: OtherKey::find(&variable("ACME_API_KEY", value, &[]), &rules),
+                ..destination("ACME_API_KEY", "api.acme.example")
+            }
         };
+        let to_acme = |value: &str| by_rules(value, &["ACME_*"]);
         let known = [to_acme(&stripe)];
         assert!(contains(&known, &to_acme(&stripe)));
         assert!(!contains(&known, &to_acme(&stripe.replace("aB3", "xY3"))));
@@ -233,8 +362,14 @@ mod tests {
         assert!(!format!("{known:?}").contains(&stripe));
         assert_eq!(
             known[0].text(),
-            "send the real ACME_API_KEY, a key of Stripe, to api.acme.example (from SUPABASE_URL)"
+            "send the real ACME_API_KEY, a key of Stripe, to api.acme.example (the rule for ACME_* \
+             in .envsift/agent.toml does not name Stripe)"
         );
+        // One more rule for the same host is no new question.
+        let more = by_rules(&stripe, &["*_KEY", "ACME_*"]);
+        assert!(contains(&known, &more));
+        let why = "(the rules for *_KEY, ACME_* in .envsift/agent.toml do not name Stripe)";
+        assert!(more.text().ends_with(why), "{}", more.text());
         let itself = Destination {
             host: String::new(),
             ..to_acme(&stripe)
@@ -243,7 +378,8 @@ mod tests {
         assert_eq!(itself.target(), "ACME_API_KEY");
         assert_eq!(
             itself.text(),
-            "use the real ACME_API_KEY, a key of Stripe, and no fake (from SUPABASE_URL)"
+            "use the real ACME_API_KEY, a key of Stripe, and no fake (the rule for ACME_* in \
+             .envsift/agent.toml does not name Stripe)"
         );
     }
 

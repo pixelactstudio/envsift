@@ -19,12 +19,15 @@ use envsift_core::report::{Machine, MachineFinding, Score};
 use envsift_core::rules::Severity;
 use envsift_core::time::iso_from_unix;
 use serde::Serialize;
+use zeroize::Zeroizing;
 
-use super::ai::{self, AiHit, Discovery, How, Overrides, Seen, Tool};
+use super::ai::{self, AiFile, AiHit, Discovery, How, Overrides, Seen, Tool};
 use super::detect::{self, Detection, EnvUse};
 use super::ignored;
 use super::known::{KnownValues, Searcher};
+use super::redact;
 use super::sources::Collector;
+use crate::ui::plural;
 
 pub use envsift_core::report::Skipped;
 
@@ -91,6 +94,8 @@ pub enum Source {
     EditorHistory,
     /// Clipboard history.
     Clipboard,
+    /// A folder of copies that `--redact` kept before it changed AI files.
+    KeptCopy,
 }
 
 impl Source {
@@ -116,6 +121,7 @@ impl Source {
             Self::AiConfig => "ai-config",
             Self::EditorHistory => "editor-history",
             Self::Clipboard => "clipboard",
+            Self::KeptCopy => "kept-copy",
         }
     }
 
@@ -141,6 +147,7 @@ impl Source {
             Self::AiConfig => FIX_AI_CONFIG,
             Self::EditorHistory => FIX_EDITOR_HISTORY,
             Self::Clipboard => FIX_CLIPBOARD,
+            Self::KeptCopy => FIX_KEPT_COPY,
         }
     }
 }
@@ -164,6 +171,8 @@ const FIX_EDITOR_HISTORY: &str = "Delete the copy from VS Code's local history (
 const FIX_AI_CONFIG: &str = "Refer to an environment variable in the tool's config instead, or \
                              delete the saved approval.";
 const FIX_CLIPBOARD: &str = "Clear your clipboard history.";
+const FIX_KEPT_COPY: &str = "Delete the folder once you are sure: it holds what `--redact` took \
+                             out.";
 const FIX_SSH_KEY: &str = "Add a passphrase: ssh-keygen -p -f <key file>.";
 const FIX_GIT_REMOTE: &str = "Remove the token from the URL (git remote set-url origin <url>) \
                               and use a credential helper.";
@@ -301,6 +310,8 @@ pub struct ScanOptions {
     pub ids: Option<Fingerprinter>,
     /// Ids of the secrets a person chose to leave out, with the day they were.
     pub ignored: HashMap<String, Option<String>>,
+    /// The folder `--redact` keeps its copies in.
+    pub copies: Option<PathBuf>,
 }
 
 /// Result of a scan.
@@ -465,6 +476,33 @@ pub fn scan_with(
     fingerprinter: &Fingerprinter,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Exposed {
+    search(options, fingerprinter, progress).0
+}
+
+/// A secret that AI files hold.
+pub struct Held {
+    /// The value. Only for taking it out of files: never printed.
+    pub value: Zeroizing<String>,
+    /// The files it was found in.
+    pub files: HashSet<PathBuf>,
+}
+
+/// What a search read of the AI tools.
+pub struct AiSecrets {
+    /// The secrets their files hold, by id. None without ids.
+    pub held: HashMap<String, Held>,
+    /// Every file of theirs.
+    pub files: Vec<AiFile>,
+    /// What found them, to check a file again.
+    pub searcher: Searcher,
+}
+
+/// Like [`scan_with`], with what taking a secret out of the AI files needs.
+pub fn search(
+    options: &ScanOptions,
+    fingerprinter: &Fingerprinter,
+    progress: &mut dyn FnMut(u64, u64),
+) -> (Exposed, AiSecrets) {
     let home = options.home.as_path();
     let everything = !options.ai_only;
     let wanted = |source: &Source| options.only.is_empty() || options.only.contains(source);
@@ -501,6 +539,7 @@ pub fn scan_with(
     left_out.add(&beyond);
     left_out.add(&discovery.left_out);
     let (ai_hits, ai_fakes) = ai::scan(&discovery.files, &searcher, progress);
+    let held = held(&ai_hits, options.ids.as_ref());
     hits.extend(ai_hits.into_iter().map(|hit| ai_hit(hit, home)));
     hits.retain(|hit| wanted(&hit.location.source));
     if let Some(day) = &options.since {
@@ -517,6 +556,7 @@ pub fn scan_with(
     });
     let ids = options.ids.as_ref();
     let mut exposures = group(hits, fingerprinter, &searcher.known, ids, home);
+    exposures.extend(kept_copies(options, fingerprinter));
     let found = exposures.len();
     exposures.retain_mut(|exposure| {
         let entry = exposure.id.as_ref().and_then(|id| options.ignored.get(id));
@@ -530,7 +570,7 @@ pub fn scan_with(
     let hidden = found - exposures.len();
     let roots = options.roots.iter().map(|root| display_path(root, home));
     let ai = ai_summary(&discovery, home);
-    Exposed {
+    let exposed = Exposed {
         score: score(&exposures),
         exposures,
         files: files + ai.files,
@@ -540,7 +580,74 @@ pub fn scan_with(
         ignored: hidden,
         skipped: left_out.counts(),
         skipped_paths: left_out.listed(home),
+    };
+    let secrets = AiSecrets {
+        held,
+        files: discovery.files,
+        searcher,
+    };
+    (exposed, secrets)
+}
+
+/// Each folder of copies that `--redact` kept holds secrets until it is deleted, whether or not a
+/// search would still know them.
+fn kept_copies(options: &ScanOptions, fingerprinter: &Fingerprinter) -> Vec<Exposure> {
+    let wanted = options.only.is_empty() || options.only.contains(&Source::KeptCopy);
+    let Some(copies) = options.copies.as_deref().filter(|_| wanted) else {
+        return Vec::new();
+    };
+    let entries = fs::read_dir(copies).into_iter().flatten().flatten();
+    let mut folders: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
+    folders.sort();
+    let kept = folders.into_iter().filter_map(|folder| {
+        let entries = fs::read_dir(&folder).ok()?.flatten();
+        let files = entries.filter(|entry| entry.file_name() != *redact::MANIFEST);
+        let files = files.count();
+        let path = display_path(&folder, &options.home);
+        let day = changed_on(&path, &options.home);
+        let old = options.since.as_ref().zip(day.as_ref());
+        if files == 0 || old.is_some_and(|(since, day)| day < since) {
+            return None;
+        }
+        let day = day.map_or_else(String::new, |day| format!(", from {day}"));
+        Some(Exposure {
+            fingerprint: fingerprinter.fingerprint(&path),
+            id: options.ids.as_ref().map(|ids| ignored::id(ids, &path)),
+            label: format!("Copies that envsift kept{day}"),
+            provider: None,
+            severity: Severity::High,
+            masked: plural(files, "file"),
+            revoke_url: None,
+            locations: vec![Location {
+                source: Source::KeptCopy,
+                path,
+                line: None,
+                seen: None,
+            }],
+            fixes: vec![FIX_KEPT_COPY.to_owned()],
+            in_use: Vec::new(),
+            action: FIX_KEPT_COPY.to_owned(),
+            ignored_on: None,
+        })
+    });
+    kept.collect()
+}
+
+/// The values the AI files hold, by id, and in which files.
+fn held(hits: &[AiHit], ids: Option<&Fingerprinter>) -> HashMap<String, Held> {
+    let mut held = HashMap::new();
+    let Some(ids) = ids else {
+        return held;
+    };
+    for hit in hits {
+        let id = ignored::id(ids, &hit.found.value);
+        let secret = held.entry(id).or_insert_with(|| Held {
+            value: Zeroizing::new(hit.found.value.clone()),
+            files: HashSet::new(),
+        });
+        secret.files.insert(hit.path.clone());
     }
+    held
 }
 
 /// Drops what was not seen or changed since `day`. A chat says when; other places go by the

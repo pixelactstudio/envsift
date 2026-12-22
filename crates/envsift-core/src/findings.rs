@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 
 pub use self::facts::{Fact, Facts};
 pub use self::score::{Totals, score};
-pub use self::values::{EXPIRY_WARNING_DAYS, is_builtin, is_public_secret, is_secret_like};
+pub use self::values::{
+    EXPIRY_WARNING_DAYS, is_builtin, is_public_secret, is_secret_like, is_shared_by_design,
+    place_for_secrets,
+};
 use crate::rules::Severity;
 
 /// Environments that other people use. A value from development must not work there.

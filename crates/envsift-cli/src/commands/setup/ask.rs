@@ -75,8 +75,10 @@ impl Prompter for Terminal {
         self.output.aside(&page);
         self.output.note("");
         let question = format!("Write these to {}?", plan.file);
+        let help = prompt::shown("↑↓ to move, enter to select");
         let answer = Select::new(&question, vec![WRITE, REVIEW, STOP])
             .without_filtering()
+            .with_help_message(&help)
             .prompt_skippable();
         Ok(match read(answer)? {
             Answer::Given(WRITE) => ReadyChoice::Write,
@@ -92,7 +94,7 @@ impl Prompter for Terminal {
         let message = format!("[{position}/{total}] {}", entry.item.name);
         let hidden = entry.hides_input();
         let is_random = hidden && can_be_random(&entry.item);
-        let help = help_text(entry, is_random);
+        let help = prompt::shown(&help_text(entry, is_random));
         let item = entry.item.clone();
         let doubted = Rc::new(RefCell::new(Zeroizing::new(String::new())));
         let validator = move |input: &str| -> Result<Validation, CustomUserError> {
@@ -148,10 +150,14 @@ impl Prompter for Terminal {
         self.output.note(&format!(
             "{count} more are blank; nothing says that the app needs them."
         ));
-        let options: Vec<String> = groups.iter().map(|group| group_line(plan, group)).collect();
+        let options: Vec<String> = groups
+            .iter()
+            .map(|group| prompt::shown(&group_line(plan, group)))
+            .collect();
+        let help = prompt::shown("space: pick · enter: go on · type to search");
         let mut prompt = MultiSelect::new("Fill in any of these now?", options)
             .with_page_size(GROUP_ROWS)
-            .with_help_message("space: pick · enter: go on · type to search");
+            .with_help_message(&help);
         call_it_skipped(&mut prompt.render_config);
         let answer = prompt
             .with_formatter(&|picked| format!("{} picked", picked.len()))

@@ -395,12 +395,15 @@ fn envsifts_own_files_look_empty() {
     fs::create_dir_all(&config).unwrap();
     fs::write(state.join("seal.key"), SEAL).unwrap();
     fs::write(config.join("identity.txt"), "the identity").unwrap();
+    // A copy that `exposed --redact` kept holds secrets too.
+    fs::create_dir_all(state.join("redacted/run")).unwrap();
+    fs::write(state.join("redacted/run/0.txt"), "what was taken out").unwrap();
     let (state, config) = (state.display(), config.display());
     let shown = repository.locked(&format!(
-        "ls -A {state} {config}; cat {state}/seal.key {config}/identity.txt; \
-         echo forged > {state}/seal.key"
+        "ls -A {state} {config}; cat {state}/seal.key {config}/identity.txt \
+         {state}/redacted/run/0.txt; echo forged > {state}/seal.key"
     ));
-    assert_hidden(&shown, &[SEAL, "the identity"]);
+    assert_hidden(&shown, &[SEAL, "the identity", "what was taken out"]);
     // Nothing to see is not the same as nothing there.
     let shown = repository.locked("$envsift agent log; $envsift agent resume");
     assert_eq!(shown.matches("the lock hides this").count(), 2, "{shown}");
@@ -467,6 +470,23 @@ fn values_from_the_terminal_stay_out() {
     assert!(stdout.contains("SOMETHING_ELSE=kept"), "{stdout}");
     assert!(!stdout.contains("ENVSIFT_INSIDE_"), "{stdout}");
     assert!(stderr.contains("API_TOKEN"), "{stderr}");
+}
+
+#[test]
+fn references_do_not_reach_the_shell_of_the_person() {
+    let repository = Repository::new();
+    // Next.js fills in references.
+    let package = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+    repository.project.write("package.json", package);
+    let env = "N=x${SHELL_SECRET}x\nM=${ENVSIFT_INSIDE_SHELL_SECRET}\nO=${FROM_AGENT}\n";
+    repository.project.write(".env.local", env);
+    let script = "FROM_AGENT=yes $envsift exec -- sh -c 'echo \"N:$N M:$M O:$O\"'";
+    let mut command = repository.command(script);
+    // The value of an env file stays out of the lock, whatever its name is in the shell.
+    command.env("SHELL_SECRET", &repository.production);
+    let (stdout, stderr) = run_expecting(&mut command, 0);
+    assert!(stderr.contains("SHELL_SECRET"), "{stderr}");
+    assert!(stdout.contains("N:xx M: O:yes"), "{stdout}");
 }
 
 // --------------------------------------------------------------------------------------------

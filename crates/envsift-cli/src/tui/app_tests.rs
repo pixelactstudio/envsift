@@ -506,10 +506,9 @@ fn draws_at_every_size_and_with_every_theme() {
 
 #[test]
 fn draws_only_ascii_where_nothing_else_arrives() {
-    let look = Look::new(Theme::plain());
-    let look = look.for_locale(&|name| (name == "LANG").then(|| "C".to_owned()));
-    every_picture(&shop(), Theme::plain(), &mut |name, driver| {
-        driver.app.look = look;
+    let locale = |name: &str| (name == "LANG").then(|| "C".to_owned());
+    let theme = Theme::detect(false, true, &locale);
+    every_picture(&shop(), theme, &mut |name, driver| {
         let screen = driver.screen();
         assert!(screen.is_ascii(), "{name}: {screen}");
     });
@@ -985,6 +984,21 @@ fn shows_what_keeps_agents_from_the_values() {
     }
     driver.press(KeyCode::End);
     assert!(driver.screen().contains("envsift agent init"));
+}
+
+#[test]
+fn looks_at_the_agents_again_after_a_run_and_a_changed_file() {
+    let look = Some(Effect::LookAtAgents);
+    let mut driver = Driver::opened(Theme::plain());
+    // The work looks by itself when it knows the repository.
+    assert_eq!(driver.receive(Msg::Reading), None);
+    driver.receive(Msg::Project(shop()));
+    assert_eq!(driver.receive(Msg::Reading), look);
+    assert_eq!(driver.receive(log()), None);
+    assert_eq!(driver.receive(asked("k3f9a", "node app.js")), None);
+    let run = entry("node pay.js", 0, Outcome::Ran, Some(0));
+    let logged = happened(approvals::Event::Logged(run));
+    assert_eq!(driver.receive(logged), look);
 }
 
 #[test]

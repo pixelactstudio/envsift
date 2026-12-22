@@ -53,6 +53,7 @@ const DEVICES = [
   { device: "desktop", viewport: { width: 1280, height: 800 }, touch: false },
   { device: "phone", viewport: { width: 390, height: 844 }, touch: true },
 ]
+const TABLET = { width: 820, height: 1180 }
 
 /** Saves a screenshot for review, then fails on sideways scrolling. */
 async function shoot(page: Page, name: string, fullPage = true) {
@@ -242,6 +243,43 @@ for (const { device, viewport, touch } of DEVICES) {
       expect(errors).toEqual([])
     })
   })
+}
+
+// Pages with pictures of the terminal app, at every size and in both themes.
+const PICTURED = [
+  { path: "/", pictures: 1 },
+  { path: "/cli", pictures: 5 },
+]
+const SIZES = [...DEVICES, { device: "tablet", viewport: TABLET }]
+
+for (const { path, pictures } of PICTURED) {
+  for (const theme of ["dark", "light"]) {
+    for (const { device, viewport } of SIZES) {
+      test(`${path} shows its pictures in ${theme} on a ${device}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport)
+        await page.addInitScript(
+          (value) => window.localStorage.setItem("envsift-theme", value),
+          theme
+        )
+        await page.goto(path)
+        await page.waitForLoadState("networkidle")
+
+        const shown = page.locator(`img[src$="-${theme}.webp"]`)
+        await expect(shown).toHaveCount(pictures)
+        // They load when they come into view.
+        for (const picture of await shown.all()) {
+          await picture.scrollIntoViewIfNeeded()
+          await expect(picture).toBeVisible()
+          await expect(picture).toHaveJSProperty("complete", true)
+          await expect(picture).not.toHaveJSProperty("naturalWidth", 0)
+        }
+        const slug = path.slice(1) || "home"
+        await shoot(page, `${slug}-pictures-${device}-${theme}`)
+      })
+    }
+  }
 }
 
 test.describe("light theme", () => {

@@ -195,6 +195,12 @@ does not look into the command: whoever can change `package.json` decides what `
 several patterns fit a variable, for example `API_*` and `API_TOKEN`, a command has to be on both
 lists.
 
+**A secret keeps its rules under another name.** An env file can put one value into another, as in
+`NOTE=${STRIPE_KEY}`. Then the rules for `STRIPE_KEY` count for `NOTE` too, and it gets the same
+fake key. A key goes only to hosts that the rules for both names allow. The question and
+the log name both: `NOTE (from STRIPE_KEY)`, and `env_describe` says `has the secret of STRIPE_KEY`.
+The same goes for a secret in your shell that an env file refers to.
+
 **Live keys** need approval whatever file they are in, because a plain `.env` often holds one. A key
 counts as live when its provider marks it (`sk_live_...`), when the value says `live_`, or when it
 is a secret and a part of its name is `LIVE`, `PROD` or `PRODUCTION`.
@@ -319,11 +325,13 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
 - **Changes to the policy** that give a key away (`hosts`, `sent_in`, `fake = false`) only count after
   `envsift agent trust`, like every looser rule.
 - **A key under another name.** The policy is about names, and an agent that can write to `.env` can
-  put any key under a name. So when `ACME_API_KEY` holds a Stripe key, `hosts` and `fake = false` for
-  `ACME_API_KEY` wait until you confirm that with `envsift agent approve`, once for every such key.
-  Until then the key stays fake and only goes to Stripe. A name that says whose key it is, such as
-  `STRIPE_SECRET_KEY`, needs no question. A list of `commands` belongs to the name only: it does not
-  follow a key to another name.
+  put any key under a name. So `hosts` and `fake = false` count at once only when the name in the
+  policy says whose key it is: `STRIPE_SECRET_KEY` or `"STRIPE_*"` for a Stripe key. In any other
+  case they wait until you confirm it, once for every such key, with `envsift agent approve`. That
+  is so for `ACME_API_KEY` with a Stripe key in it, and for a Stripe key in `ACME_STRIPE_KEY` when
+  your rule is for `"ACME_*"`. Until then the key stays fake and only goes to Stripe. A rule for
+  `"*"` is for every key, and a key that EnvSift does not recognize is what its name says. A list of
+  `commands` belongs to the name only: it does not follow a key to another name.
 
 Your own commands get real values, and so do programs that nobody can tell apart from them, such as a
 cron job or an editor. Agents are recognized by the variables they set and by their name: Claude
@@ -370,7 +378,7 @@ or 2024-11-05 are accepted). Its tools never return a value:
 
 | Tool            | What it does                                                                                                                                                             |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `env_describe`  | The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, kind, URL host) and the files that define them.            |
+| `env_describe`  | The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, URL host), whose secret it holds, and its files.           |
 | `env_missing`   | Variables that the code reads but that have no value, with the place in the code. The ones that the code cannot run without come first.                                  |
 | `run_with_env`  | Runs a command (argv array, or a string for the shell) with the values. Scrubbed stdout and stderr (64 KiB each), exit code, timeout 120 s by default and 600 s at most. |
 | `request_value` | Asks you, through the client's elicitation prompt, to enter a value. It is saved to the team file or `.env` (kept gitignored) and never returned to the agent.           |
@@ -416,10 +424,10 @@ ones.
 
 Every `exec` and `run_with_env` call, allowed or refused, appends one JSON line to
 `agent-log.jsonl` in envsift's state directory: time, `exec` or `mcp`, project path, environment,
-the names of the variables and which of them were fake, the command line with secrets replaced, who
-started it and whether that was in a lock, why it was allowed, the outcome (`ran`, `denied`,
-`not-granted`), the exit code, how many secrets were hidden in the output, and which hosts the keys
-were used for.
+the names of the variables (`NOTE (from API_KEY)` for one that has the secret of another in it) and
+which of them were fake, the command line with secrets replaced, who started it and whether that was
+in a lock, why it was allowed, the outcome (`ran`, `denied`, `not-granted`), the exit code, how many
+secrets were hidden in the output, and which hosts the keys were used for.
 
 ```sh
 envsift agent log --limit 20
@@ -446,7 +454,8 @@ time-limited human decision.
   that person by passing a flag, editing the policy, writing a grant file, opening a terminal of
   its own, playing the MCP client or claiming to be a CI job.
 - **A map of your secrets.** `envsift exposed` tells an agent how many secrets this machine holds
-  and of which kind, never where. `report --machine` and `guard allow` are refused to it.
+  and of which kind, never where. `report --machine`, `guard allow` and `exposed` with `--ignore`,
+  `--redact` or `--restore` are refused to it.
 - **Untraceable use.** The audit log records which environment and which variables each run
   received.
 

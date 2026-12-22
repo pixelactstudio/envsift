@@ -11,17 +11,16 @@ mod answers;
 mod defaults;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use ignore::WalkBuilder;
 use regex::{Match, Regex};
 use serde::Serialize;
 
 pub use self::answers::answered;
-use crate::scanner::{Language, MAX_FILE_BYTES, SKIP_DIRS, Usage, relative_path};
+use crate::scanner::{Language, MAX_FILE_BYTES, Usage, read};
 use crate::schema::constant_regex;
+use crate::tree::in_parallel;
 
 /// Folders with code that does not run when the app starts.
 const SKIPPED_FOLDERS: &[&str] = &[
@@ -48,6 +47,8 @@ const SKIPPED_NAMES: &[&str] = &[
     ".spec.",
     ".stories.",
     ".test.",
+    "dev-proxy",
+    "dev-server",
     "playwright",
     "seed",
     "vitest",
@@ -71,49 +72,64 @@ pub struct Need {
     /// Whether the app stops without it. False when a schema calls it optional, or when a schema
     /// or every read of it has a default.
     pub required: bool,
+    /// Whether a deployed app stops without it. Some schemas only ask for a name in production.
+    pub required_in_production: bool,
     /// File relative to the project root, with `/` separators.
     pub file: String,
     /// 1-based line.
     pub line: usize,
 }
 
-/// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` are
-/// those of a scan of `root`. A variable that one file requires and another calls optional is
-/// required, and what a schema says counts more than a default next to a read.
+/// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` and
+/// `files` come from a scan of `root`. A variable that one file requires and another calls
+/// optional is required, and what a schema says counts more than a default next to a read.
 pub fn find(
     root: &Path,
     usages: &[Usage],
+    files: &[String],
     names: &BTreeSet<String>,
     skipped: &[PathBuf],
 ) -> BTreeMap<String, Need> {
-    let mut files: BTreeSet<String> = usages
+    let settings = files.iter().filter(|path| is_settings_file(path));
+    let mut files: BTreeSet<&str> = usages
         .iter()
         .filter(|usage| names.contains(&usage.variable))
-        .map(|usage| usage.file.clone())
+        .map(|usage| usage.file.as_str())
         .collect();
-    files.extend(settings_files(root));
+    files.extend(settings.map(String::as_str));
+
+    let is_skipped = |file: &str| {
+        let path = root.join(file);
+        skipped.iter().any(|folder| path.starts_with(folder))
+    };
+    let files = files
+        .into_iter()
+        .filter(|file| runs_at_start(file) && !is_skipped(file));
+    let files: Vec<String> = files.map(str::to_owned).collect();
+    let found = in_parallel(&files, 0, |file| {
+        let bytes = read(&root.join(file), MAX_FILE_BYTES).ok()?;
+        Some(find_in_source(
+            file,
+            &String::from_utf8_lossy(&bytes),
+            names,
+        ))
+    });
+    let mut found: Vec<Need> = found.into_iter().flatten().collect();
+    // The first file that says something about a variable counts.
+    found.sort_by(|left, right| left.file.cmp(&right.file));
 
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
-    for file in files.iter().filter(|file| runs_at_start(file)) {
-        let path = root.join(file);
-        if skipped.iter().any(|folder| path.starts_with(folder)) {
-            continue;
-        }
-        let Ok(bytes) = fs::read(path) else {
-            continue;
-        };
-        for need in find_in_source(file, &String::from_utf8_lossy(&bytes), names) {
-            let known = needs.get(&need.variable);
-            if known.is_none_or(|known| need.required && !known.required) {
-                needs.insert(need.variable.clone(), need);
-            }
+    for need in found {
+        let strength = |need: &Need| (need.required, need.required_in_production);
+        let known = needs.get(&need.variable);
+        if known.is_none_or(|known| strength(&need) > strength(known)) {
+            needs.insert(need.variable.clone(), need);
         }
     }
     let is_open = |usage: &&Usage| {
-        let path = root.join(&usage.file);
         names.contains(&usage.variable)
             && !needs.contains_key(&usage.variable)
-            && !skipped.iter().any(|folder| path.starts_with(folder))
+            && !is_skipped(&usage.file)
     };
     let optional = defaults::find(root, usages.iter().filter(is_open));
     needs.extend(optional.into_iter().map(|it| (it.variable.clone(), it)));
@@ -146,42 +162,22 @@ pub fn find_in_source(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<N
         .map(|(variable, required, offset)| Need {
             variable,
             required,
+            required_in_production: required || is_required_in_production(text, offset),
             file: path.to_owned(),
             line: text[..offset].matches('\n').count() + 1,
         })
         .collect()
 }
 
-/// Files that may hold a schema without a direct mention of a variable, such as
+/// Whether a file may hold a schema without a direct mention of a variable, such as
 /// `z.object({...}).parse(process.env)`.
-fn settings_files(root: &Path) -> Vec<String> {
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .hidden(false)
-        .require_git(false)
-        .git_global(false)
-        .max_filesize(Some(MAX_FILE_BYTES))
-        .filter_entry(|entry| {
-            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            let name = entry.file_name().to_string_lossy();
-            entry.depth() == 0 || !is_dir || !SKIP_DIRS.contains(&name.as_ref())
-        });
-    builder
-        .build()
-        .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            SETTINGS_NAMES.iter().any(|part| name.contains(part))
-        })
-        .filter_map(|entry| relative_path(root, entry.path()))
-        .filter(|path| {
-            matches!(
-                Language::detect(path),
-                Some(Language::JavaScript | Language::TypeScript | Language::Python)
-            )
-        })
-        .collect()
+fn is_settings_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    SETTINGS_NAMES.iter().any(|part| name.contains(part))
+        && matches!(
+            Language::detect(path),
+            Some(Language::JavaScript | Language::TypeScript | Language::Python)
+        )
 }
 
 /// Whether the code in a file runs when the app starts. Tests, scripts and examples do not.
@@ -379,6 +375,30 @@ fn is_required(text: &str, entry: &str, follow: usize) -> Option<bool> {
     is_required(text, definition_text(&text[definition.end()..]), follow)
 }
 
+/// `NAME: process.env.NODE_ENV === "production" ? `, or the same with `!==`.
+static JS_PRODUCTION: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"^[A-Z][A-Z0-9_]*["']?\s*:\s*[\w.]*\bNODE_ENV\s*"#,
+        r#"(?:(?P<not>!)|=)==?\s*["']production["']\s*\?"#,
+    ))
+});
+
+/// Whether the schema entry at `at` refuses a missing value in production:
+/// `process.env.NODE_ENV === "production" ? z.string() : z.string().optional()`.
+fn is_required_in_production(text: &str, at: usize) -> bool {
+    let Some(captures) = JS_PRODUCTION.captures(&text[at..]) else {
+        return false;
+    };
+    let entry = entry_text(&text[at + captures[0].len()..]);
+    let first = text_until(entry, ':');
+    let branch = if captures.name("not").is_some() {
+        entry[first.len()..].trim_start_matches(':')
+    } else {
+        first
+    };
+    is_required(text, branch, MAX_NAMED) == Some(true)
+}
+
 /// The rest of a top-level definition: up to the next line that starts a new statement.
 fn definition_text(text: &str) -> &str {
     let goes_on = |c: char| c.is_whitespace() || ".)]}?:".contains(c);
@@ -391,6 +411,11 @@ fn definition_text(text: &str) -> &str {
 
 /// An object entry: up to the comma or bracket that ends it, outside strings and comments.
 fn entry_text(text: &str) -> &str {
+    text_until(text, ',')
+}
+
+/// The text up to `end` or a closing bracket, outside brackets, strings and comments.
+fn text_until(text: &str, end: char) -> &str {
     let mut depth = 0_usize;
     let mut quote = None;
     let mut chars = text.char_indices().peekable();
@@ -414,7 +439,7 @@ fn entry_text(text: &str) -> &str {
                 while chars.next_if(|(_, next)| *next != '\n').is_some() {}
             }
             '(' | '[' | '{' => depth += 1,
-            ',' if depth == 0 => return &text[..at],
+            _ if c == end && depth == 0 => return &text[..at],
             ')' | ']' | '}' => {
                 if depth == 0 {
                     return &text[..at];
@@ -525,6 +550,8 @@ fn settings_class(text: &str, at: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::scanner::{ScanOptions, scan};
 
@@ -707,6 +734,18 @@ export const env = createEnv({
                 "REGION?11"
             ]
         );
+        // Only a deployed app needs it.
+        let production = |text: &str| {
+            let needs = find_in_source("src/env.mjs", text, &names(&["AUTH_SECRET"]));
+            (needs[0].required, needs[0].required_in_production)
+        };
+        assert_eq!(production(text), (false, true));
+        let text = text.replace("=== 'production'", "!== 'production'");
+        assert_eq!(production(&text), (false, false));
+        let turned = text.replace(".min(1)\n", ".min(1).optional()\n");
+        let turned = turned.replace(": z.string().min(1).optional()", ": z.string({ a: 1 })");
+        assert_eq!(production(&turned), (false, true));
+
         let joi = "Joi.object({\n  PORT: Joi.number(),\n  KEY: Joi.string().required(),\n})\
                    .validate(process.env)\n";
         assert_eq!(found("env.js", joi, &["PORT", "KEY"]), ["PORT?2", "KEY!3"]);
@@ -803,8 +842,8 @@ export const env = createEnv({
             "PORT",
             "HOST",
         ]);
-        let usages = scan(root, &ScanOptions::default()).unwrap().usages;
-        let needs = find(root, &usages, &wanted, &[]);
+        let scanned = scan(root, &ScanOptions::default()).unwrap();
+        let needs = find(root, &scanned.usages, &scanned.files, &wanted, &[]);
         let found: Vec<(&str, &str, bool)> = needs
             .values()
             .map(|need| (need.variable.as_str(), need.file.as_str(), need.required))

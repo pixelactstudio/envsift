@@ -18,6 +18,7 @@ use std::path::Path;
 
 use clap::Args;
 use envsift_core::automatic;
+use envsift_core::envfiles::EnvFile;
 use serde::Serialize;
 
 use self::commands::Place;
@@ -107,6 +108,9 @@ pub struct Report {
     pub errors: Vec<NotChecked>,
     /// What people should know about the answers.
     pub notes: Vec<String>,
+    /// Whether the project has an example file, where people can mark a name as optional.
+    #[serde(skip)]
+    pub has_example: bool,
 }
 
 /// One environment of an app on a platform.
@@ -130,6 +134,8 @@ pub struct Drift {
     pub missing: Vec<String>,
     /// Those of `missing` that the app does not start without.
     pub needed_to_start: Vec<String>,
+    /// Those of `missing` that the code only names, in a way that EnvSift does not know.
+    pub named_in_code: Vec<String>,
     /// Not on the platform either, but the app can do without them.
     pub optional: Vec<String>,
     /// On the platform, unknown to the repository.
@@ -198,7 +204,10 @@ pub fn collect(
         environment: request.environment,
     };
     let links = links::find(project, &here, &lookup, request.providers);
-    let mut report = Report::default();
+    let mut report = Report {
+        has_example: workspace.env_files.iter().any(EnvFile::is_example),
+        ..Report::default()
+    };
     for &provider in request.providers {
         if !links.iter().any(|link| link.provider == provider) {
             report.errors.push(NotChecked {
@@ -242,6 +251,9 @@ pub fn collect(
             Ok(platform) => {
                 let found = compare(project, link, target, &platform, &wanted, &here);
                 report.providers.extend(found);
+                // Several platforms can run the same app.
+                let note = wanted.note.filter(|note| !report.notes.contains(note));
+                report.notes.extend(note);
                 report.notes.extend(platform.notes);
                 let errors = platform.errors.into_iter().map(problem);
                 report.errors.extend(errors);
@@ -259,10 +271,14 @@ struct Wanted {
     names: BTreeSet<String>,
     /// Those that the app does not start without.
     to_start: BTreeSet<String>,
+    /// Those that the code only names, in a way that the scanner does not know.
+    named: BTreeSet<String>,
     /// Further names, which the app can do without.
     optional: BTreeSet<String>,
     /// Those that GitHub keeps as variables, not as secrets.
     variables: BTreeSet<String>,
+    /// What to know about where the names come from.
+    note: Option<String>,
 }
 
 impl Wanted {
@@ -276,10 +292,24 @@ impl Wanted {
             });
         }
         let needed = Needed::read(&project.inventory, link.app)?;
+        let note = needed.is_unread.then(|| {
+            let place = match link.label() {
+                "." => String::new(),
+                app => format!(" in {app}"),
+            };
+            let result = if needed.required.is_empty() && needed.optional.is_empty() {
+                "nothing is known to be missing"
+            } else {
+                "the names come from the example file"
+            };
+            format!("No code that reads variables was found{place}, so {result}")
+        });
         let mut wanted = Self {
             names: needed.required,
             to_start: needed.to_start,
+            named: needed.named,
             optional: needed.optional,
+            note,
             ..Self::default()
         };
         for names in [&mut wanted.names, &mut wanted.optional] {
@@ -316,6 +346,8 @@ fn compare(
             names.difference(&environment.names).cloned().collect()
         };
         let all = missing(&wanted.names);
+        let by_word = all.iter().filter(|&name| wanted.named.contains(name));
+        let by_word = by_word.cloned().collect();
         let is_urgent = |name: &&String| wanted.to_start.contains(*name);
         let (urgent, others): (Vec<&String>, Vec<&String>) = all.iter().partition(is_urgent);
         // What the app does not start without comes first.
@@ -341,6 +373,7 @@ fn compare(
             commands: commands.collect(),
             extra: unknown.intersection(&environment.names).cloned().collect(),
             needed_to_start: urgent.into_iter().cloned().collect(),
+            named_in_code: by_word,
             optional: missing(&wanted.optional),
             missing: all,
         }

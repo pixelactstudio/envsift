@@ -446,6 +446,72 @@ fn takes_values_from_another_file() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("nope.env"));
 }
 
+/// An app that takes all but one of its values from two files.
+fn with_values_in_two_files() -> Project {
+    let project = Project::empty();
+    project.write(
+        "package.json",
+        r#"{ "dependencies": { "next": "16.0.0" } }"#,
+    );
+    project.write(".env.example", "API_URL=\nAPP_TOKEN=\nREGION=\n");
+    project.write("mail.js", "send(process.env.MAIL_KEY);\n");
+    project.write(".env.local", "API_URL=http://localhost:1\nMAIL_KEY=m\n");
+    project.write(".env", "API_URL=http://localhost:2\nREGION=eu\n");
+    project
+}
+
+#[test]
+fn a_named_file_gets_no_copy_that_nobody_asked_for() {
+    let project = with_values_in_two_files();
+    project.write(
+        ".env.local",
+        "API_URL=http://localhost:1\nAPP_TOKEN=t\nREGION=us\n",
+    );
+    let args = ["--yes", "--out", "new.env"];
+    let nothing = report(&project, &args, 0);
+    assert_eq!(nothing["file"], json!("new.env"));
+    assert_eq!(nothing["written"], json!(false));
+    assert_eq!(nothing["filled"], json!([]));
+    assert_eq!(nothing["keptIn"], json!([".env.local"]));
+    let run = output(project.envsift().arg("setup").args(args), 0);
+    let printed = describe(&run);
+    let expected = "Nothing written to new.env: .env.local has every value the app needs.";
+    assert!(printed.contains(expected), "{printed}");
+    let copy = "envsift setup --out new.env --from .env.local";
+    assert!(printed.contains(copy), "{printed}");
+    assert!(!project.root.join("new.env").exists());
+
+    // The file that `setup` writes comes first.
+    let own = report(&project, &["--yes"], 0);
+    assert_eq!(own["keptIn"], json!([".env", ".env.local"]));
+}
+
+#[test]
+fn a_named_file_says_where_the_rest_is() {
+    let project = with_values_in_two_files();
+    let args = ["--yes", "--out", "new.env"];
+    let missing = report(&project, &args, 1);
+    assert_eq!(names(&missing["missing"]), ["APP_TOKEN"]);
+    assert_eq!(missing["written"], json!(false));
+    assert_eq!(missing["keptIn"], json!([".env.local", ".env"]));
+    let run = output(project.envsift().arg("setup").args(args), 1);
+    let printed = describe(&run);
+    let expected = "Nothing written to new.env: .env.local and .env have 2 of the values.";
+    assert!(printed.contains(expected), "{printed}");
+    assert!(!project.root.join("new.env").exists());
+
+    // The command that it names, with the file that wins first.
+    let copy = "envsift setup --out new.env --from .env.local --from .env";
+    assert!(printed.contains(copy), "{printed}");
+    let mut command = project.envsift();
+    command.args(copy.split(' ').skip(1)).arg("--yes");
+    let run = output(&mut command, 1);
+    assert!(!describe(&run).contains("of the values"), "{run:?}");
+    let expected = "API_URL=http://localhost:1\nREGION=eu\nMAIL_KEY=m\n";
+    assert_eq!(project.read("new.env"), expected);
+    assert!(project.read(".gitignore").contains("/new.env\n"));
+}
+
 #[test]
 fn only_limits_the_run_to_some_variables() {
     let project = Project::empty();

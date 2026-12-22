@@ -76,7 +76,8 @@ These flags work with every command, before or after the command name:
 | `-V`, `--version` | Print the version.                                           |
 
 Data goes to stdout and messages (warnings, hints, errors) go to stderr, so `--json` output can
-be piped safely. Piped output is never shortened; in a terminal tables fit its width.
+be piped safely. Piped output is never shortened; in a terminal tables fit its width. In a terminal
+whose locale is not a UTF-8 one, such as `C`, signs and lines are ASCII characters.
 
 With `--json` an error is a JSON document too, next to the message on stderr:
 
@@ -128,12 +129,20 @@ also after another name, with `-` or `_`, or without the first dot: `.env.stagin
 `.env-template`, `env.example`. Links count when they lead to a file in the same
 repository. Dependency and build folders, and encrypted copies such as `.env.age`, are skipped.
 
-Values are read the way dotenv reads them, which most apps use to load their files:
+`exec`, `why`, `setup`, the app and the MCP tools read values the way the library does that loads
+the files of your app: `@next/env`, Vite, dotenv with or without dotenv-expand, Expo, Nuxt, Bun,
+Wrangler, python-dotenv, Docker Compose, the Ruby gem, godotenv, or the loaders of Laravel and
+Symfony. That decides where a value ends, which escapes count, and whether `${NAME}` is filled in,
+from which files and in which order. The commands in `$(...)`, which some of them run, are never
+run and stay as text. When nothing in the project says which library it is, `exec` and `why` tell
+you about values that these libraries do not agree on.
+
+Everything else, such as `send` and team mode, reads a file like dotenv:
 
 - Quotes are `"`, `'` or backticks. A quoted value can have several lines. Only a comment may
   follow the closing quote.
-- Without quotes, the value ends at the first `#`: `KEY=abc#def` is `abc`. Docker Compose and shells
-  keep `abc#def`, so EnvSift warns about it. Put such values in quotes.
+- Without quotes, the value ends at the first `#`: `KEY=abc#def` is `abc`. Docker Compose, Python,
+  Go and shells keep `abc#def`, so EnvSift warns about it. Put such values in quotes.
 - In double quotes, `\n` and `\r` are line breaks. Other backslashes stay as they are, so `\"`
   keeps its backslash.
 - `export KEY=value` and `KEY: value` work too.
@@ -345,6 +354,11 @@ you saw the plan, nothing is written.
 | `--dry-run`         | Show every change and make none.                            |
 | `--yes`             | Make the changes that only add names. The others still ask. |
 | `--app <NAME\|DIR>` | Look at one app of the repository, by name or folder.       |
+
+A file such as `.env.development` can be in git on purpose. When it holds the key of a provider and
+git does not ignore it, `gitignore` asks about that file by itself, also with `--yes`, and says
+where the key belongs. When git already has the file, `report` says what to do and `fix` leaves it
+alone.
 
 AI agents can run `envsift fix --yes`: it only adds names. Everything else is refused for them, and
 without a terminal it is left for later.
@@ -631,8 +645,9 @@ envsift exec [--env <NAME>] [-i <FILE>] [--raw] [--fake-keys] -- <COMMAND>...
 ```
 
 Runs a command with the values of an environment (team mode first, else the project's `.env*`
-files in the framework's load order). Nothing is written to disk. `envsift run` is another name
-for it.
+files in the framework's load order, [read like the app reads them](#env-files)). Nothing is
+written to disk. `envsift run` is another name for it. A variable of the files counts more than one
+of your shell, also where another value refers to it as `${NAME}`.
 
 The policy in `.envsift/agent.toml` decides whether the environment may be used. Protected
 environments and live keys need approval: in your terminal you are asked right away, a command
@@ -849,12 +864,15 @@ not for one package.
 ```text
 envsift exposed [--ai] [--roots <DIR>...] [--no-history] [--only <KIND>...] [--since <DAY>]
                 [--ignore <ID>...] [--no-ignore]
+envsift exposed --redact <ID>...
+envsift exposed --restore <DIR>
 ```
 
 Has your AI already seen your secrets? An offline scan of this machine that answers that and
 finds the other places secrets lie around. It changes nothing but its own list of ignored
-secrets. Values are only ever shown masked: of a key in a provider's format, at most its first
-four and last three characters; of a password or a private key, nothing.
+secrets, unless you ask it to take a secret out of your AI chats. Values are only ever shown
+masked: of a key in a provider's format, at most its first four and last three characters; of a
+password or a private key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
 Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
@@ -892,12 +910,31 @@ sees everything in their own terminal.
 | `--since <DAY>`    | Only report what was seen or changed since a day: `2026-11-03`, or `7d`. Chats say when; other places go by the file's date.                               |
 | `--ignore <ID>...` | Leave secrets out from now on, by the id each has in the result. Refused to AI agents.                                                                     |
 | `--no-ignore`      | Report the ignored secrets too.                                                                                                                            |
+| `--redact <ID>...` | Take secrets out of the chats and file copies of your AI tools. Asks first. Refused to AI agents.                                                          |
+| `--restore <DIR>`  | Put back what `--redact` took out, from the folder of its copies. Asks first. Refused to AI agents.                                                        |
 
 **Ignoring.** An id is made from the value with a salt of your machine, so the list in envsift's
 config folder (`ignored-secrets`) does not say what the values are. Delete a line there to see
 that secret again. An ignored secret is listed again when an env file still holds it and an AI
 tool's chat of a later day has it (a chat without dates goes by its file). `report --machine` and
 the app leave ignored secrets out too, and say how many.
+
+**Taking a secret out of AI chats.** Rotate it first: the provider of the model already has it,
+and only a new key makes the old one useless. Then `--redact <id>` shows which files hold it and
+how often, and asks before it writes `*` over each copy. It keeps a private copy of every file it
+changes, in envsift's state folder, and prints the command that puts them back. Those copies still
+hold the secret: delete them when you are sure. Until you do, every `exposed` lists them.
+
+- Do it before the new value goes into your env files. A password that no env file holds any more
+  is often not recognised.
+- Chats, logs and file copies are changed. A file keeps its length and the time it was last
+  changed, so a tool goes on adding to it, and rewinding to an earlier copy of a file writes the
+  `*` back.
+- Configs, saved approvals and databases (such as the chat stores of Cursor and VS Code) are left
+  alone and named: change them in the tool.
+- A file that changed since it was read, or that a running program has open, is left alone and
+  named. Close your AI tools first.
+- It works only in a terminal: there is no flag that says yes.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
@@ -980,10 +1017,20 @@ envsift panic done <VARIABLE>...
 For when an `.env` file was committed. Finds every env file (`.env*`, `*.env`, `.dev.vars*`) ever
 committed on any ref or stash, including on branches that were merged and in merge commits, lists
 the commits, authors and dates and the secrets in those blobs, prints the commands to purge them
-(`git filter-repo`, force-push, what collaborators must do), warning first when there are stashes,
-which a rewrite can delete, then walks you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
-shallow clone lacks older commits: `panic` says so instead of calling the history clean. It never
-fetches, so for a partial clone it says how many versions it could not read, and how to get them.
+(`git filter-repo` or BFG, force-push, what collaborators must do), warning first when there are
+stashes, which the steps can delete, then walks you through a rotation checklist with revoke links.
+Progress is saved in `.envsift/panic-state.json` (gitignored). A shallow clone lacks older commits:
+`panic` says so instead of calling the history clean. It never fetches, so for a partial clone it
+says how many versions it could not read, and how to get them.
+
+The purge commands rewrite a throwaway clone next to the repository (`<name>-purge.git`), so your
+uncommitted work and env files stay where they are. When a remote has the files, the clone is of
+the remote and is force-pushed back to it. Push work that is only here first, ask everyone not to
+push until you are done (the force-push overwrites what they push), and take the protection off a
+protected branch, then clone again. When several remotes have the files, each is cleaned from a
+clone of its own; when only a tag leads to them, only `origin` (or the one remote) is, and `panic`
+names the others to check. When nothing was pushed, the clone is of your folder and its branches
+and tags are fetched back: run `git reset` in any other worktree that `panic` names.
 
 For each file it also says, from this clone alone, which remote branches (as of the last fetch),
 tags and local branches still lead to it, which of them still have a secret in their files, and
@@ -1056,6 +1103,10 @@ have a `.env` with harmless values in git on purpose. When your framework loads 
 it, such as `.env.local`, the values go there, and `setup` says so. Otherwise it asks first; with
 `--yes` it writes nothing and exits with 1, unless `--out` names the file.
 
+**`--out` copies no values that nobody asked for.** What the app takes from another file already,
+such as `.env.local`, can be a secret. So `setup --out new.env` does not write it, and says which
+file has it. `envsift setup --out new.env --from .env.local` writes a full copy.
+
 **In a repository with several apps**, `envsift setup` fills in the example file of the folder you
 are in. At the root of a repository where each app has its own, it asks which ones to set up.
 `--app web` picks one from anywhere, by name or folder, and `--all` takes every folder with an
@@ -1126,13 +1177,14 @@ SESSION_SECRET= # @generate hex:32
 Exit codes: 0; 1 when a value the app needs is still missing, when the file is in git and nobody can
 be asked, or when `--check` finds a service that does not answer; 2 for bad input; 3 for errors.
 
-`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
-reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks }`. `source` is
-`file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`. `example` is `null`
-without an example file, `standIns` are values that are no real keys, and `unlisted` are names that
-the code needs and no example file has. When the file is in git and nothing was written, `error` has
-`{ kind: "in_git", message, why, next }`. With `--all` or several `--app`, there is one such object
-per env file in `{ files: [...] }`.
+`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, keptIn,
+missing: [{ name, reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks
+}`. `source` is `file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`.
+`example` is `null` without an example file, `keptIn` are the files that have the values in `kept`,
+`standIns` are values that are no real keys, and `unlisted` are names that the code needs and no
+example file has. When the file is in git and nothing was written, `error` has `{ kind: "in_git",
+message, why, next }`. With `--all` or several `--app`, there is one such object per env file in `{
+files: [...] }`.
 
 ```sh
 envsift setup --app web
@@ -1168,9 +1220,23 @@ a token, or a link. A flag says that a platform has to answer.
 
 A name is _missing_ when an example file lists it and the code that runs in the app reads it, or
 when the app does not start without it. Those of the second kind come first in the commands. The
-code of an app is its own and that of the packages it uses, without tests, scripts and stories.
-Without an example file every name that this code reads counts, and when envsift finds no read at
-all, every name in the example file of the app. Names that the platform sets itself never do.
+code of an app is its own and that of the packages it uses, without tests, scripts and stories. When
+an app has an example file of its own, one further up only counts for names that the app's own code
+reads. Without an example file every name that this code reads counts, and when envsift finds no
+read at all, every name in the example file of the app. A note says so then, or that nothing is
+known. Names that the platform sets itself never do.
+
+Some apps read their variables through a function of their own, such as `getEnv("JWT_SECRET")`. A
+name from the app's own example file that its code only has as a word counts as missing too. Nobody
+can tell whether it is a read, so the page lists these names in a line of their own: "Named in the
+code, not read in a way EnvSift knows". Comments, docs, tests and config files do not count.
+
+A schema that asks for a name in production only, as in
+`process.env.NODE_ENV === "production" ? z.string() : z.string().optional()`, makes it one that the
+app does not start without.
+
+EnvSift cannot tell which feature an app is used with. When it asks for a name that you do not need,
+write `# optional` above it in the example file.
 
 A name that the code can do without is not missing. It is _optional_ (see
 [`envsift scan`](#envsift-scan)), the code asks first whether it is there, as in
@@ -1196,11 +1262,11 @@ one, or a part of it such as one Worker, gave no answer. The other answers are s
 that is not deployed yet is a note.
 
 `--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
-neededToStart, optional, extra, commands }], notChecked: [{ provider, app, foundIn, reason }],
-errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
+neededToStart, namedInCode, optional, extra, commands }], notChecked: [{ provider, app, foundIn,
+reason }], errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
 `notChecked`. `names` is a count, `neededToStart` lists those of `missing` that the app does not
-start without, and `commands` add what is `missing`. Where a command needs the value, it has
-`<value>`.
+start without, `namedInCode` those that the code only has as a word, and `commands` add what is
+`missing`. Where a command needs the value, it has `<value>`.
 
 ```sh
 VERCEL_TOKEN=<your-token> envsift drift --vercel --env production

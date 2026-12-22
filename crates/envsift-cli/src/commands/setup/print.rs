@@ -1,7 +1,7 @@
 //! What `envsift setup` prints, and the same result as JSON. Names and sources only: a value is
 //! shown when [`Entry::shown`](super::plan::Entry::shown) says that everybody may read it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use envsift_core::quote::quote_name;
 use envsift_core::schema::service_word;
@@ -39,6 +39,11 @@ pub struct SetupReport {
     filled: Vec<Filled>,
     /// Variables that had a value already.
     kept: Vec<String>,
+    /// The files that have these values: the one to write, then the strongest first.
+    kept_in: Vec<String>,
+    /// How many of them are not in the file to write.
+    #[serde(skip)]
+    elsewhere: usize,
     /// Variables the app needs that have no value yet.
     missing: Vec<Missing>,
     /// Variables left blank that nothing says the app needs.
@@ -96,6 +101,8 @@ impl SetupReport {
             written: !session.filled.is_empty(),
             filled: Vec::new(),
             kept: Vec::new(),
+            kept_in: Vec::new(),
+            elsewhere: 0,
             missing: Vec::new(),
             skipped: Vec::new(),
             stand_ins: Vec::new(),
@@ -104,6 +111,7 @@ impl SetupReport {
             checks,
             error: None,
         };
+        let mut holders: BTreeSet<&str> = BTreeSet::new();
         for (at, entry) in plan.entries.iter().enumerate() {
             let name = entry.item.name.clone();
             let would_fill = entry
@@ -119,11 +127,14 @@ impl SetupReport {
                 continue;
             }
             if session.found.contains_key(&at) {
+                holders.insert(&plan.file);
                 report.kept.push(name);
                 continue;
             }
             match &entry.state {
-                State::Set(_) => {
+                State::Set(file) => {
+                    holders.insert(file);
+                    report.elsewhere += usize::from(*file != plan.file);
                     if entry.is_stand_in {
                         report.stand_ins.push(name.clone());
                     }
@@ -138,6 +149,10 @@ impl SetupReport {
                 State::Optional => report.skipped.push(name),
             }
         }
+        let others = plan.files.iter().filter(|file| **file != plan.file);
+        let files = std::iter::once(&plan.file).chain(others);
+        let files = files.filter(|file| holders.contains(file.as_str()));
+        report.kept_in = files.cloned().collect();
         report
     }
 
@@ -169,6 +184,7 @@ impl SetupReport {
     pub fn page(&self, plan: &Plan, session: &Session<'_>) -> Page {
         let mut page = Page::new();
         let written = plural(self.filled.len(), "value");
+        let elsewhere = self.elsewhere(plan);
         if self.dry_run && self.filled.is_empty() {
             page.line(format!("Nothing to write to {}.", self.file));
         } else if self.dry_run {
@@ -188,18 +204,59 @@ impl SetupReport {
             );
         } else if self.missing.is_empty() && self.kept.is_empty() {
             page.line(format!("Nothing to write to {}.", self.file));
-        } else if self.missing.is_empty() {
+        } else if self.missing.is_empty() && elsewhere.is_none() {
+            let files = holding(&self.kept_in);
             page.line(
                 mark(Tone::Good)
-                    + format!(" {} has every value the app needs", self.file)
+                    + format!(" {files} every value the app needs")
                     + dim(format!("  {} set", self.kept.len())),
             );
+        }
+        if let Some(elsewhere) = elsewhere {
+            page.line(elsewhere);
         }
         self.add_missing(&mut page);
         self.add_stand_ins(&mut page);
         self.add_skipped(&mut page, plan, session);
         self.add_checks(&mut page);
         page
+    }
+
+    /// The files with values that are not in the file that the person named.
+    fn other_files(&self, plan: &Plan) -> Vec<String> {
+        let others = self.kept_in.iter().filter(|file| **file != self.file);
+        others.filter(|_| plan.is_named).cloned().collect()
+    }
+
+    /// What the file that the person named does not have, because the app takes it from other ones.
+    /// Those can be secrets, so nobody gets a copy without asking for one.
+    fn elsewhere(&self, plan: &Plan) -> Option<String> {
+        let others = self.other_files(plan);
+        if others.is_empty() {
+            return None;
+        }
+        let is_all = self.filled.is_empty() && self.missing.is_empty();
+        let what = if is_all && self.elsewhere == self.kept.len() {
+            "every value the app needs".to_owned()
+        } else {
+            format!("{} of the values", self.elsewhere)
+        };
+        let text = format!("{} {what}.", holding(&others));
+        Some(if self.written || self.dry_run {
+            text
+        } else {
+            format!("Nothing written to {}: {text}", self.file)
+        })
+    }
+
+    /// The command that also writes those values into the file that the person named.
+    fn copy_command(&self, plan: &Plan) -> Option<String> {
+        let others = self.other_files(plan);
+        let mut command = plan.command.clone().filter(|_| !others.is_empty())?;
+        for file in others {
+            command = format!("{command} --from {}", quote_name(&file)?);
+        }
+        Some(command)
     }
 
     /// Whether the person stopped before anything was written.
@@ -311,6 +368,10 @@ impl SetupReport {
         } else if !self.stand_ins.is_empty() {
             out.next_step(command, "asks for your own keys");
         }
+        if let Some(copy) = self.copy_command(plan).filter(|_| !session.stopped) {
+            let what = format!("copies the values to {} too", self.file);
+            out.next_step(&copy, &what);
+        }
         let first = groups(plan)
             .into_iter()
             .flat_map(|group| group.entries)
@@ -324,6 +385,12 @@ impl SetupReport {
             }
         }
     }
+}
+
+/// `.env has`, or `.env.local and .env have`.
+fn holding(files: &[String]) -> String {
+    let has = if files.len() == 1 { "has" } else { "have" };
+    format!("{} {has}", files.join(" and "))
 }
 
 /// The proposals at `positions`, one per row.

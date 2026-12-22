@@ -211,6 +211,40 @@ fn shown_commands_do_what_they_say_and_nothing_else() {
 }
 
 #[test]
+fn a_person_decides_about_files_that_a_team_can_share() {
+    let project = Project::empty();
+    let shared = "apps/worker/.env.development";
+    let key = format!("STRIPE_SECRET_KEY={}\nPORT=1\n", fake_token("sk_test_"));
+    project.write(shared, &key);
+    project.write("apps/api/.env.development", "PORT=1\n");
+    project.write(".env", "PORT=1\n");
+    project.git(&["init", "--quiet"]);
+    let (root, fixes) = planned(&project, &[FixKind::Gitignore]);
+    let expected = [
+        "Keep .env out of git",
+        "Keep apps/worker/.env.development out of git",
+    ];
+    assert_eq!(titles(&fixes), expected);
+    assert!(fixes[0].is_safe);
+    assert!(!fixes[1].is_safe);
+    assert_eq!(fixes[1].names, ["STRIPE_SECRET_KEY"]);
+    let warning = fixes[1].warning.as_deref().unwrap();
+    assert!(warning.contains(&format!("{shared}.local")), "{warning}");
+
+    stdout(project.envsift().args(["fix", "--yes"]), 0);
+    assert_eq!(project.read(".gitignore"), "/.env\n");
+    apply(&root, &fixes[1]).unwrap();
+    let ignored = format!("/.env\n/{shared}\n");
+    assert_eq!(project.read(".gitignore"), ignored);
+
+    // A file that is in git already is not ignored on the side.
+    project.write(".gitignore", "/.env\n");
+    project.git(&["add", shared]);
+    let (_, fixes) = planned(&project, &[FixKind::Gitignore, FixKind::Git]);
+    assert_eq!(titles(&fixes), [""; 0]);
+}
+
+#[test]
 fn agents_may_only_add_names() {
     let (project, _) = broken();
     let env = project.read("apps/web/.env");

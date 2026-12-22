@@ -409,10 +409,10 @@ fn parse_log(log: &[u8]) -> Vec<(Commit, Vec<Changed>)> {
     commits
 }
 
-/// `git filter-repo` command that removes the paths from every commit. `None` when a path cannot
-/// be part of a command.
+/// What follows `git` to remove the paths from every commit of a throwaway clone. `None` when a
+/// path cannot be part of a command.
 pub fn filter_repo_command(paths: &[String]) -> Option<String> {
-    let mut command = "git filter-repo --invert-paths".to_owned();
+    let mut command = "filter-repo --force --invert-paths".to_owned();
     for path in paths {
         command.push(' ');
         command.push_str(&option("--path", path)?);
@@ -493,14 +493,15 @@ mod tests {
         };
         let quote = if cfg!(windows) { '"' } else { '\'' };
         let expected = format!(
-            "git filter-repo --invert-paths --path .env --path {quote}apps/x y/.env.local{quote}"
+            "filter-repo --force --invert-paths --path .env --path \
+             {quote}apps/x y/.env.local{quote}"
         );
         let bfg = format!("bfg --delete-files {quote}{{.env,.env.local}}{quote}");
         let expected = (Some(expected), Some(bfg));
         assert_eq!(commands(&[".env", "apps/x y/.env.local"]), expected);
 
         let (filter, bfg) = commands(&["-rf/-x.env"]);
-        let expected = "git filter-repo --invert-paths --path=-rf/-x.env";
+        let expected = "filter-repo --force --invert-paths --path=-rf/-x.env";
         assert_eq!(filter.as_deref(), Some(expected));
         assert_eq!(bfg.as_deref(), Some("bfg --delete-files=-x.env"));
 

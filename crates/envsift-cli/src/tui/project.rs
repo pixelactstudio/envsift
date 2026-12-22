@@ -15,7 +15,7 @@ use envsift_core::inventory::{Inventory, Status};
 use envsift_core::rules::{Severity, known_var, rules};
 use envsift_core::scanner::{ScanOptions, ScanResult, Scope, UsageContext, scan};
 use envsift_core::schema::{self, SchemaItem};
-use envsift_core::shape::{Shape, shape};
+use envsift_core::shape::{Shape, shape_among};
 use envsift_core::time::now_unix;
 use envsift_core::workspace::{App, Workspace};
 
@@ -559,13 +559,15 @@ impl Variables {
     }
 
     fn add_values(&mut self, workspace: &Workspace, position: usize, app: &App) {
+        let values = workspace.values_of(app, None, &process_env);
         for found in workspace.variables_of(app, None) {
             let entry = found.entry;
+            let value = values.get(&entry.key).unwrap_or(&entry.value);
             let overridden = found.overridden.iter();
             let in_app = self.get(&entry.key).apps.entry(position).or_default();
             in_app.value = Some(Value {
-                shape: shape(&entry.key, &entry.value),
-                is_secret: is_secret_like(&entry.key, &entry.value),
+                shape: shape_among(&entry.key, value, &values),
+                is_secret: is_secret_like(&entry.key, value),
                 place: place(
                     found.file.link_to.as_ref().unwrap_or(&found.file.path),
                     entry.line,
@@ -905,11 +907,11 @@ fn from_finding(finding: &Finding, project: &Project, changes: &[fix::Fix]) -> O
         FindingKind::CommittedEnvFile if finding.severity > Severity::High => (
             file.clone(),
             "not ignored by git".to_owned(),
-            // It is about every such file at once.
+            // It can be about several files at once.
             change_or(
                 changes,
                 FixKind::Gitignore,
-                |_| true,
+                |change| change.ignores(&file),
                 Fix::Edit(self::place(".gitignore", 1)),
             ),
         ),
