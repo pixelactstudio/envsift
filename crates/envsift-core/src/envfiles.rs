@@ -395,9 +395,23 @@ fn nul_separated(output: Option<String>) -> HashSet<String> {
         .collect()
 }
 
+/// Files below `root` that git tracks although a `.gitignore` names them.
+pub(crate) fn tracked_but_ignored(root: &Path) -> HashSet<String> {
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--ignored",
+        "--exclude-per-directory=.gitignore",
+    ];
+    nul_separated(git(root, &args))
+}
+
 /// Runs git in `root` and returns its output, or `None` when git cannot start or fails.
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
+        // A command that the config of the repository names, which must not run here.
+        .args(["-c", "core.fsmonitor=false"])
         .arg("-C")
         .arg(root)
         .args(args)

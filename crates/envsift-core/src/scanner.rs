@@ -12,13 +12,15 @@ mod shell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use ignore::{DirEntry, WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 
 pub use extract::Language;
+
+use crate::envfiles::tracked_but_ignored;
 
 /// Files larger than this are not read by default.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -231,52 +233,59 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
         .filter_entry(|entry| !is_skipped_dir(entry));
 
     let collected: Mutex<ScanResult> = Mutex::default();
-    let files_scanned = AtomicUsize::new(0);
-    builder.build_parallel().run(|| {
-        let collected = &collected;
-        let files_scanned = &files_scanned;
-        Box::new(move |result| {
-            let entry = match result {
-                Ok(entry) => entry,
-                Err(error) => {
-                    lock(collected).unreadable.extend(walk_error(root, &error));
-                    return WalkState::Continue;
+    let add = |path: &str| scan_file(root, path, options, &collected);
+    thread::scope(|scope| {
+        // Git takes about as long as the walk, so it runs at the same time.
+        let tracked = scope.spawn(|| respect.then(|| tracked_but_ignored(root)));
+        builder.build_parallel().run(|| {
+            Box::new(|result| {
+                match result {
+                    Ok(entry) if entry.file_type().is_some_and(|kind| kind.is_file()) => {
+                        if let Some(path) = relative_path(root, entry.path()) {
+                            add(&path);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let missing = walk_error(root, &error);
+                        lock(&collected).unreadable.extend(missing);
+                    }
                 }
-            };
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                return WalkState::Continue;
+                WalkState::Continue
+            })
+        });
+        for path in tracked.join().ok().flatten().unwrap_or_default() {
+            let is_file = fs::symlink_metadata(root.join(&path)).is_ok_and(|meta| meta.is_file());
+            if is_file && !path.split('/').any(|folder| SKIP_DIRS.contains(&folder)) {
+                add(&path);
             }
-            let Some(relative) = relative_path(root, entry.path()) else {
-                return WalkState::Continue;
-            };
-            let Some(language) = Language::detect(&relative) else {
-                return WalkState::Continue;
-            };
-            let bytes = match read(entry.path(), options.max_file_bytes) {
-                Ok(bytes) => bytes,
-                Err(reason) => {
-                    let file = relative;
-                    let missing = Unreadable { file, reason };
-                    lock(collected).unreadable.push(missing);
-                    return WalkState::Continue;
-                }
-            };
-            files_scanned.fetch_add(1, Ordering::Relaxed);
-            let text = String::from_utf8_lossy(&bytes);
-            let usages = extract::extract(language, &relative, &text);
-            if !usages.is_empty() {
-                lock(collected).usages.extend(usages);
-            }
-            WalkState::Continue
-        })
+        }
     });
 
     let result = collected.into_inner();
     let mut result = result.unwrap_or_else(PoisonError::into_inner);
     sort_usages(&mut result.usages);
     result.unreadable.sort();
-    result.files_scanned = files_scanned.into_inner();
     Ok(result)
+}
+
+/// Adds what one file holds, if the scanner reads that kind of file.
+fn scan_file(root: &Path, path: &str, options: &ScanOptions, collected: &Mutex<ScanResult>) {
+    let Some(language) = Language::detect(path) else {
+        return;
+    };
+    match read(&root.join(path), options.max_file_bytes) {
+        Ok(bytes) => {
+            let usages = extract::extract(language, path, &String::from_utf8_lossy(&bytes));
+            let mut collected = lock(collected);
+            collected.files_scanned += 1;
+            collected.usages.extend(usages);
+        }
+        Err(reason) => {
+            let file = path.to_owned();
+            lock(collected).unreadable.push(Unreadable { file, reason });
+        }
+    }
 }
 
 fn lock(collected: &Mutex<ScanResult>) -> MutexGuard<'_, ScanResult> {
@@ -388,6 +397,29 @@ mod tests {
         assert_eq!(client[0].line, 2);
         assert_eq!(client[0].context, UsageContext::Client);
         assert_eq!(client[0].language, "typescript");
+    }
+
+    #[test]
+    fn reads_ignored_files_that_git_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let mut git = std::process::Command::new("git");
+            let status = git.arg("-C").arg(root).args(args).status();
+            assert!(status.unwrap().success(), "{args:?}");
+        };
+        write(root, ".gitignore", "env/\ndist/\n");
+        write(root, "src/env/index.ts", "process.env.TRACKED\n");
+        write(root, "dist/index.js", "process.env.BUILT\n");
+        git(&["init", "-q"]);
+        git(&["add", "-f", "."]);
+        write(root, "src/env/local.ts", "process.env.NOT_TRACKED\n");
+
+        let result = scan(root, &ScanOptions::default()).unwrap();
+        assert_eq!(result.variables(), ["TRACKED"]);
+        assert_eq!(result.files_scanned, 1);
+        let below = scan(&root.join("src"), &ScanOptions::default()).unwrap();
+        assert_eq!(below.usages[0].file, "env/index.ts");
     }
 
     #[test]
