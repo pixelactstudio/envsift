@@ -127,9 +127,7 @@ function ReportPage() {
       </h1>
       <p className="mt-4 max-w-3xl text-base/relaxed text-muted-foreground">
         Open a report from{" "}
-        <code className="whitespace-nowrap">
-          envsift report --json-file
-        </code>{" "}
+        <code className="whitespace-nowrap">envsift report --json-file</code>{" "}
         and see what to fix first, every variable, and the env files that set
         it. The file is read in this tab and never uploaded.
       </p>
