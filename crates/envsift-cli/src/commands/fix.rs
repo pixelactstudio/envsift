@@ -24,6 +24,7 @@ use serde_json::json;
 
 pub use self::edit::Change;
 use self::edit::Edit;
+pub use self::page::page;
 use super::project::{AppArg, Project};
 use super::scan::matches;
 use super::setup::EXAMPLE_FILE;

@@ -33,6 +33,8 @@ pub struct Template {
     pub schema: Schema,
     /// Decorators that were ignored, as `file:line: message`.
     pub warnings: Vec<String>,
+    /// Whether there is no such file, so that the variables are what the code reads.
+    pub is_from_code: bool,
 }
 
 impl Template {
@@ -70,6 +72,7 @@ impl Template {
             target,
             schema,
             warnings,
+            is_from_code: false,
         })
     }
 }
@@ -151,20 +154,16 @@ pub fn without_ending(path: &Path) -> Option<PathBuf> {
     (!base.is_empty()).then(|| path.with_file_name(base))
 }
 
-/// Says that there is no example file, with the command for every other one in the project.
-pub fn no_example(ctx: &Context) -> CliError {
-    let place = if ctx.root == Path::new(".") {
-        "this folder".to_owned()
-    } else {
-        ctx.root.display().to_string()
-    };
+/// The commands for example files that `setup` only fills in when somebody names them, because
+/// they have other names or are in other folders.
+pub fn other_examples(ctx: &Context) -> Vec<String> {
     let mut files = envfiles::discover(&ctx.root).unwrap_or_default();
     // The nearest folders first, and `.env.dev.example` before `.env.dev-azure.example`.
     files.sort_by_key(|file| {
         let folders = file.path.matches('/').count();
         (folders, file.directory().to_owned(), file.path.len())
     });
-    let commands: Vec<String> = files
+    files
         .iter()
         .filter(|file| without_ending(Path::new(file.file_name())).is_some())
         .filter_map(|file| {
@@ -180,14 +179,25 @@ pub fn no_example(ctx: &Context) -> CliError {
             })
         })
         .take(MAX_LISTED)
-        .collect();
+        .collect()
+}
+
+/// Says that there is no example file, with the commands for other ones.
+pub fn no_example(ctx: &Context, others: &[String]) -> CliError {
+    let place = if ctx.root == Path::new(".") {
+        "this folder".to_owned()
+    } else {
+        ctx.root.display().to_string()
+    };
     let error = CliError::Usage(format!("there is no {EXAMPLE_FILE} in {place}"));
-    if commands.is_empty() {
-        return error.next_step("create one that lists every variable");
+    if others.is_empty() {
+        return error
+            .why("the code there reads no variables that you have to set")
+            .next_step("run it in the folder of an app, or create an example file");
     }
     error
         .why("the example files of this project have other names or are in other folders")
-        .next_step(format!("run one of these:\n{}", commands.join("\n")))
+        .next_step(format!("run one of these:\n{}", others.join("\n")))
 }
 
 #[cfg(test)]

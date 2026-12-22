@@ -6,7 +6,7 @@
 
 mod apply;
 
-use std::io::{IsTerminal, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -25,12 +25,12 @@ use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
-use crate::share::files::{is_inside, relative, resolve, shown, write_private};
+use crate::share::files::{resolve, shown, write_private};
 use crate::share::merge::MergePlan;
-use crate::share::prompt::confirm;
+use crate::share::prompt::{confirm, interactive, pasted};
 use crate::share::select::{Selection, assignments};
 use crate::share::{failed, gitignore, identities, moment, note};
-use crate::ui::{Page, Pairs, plural, prompt, strong};
+use crate::ui::{Page, Pairs, dim, plural, prompt, strong};
 
 /// Answers to what to do with the values.
 const SHOW: &str = "Show them here";
@@ -39,8 +39,9 @@ const STOP: &str = "Stop, write nothing";
 /// Arguments for `envsift open`.
 #[derive(Debug, Clone, Args)]
 pub struct OpenArgs {
-    /// Link, `.envsift` file or `.age` file.
-    #[arg(value_name = "LINK|FILE", required_unless_present = "merge")]
+    /// Link, `.envsift` file or `.age` file. Without it envsift asks for the link, or reads it
+    /// from stdin when there is no terminal, like `-`.
+    #[arg(value_name = "LINK|FILE|-")]
     pub input: Option<String>,
 
     /// SSH key or envsift identity used to decrypt.
@@ -77,15 +78,25 @@ pub struct OpenArgs {
 impl OpenArgs {
     /// What to open, and the file that `--merge` names. In `open --merge <LINK>` the parser takes
     /// the link for that name.
-    fn input_and_file(&self) -> Result<(String, Option<&Path>), CliError> {
+    fn input_and_file(&self) -> (Option<&Path>, Option<&Path>) {
         let named = self.merge.as_ref().and_then(Option::as_deref);
         match (&self.input, named) {
-            (Some(input), named) => Ok((input.clone(), named)),
-            (None, Some(input)) => Ok((input.to_string_lossy().into_owned(), None)),
-            (None, None) => Err(CliError::Usage("say what to open".into())
-                .usage("envsift open <LINK|FILE> --merge")),
+            (None, Some(named)) if is_payload(named) => (Some(named), None),
+            (input, named) => (input.as_deref().map(Path::new), named),
         }
     }
+}
+
+/// Whether an argument is something to open, and not an env file to write.
+fn is_payload(argument: &Path) -> bool {
+    let has = |wanted: &str| {
+        let extension = argument.extension();
+        extension.is_some_and(|it| it.eq_ignore_ascii_case(wanted))
+    };
+    argument == Path::new("-")
+        || argument.to_str().is_some_and(Payload::is_encoded)
+        || has("envsift")
+        || has("age")
 }
 
 /// Result of the signature check.
@@ -136,9 +147,9 @@ struct OpenReport {
 /// Runs `envsift open`.
 pub fn run(ctx: &Context, args: &OpenArgs) -> CommandResult {
     refuse_agents("show decrypted values")?;
-    let (input, file) = args.input_and_file()?;
+    let (input, file) = args.input_and_file();
     let place = place(ctx, args, file)?;
-    let payload = load_payload(ctx, &input)?;
+    let payload = load_payload(ctx, input)?;
     let signature = match &payload.header {
         Some(header) => check_header(ctx, header, &payload.age)?,
         None => Signature::Unsigned,
@@ -170,7 +181,8 @@ pub fn run(ctx: &Context, args: &OpenArgs) -> CommandResult {
     match place {
         Place::Merge(files) => {
             let values = whole_values(ctx, utf8(&content)?)?;
-            report.files = merge_into(ctx, &files, parts(&files, values)?, args.yes)?;
+            let parts = parts(&files, values)?;
+            report.files = merge_into(ctx, &files, parts, signature, args.yes)?;
             if let Some(first) = report.files.first() {
                 report.written = Some(first.file.clone());
                 let plans = report.files.iter().map(|written| &written.plan);
@@ -259,12 +271,37 @@ fn not_env() -> CliError {
     CliError::failed("not_env", "the payload has no KEY=value lines")
 }
 
-fn load_payload(ctx: &Context, input: &str) -> Result<Payload, CliError> {
-    let trimmed = input.trim();
-    if Payload::is_encoded(trimmed) {
-        return Ok(Payload::decode_text(trimmed)?);
+fn load_payload(ctx: &Context, input: Option<&Path>) -> Result<Payload, CliError> {
+    let is_stdin = input.map_or_else(|| !interactive(), |input| input == Path::new("-"));
+    if is_stdin {
+        let mut bytes = Vec::new();
+        let read = std::io::stdin().read_to_end(&mut bytes);
+        read.map_err(|error| CliError::io("reading stdin", error))?;
+        if bytes.trim_ascii().is_empty() {
+            return Err(CliError::Usage("say what to open".into())
+                .next_step("pass the link or the file, or send it to stdin")
+                .usage("envsift open <LINK|FILE>"));
+        }
+        return Ok(Payload::decode(&bytes)?);
     }
-    let path = resolve(ctx, Path::new(input));
+    // The shell keeps what people type after a command, and some shells cut a long one.
+    let asked;
+    let input = if let Some(input) = input {
+        input
+    } else {
+        prompt::ready("What do you want to open?")?;
+        asked = pasted("Paste the link, or type the name of a file:")?;
+        Path::new(asked.trim())
+    };
+    if let Some(link) = input
+        .to_str()
+        .filter(|text| Payload::is_encoded(text.trim()))
+    {
+        // Some chats break a long link into lines.
+        let link: String = link.split_whitespace().collect();
+        return Ok(Payload::decode_text(&link)?);
+    }
+    let path = resolve(ctx, input);
     let bytes = std::fs::read(&path)
         .map_err(|error| CliError::io(format!("reading {}", shown(&path)), error))?;
     Ok(Payload::decode(&bytes)?)
@@ -331,10 +368,18 @@ fn show_terms(ctx: &Context, terms: &Terms, expires_at: Option<&str>) {
 /// Shows who the payload is for and checks the signature against the sender's GitHub keys.
 fn check_header(ctx: &Context, header: &Header, age: &[u8]) -> Result<Signature, CliError> {
     let from = header.from.as_deref();
+    let signature = header.signature()?;
     let mut rows = Pairs::new();
-    if let Some(from) = from {
-        rows.row("From", strong(from));
-    }
+    // Without a signature the name is only what the link says about itself.
+    let mark = if signature.is_none() {
+        ", not signed"
+    } else {
+        ""
+    };
+    rows.row(
+        "From",
+        from.map_or_else(|| "unknown".into(), strong) + dim(mark),
+    );
     rows.row("For", header.to.join(", "));
     rows.row("Made", moment(&header.created_at));
     if let Some(vars) = header.vars {
@@ -344,9 +389,7 @@ fn check_header(ctx: &Context, header: &Header, age: &[u8]) -> Result<Signature,
     page.add(rows);
     ctx.output.aside(&page);
 
-    let Some(armored) = header.signature()? else {
-        ctx.output
-            .warn("Not signed: check with the sender that this link really comes from them.");
+    let Some(armored) = signature else {
         return Ok(Signature::Unsigned);
     };
     let Some(from) = from else {
@@ -404,15 +447,12 @@ fn write_file(ctx: &Context, path: &Path, plaintext: &[u8], yes: bool) -> Result
 
 /// Tells git to ignore a file in the project before values go in, or says that it is too late.
 fn keep_out_of_git(ctx: &Context, root: &Path, file: &Path) -> Result<(), CliError> {
-    if !in_git_repo(root) || !is_inside(root, file) {
-        return Ok(());
-    }
     let name = shown(file);
-    if gitignore::is_tracked(root, &relative(root, file)) {
+    if gitignore::is_in_git(file) {
         ctx.output.warn(&format!(
             "{name} is tracked by git, so these values would be committed"
         ));
-    } else if gitignore::keep_out(root, file)? {
+    } else if in_git_repo(root) && gitignore::keep_out(root, file)? {
         note(ctx.output, &format!("Added {name} to .gitignore"));
     }
     Ok(())
