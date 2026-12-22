@@ -54,7 +54,8 @@ saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`
 that could not be seen, such as Bun code, is not saved and gets no check mark.
 
 Leaks looks through your home folder only after you press Enter. Secrets are always masked there, and
-the ones that an AI got and that your env files still have come first.
+the ones that an AI got and that your env files still have come first. When the search left files out,
+for example because they are too large, it gets no check mark and `n` names them.
 
 `o` opens a file with `$VISUAL` or `$EDITOR`.
 

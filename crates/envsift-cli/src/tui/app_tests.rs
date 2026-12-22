@@ -30,7 +30,7 @@ use crate::broker::status::{Agent, Environment, Gap, Lock, Runs, Status};
 use crate::commands::trace::TraceData;
 use crate::error::CliError;
 use crate::ops::ai::{How, Seen, Tool};
-use crate::ops::exposed::{AiSummary, Exposed, Exposure, Location, Source};
+use crate::ops::exposed::{AiSummary, Exposed, Exposure, Location, Skipped, Source};
 use crate::ui::Theme;
 
 /// The app with a clock that tests move.
@@ -310,6 +310,8 @@ fn exposed() -> Box<Exposed> {
         roots: Vec::new(),
         ai: AiSummary::default(),
         fakes: 0,
+        skipped: Skipped::default(),
+        skipped_paths: Vec::new(),
     })
 }
 
@@ -1270,6 +1272,44 @@ fn an_incomplete_search_gets_no_check_mark() {
     assert!(leaks.contains("Not checked: 1 store"), "{leaks}");
     assert!(leaks.contains("~/.cursor/state.vscdb"), "{leaks}");
     assert!(home.contains("Leaks   not all checked"), "{home}");
+}
+
+#[test]
+fn names_what_a_search_left_out() {
+    let skipped = Skipped {
+        too_large: 11,
+        unreadable: 1,
+        cut_short: true,
+    };
+    let path = "~/.claude/projects/shop/9.jsonl".to_owned();
+    let mut driver = driver();
+    driver.keys("5");
+    let mut found = exposed();
+    found.skipped = skipped;
+    found.skipped_paths = vec![path.clone()];
+    driver.receive(Msg::Leaks(leaks::News::Found(Ok(found))));
+    let screen = driver.screen();
+    assert!(screen.contains("Not checked: 11 files over the size limit"), "{screen}");
+    assert!(!screen.contains("9.jsonl"), "{screen}");
+    driver.keys("n");
+    let screen = driver.screen();
+    for shown in [path.as_str(), "and 11 more", "after the file limit"] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+    // Any key goes back and does nothing else.
+    assert_eq!(driver.press(KeyCode::Enter), None);
+    assert!(driver.screen().contains("Stripe live"));
+
+    // Without a leak it is there at once, and nothing has a check mark.
+    let mut nothing = exposed();
+    nothing.exposures.clear();
+    nothing.skipped = skipped;
+    nothing.skipped_paths = vec![path.clone()];
+    driver.receive(Msg::Leaks(leaks::News::Found(Ok(nothing))));
+    let screen = driver.screen();
+    assert!(screen.contains(&path) && !screen.contains('✓'), "{screen}");
+    driver.keys("1");
+    assert!(driver.screen().contains("Leaks   not all checked"));
 }
 
 #[test]

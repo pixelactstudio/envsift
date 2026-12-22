@@ -7,10 +7,10 @@ use ratatui_core::layout::Rect;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 
 use super::{split, step_for};
-use crate::commands::exposed::{place_lines, seen_by_ai};
+use crate::commands::exposed::{not_checked, place_lines, seen_by_ai};
 use crate::error::CliError;
 use crate::ops::ai::Tool;
-use crate::ops::exposed::{Exposed, Exposure, Location, Source, places};
+use crate::ops::exposed::{Exposed, Exposure, Location, Skipped, Source, places};
 use crate::ops::home_dir;
 use crate::tui::app::{Action, Effect};
 use crate::tui::look::{Canvas, List, ListId, Rows, behind, cells, ends, focus};
@@ -46,6 +46,8 @@ pub struct Leaks {
     list: List,
     /// Every place of the selected secret, instead of the list.
     places: Option<List>,
+    /// Whether what the search left out is on the screen instead of the list.
+    has_left_out: bool,
 }
 
 impl Leaks {
@@ -80,7 +82,7 @@ impl Leaks {
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Option<Action> {
-        if matches!(self.state, State::Looking(_)) {
+        if matches!(self.state, State::Looking(_)) || std::mem::take(&mut self.has_left_out) {
             return None;
         }
         if let Some(step) = step_for(key) {
@@ -95,6 +97,12 @@ impl Leaks {
         match key.code {
             KeyCode::Esc => self.places = None,
             KeyCode::Char('r') => return Some(self.look()),
+            KeyCode::Char('n') if self.places.is_none() => {
+                let State::Found(result) = &self.state else {
+                    return None;
+                };
+                self.has_left_out = !result.exposures.is_empty() && !is_complete(result);
+            }
             KeyCode::Enter if self.found().is_empty() => return Some(self.look()),
             KeyCode::Enter if self.places.is_none() => self.places = Some(List::default()),
             KeyCode::Enter | KeyCode::Char('o') => return self.open(),
@@ -152,12 +160,17 @@ impl Leaks {
             State::Looking(_) => Vec::new(),
             State::Idle => vec![("↵", "look for them")],
             State::Found(found) if found.exposures.is_empty() => vec![("r", "look again")],
+            State::Found(_) if self.has_left_out => vec![("esc", "back")],
             State::Found(_) if self.places.is_some() => {
                 vec![("↵", "open"), ("esc", "back"), ("d", "where to rotate it")]
             }
-            State::Found(_) => {
-                let rotate = ("d", "where to rotate it");
-                vec![("↵", "every place"), rotate, ("r", "look again")]
+            State::Found(found) => {
+                let mut keys = vec![("↵", "every place"), ("d", "where to rotate it")];
+                if !is_complete(found) {
+                    keys.push(("n", "not checked"));
+                }
+                keys.push(("r", "look again"));
+                keys
             }
         }
     }
@@ -168,7 +181,7 @@ impl Leaks {
             State::Idle => dim("not checked"),
             State::Looking(_) => dim("looking"),
             State::Found(found) => match outside(found) {
-                0 if found.ai.unreadable.is_empty() => good("none found"),
+                0 if is_complete(found) => good("none found"),
                 0 => warn("not all checked"),
                 count => bad(format!("{count} found")),
             },
@@ -186,6 +199,12 @@ impl Leaks {
             canvas.lines(inner, &nothing(result, usize::from(inner.width)));
             return;
         };
+        if self.has_left_out {
+            let title = Text::from("Not checked");
+            let inner = canvas.panel(area, &title, &Text::new(), focus(true));
+            canvas.lines(inner, &left_out(result, usize::from(inner.width)));
+            return;
+        }
         if let Some(list) = &mut self.places {
             let note = dim(places(exposure.locations.len()));
             let inner = canvas.panel(area, &strong(&exposure.label), &note, focus(true));
@@ -249,37 +268,53 @@ impl Leaks {
 
 /// What stands there when no secret was found. Only a complete search gets a check mark.
 fn nothing(result: &Exposed, width: usize) -> Vec<Text> {
-    let title = if result.ai.unreadable.is_empty() {
+    let title = if is_complete(result) {
         good("✓ ") + strong("No exposed secrets found")
     } else {
         warn("! ") + strong("No exposed secrets found in what could be read")
     };
     let looked = dim(format!("  Looked at {}.", plural(result.files, "file")));
-    // The scan leaves these out without counting them.
-    let limits = dim("  Very large files and files your user cannot read are left out.");
-    let mut lines = vec![Text::new(), title, looked, limits.shorten(width)];
-    lines.extend(unread(result, width));
-    let missing = result.ai.unreadable.iter();
-    lines.extend(missing.map(|store| dim(format!("  {store}")).shorten_path(width)));
+    let mut lines = vec![Text::new(), title, looked];
+    lines.extend(left_out(result, width));
     lines
+}
+
+/// Whether the search could look at everything.
+fn is_complete(result: &Exposed) -> bool {
+    result.ai.unreadable.is_empty() && result.skipped == Skipped::default()
 }
 
 /// Says that envsift could not read everything, so that nobody takes silence for an answer.
 fn unread(result: &Exposed, width: usize) -> Vec<Text> {
-    let count = result.ai.unreadable.len();
-    if count == 0 {
-        return Vec::new();
+    let stores = result.ai.unreadable.len();
+    let stores = (stores > 0).then(|| {
+        let stores = plural(stores, "store");
+        format!("Not checked: {stores} of AI tools that envsift cannot read.")
+    });
+    let lines = stores.into_iter().chain(not_checked(result.skipped));
+    lines
+        .flat_map(|line| behind(&Text::from("  "), &warn(line), width))
+        .collect()
+}
+
+/// The same with the paths, as many as the search names.
+fn left_out(result: &Exposed, width: usize) -> Vec<Text> {
+    let mut lines = unread(result, width);
+    let named = &result.skipped_paths;
+    let paths = result.ai.unreadable.iter().chain(named);
+    lines.extend(paths.map(|path| dim(format!("  {path}")).shorten_path(width)));
+    let count = result.skipped.too_large + result.skipped.unreadable;
+    if count > named.len() {
+        lines.push(dim(format!("  and {} more", count - named.len())));
     }
-    let stores = plural(count, "store");
-    let line = format!("  Not checked: {stores} of AI tools that envsift cannot read.");
-    vec![warn(line).shorten(width)]
+    lines
 }
 
 /// How many secrets there are and what is worst about them.
 fn headline(result: &Exposed, width: usize) -> Vec<Text> {
     let found = outside(result);
     let first = match found {
-        0 if result.ai.unreadable.is_empty() => {
+        0 if is_complete(result) => {
             good("✓ ") + strong("No secret outside of your env files")
         }
         0 => warn("! ") + strong("No secret outside of your env files in what could be read"),
