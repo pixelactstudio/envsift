@@ -45,6 +45,7 @@ use self::work::Work;
 use crate::broker::approvals::{Approvals, Event};
 use crate::broker::caller::Person;
 use crate::commands::{CommandResult, Context};
+use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ui::{Theme, Tone};
 

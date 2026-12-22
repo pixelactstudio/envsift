@@ -16,7 +16,7 @@ use crate::tui::fuzzy;
 use crate::tui::input::Input;
 use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
 use crate::tui::overlay::highlighted;
-use crate::tui::project::{Cell, Filter, Place, Project, Read, Value, Variable};
+use crate::tui::project::{Cell, Filter, Place, Project, Random, Read, Value, Variable};
 use crate::ui::{Block, Pairs, Text, Tone, accent, bad, badge, dim, good, plural, strong, warn};
 
 /// How long a value stays visible.
@@ -265,14 +265,15 @@ impl Variables {
         let app = view.app;
         match key {
             'e' => Some(Action::Set { name, app }),
-            'g' => Some(match &variable.about {
-                Some(about) if !about.can_be_random => Action::Notice(if about.url.is_some() {
+            'g' if variable.random != Random::Never => Some(Action::Generate { name, app }),
+            'g' => {
+                let url = variable.about.as_ref().and_then(|it| it.url.as_ref());
+                Some(Action::Notice(if url.is_some() {
                     "A random value would not work here: d opens the page to get one, e sets it."
                 } else {
                     "A random value would not work here: press e to type one."
-                }),
-                _ => Action::Generate { name, app },
-            }),
+                }))
+            }
             'r' if self.revealed.is_some() => {
                 self.hide();
                 None

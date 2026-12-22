@@ -11,7 +11,7 @@ use super::app::{Action, Effect, Secret, Tab};
 use super::fuzzy;
 use super::input::Input;
 use super::look::{Canvas, List, ListId, Rows, cells, chunks, ends};
-use super::project::{Filter, Fix, Project};
+use super::project::{Filter, Fix, Project, Random};
 use super::screens::step_for;
 use crate::commands::fix::{self, FixKind};
 use crate::ui::{Text, accent, bad, dim, good, marked, plural, strong, warn};
@@ -243,7 +243,7 @@ impl Edit {
         Self {
             about,
             is_secret: variable.is_none_or(|it| it.secret),
-            can_be_random: known.is_none_or(|it| it.can_be_random),
+            can_be_random: variable.is_none_or(|it| it.random != Random::Never),
             source,
             targets,
             target: 0,

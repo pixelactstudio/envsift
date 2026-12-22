@@ -85,7 +85,9 @@ fn ascii(symbol: &str) -> Option<&'static str> {
         "↑" => "^",
         "…" => "~",
         "░" | "·" => ".",
-        "•" | "●" | "⠋" | "⠙" | "⠹" | "⠸" | "⠼" | "⠴" | "⠦" | "⠧" | "⠇" | "⠏" => "*",
+        "•" | "●" | "⠋" | "⠙" | "⠹" | "⠸" | "⠼" | "⠴" | "⠦" | "⠧" | "⠇" | "⠏" => {
+            "*"
+        }
         _ => return None,
     })
 }
@@ -573,7 +575,11 @@ mod tests {
         };
         assert!(shows(&[]));
         assert!(shows(&[("LANG", "de_DE.UTF-8"), ("TMUX", "/tmp/tmux")]));
-        assert!(shows(&[("LC_ALL", ""), ("LC_CTYPE", "C.utf8"), ("LANG", "C")]));
+        assert!(shows(&[
+            ("LC_ALL", ""),
+            ("LC_CTYPE", "C.utf8"),
+            ("LANG", "C")
+        ]));
         assert!(!shows(&[("LANG", "C")]));
         assert!(!shows(&[("LC_ALL", "POSIX"), ("LANG", "de_DE.UTF-8")]));
         assert!(!shows(&[("TMUX", "/tmp/tmux")]));
