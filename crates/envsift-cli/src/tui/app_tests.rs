@@ -1253,14 +1253,36 @@ fn says_which_apps_have_no_column() {
     let mut driver = Driver::with(&Arc::new(project), Theme::plain());
     driver.keys("2");
     let screen = driver.screen();
-    assert!(screen.contains("more apps: press a"), "{screen}");
+    assert!(screen.contains("more: press a"), "{screen}");
     let row = |text: &str| screen.lines().find(|line| line.contains(text)).unwrap();
-    assert!(row("Name ").contains("+2 apps"), "{screen}");
+    assert!(row("Name ").contains("+2 more"), "{screen}");
     // Set in an app that has no column.
     assert!(row("ONLY_WEB").contains('✓'), "{screen}");
     driver.size = (200, 40);
     let screen = driver.screen();
-    assert!(!screen.contains("more apps"), "{screen}");
+    assert!(!screen.contains("more: press a"), "{screen}");
+}
+
+#[test]
+fn a_name_that_a_package_may_read_is_not_unused() {
+    let (_dir, project) = read_files(&[
+        (
+            "package.json",
+            r#"{"name":"shop","dependencies":{"stripe":"20"},"scripts":{"start":"node index.js"}}"#,
+        ),
+        ("index.js", "use(process.env.PORT)\n"),
+        (".env", "PORT=3000\nOLD_FLAG=1\nSTRIPE_OLD_PRICE=1\n"),
+    ]);
+    let mut problems = project.problems.iter();
+    let unused = problems.find(|it| it.why.starts_with("no code reads"));
+    let unused = unused.map(|it| (it.what.as_str(), it.why.as_str()));
+    assert_eq!(unused, Some(("OLD_FLAG", "no code reads it")));
+
+    let mut driver = Driver::with(&Arc::new(project), Theme::plain());
+    driver.keys("2/stripe_old");
+    let screen = driver.screen();
+    let shown = "no code here, but the package stripe may read it by itself";
+    assert!(screen.contains(shown), "{screen}");
 }
 
 #[test]

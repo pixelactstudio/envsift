@@ -135,8 +135,11 @@ pub struct Variable {
     /// The template that should list it and does not. `None` when it is listed, when it does
     /// not have to be, and when there is no template.
     pub missing_in: Option<String>,
-    /// Whether an env file or a template has it, but nothing in the repository reads it.
+    /// Whether an env file or a template has it, but nothing in the repository reads it and no
+    /// package is called like it.
     pub is_unused: bool,
+    /// A package that may read it by itself, when nothing in the repository does.
+    pub maybe_read_by: Option<String>,
     /// Whether a list in turbo.json has it, for any app.
     pub is_in_turbo: bool,
     pub random: Random,
@@ -412,15 +415,21 @@ pub fn read(start: &Path, report: &dyn Fn(Project) -> bool) -> Result<(), CliErr
     };
     let mut code = Code {
         scan: collect(&repository, &args, &|name| process_env(name).is_some()),
-        unread: BTreeSet::new(),
+        unread: BTreeMap::new(),
         changes: Vec::new(),
     };
     if !report(build(&repository, start, Some(&code))) {
         return Ok(());
     }
 
-    let unread = repository.inventory.unread();
-    code.unread = unread.into_keys().map(str::to_owned).collect();
+    let inventory = &repository.inventory;
+    let unread = inventory.unread().into_keys();
+    code.unread = unread
+        .map(|name| {
+            let package = inventory.may_be_read_by(name);
+            (name.to_owned(), package.map(str::to_owned))
+        })
+        .collect();
     if !code.unread.is_empty() && !report(build(&repository, start, Some(&code))) {
         return Ok(());
     }
@@ -436,8 +445,8 @@ pub fn read(start: &Path, report: &dyn Fn(Project) -> bool) -> Result<(), CliErr
 /// What the code says.
 struct Code {
     scan: Scan,
-    /// Names that nothing in the repository reads.
-    unread: BTreeSet<String>,
+    /// Names that nothing in the repository reads, with a package that may do so by itself.
+    unread: BTreeMap<String, Option<String>>,
     /// What envsift can change about the problems, once that is known.
     changes: Vec<fix::Fix>,
 }
@@ -560,6 +569,7 @@ impl Variables {
             elsewhere: None,
             missing_in: None,
             is_unused: false,
+            maybe_read_by: None,
             is_in_turbo: false,
             random: Random::default(),
             about: known_var(name).map(|known| About {
@@ -641,9 +651,10 @@ impl Variables {
                 }
             }
         }
-        for name in &code.unread {
+        for (name, package) in &code.unread {
             if let Some(variable) = self.0.get_mut(name) {
-                variable.is_unused = true;
+                variable.is_unused = package.is_none();
+                variable.maybe_read_by.clone_from(package);
             }
         }
     }

@@ -456,7 +456,8 @@ pub fn behind(mark: &Text, text: &Text, width: usize) -> Vec<Text> {
         .collect()
 }
 
-/// Breaks text anywhere into lines of `width` columns, for text that has to be seen completely.
+/// Breaks text into lines of `width` columns without losing any of it, for text that has to be seen
+/// completely. A word stays whole when it fits on a line.
 pub fn chunks(text: &str, width: usize) -> Vec<String> {
     let shown = ui::escape(text).replace('\n', "⏎");
     let width = width.max(2);
@@ -464,9 +465,15 @@ pub fn chunks(text: &str, width: usize) -> Vec<String> {
     let mut used = 0;
     for c in shown.chars() {
         let wide = Text::from(c.to_string()).width();
-        if used + wide > width {
-            lines.push(String::new());
-            used = 0;
+        while used + wide > width {
+            let word = lines.last_mut().map_or_else(String::new, |line| {
+                let space = line.rfind(' ').filter(|_| c != ' ');
+                // A line of nothing but spaces helps nobody.
+                let space = space.filter(|at| !line[..*at].trim().is_empty());
+                line.split_off(space.map_or(line.len(), |at| at + 1))
+            });
+            used = Text::from(word.as_str()).width();
+            lines.push(word);
         }
         if let Some(line) = lines.last_mut() {
             line.push(c);
@@ -532,5 +539,10 @@ mod tests {
         assert_eq!(chunks("名前名", 4), ["名前", "名"]);
         assert_eq!(chunks("a\nb\u{1b}", 40), ["a⏎b\\u{1b}"]);
         assert_eq!(chunks("", 10), [""]);
+        // Names stay whole.
+        let names = r#"  "env": ["API_KEY", "PORT"]"#;
+        let lines = [r#"  "env": "#, r#"["API_KEY", "#, r#""PORT"]"#];
+        assert_eq!(chunks(names, 13), lines);
+        assert_eq!(chunks("a bb 名前名", 6), ["a bb ", "名前名"]);
     }
 }

@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 
+use envsift_core::automatic::is_read_by_libraries;
 use envsift_core::rules::rules;
 use envsift_core::scanner::Scope;
 use envsift_core::shape::{KeyMode, Shape, ShapeKind};
@@ -433,7 +434,7 @@ impl Variables {
         // A panel takes two columns for its border and two for the space next to it.
         let columns = Columns::new(self, view, usize::from(area.width).saturating_sub(6));
         if !columns.others.is_empty() {
-            title += dim(format!("  {} more apps: press a", columns.others.len()));
+            title += dim(format!("  {} more: press a", columns.others.len()));
         }
         let inner = canvas.panel(area, &title, &note, focus(true));
 
@@ -759,10 +760,17 @@ fn apps(project: &Project, variable: &Variable) -> Vec<Text> {
 /// The first `count` places that read it, one per line of `width` columns.
 fn readers(view: &View<'_>, variable: &Variable, count: usize, width: usize) -> Text {
     if variable.uses.is_empty() {
-        return if view.project.files_scanned.is_some() {
-            dim("nothing")
-        } else {
-            dim("reading the code…")
+        if view.project.files_scanned.is_none() {
+            return dim("reading the code…");
+        }
+        return match &variable.maybe_read_by {
+            Some(package) => dim(format!(
+                "no code here, but the package {package} may read it by itself"
+            )),
+            None if is_read_by_libraries(&variable.name) => {
+                dim("no code here, but a library may read it by itself")
+            }
+            None => dim("nothing"),
         };
     }
     let hidden = variable.uses.len().saturating_sub(count);
@@ -887,7 +895,7 @@ impl Columns {
         }
         if !self.others.is_empty() {
             line += "  ";
-            line += fill(&dim(format!("+{} apps", self.others.len())), OTHERS);
+            line += fill(&dim(format!("+{} more", self.others.len())), OTHERS);
         }
         line += dim("  example");
         if self.has_turbo {
