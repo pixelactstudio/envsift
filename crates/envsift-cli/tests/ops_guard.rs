@@ -411,6 +411,11 @@ fn reads_utf16_and_names_files_it_does_not_check() {
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["skipped"][0], "dump.sql", "{stdout}");
     assert_eq!(report["filesChecked"], 1, "{stdout}");
+    // Nothing found in the rest is not the same as nothing found.
+    fs::remove_file(repo.join("deploy.ps1")).unwrap();
+    let (stdout, _) = guard(&sandbox, &repo, &["scan"], 0);
+    let title = "No secrets found in what could be read";
+    assert!(stdout.contains(title), "{stdout}");
 }
 
 #[cfg(unix)]

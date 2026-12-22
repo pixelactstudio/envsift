@@ -132,6 +132,17 @@ fn finds_env_files_that_only_a_merged_branch_or_a_stash_holds() {
 }
 
 #[test]
+fn names_a_file_that_was_never_committed() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--file", ".env.prod"]);
+    let (stdout, _) = run(&mut command, 0);
+    let expected = ".env.prod is in no commit of any branch or stash.";
+    assert!(stdout.contains(expected), "{stdout}");
+}
+
+#[test]
 fn says_when_a_shallow_clone_hides_history() {
     let sandbox = Sandbox::new();
     let repo = leaked_on_a_branch(&sandbox, &stripe_live());

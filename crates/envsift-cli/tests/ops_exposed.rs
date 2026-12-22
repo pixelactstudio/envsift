@@ -47,6 +47,12 @@ fn says_what_it_could_not_look_at() {
     assert!(stdout.contains(title), "{stdout}");
     let left = "Not checked: 1 file over the size limit, 1 path that cannot be read.";
     assert!(stdout.contains(left), "{stdout}");
+    assert!(!stdout.contains(".zsh_history"), "{stdout}");
+    let (stdout, _) = exposed(&sandbox, &["--verbose"], 0);
+    for path in ["~/.npmrc", "~/.zsh_history"] {
+        assert!(stdout.contains(path), "{stdout}");
+    }
+    assert_eq!(report["skippedPaths"][0], "~/.npmrc", "{report}");
 }
 
 #[test]

@@ -763,7 +763,8 @@ configs, logs and file copies is listed apart. VS Code's local history is no AI 
 shows in the full scan. Tools change their formats, so finding nothing is not proof. Stores that
 cannot be read (compressed ones, Windsurf's chat files) are named, so they do not count as
 checked. Files over the size limit, paths your user cannot read and a search that hit its file
-limit are counted too, and then there is no check mark for finding nothing.
+limit are counted too, and then there is no check mark for finding nothing. `--verbose` names the
+first of those paths.
 
 **The rest.** Shell profiles, shell and database client histories, cloud and package manager
 configs (`~/.aws/credentials`, `~/.npmrc`, `gh`, Terraform, gcloud, Azure, Stripe, Vercel,
@@ -788,9 +789,9 @@ sees everything in their own terminal.
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
 
-`--json`: `{ score, exposures, files, roots, ai, fakes, skipped }`. Each exposure has `locations`
-(`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`, `file`), `inUse`
-and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
+`--json`: `{ score, exposures, files, roots, ai, fakes, skipped, skippedPaths }`. Each exposure
+has `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`,
+`file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
 `{ secrets, seenByAi, places, severities, unreadableAiStores, skipped, note }`.
 
 ```sh

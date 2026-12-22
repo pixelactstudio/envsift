@@ -489,10 +489,14 @@ fn scan_summary(checked: &Checked) -> Callout {
             .detail(read)
             .next_step("envsift panic", "rotate the ones already committed");
     }
-    if checked.warnings.is_empty() {
+    if !checked.warnings.is_empty() {
+        return Callout::new(Tone::Warn, "Nothing certain, but have a look").detail(read);
+    }
+    // Only a check of everything gets a check mark.
+    if checked.skipped.is_empty() {
         Callout::new(Tone::Good, "No secrets found").detail(read)
     } else {
-        Callout::new(Tone::Warn, "Nothing certain, but have a look").detail(read)
+        Callout::new(Tone::Warn, "No secrets found in what could be read").detail(read)
     }
 }
 

@@ -105,8 +105,14 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         if shallow {
             ctx.output.warn(SHALLOW);
         } else {
-            ctx.output
-                .success("No env files with real values in the history of any branch.");
+            // Said by name, so that a mistyped path does not read as a clean history.
+            let clean = match &file {
+                Some(file) => format!("{file} is in no commit of any branch or stash."),
+                None => {
+                    "No env files with real values in the history of any branch.".to_owned()
+                }
+            };
+            ctx.output.success(&clean);
         }
         return Ok(ExitStatus::Success);
     }

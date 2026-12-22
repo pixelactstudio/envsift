@@ -648,7 +648,11 @@ fn file_uri(uri: &str) -> Option<PathBuf> {
 
 /// Project folders the tools remember: their configs live there, and their env files say which
 /// secrets are still in use.
-pub fn referenced_projects(home: &Path, overrides: &Overrides) -> Vec<PathBuf> {
+pub fn referenced_projects(
+    home: &Path,
+    overrides: &Overrides,
+    left_out: &mut LeftOut,
+) -> Vec<PathBuf> {
     let mut projects = Vec::new();
     for relative in [".claude.json", ".gemini/projects.json"] {
         let json = read_json(&place(home, relative, overrides));
@@ -666,7 +670,10 @@ pub fn referenced_projects(home: &Path, overrides: &Overrides) -> Vec<PathBuf> {
     projects.retain(|project| project.is_absolute() && project.is_dir());
     projects.sort();
     projects.dedup();
-    projects.truncate(MAX_PROJECTS);
+    if projects.len() > MAX_PROJECTS {
+        left_out.cut_short();
+        projects.truncate(MAX_PROJECTS);
+    }
     projects
 }
 

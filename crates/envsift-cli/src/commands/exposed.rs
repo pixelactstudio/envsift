@@ -68,7 +68,8 @@ pub fn run(ctx: &Context, args: &ExposedArgs) -> CommandResult {
     } else if ctx.output.is_json() {
         ctx.output.json(&result)?;
     } else {
-        ctx.output.page(&page(&result, args.ai));
+        ctx.output
+            .page(&page(&result, args.ai, ctx.output.is_verbose()));
     }
     if result.exposures.is_empty() {
         Ok(ExitStatus::Success)
@@ -210,7 +211,7 @@ impl Summary {
     }
 }
 
-fn page(result: &Exposed, ai_only: bool) -> Page {
+fn page(result: &Exposed, ai_only: bool, verbose: bool) -> Page {
     let mut page = Page::new();
     let seen = result
         .exposures
@@ -246,9 +247,30 @@ fn page(result: &Exposed, ai_only: bool) -> Page {
         page.line(dim(line));
     }
     if let Some(line) = not_checked(result.skipped) {
-        page.line(dim(line));
+        add_skipped(&mut page, line, result, verbose);
     }
     page
+}
+
+/// What was left out: the counts, and with `--verbose` the paths.
+fn add_skipped(page: &mut Page, line: String, result: &Exposed, verbose: bool) {
+    let paths = &result.skipped_paths;
+    if paths.is_empty() {
+        page.line(dim(line));
+        return;
+    }
+    if !verbose {
+        page.line(dim(format!("{line} --verbose names them.")));
+        return;
+    }
+    page.line(dim(line));
+    for path in paths {
+        page.line(dim(format!("  {path}")));
+    }
+    let left = result.skipped.too_large + result.skipped.unreadable;
+    if left > paths.len() {
+        page.line(dim(format!("  and {} more", left - paths.len())));
+    }
 }
 
 /// Only a search that could look at everything gets a check mark.

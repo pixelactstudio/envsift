@@ -30,6 +30,9 @@ pub const MAX_ROOT_DEPTH: usize = 6;
 /// Places named in a report finding.
 const LISTED_PLACES: usize = 10;
 
+/// Skipped paths that are named.
+const LISTED_SKIPPED: usize = 10;
+
 /// Where a secret was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -269,6 +272,9 @@ pub struct Exposed {
     pub fakes: usize,
     /// What could not be looked at.
     pub skipped: Skipped,
+    /// The first of the paths left out, for `--verbose`. Never told to an agent.
+    #[serde(rename = "skippedPaths")]
+    pub skipped_paths: Vec<String>,
 }
 
 /// What a search could not look at, so that silence is not taken for an answer.
@@ -320,6 +326,17 @@ impl LeftOut {
             unreadable: self.unreadable.len(),
             cut_short: self.cut_short,
         }
+    }
+
+    /// The first paths left out, as the user writes them.
+    fn listed(&self, home: &Path) -> Vec<String> {
+        let mut paths: Vec<&PathBuf> = self.too_large.iter().chain(&self.unreadable).collect();
+        paths.sort();
+        paths.truncate(LISTED_SKIPPED);
+        paths
+            .into_iter()
+            .map(|path| display_path(path, home))
+            .collect()
     }
 }
 
@@ -416,7 +433,8 @@ pub fn scan_with(
     collector.worktrees(&options.roots, MAX_ROOT_DEPTH);
     // Projects the tools remember may lie outside the roots. Their env files say which values
     // are still in use.
-    let referenced = ai::referenced_projects(home, &options.overrides);
+    let mut beyond = LeftOut::default();
+    let referenced = ai::referenced_projects(home, &options.overrides, &mut beyond);
     for project in referenced.iter().filter(|project| *project != home) {
         collector.survey_folder(project);
     }
@@ -431,6 +449,7 @@ pub fn scan_with(
     let projects: Vec<PathBuf> = projects.into_iter().collect();
     // Clipboard histories belong to no AI tool.
     let discovery = ai::discover(home, &projects, &options.overrides, everything);
+    left_out.add(&beyond);
     left_out.add(&discovery.left_out);
     let (ai_hits, ai_fakes) = ai::scan(&discovery.files, &searcher, progress);
     hits.extend(ai_hits.into_iter().map(|hit| ai_hit(hit, home)));
@@ -454,6 +473,7 @@ pub fn scan_with(
         ai,
         fakes: fakes.len() + ai_fakes,
         skipped: left_out.counts(),
+        skipped_paths: left_out.listed(home),
     }
 }
 
@@ -677,6 +697,7 @@ mod tests {
             ai: AiSummary::default(),
             fakes: 0,
             skipped: Skipped::default(),
+            skipped_paths: Vec::new(),
         };
         assert_eq!(exposed.places(), 2);
         let machine = exposed.machine();
