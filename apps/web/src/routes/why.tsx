@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import {
   ArrowUpRightIcon,
@@ -23,6 +23,7 @@ import { seoHead } from "@/lib/seo"
 import { cn } from "@/lib/utils"
 import {
   WHY_GUIDE_SLUG,
+  cleanVariableName,
   diagnose,
   isComplete,
   nextQuestion,
@@ -72,6 +73,20 @@ function WhyPage() {
         : undefined,
     [answers, complete]
   )
+
+  const typedName = answers.variable?.trim() ?? ""
+  const invalidName = Boolean(typedName) && !cleanVariableName(typedName)
+  const resultRef = useRef<HTMLDivElement>(null)
+
+  // On a phone the diagnosis appears below the questions.
+  useEffect(() => {
+    if (complete) {
+      resultRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      })
+    }
+  }, [complete])
 
   const stackId = diagnosis?.stack.id
   const causeId = diagnosis?.primary.id
@@ -132,7 +147,15 @@ function WhyPage() {
                 spellCheck={false}
                 autoComplete="off"
                 className="font-mono"
+                aria-invalid={invalidName || undefined}
+                aria-describedby={invalidName ? "why-variable-hint" : undefined}
               />
+              {invalidName ? (
+                <p id="why-variable-hint" className="text-xs text-destructive">
+                  Use letters, digits and _, not starting with a digit. This
+                  name is ignored.
+                </p>
+              ) : null}
             </div>
             {shown.map((question) => (
               <fieldset
@@ -175,19 +198,25 @@ function WhyPage() {
           </CardContent>
         </Card>
 
-        {diagnosis ? (
-          <Diagnosis diagnosis={diagnosis} />
-        ) : (
-          <Card>
-            <CardContent>
-              <div className="border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
-                {answers.stack
-                  ? "Keep going. The diagnosis appears after the last question."
-                  : "Start by picking your stack."}
-              </div>
-            </CardContent>
-          </Card>
-        )}
+        <div
+          ref={resultRef}
+          className="min-w-0 scroll-mt-20"
+          aria-live="polite"
+        >
+          {diagnosis ? (
+            <Diagnosis diagnosis={diagnosis} />
+          ) : (
+            <Card>
+              <CardContent>
+                <div className="border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+                  {answers.stack
+                    ? "Keep going. The diagnosis appears after the last question."
+                    : "Start by picking your stack."}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
       </div>
     </ToolPage>
   )

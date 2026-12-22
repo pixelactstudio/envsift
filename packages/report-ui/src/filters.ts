@@ -1,5 +1,6 @@
+import { KIND_LABELS, severityRank } from "./derive"
 import type { VariableFlags, VariableSummary } from "./derive"
-import { severityRank } from "./derive"
+import type { Finding, Severity } from "./report"
 
 export const VARIABLE_FILTERS = [
   { id: "missing", label: "Missing" },
@@ -91,4 +92,32 @@ export function countByFilter(summaries: readonly VariableSummary[]) {
     }
   }
   return counts
+}
+
+export type FindingQuery = {
+  search: string
+  /** Any of these; empty shows every severity. */
+  severities: readonly Severity[]
+}
+
+export const DEFAULT_FINDING_QUERY: FindingQuery = {
+  search: "",
+  severities: [],
+}
+
+export function filterFindings(
+  findings: readonly Finding[],
+  { search, severities }: FindingQuery
+): Finding[] {
+  const needle = search.trim().toLowerCase()
+  return findings.filter((finding) => {
+    if (severities.length > 0 && !severities.includes(finding.severity)) {
+      return false
+    }
+    if (!needle) return true
+    const { title, detail, variable, file, kind } = finding
+    return [title, detail, variable, file, KIND_LABELS[kind]].some((text) =>
+      text?.toLowerCase().includes(needle)
+    )
+  })
 }

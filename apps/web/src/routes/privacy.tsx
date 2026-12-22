@@ -78,6 +78,10 @@ function PrivacyPage() {
               <li>Which tool was opened</li>
               <li>Input method: paste, file, or drop</li>
               <li>Bucketed file and variable counts plus success or failure</li>
+              <li>
+                For sharing, score and why: outcomes such as a key type, a grade
+                or the diagnosis, never names or values
+              </li>
               <li>Explicitly marked navigation and theme-control clicks</li>
               <li>WebMCP tool name, outcome, and bucketed input size</li>
             </ul>
@@ -89,18 +93,25 @@ function PrivacyPage() {
           <p className="mt-3 text-sm/relaxed text-muted-foreground">
             The selected theme is stored in localStorage. PostHog receives
             privacy-filtered events in cookieless mode and stores no analytics
-            identifier in cookies, localStorage, or sessionStorage. It derives a
-            non-reversible daily identifier on its servers for audience
-            measurement, so visitors cannot be recognized across days. Browser
-            Do Not Track is respected. EnvSift does not create accounts, upload
-            files, or persist editor contents.
+            identifier in cookies, localStorage, or sessionStorage. Its servers
+            hash your IP address and browser user agent with a daily salt into
+            an identifier, then drop both, so visitors cannot be recognized
+            across days. Browser Do Not Track is respected. EnvSift does not
+            create accounts, upload files, or persist editor contents.
+          </p>
+          <p className="mt-3 text-sm/relaxed text-muted-foreground">
+            The share pages ask GitHub's public API for the public keys of the
+            usernames you add, or of a link's sender, so GitHub sees those
+            usernames and your IP address. Encrypted links keep their payload
+            after the #, which browsers never send to a server and analytics
+            never records.
           </p>
         </section>
 
         <section>
           <h2 className="text-xl font-semibold">Browser agents and WebMCP</h2>
           <p className="mt-3 text-sm/relaxed text-muted-foreground">
-            In compatible browsers, EnvSift exposes its six deterministic tools
+            In compatible browsers, EnvSift exposes eight read-only tools
             through WebMCP. These tools run the same local functions as the
             visible interface. EnvSift analytics receive only the tool name,
             success or failure, and a broad input-size bucket—never tool
