@@ -46,7 +46,8 @@ adds names; a rename needs `y`.
 
 Only a person can open the app. For an AI agent, or a command that an agent runs, it does not start.
 An answer to an agent counts like one in `envsift agent approve`, and only when the whole question
-was on the screen for a moment.
+was on the screen for a moment. Agents also shows what `envsift agent status` prints, next to the log
+or with Tab. `p` pauses every agent at once; pressing it twice lets them work again.
 
 A traced command gets no input. `s` stops it, and it also ends when you quit the app. Afterwards `w`
 saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`. A run with code

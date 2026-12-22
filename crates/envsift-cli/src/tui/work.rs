@@ -22,14 +22,14 @@ use zeroize::Zeroizing;
 
 use super::app::{Effect, Msg};
 use super::caught;
-use super::screens::agents::{News, Setup};
+use super::screens::agents::News;
 use super::screens::variables::Revealed;
 use super::screens::{leaks, trace};
+use crate::broker::agreed::Agreed;
 use crate::broker::approvals::{Approvals, Decision, Request};
 use crate::broker::caller::Person;
 use crate::broker::grants::Grants;
-use crate::broker::policy::{self, FolderPolicy};
-use crate::broker::setup;
+use crate::broker::{pause, project_base, status};
 use crate::commands::Context;
 use crate::commands::exposed::{new_fingerprinter, scan_options};
 use crate::commands::fix;
@@ -96,7 +96,7 @@ impl Work {
     pub fn found(&mut self, root: &Path) {
         if self.root != root {
             self.root = root.to_path_buf();
-            self.look_at_setup();
+            self.look_at_agents();
             for effect in std::mem::take(&mut self.waiting) {
                 self.start(effect);
             }
@@ -135,7 +135,14 @@ impl Work {
     /// Starts an effect. The ones that need the terminal are not for this function.
     pub fn start(&mut self, effect: Effect) {
         // Without the root they would be about the wrong folder or the wrong project.
-        let needs_root = !matches!(effect, Effect::Answer { .. } | Effect::Browse(_));
+        let needs_root = !matches!(
+            effect,
+            Effect::Answer { .. }
+                | Effect::Browse(_)
+                | Effect::Pause
+                | Effect::Resume
+                | Effect::LookAtAgents
+        );
         if needs_root && !self.has_root() {
             self.waiting.push(effect);
             return;
@@ -163,24 +170,29 @@ impl Work {
             }),
             Effect::Browse(url) => self.send(move || Msg::Done(browse(&url))),
             Effect::Answer { request, decision } => {
-                let person = Arc::clone(&self.person);
-                let queue = Approvals::new(&self.ctx.paths.state);
-                self.send(move || Msg::Done(answer(&queue, &person, &request, decision)));
-                self.look_at_grants();
+                let (person, state) = (Arc::clone(&self.person), self.ctx.paths.state.clone());
+                self.change_agents(move || {
+                    answer(&Approvals::new(&state), &person, &request, decision)
+                });
             }
             Effect::Revoke => {
-                let grants = Grants::for_project(&self.ctx.paths.state, &root);
-                self.send(move || {
-                    let revoked = grants.revoke(None);
-                    Msg::Done(revoked.map(|envs| {
-                        (
-                            format!("Agents have to ask again for {}", envs.join(", ")),
-                            false,
-                        )
-                    }))
-                });
-                self.look_at_grants();
+                let state = self.ctx.paths.state.clone();
+                self.change_agents(move || revoke(&state, &root));
             }
+            Effect::Pause | Effect::Resume => {
+                let (person, state) = (Arc::clone(&self.person), self.ctx.paths.state.clone());
+                self.change_agents(move || {
+                    let text = if effect == Effect::Pause {
+                        pause::pause(&person, &state)?;
+                        "Agents are paused, in every project. They get no values."
+                    } else {
+                        pause::resume(&person, &state)?;
+                        "Agents can work again."
+                    };
+                    Ok((text.to_owned(), false))
+                });
+            }
+            Effect::LookAtAgents => self.look_at_agents(),
             Effect::Trace { command, folder } => self.trace(&command, &folder),
             Effect::StopTrace => {
                 if let Some(tracing) = &self.tracing {
@@ -240,27 +252,31 @@ impl Work {
         self.tracing = Some(tracing);
     }
 
-    /// Reads which environments agents may use right now.
-    fn look_at_grants(&self) {
-        if !self.has_root() {
-            return;
-        }
-        let grants = Grants::for_project(&self.ctx.paths.state, &self.root);
-        self.send(move || {
-            // The change that made this necessary is being written at the same time.
-            thread::sleep(Duration::from_millis(300));
-            Msg::News(News::Grants(grants.list(now_unix())))
+    /// The settings for work on the repository, once it is known.
+    fn here(&self) -> Option<Context> {
+        self.has_root().then(|| Context {
+            root: self.root.clone(),
+            ..self.ctx.clone()
+        })
+    }
+
+    /// Changes what agents may do, then looks at it again.
+    fn change_agents(&self, change: impl FnOnce() -> Report + Send + 'static) {
+        let (here, sender) = (self.here(), self.sender.clone());
+        thread::spawn(move || {
+            let _sent = sender.send(Msg::Done(change()));
+            if let Some(ctx) = here {
+                look_at_agents(&ctx, &sender);
+            }
         });
     }
 
-    /// Reads how well the project is set up for agents, and what they may use.
-    pub fn look_at_setup(&self) {
-        let (state, root) = (self.ctx.paths.state.clone(), self.root.clone());
-        self.send(move || match look_at_setup(&state, &root) {
-            Ok(setup) => Msg::News(News::Setup(setup)),
-            Err(error) => Msg::Done(Err(error)),
-        });
-        self.look_at_grants();
+    /// Reads what keeps the agents of the project from its values, and what they may use now.
+    pub fn look_at_agents(&self) {
+        let sender = self.sender.clone();
+        if let Some(ctx) = self.here() {
+            thread::spawn(move || look_at_agents(&ctx, &sender));
+        }
     }
 
     /// Runs an envsift command in a folder of the repository and waits for Enter, so that its
@@ -503,6 +519,29 @@ fn browse(url: &str) -> Report {
     Ok((format!("{verb} {url}"), false))
 }
 
+fn look_at_agents(ctx: &Context, sender: &Sender<Msg>) {
+    let grants = Grants::for_project(&ctx.paths.state, &ctx.root).list(now_unix());
+    let _sent = sender.send(Msg::News(News::Grants(grants)));
+    let status = status::collect(ctx);
+    let status = status.map(|status| Msg::News(News::Status(Box::new(status))));
+    let _sent = sender.send(status.unwrap_or_else(failed));
+}
+
+/// Takes back everything that a person allowed the agents of a project, like
+/// `envsift agent revoke`.
+fn revoke(state: &Path, root: &Path) -> Report {
+    let project = project_base(root).to_string_lossy().into_owned();
+    let mut allowed = Grants::for_base(state, &project).revoke(None)?;
+    let hosts = Agreed::for_base(state, &project).forget()?;
+    allowed.extend(hosts.into_iter().map(|destination| destination.host));
+    let text = if allowed.is_empty() {
+        "Nothing was allowed".to_owned()
+    } else {
+        format!("Agents have to ask again for {}", allowed.join(", "))
+    };
+    Ok((text, false))
+}
+
 fn answer(queue: &Approvals, person: &Person, shown: &Request, decision: Decision) -> Report {
     let request = queue.answer(person, shown, decision)?;
     let text = match decision {
@@ -515,16 +554,6 @@ fn answer(queue: &Approvals, person: &Person, shown: &Request, decision: Decisio
         Decision::Deny => "Not allowed".to_owned(),
     };
     Ok((text, false))
-}
-
-fn look_at_setup(state: &Path, root: &Path) -> Result<Setup, CliError> {
-    let changes = setup::plan(root)?;
-    let folders = policy::folders(state, root)?;
-    let loose = folders.iter().flat_map(FolderPolicy::untrusted);
-    Ok(Setup {
-        open_files: changes.iter().map(|change| change.path).collect(),
-        loose_rules: loose.map(|change| change.text()).collect(),
-    })
 }
 
 /// Opens a file in the person's editor at a line, and waits for it.
@@ -566,6 +595,8 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::broker::agreed::Destination;
+    use crate::broker::grants::Grant;
     use crate::config::Paths;
     use crate::output::Output;
     use crate::tui::app::Secret;
@@ -662,21 +693,26 @@ mod tests {
         assert!(random.len() >= 32, "{}", random.len());
     }
 
+    /// Work before the repository is known, with its state in `own`.
+    fn work(own: &Path) -> (Work, mpsc::Receiver<Msg>) {
+        let ctx = Context {
+            output: Output::plain(),
+            paths: Paths {
+                config: own.to_path_buf(),
+                state: own.to_path_buf(),
+            },
+            root: own.join("elsewhere"),
+        };
+        let (sender, inbox) = mpsc::channel();
+        let person = Arc::new(Person::for_tests());
+        (Work::new(&ctx, person, sender, Arc::default()), inbox)
+    }
+
     #[test]
     fn effects_wait_for_the_repository() {
         let dir = project(&[(".env", "A=1\n")]);
         let own = tempfile::tempdir().unwrap();
-        let ctx = Context {
-            output: Output::plain(),
-            paths: Paths {
-                config: own.path().to_path_buf(),
-                state: own.path().to_path_buf(),
-            },
-            root: dir.path().join("elsewhere"),
-        };
-        let (sender, inbox) = mpsc::channel();
-        let person = Arc::new(Person::for_tests());
-        let mut work = Work::new(&ctx, person, sender, Arc::default());
+        let (mut work, inbox) = work(own.path());
         work.start(Effect::Save {
             file: ".env".to_owned(),
             name: "A".to_owned(),
@@ -694,6 +730,41 @@ mod tests {
             }
         }
         assert_eq!(read(&dir, ".env"), "A=2\n");
+    }
+
+    #[test]
+    fn pauses_agents_before_anything_was_read() {
+        let own = tempfile::tempdir().unwrap();
+        let (mut work, inbox) = work(own.path());
+        for (effect, is_paused) in [(Effect::Pause, true), (Effect::Resume, false)] {
+            work.start(effect);
+            let msg = inbox.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert!(matches!(msg, Msg::Done(Ok(_))));
+            assert_eq!(pause::since(own.path()).is_some(), is_paused);
+        }
+    }
+
+    #[test]
+    fn takes_back_environments_and_hosts() {
+        let (state, dir) = (tempfile::tempdir().unwrap(), project(&[(".env", "A=1\n")]));
+        let (state, root) = (state.path(), dir.path());
+        let (nothing, _) = revoke(state, root).unwrap();
+        assert_eq!(nothing, "Nothing was allowed");
+
+        let person = Person::for_tests();
+        let base = project_base(root).to_string_lossy().into_owned();
+        let grants = Grants::for_base(state, &base);
+        grants.grant(&person, "production", 15, now_unix()).unwrap();
+        let host = Destination {
+            key: Some("A".into()),
+            host: "a.example".into(),
+            from: "A_URL".into(),
+        };
+        Agreed::for_base(state, &base).add(&person, &[host]).unwrap();
+        let (text, _) = revoke(state, root).unwrap();
+        assert_eq!(text, "Agents have to ask again for production, a.example");
+        assert_eq!(grants.list(now_unix()), [] as [Grant; 0]);
+        assert_eq!(Agreed::for_base(state, &base).list(), [] as [Destination; 0]);
     }
 
     #[test]

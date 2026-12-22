@@ -20,7 +20,8 @@ pub fn run(ctx: &Context) -> CommandResult {
     Ok(ExitStatus::Success)
 }
 
-fn page(status: &Status) -> Page {
+/// The page, also for the terminal app.
+pub fn page(status: &Status) -> Page {
     let mut page = Page::new();
     let (tone, headline) = headline(status);
     page.line(mark(tone) + " " + strong(headline));

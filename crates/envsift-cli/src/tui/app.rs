@@ -135,6 +135,12 @@ pub enum Effect {
     },
     /// Take back every grant of this project.
     Revoke,
+    /// Keep every agent on this machine from the values.
+    Pause,
+    /// Let agents work again.
+    Resume,
+    /// See again what keeps agents from the values.
+    LookAtAgents,
     /// Run a command and watch who reads which variable. The folder is relative to the root.
     Trace {
         command: String,
@@ -348,7 +354,8 @@ impl App {
             Event::FocusGained => {
                 self.is_focused = true;
                 self.agents.look_again();
-                None
+                // They can be paused or allowed something in another window.
+                Some(Effect::LookAtAgents)
             }
             Event::Key(_) | Event::Resize(..) => None,
         }

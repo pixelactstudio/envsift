@@ -744,6 +744,11 @@ fn commands() -> Vec<Item> {
             "envsift agent revoke",
             Action::Effect(Effect::Revoke),
         ),
+        Item::new(
+            "Pause every agent",
+            "envsift agent pause",
+            Action::Effect(Effect::Pause),
+        ),
         Item::new("Check this branch", "envsift check", run(&["check"])),
         Item::new(
             "Compare with hosting platforms",
@@ -803,6 +808,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("t", "allow for 15 minutes"),
             ("n", "do not allow"),
             ("x", "take back permissions"),
+            ("p", "pause every agent"),
         ],
     ),
     (

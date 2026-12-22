@@ -18,6 +18,8 @@ use crate::broker::approvals::{Decision, Event, Question, Request};
 use crate::broker::audit::{Approval, Entry, Outcome};
 use crate::broker::display::names;
 use crate::broker::grants::{Grant, unix_from_iso};
+use crate::broker::status::Status;
+use crate::commands::agent;
 use crate::ops::home_dir;
 use crate::tui::app::{Action, Effect};
 use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
@@ -45,17 +47,8 @@ pub enum News {
     Event(Box<Event>),
     /// What agents may use without asking right now.
     Grants(Vec<Grant>),
-    /// How well this project is set up for agents.
-    Setup(Setup),
-}
-
-/// How well a project is set up for agents.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Setup {
-    /// Files that `envsift agent init` would change.
-    pub open_files: Vec<&'static str>,
-    /// Looser rules in the policy that nobody trusted yet.
-    pub loose_rules: Vec<String>,
+    /// What keeps the agents of this project from its values, and what does not.
+    Status(Box<Status>),
 }
 
 /// The state of the screen.
@@ -67,7 +60,13 @@ pub struct Agents {
     waiting: Vec<Request>,
     list: List,
     grants: Vec<Grant>,
-    setup: Option<Setup>,
+    status: Option<Box<Status>>,
+    /// Whether a small window shows the status instead of the log.
+    has_status: bool,
+    /// First visible line of the status.
+    status_top: usize,
+    /// Whether `p` was pressed once to let agents work again.
+    wants_resume: bool,
     /// Since when the first question is on the screen.
     since: Option<Instant>,
     /// First visible line of the question.
@@ -126,7 +125,7 @@ impl Agents {
                 Event::Closed(id) => self.remove(&id),
             },
             News::Grants(grants) => self.grants = grants,
-            News::Setup(setup) => self.setup = Some(setup),
+            News::Status(status) => self.status = Some(status),
         }
         self.entries.truncate(ENTRIES);
     }
@@ -140,6 +139,7 @@ impl Agents {
     }
 
     pub fn key(&mut self, key: KeyEvent, now: Instant, is_focused: bool) -> Option<Action> {
+        let is_sure = std::mem::take(&mut self.wants_resume);
         if !self.waiting.is_empty() {
             let decision = match key.code {
                 KeyCode::Char('y') => Some(Decision::Once),
@@ -160,10 +160,32 @@ impl Agents {
                 None => {}
             }
         } else if let Some(step) = step_for(key) {
-            self.list.step(step, self.entries.len());
+            if self.has_status {
+                self.status_top = match step {
+                    Step::Up => self.status_top.saturating_sub(1),
+                    Step::Down => self.status_top.saturating_add(1),
+                    Step::PageUp | Step::First => 0,
+                    Step::PageDown | Step::Last => usize::MAX,
+                };
+            } else {
+                self.list.step(step, self.entries.len());
+            }
         }
         match key.code {
-            KeyCode::Char('x') if self.grants.is_empty() => {
+            KeyCode::Tab | KeyCode::BackTab if self.waiting.is_empty() => {
+                self.has_status = !self.has_status;
+                None
+            }
+            KeyCode::Char('p') if !self.is_paused() => Some(Action::Effect(Effect::Pause)),
+            KeyCode::Char('p') if !is_focused => {
+                Some(Action::Notice("Click into this window first."))
+            }
+            KeyCode::Char('p') if is_sure => Some(Action::Effect(Effect::Resume)),
+            KeyCode::Char('p') => {
+                self.wants_resume = true;
+                Some(Action::Notice("Press p again to let agents work again."))
+            }
+            KeyCode::Char('x') if !self.has_allowed() => {
                 Some(Action::Notice("Nothing is allowed right now."))
             }
             KeyCode::Char('x') => Some(Action::Effect(Effect::Revoke)),
@@ -213,25 +235,47 @@ impl Agents {
             }
             keys.push(("n", "deny"));
         }
-        if !self.grants.is_empty() {
+        if self.has_allowed() {
             keys.push(("x", "take back"));
         }
         if self.needs_setup() {
             keys.push(("i", "set up"));
         }
+        if self.is_paused() {
+            keys.push(("p", "let agents work"));
+        } else {
+            keys.push(("p", "pause agents"));
+        }
+        if self.waiting.is_empty() {
+            keys.push(("tab", if self.has_status { "log" } else { "protection" }));
+        }
         keys.push(("↑↓", "move"));
         keys
     }
 
+    /// Whether a person allowed something that they can take back.
+    fn has_allowed(&self) -> bool {
+        let status = self.status.as_ref();
+        !self.grants.is_empty() || status.is_some_and(|status| !status.hosts.is_empty())
+    }
+
+    fn is_paused(&self) -> bool {
+        let status = self.status.as_ref();
+        status.is_some_and(|status| status.paused.is_some())
+    }
+
     fn needs_setup(&self) -> bool {
-        let setup = self.setup.as_ref();
-        setup.is_some_and(|setup| !setup.open_files.is_empty())
+        let mut gaps = self.status.iter().flat_map(|status| &status.gaps);
+        gaps.any(|gap| gap.command == "envsift agent init")
     }
 
     /// One or two words for Home.
     pub fn summary(&self) -> Text {
         if !self.waiting.is_empty() {
             return warn(format!("{} waiting", self.waiting.len()));
+        }
+        if self.is_paused() {
+            return warn("paused");
         }
         if self.needs_setup() {
             return dim("not set up");
@@ -250,23 +294,31 @@ impl Agents {
         now: Instant,
         is_focused: bool,
     ) {
+        let left = Rect {
+            width: area.width / 2,
+            ..area
+        };
+        let right = Rect {
+            x: area.x + left.width,
+            width: area.width - left.width,
+            ..area
+        };
+        let is_wide = area.width >= WIDE;
         if self.waiting.is_empty() {
-            self.draw_log(canvas, area);
+            match (is_wide, self.has_status) {
+                (true, _) => {
+                    self.draw_log(canvas, left);
+                    self.draw_status(canvas, right);
+                }
+                (false, true) => self.draw_status(canvas, area),
+                (false, false) => self.draw_log(canvas, area),
+            }
             return;
         }
         if self.since.is_none() {
             self.since = Some(now);
         }
-        if area.width >= WIDE {
-            let left = Rect {
-                width: area.width / 2,
-                ..area
-            };
-            let right = Rect {
-                x: area.x + left.width,
-                width: area.width - left.width,
-                ..area
-            };
+        if is_wide {
             self.draw_log(canvas, left);
             self.draw_question(canvas, right, is_focused);
             return;
@@ -397,10 +449,10 @@ impl Agents {
             height: area.height - height,
             ..area
         };
-        let is_hot = self.waiting.is_empty();
+        let is_hot = self.waiting.is_empty() && !self.has_status;
         let note = dim(plural(self.entries.len(), "run"));
         let inner = canvas.panel(top, &Text::from("Activity"), &note, focus(is_hot));
-        let status = self.status(usize::from(inner.width));
+        let status = self.remarks(usize::from(inner.width));
         canvas.lines(inner, &status);
         let used = cells(status.len());
         let list = Rect {
@@ -436,20 +488,45 @@ impl Agents {
         }
     }
 
+    /// What `envsift agent status` prints.
+    fn draw_status(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect) {
+        let title = Text::from("Protection");
+        let inner = canvas.panel(area, &title, &Text::new(), focus(self.has_status));
+        let Some(status) = &self.status else {
+            canvas.text(inner, 0, &dim("Looking at the project…"));
+            return;
+        };
+        let lines = agent::status::page(status).lines(usize::from(inner.width));
+        let shown = usize::from(inner.height);
+        self.status_top = self.status_top.min(lines.len().saturating_sub(shown));
+        canvas.lines(inner, &lines[self.status_top..]);
+        canvas.scrollbar(inner, self.status_top, shown, lines.len());
+    }
+
     /// What a person should know before the log, and a blank line.
-    fn status(&self, width: usize) -> Vec<Text> {
+    fn remarks(&self, width: usize) -> Vec<Text> {
         let mut lines = Vec::new();
-        if let Some(setup) = &self.setup {
-            if self.needs_setup() {
-                let files = setup.open_files.join(", ");
-                lines.extend(remark("Agents are not set up here", &files, width));
+        let now = now_unix();
+        if let Some(status) = &self.status {
+            if let Some(since) = &status.paused {
+                let about = format!("{}, they get no values", ago(since, now));
+                lines.extend(remark("Agents are paused", &about, width));
             }
-            if !setup.loose_rules.is_empty() {
-                let rules = setup.loose_rules.join(", ");
-                lines.extend(remark("Rules that nobody trusted yet", &rules, width));
+            // The keys above and the question itself say the rest.
+            let known = ["envsift agent resume", "envsift agent approve"];
+            let gaps = status.gaps.iter();
+            let mut gaps = gaps.filter(|gap| !known.contains(&gap.command.as_str()));
+            if let Some(gap) = gaps.next() {
+                let more = match gaps.count() {
+                    0 => String::new(),
+                    more => format!("  +{more} more"),
+                };
+                let mut what = gap.what.chars();
+                let first = what.next().map(|first| first.to_ascii_uppercase());
+                let what: String = first.into_iter().chain(what).collect();
+                lines.extend(remark(&what, &format!("{}{more}", gap.command), width));
             }
         }
-        let now = now_unix();
         for grant in &self.grants {
             let left = unix_from_iso(&grant.expires_at).map_or(0, |end| end - now);
             if left > 0 {
@@ -473,9 +550,8 @@ fn remark(title: &str, about: &str, width: usize) -> Vec<Text> {
         return vec![title + "  " + about];
     }
     let below = about.wrap(width.saturating_sub(2)).into_iter();
-    std::iter::once(title)
-        .chain(below.map(|line| Text::from("  ") + line))
-        .collect()
+    let below = below.map(|line| Text::from("  ") + line);
+    title.wrap(width).into_iter().chain(below).collect()
 }
 
 /// How many variables a command gets, and their names as far as they fit into `width` columns.
@@ -555,13 +631,30 @@ fn details(entry: &Entry, folder: Text, width: usize) -> Vec<Text> {
         Some(Approval::Unattended) => "a machine without a person",
         None => "",
     };
-    pairs.row("By", Text::from(who) + dim(format!("  {why}")));
+    let place = if entry.locked { "  in the lock" } else { "" };
+    pairs.row("By", Text::from(who) + good(place) + dim(format!("  {why}")));
     let count = plural(entry.variables.len(), "variable");
-    let names = entry.variables.join(" ");
     pairs.row(
         "Gave",
-        strong(&entry.env) + dim(format!("  {count}: {names}")),
+        strong(&entry.env) + dim(format!("  {count}: {}", entry.variables.join(" "))),
     );
+    if !entry.fake.is_empty() {
+        pairs.row("Fake keys", names(&entry.fake));
+    }
+    let uses = entry.uses.iter().map(|used| {
+        let keys = names(&used.keys);
+        let host = &used.host;
+        match used.action.as_str() {
+            "swapped" => Text::from(format!("{keys} went to {host}")),
+            "hidden" => Text::from(format!("{host} sent {keys} back, hidden")),
+            "kept-fake" => warn(format!("{host} got a fake {keys}")),
+            _ => warn(format!("{host} was refused")),
+        }
+    });
+    let uses = Text::join(uses, ", ");
+    if !uses.is_empty() {
+        pairs.row("Requests", uses);
+    }
     pairs.row("In", folder);
     pairs.lines(width)
 }

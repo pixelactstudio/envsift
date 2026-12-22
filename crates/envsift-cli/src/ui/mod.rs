@@ -172,22 +172,32 @@ impl Page {
         self.parts.is_empty()
     }
 
+    /// The lines of the page at this width.
+    pub fn lines(&self, width: usize) -> Vec<Text> {
+        let mut all = Vec::new();
+        for part in &self.parts {
+            let lines = part.block.lines(inset(width, part.indent));
+            if part.space && !lines.is_empty() && !all.is_empty() {
+                all.push(Text::new());
+            }
+            for line in lines {
+                let line = line.trim_end();
+                all.push(if line.is_empty() {
+                    line
+                } else {
+                    Text::from(" ".repeat(part.indent)) + line
+                });
+            }
+        }
+        all
+    }
+
     /// The page for a theme and width.
     pub fn render(&self, theme: Theme, width: usize) -> String {
         let mut rendered = String::new();
-        for part in &self.parts {
-            let lines = part.block.lines(inset(width, part.indent));
-            if part.space && !lines.is_empty() && !rendered.is_empty() {
-                rendered.push('\n');
-            }
-            for line in lines {
-                let painted = theme.paint(&line.trim_end());
-                if !painted.is_empty() {
-                    rendered.push_str(&" ".repeat(part.indent));
-                    rendered.push_str(&painted);
-                }
-                rendered.push('\n');
-            }
+        for line in self.lines(width) {
+            rendered.push_str(&theme.paint(&line));
+            rendered.push('\n');
         }
         rendered
     }

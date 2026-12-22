@@ -19,12 +19,14 @@ use zeroize::Zeroizing;
 use super::app::{App, Effect, Msg, Secret, Tab};
 use super::look::Look;
 use super::project::{Project, tests::read_files, tests::sample};
-use super::screens::agents::{News, Setup};
+use super::screens::agents::News;
 use super::screens::variables::Revealed;
 use super::screens::{leaks, trace};
 use crate::broker::agreed::Destination;
 use crate::broker::approvals::{self, Decision, Request};
-use crate::broker::audit::{Approval, Entry, Outcome};
+use crate::broker::audit::{Approval, Entry, KeyUse, Outcome};
+use crate::broker::policy::Allow;
+use crate::broker::status::{Agent, Environment, Gap, Lock, Runs, Status};
 use crate::commands::trace::TraceData;
 use crate::error::CliError;
 use crate::ops::ai::{How, Seen, Tool};
@@ -311,6 +313,52 @@ fn exposed() -> Box<Exposed> {
     })
 }
 
+/// A project whose agents are neither set up nor in a lock.
+fn status() -> Box<Status> {
+    let gap = |what: &str, command: &str| Gap {
+        what: what.into(),
+        command: command.into(),
+    };
+    let init = "envsift agent init";
+    let environment = |name: &str, allow| Environment {
+        name: name.into(),
+        allow,
+        granted_until: None,
+    };
+    Box::new(Status {
+        project: "/work/shop".into(),
+        lock: Lock {
+            available: true,
+            ..Lock::default()
+        },
+        secret_files: vec!["apps/web/.env.local".into(), "apps/api/.env".into()],
+        agents: vec![Agent {
+            name: "Claude Code".into(),
+            program: "claude".into(),
+            found: true,
+            gaps: vec![gap("was not told to use EnvSift", init)],
+        }],
+        environments: vec![
+            environment("development", Allow::Auto),
+            environment("production", Allow::Grant),
+        ],
+        fake: vec!["STRIPE_SECRET_KEY".into()],
+        real: vec!["SESSION_SECRET".into()],
+        runs: Runs {
+            total: 4,
+            locked: 1,
+        },
+        gaps: vec![
+            gap(
+                "an agent without a lock can open 2 env files with secrets",
+                "envsift agent run -- claude",
+            ),
+            gap("not set up yet: Claude Code", init),
+        ],
+        ..Status::default()
+    })
+}
+
 /// Opens each screen and overlay and hands it to `check`.
 fn every_picture(project: &Arc<Project>, theme: Theme, check: &mut dyn FnMut(&str, &mut Driver)) {
     let mut driver = Driver::with(project, theme);
@@ -354,11 +402,11 @@ fn every_picture(project: &Arc<Project>, theme: Theme, check: &mut dyn FnMut(&st
     driver.keys("3");
     check("question", &mut driver);
     driver.receive(happened(approvals::Event::Closed("k3f9a".into())));
-    driver.receive(Msg::News(News::Setup(Setup {
-        open_files: vec![".mcp.json", "AGENTS.md"],
-        loose_rules: vec!["production: grant → auto".to_owned()],
-    })));
+    driver.receive(Msg::News(News::Status(status())));
     check("agents", &mut driver);
+    driver.press(KeyCode::Tab);
+    check("protection", &mut driver);
+    driver.press(KeyCode::Tab);
     driver.keys("4");
     check("trace-before", &mut driver);
     driver.press(KeyCode::Enter);
@@ -759,6 +807,74 @@ fn a_person_sees_where_a_key_would_go() {
         }
         assert!(matches!(driver.keys("y"), Some(Effect::Answer { .. })));
     }
+}
+
+#[test]
+fn shows_what_keeps_agents_from_the_values() {
+    let mut driver = driver();
+    driver.receive(log());
+    driver.receive(Msg::News(News::Status(status())));
+    assert!(driver.screen().contains("Agents  not set up"));
+    driver.keys("3");
+    let screen = driver.screen();
+    // The most important thing to do, with its command.
+    for shown in ["An agent without a lock", "agent run -- claude  +1 more", "set up"] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+    driver.press(KeyCode::Tab);
+    let screen = driver.screen();
+    for shown in ["Protection", "you are asked before every command", "SESSION_SECRET"] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+    driver.press(KeyCode::End);
+    assert!(driver.screen().contains("envsift agent init"));
+}
+
+#[test]
+fn a_run_says_what_became_of_its_keys() {
+    let mut driver = driver();
+    let mut run = entry("node pay.js", 60, Outcome::Ran, Some(0));
+    run.locked = true;
+    run.fake = vec!["STRIPE_SECRET_KEY".into()];
+    run.uses = vec![KeyUse {
+        keys: run.fake.clone(),
+        host: "api.stripe.com".into(),
+        action: "swapped".into(),
+        reason: None,
+        requests: 2,
+    }];
+    driver.receive(happened(approvals::Event::Logged(run)));
+    driver.keys("3");
+    let screen = driver.screen();
+    for shown in ["in the lock", "Fake keys", "STRIPE_SECRET_KEY went to api.stripe.com"] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+}
+
+#[test]
+fn pausing_takes_one_key_and_resuming_two() {
+    let mut driver = driver();
+    driver.keys("3");
+    // Twice by mistake is still a pause.
+    assert_eq!(driver.keys("p"), Some(Effect::Pause));
+    assert_eq!(driver.keys("p"), Some(Effect::Pause));
+    let mut paused = status();
+    paused.paused = Some(seconds_ago(120));
+    driver.receive(Msg::News(News::Status(paused)));
+    let screen = driver.screen();
+    assert!(screen.contains("! Agents are paused  2 min ago"), "{screen}");
+    driver.keys("1");
+    assert!(driver.screen().contains("Agents  paused"));
+    driver.keys("3");
+    assert_eq!(driver.keys("p"), None);
+    assert!(driver.screen().contains("Press p again"));
+    // Another key in between, or a window without the keyboard.
+    assert_eq!(driver.keys("jp"), None);
+    driver.event(Event::FocusLost);
+    assert_eq!(driver.keys("p"), None);
+    driver.event(Event::FocusGained);
+    assert_eq!(driver.keys("p"), None);
+    assert_eq!(driver.keys("p"), Some(Effect::Resume));
 }
 
 #[test]

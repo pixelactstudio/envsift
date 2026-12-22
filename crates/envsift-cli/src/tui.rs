@@ -167,6 +167,7 @@ impl Session {
             None => {}
             Some(Effect::Quit) => return Ok(true),
             Some(Effect::Refresh) => {
+                self.work.look_at_agents();
                 // Without a reader there is nothing to refresh; its error was shown.
                 let _asked = self.reader.send(());
             }
@@ -190,7 +191,7 @@ impl Session {
                 if let Err(error) = ran {
                     self.app.receive(Msg::Done(Err(error)), Instant::now());
                 }
-                self.work.look_at_setup();
+                self.work.look_at_agents();
             }
             Some(Effect::Suspend) => {
                 self.app.hide();
