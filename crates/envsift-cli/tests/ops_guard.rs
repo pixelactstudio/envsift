@@ -247,6 +247,11 @@ fn pre_commit_blocks_a_staged_env_file() {
     assert!(stderr.contains(expected), "{stderr}");
     assert!(stderr.contains("git commit --no-verify"), "{stderr}");
     assert!(!stderr.contains(&password()), "{stderr}");
+    // The way out it names works before the first commit too.
+    assert!(stderr.contains("git rm --cached"), "{stderr}");
+    sandbox.git(&repo, &["rm", "--cached", "-q", ".env"]);
+    guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+    assert!(repo.join(".env").is_file());
 }
 
 /// Env files are judged by what they hold: settings and encrypted values may be committed.

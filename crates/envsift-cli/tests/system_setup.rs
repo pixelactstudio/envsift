@@ -189,6 +189,26 @@ fn offers_to_write_the_example_file() {
 }
 
 #[test]
+fn asks_for_what_no_file_has_and_writes_only_that() {
+    let project = Project::empty();
+    project.write(
+        "package.json",
+        r#"{ "dependencies": { "next": "16.0.0" } }"#,
+    );
+    project.write(".env.example", "REGION=\nAPP_TOKEN=\n");
+    project.write(".env.local", "REGION=eu\n");
+    let steps = [("[1/1] APP_TOKEN", "typed-by-hand\r")];
+    let run = in_terminal(&project, "setup --out new.env", &steps);
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    let screen = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        screen.contains(".env.local has 1 of the values."),
+        "{screen}"
+    );
+    assert_eq!(project.read("new.env"), "APP_TOKEN=typed-by-hand\n");
+}
+
+#[test]
 fn asks_before_it_writes_into_a_file_in_git() {
     let project = Project::empty();
     project.write(".env.example", "PORT=3000\n");

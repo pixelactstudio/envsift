@@ -659,8 +659,9 @@ fn commit_advice(checked: &Checked, agent: bool) -> Callout {
         };
         return Callout::new(Tone::Warn, title).detail(marked(how));
     }
-    let fix = "Unstage env files with `git restore --staged <file>` and add them to \
-               .gitignore. Move secrets into env files, then rotate any that were shared.";
+    // `git restore --staged` fails before the first commit.
+    let fix = "Take env files out with `git rm --cached <file>`, which keeps the file, and add \
+               them to .gitignore. Move secrets into env files, then rotate any that were shared.";
     let skip = if agent {
         "If a line holds no secret, ask the person you work for to look at it. Only they can \
          let it through."

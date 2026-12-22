@@ -49,6 +49,9 @@ const ASK_ALL_LIMIT: usize = 10;
 /// Names and values of one env file.
 pub type Values = Vec<(String, Zeroizing<String>)>;
 
+/// The values of env files, by the name of the file.
+type FileValues = Vec<(String, Values)>;
+
 /// Where a value came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
@@ -192,8 +195,13 @@ pub struct Plan {
     pub target: PathBuf,
     /// Whether that file is in git, and nobody named it.
     pub is_public: bool,
+    /// Whether a person named that file with `--out`.
+    pub is_named: bool,
     /// Folder with the `.gitignore` for it.
     pub repository: PathBuf,
+    /// That file when it exists, then the others that the app loads, the strongest first, relative
+    /// to the folder of the command.
+    pub files: Vec<String>,
     /// Env files that are loaded together with it, the strongest first.
     pub loaded: Vec<PathBuf>,
     /// What reads them.
@@ -263,9 +271,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         keep_read(&mut items, job, code, &example)?;
     }
 
-    // The file itself first: only a value in there can be changed here.
-    let beside = job.loaded.iter().filter(|path| *path != target);
-    let current = read_files(job, std::iter::once(target).chain(beside))?;
+    let (current, from) = read_current(ctx, args, job)?;
     let public = read_files(job, &job.public)?;
     let blank = undecided(&items);
     let is_start = items.is_empty();
@@ -284,10 +290,6 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let evidence = code.needs(&open.map(|item| item.name.clone()).collect());
     drop(spinner);
 
-    let mut from = Vec::new();
-    for path in &args.from {
-        from.push(read_from(ctx, path, job.loader)?);
-    }
     let others = read_files(job, &job.others)?;
     let private = without_public(&others, &public);
     let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
@@ -297,7 +299,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         |name: &&String| !evidence.contains_key(*name) && find_value(&current, name).is_none();
     // With `--yes` nobody can say whether the app needs a name that its example does not have.
     let asks_unlisted = is_from_code || !args.yes;
-    let file = relative(&job.base, target);
+    let file = job.file();
     let known = Known {
         is_named: !args.only.is_empty(),
         example: &example,
@@ -339,7 +341,9 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         file,
         target: target.clone(),
         is_public: job.place.is_public,
+        is_named: args.out.is_some(),
         repository: job.repository.clone(),
+        files: current.into_iter().map(|(file, _)| file).collect(),
         loaded: job.loaded.clone(),
         loader: job.loader,
         entries,
@@ -496,7 +500,7 @@ fn keep_only(items: &mut Vec<SchemaItem>, only: &[String]) -> Result<(), CliErro
 fn read_files<'a>(
     job: &Job,
     paths: impl IntoIterator<Item = &'a PathBuf>,
-) -> Result<Vec<(String, Values)>, CliError> {
+) -> Result<FileValues, CliError> {
     let mut files = Vec::new();
     for path in paths {
         if let Some(text) = read_optional(path)? {
@@ -508,10 +512,7 @@ fn read_files<'a>(
 }
 
 /// The values in `files` that are not in a `public` file for the same variable.
-fn without_public(
-    files: &[(String, Values)],
-    public: &[(String, Values)],
-) -> Vec<(String, Values)> {
+fn without_public(files: &[(String, Values)], public: &[(String, Values)]) -> FileValues {
     let public: BTreeSet<(&str, &str)> = public
         .iter()
         .flat_map(|(_, values)| values)
@@ -541,6 +542,30 @@ fn find_value<'a>(
             .find(|(key, value)| key == name && !value.is_empty())?;
         Some((file.as_str(), value))
     })
+}
+
+/// The env files that the app loads, with the one to write first, because only a value in there can
+/// be changed here. And the files from `--from`.
+fn read_current(
+    ctx: &Context,
+    args: &SetupArgs,
+    job: &Job,
+) -> Result<(FileValues, FileValues), CliError> {
+    let target = &job.template.target;
+    let beside = job.loaded.iter().filter(|path| *path != target);
+    let mut current = read_files(job, std::iter::once(target).chain(beside))?;
+    let mut from = Vec::new();
+    for path in &args.from {
+        from.push(read_from(ctx, path, job.loader)?);
+    }
+    // Whoever names both files wants a copy, also of what the app has from another file.
+    if args.out.is_some() {
+        let own = job.file();
+        for (_, values) in current.iter_mut().filter(|(file, _)| *file != own) {
+            values.retain(|(name, _)| find_value(&from, name).is_none());
+        }
+    }
+    Ok((current, from))
 }
 
 /// A file passed with `--from`. Unlike other sources it has to exist.

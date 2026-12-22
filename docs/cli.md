@@ -76,7 +76,8 @@ These flags work with every command, before or after the command name:
 | `-V`, `--version` | Print the version.                                           |
 
 Data goes to stdout and messages (warnings, hints, errors) go to stderr, so `--json` output can
-be piped safely. Piped output is never shortened; in a terminal tables fit its width.
+be piped safely. Piped output is never shortened; in a terminal tables fit its width. In a terminal
+whose locale is not a UTF-8 one, such as `C`, signs and lines are ASCII characters.
 
 With `--json` an error is a JSON document too, next to the message on stderr:
 
@@ -866,12 +867,15 @@ not for one package.
 ```text
 envsift exposed [--ai] [--roots <DIR>...] [--no-history] [--only <KIND>...] [--since <DAY>]
                 [--ignore <ID>...] [--no-ignore]
+envsift exposed --redact <ID>...
+envsift exposed --restore <DIR>
 ```
 
 Has your AI already seen your secrets? An offline scan of this machine that answers that and
 finds the other places secrets lie around. It changes nothing but its own list of ignored
-secrets. Values are only ever shown masked: of a key in a provider's format, at most its first
-four and last three characters; of a password or a private key, nothing.
+secrets, unless you ask it to take a secret out of your AI chats. Values are only ever shown
+masked: of a key in a provider's format, at most its first four and last three characters; of a
+password or a private key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
 Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
@@ -909,12 +913,31 @@ sees everything in their own terminal.
 | `--since <DAY>`    | Only report what was seen or changed since a day: `2026-11-03`, or `7d`. Chats say when; other places go by the file's date.                               |
 | `--ignore <ID>...` | Leave secrets out from now on, by the id each has in the result. Refused to AI agents.                                                                     |
 | `--no-ignore`      | Report the ignored secrets too.                                                                                                                            |
+| `--redact <ID>...` | Take secrets out of the chats and file copies of your AI tools. Asks first. Refused to AI agents.                                                          |
+| `--restore <DIR>`  | Put back what `--redact` took out, from the folder of its copies. Asks first. Refused to AI agents.                                                        |
 
 **Ignoring.** An id is made from the value with a salt of your machine, so the list in envsift's
 config folder (`ignored-secrets`) does not say what the values are. Delete a line there to see
 that secret again. An ignored secret is listed again when an env file still holds it and an AI
 tool's chat of a later day has it (a chat without dates goes by its file). `report --machine` and
 the app leave ignored secrets out too, and say how many.
+
+**Taking a secret out of AI chats.** Rotate it first: the provider of the model already has it,
+and only a new key makes the old one useless. Then `--redact <id>` shows which files hold it and
+how often, and asks before it writes `*` over each copy. It keeps a private copy of every file it
+changes, in envsift's state folder, and prints the command that puts them back. Those copies still
+hold the secret: delete them when you are sure. Until you do, every `exposed` lists them.
+
+- Do it before the new value goes into your env files. A password that no env file holds any more
+  is often not recognised.
+- Chats, logs and file copies are changed. A file keeps its length and the time it was last
+  changed, so a tool goes on adding to it, and rewinding to an earlier copy of a file writes the
+  `*` back.
+- Configs, saved approvals and databases (such as the chat stores of Cursor and VS Code) are left
+  alone and named: change them in the tool.
+- A file that changed since it was read, or that a running program has open, is left alone and
+  named. Close your AI tools first.
+- It works only in a terminal: there is no flag that says yes.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
@@ -1073,6 +1096,10 @@ have a `.env` with harmless values in git on purpose. When your framework loads 
 it, such as `.env.local`, the values go there, and `setup` says so. Otherwise it asks first; with
 `--yes` it writes nothing and exits with 1, unless `--out` names the file.
 
+**`--out` copies no values that nobody asked for.** What the app takes from another file already,
+such as `.env.local`, can be a secret. So `setup --out new.env` does not write it, and says which
+file has it. `envsift setup --out new.env --from .env.local` writes a full copy.
+
 **In a repository with several apps**, `envsift setup` fills in the example file of the folder you
 are in. At the root of a repository where each app has its own, it asks which ones to set up.
 `--app web` picks one from anywhere, by name or folder, and `--all` takes every folder with an
@@ -1143,13 +1170,14 @@ SESSION_SECRET= # @generate hex:32
 Exit codes: 0; 1 when a value the app needs is still missing, when the file is in git and nobody can
 be asked, or when `--check` finds a service that does not answer; 2 for bad input; 3 for errors.
 
-`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
-reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks }`. `source` is
-`file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`. `example` is `null`
-without an example file, `standIns` are values that are no real keys, and `unlisted` are names that
-the code needs and no example file has. When the file is in git and nothing was written, `error` has
-`{ kind: "in_git", message, why, next }`. With `--all` or several `--app`, there is one such object
-per env file in `{ files: [...] }`.
+`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, keptIn,
+missing: [{ name, reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks
+}`. `source` is `file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`.
+`example` is `null` without an example file, `keptIn` are the files that have the values in `kept`,
+`standIns` are values that are no real keys, and `unlisted` are names that the code needs and no
+example file has. When the file is in git and nothing was written, `error` has `{ kind: "in_git",
+message, why, next }`. With `--all` or several `--app`, there is one such object per env file in `{
+files: [...] }`.
 
 ```sh
 envsift setup --app web

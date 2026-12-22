@@ -15,6 +15,9 @@ pub mod signer;
 pub mod team_env;
 pub mod tools;
 
+use std::path::Path;
+
+use envsift_core::git;
 use envsift_core::rules::rules;
 use envsift_core::shape::KeyMode;
 
@@ -54,7 +57,7 @@ pub fn github_user() -> Option<String> {
         return Some(user.trim().to_owned());
     }
     ["--global", "--system"].iter().find_map(|scope| {
-        let output = std::process::Command::new("git")
+        let output = git::command(Path::new("."))
             .args(["config", "--includes", scope, "--get", "github.user"])
             .output()
             .ok()?;

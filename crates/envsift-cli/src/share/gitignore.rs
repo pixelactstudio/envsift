@@ -74,7 +74,7 @@ fn pattern(name: &str) -> String {
 
 /// Whether git tracks `name`, which no ignore rule changes.
 pub fn is_tracked(root: &Path, name: &str) -> bool {
-    git(root, &["ls-files", "--error-unmatch", "--", name]) == Some(0)
+    exit_code(root, &["ls-files", "--error-unmatch", "--", name]) == Some(0)
 }
 
 /// Whether `file` is under version control, wherever its repository is.
@@ -92,7 +92,7 @@ pub fn is_exposed(file: &Path) -> bool {
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or
 /// outside a repository.
 pub(crate) fn git_ignores(root: &Path, name: &str) -> Option<bool> {
-    match git(root, &["check-ignore", "-q", "--no-index", "--", name]) {
+    match exit_code(root, &["check-ignore", "-q", "--no-index", "--", name]) {
         Some(0) => Some(true),
         Some(1) => Some(false),
         _ => None,
@@ -100,7 +100,7 @@ pub(crate) fn git_ignores(root: &Path, name: &str) -> Option<bool> {
 }
 
 /// Runs git in `root` and returns its exit code, or `None` without git.
-fn git(root: &Path, args: &[&str]) -> Option<i32> {
+fn exit_code(root: &Path, args: &[&str]) -> Option<i32> {
     let status = git::command(root)
         .args(args)
         .stdin(Stdio::null())
