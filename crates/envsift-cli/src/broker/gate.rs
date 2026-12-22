@@ -29,6 +29,7 @@ use super::grants::Grants;
 use super::lock::{self, Launch};
 use super::pause;
 use super::policy::{self, Allow, Policy};
+use super::process::Finished;
 use super::unattended;
 use super::values::{self, EnvValues, Variable};
 use super::{hex, project_base};
@@ -122,18 +123,18 @@ impl Release {
 
     /// Writes the log entry of the finished command. Returns what the person and the agent should
     /// know about its keys.
-    pub fn finish(mut self, ctx: &Context, exit_code: u8, hidden: usize) -> Vec<String> {
+    pub fn finish(mut self, ctx: &Context, finished: &Finished) -> Vec<String> {
         let mut notes = Vec::new();
         if let Some(fakes) = self.fakes.take() {
-            let report = fakes.finish(exit_code);
+            let report = fakes.finish(finished);
             notes = report.notes;
             self.entry.uses = report.uses;
             if !report.open.is_empty() {
                 notes.push(ask_for_hosts(ctx, self.question, report.open));
             }
         }
-        self.entry.exit_code = Some(exit_code);
-        self.entry.hidden = hidden;
+        self.entry.exit_code = Some(finished.exit_code);
+        self.entry.hidden = finished.hidden;
         log(ctx, &self.entry);
         notes
     }

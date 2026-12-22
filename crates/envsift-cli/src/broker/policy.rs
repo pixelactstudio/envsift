@@ -113,8 +113,11 @@ struct VariablePolicy {
     hosts: BTreeSet<String>,
     #[serde(default)]
     sent_in: BTreeSet<String>,
-    commands: Option<BTreeSet<String>>,
+    commands: Option<Patterns>,
 }
+
+/// Texts with `*` for any text.
+type Patterns = BTreeSet<String>;
 
 fn yes() -> bool {
     true
@@ -153,33 +156,34 @@ pub struct Rule {
     pub hosts: BTreeSet<String>,
     /// Where it may be in a request, when that is not what envsift knows.
     pub sent_in: BTreeSet<String>,
-    /// Command lines that get the variable, with `*` for any text. `None` is every command.
-    pub commands: Option<BTreeSet<String>>,
+    /// Lists of command lines, with `*` for any text. Only a command that is on every list gets
+    /// the variable.
+    pub commands: BTreeSet<Patterns>,
 }
 
 impl Rule {
     /// Whether a command gets the variable at all.
     pub fn allows_command(&self, argv: &[String]) -> bool {
-        let Some(commands) = &self.commands else {
-            return true;
-        };
         let line = argv.join(" ");
-        commands.iter().any(|command| matches(command, &line))
+        let mut lists = self.commands.iter();
+        lists.all(|list| list.iter().any(|command| matches(command, &line)))
     }
 
     /// Only what both rules allow.
     fn stricter(&self, other: &Self) -> Self {
-        let both = |ours: &BTreeSet<String>, theirs: &BTreeSet<String>| {
+        let both = |ours: &BTreeSet<String>, theirs: &BTreeSet<String>| -> BTreeSet<String> {
             ours.intersection(theirs).cloned().collect()
         };
+        let mut sent_in = both(&self.sent_in, &other.sent_in);
+        if sent_in.is_empty() {
+            // Without any place the usual header would count, which nobody has asked for.
+            sent_in.clone_from(&other.sent_in);
+        }
         Self {
             real: self.real && other.real,
             hosts: both(&self.hosts, &other.hosts),
-            sent_in: both(&self.sent_in, &other.sent_in),
-            commands: match (&self.commands, &other.commands) {
-                (Some(ours), Some(theirs)) => Some(both(ours, theirs)),
-                (ours, theirs) => ours.clone().or_else(|| theirs.clone()),
-            },
+            sent_in,
+            commands: on_every_list(&self.commands, &other.commands),
         }
     }
 
@@ -188,10 +192,7 @@ impl Rule {
         self.real |= other.real;
         self.hosts.extend(other.hosts.iter().cloned());
         self.sent_in.extend(other.sent_in.iter().cloned());
-        self.commands = match (self.commands.take(), &other.commands) {
-            (Some(ours), Some(theirs)) => Some(ours.intersection(theirs).cloned().collect()),
-            (ours, theirs) => ours.or_else(|| theirs.clone()),
-        };
+        self.commands = on_every_list(&self.commands, &other.commands);
     }
 
     fn text(&self) -> String {
@@ -209,7 +210,7 @@ impl Rule {
         if !self.sent_in.is_empty() {
             parts.push(format!("sent in {}", list(&self.sent_in)));
         }
-        if let Some(commands) = &self.commands {
+        for commands in &self.commands {
             parts.push(format!("only for `{}`", list(commands)));
         }
         if parts.is_empty() {
@@ -217,6 +218,23 @@ impl Rule {
         }
         parts.join(", ")
     }
+}
+
+/// The lists of both, without those that say nothing more than another one.
+fn on_every_list(ours: &BTreeSet<Patterns>, theirs: &BTreeSet<Patterns>) -> BTreeSet<Patterns> {
+    // A pattern that fits another pattern fits everything that one does.
+    let includes = |wide: &Patterns, narrow: &Patterns| {
+        let mut narrow = narrow.iter();
+        narrow.all(|narrow| wide.iter().any(|wide| matches(wide, narrow)))
+    };
+    let all: BTreeSet<&Patterns> = ours.union(theirs).collect();
+    let is_pointless = |list: &Patterns| {
+        all.iter().copied().any(|other| {
+            other != list && includes(list, other) && (!includes(other, list) || other < list)
+        })
+    };
+    let needed = all.iter().copied().filter(|list| !is_pointless(list));
+    needed.cloned().collect()
 }
 
 /// Whether `text` fits a pattern where `*` stands for any text.
@@ -268,7 +286,7 @@ impl Policy {
                 real: !policy.fake,
                 hosts: policy.hosts,
                 sent_in: policy.sent_in,
-                commands: policy.commands,
+                commands: policy.commands.into_iter().collect(),
             };
             (name, rule)
         });
@@ -435,6 +453,26 @@ impl FolderPolicy {
         self.file.looser_than(&self.in_force)
     }
 
+    /// What counts in a folder with all of these policies. The strictest rule wins.
+    pub fn combine(folders: Vec<Self>) -> Policy {
+        let mut policy = Policy::default();
+        for folder in folders {
+            for (env, allow) in folder.in_force.environments {
+                let rule = policy.environments.entry(env).or_insert(allow);
+                *rule = allow.max(*rule);
+            }
+            for (pattern, rule) in folder.in_force.variables {
+                let rule = match policy.variables.get(&pattern) {
+                    Some(known) => known.stricter(&rule),
+                    None => rule,
+                };
+                policy.variables.insert(pattern, rule);
+            }
+            policy.live_keys = policy.live_keys.max(folder.in_force.live_keys);
+        }
+        policy
+    }
+
     fn record(state: &Path, folder: &Path) -> PathBuf {
         let key = project_key(&folder.to_string_lossy());
         state.join("trust").join(format!("{key}.policy"))
@@ -509,8 +547,8 @@ pub fn folders(state: &Path, root: &Path) -> Result<Vec<FolderPolicy>, CliError>
 /// The policy that counts for `root`. When several folders mention an environment, the strictest
 /// rule wins. Warns about looser rules that nobody trusted yet.
 pub fn in_force(ctx: &Context) -> Result<Policy, CliError> {
-    let mut policy = Policy::default();
-    for folder in folders(&ctx.paths.state, &ctx.root)? {
+    let folders = folders(&ctx.paths.state, &ctx.root)?;
+    for folder in &folders {
         let untrusted = folder.untrusted();
         if !untrusted.is_empty() {
             let changes: Vec<String> = untrusted.iter().map(Change::text).collect();
@@ -521,20 +559,8 @@ pub fn in_force(ctx: &Context) -> Result<Policy, CliError> {
                 changes.join(", ")
             ));
         }
-        for (env, allow) in folder.in_force.environments {
-            let rule = policy.environments.entry(env).or_insert(allow);
-            *rule = allow.max(*rule);
-        }
-        for (pattern, rule) in folder.in_force.variables {
-            let rule = match policy.variables.get(&pattern) {
-                Some(known) => known.stricter(&rule),
-                None => rule,
-            };
-            policy.variables.insert(pattern, rule);
-        }
-        policy.live_keys = policy.live_keys.max(folder.in_force.live_keys);
     }
-    Ok(policy)
+    Ok(FolderPolicy::combine(folders))
 }
 
 #[cfg(test)]
@@ -678,7 +704,10 @@ mod tests {
             "[variables.KEY]\nfake = false\nhosts = [\"a.example\"]\ncommands = [\"npm test\"]\n",
         );
         // The list of commands takes something away, so it counts at once.
-        let only_for = |command: &str| Some(BTreeSet::from([command.to_owned()]));
+        let only_for = |command: &str| {
+            let list = BTreeSet::from([command.to_owned()]);
+            BTreeSet::from([list])
+        };
         let first = rule(&ctx);
         assert!(!first.real && first.hosts.is_empty());
         assert_eq!(first.commands, only_for("npm test"));
@@ -700,6 +729,46 @@ mod tests {
         assert!(!changed.real);
         write_policy(&ctx.root, "[variables.KEY]\nfake = false\n");
         assert!(!rule(&ctx).real);
+    }
+
+    #[test]
+    fn a_command_has_to_be_on_every_list() {
+        let text = "[variables.\"API_*\"]\ncommands = [\"npm *\"]\n\
+                    [variables.API_TOKEN]\ncommands = [\"npm test\", \"make\"]\n";
+        let both = Policy::parse(text).unwrap().rule("API_TOKEN");
+        let allows = |rule: &Rule, line: &str| {
+            let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            rule.allows_command(&argv)
+        };
+        assert!(allows(&both, "npm test"));
+        assert!(!allows(&both, "make") && !allows(&both, "npm start"));
+
+        // A list that is narrower in every way is enough.
+        let list = |command: &str| BTreeSet::from([BTreeSet::from([command.to_owned()])]);
+        let (wide, narrow) = (list("npm *"), list("npm run mail:*"));
+        assert_eq!(on_every_list(&wide, &narrow), narrow);
+        assert_eq!(on_every_list(&narrow, &wide), narrow);
+        assert_eq!(on_every_list(&wide, &wide), wide);
+        assert_eq!(on_every_list(&wide, &BTreeSet::new()), wide);
+        // Both fit the same commands. One of them stays.
+        let same = on_every_list(&list("npm **"), &wide);
+        assert_eq!(same.len(), 1);
+    }
+
+    #[test]
+    fn a_place_that_nobody_trusted_does_not_lead_to_the_usual_one() {
+        let rule = |sent_in: &[&str]| Rule {
+            sent_in: sent_in.iter().map(|place| (*place).to_owned()).collect(),
+            ..Rule::default()
+        };
+        let trusted = rule(&["header:x-a"]);
+        for file in [rule(&["query:b"]), rule(&[])] {
+            assert_eq!(file.stricter(&trusted), trusted);
+        }
+        // Without a trusted place it is the usual one.
+        assert_eq!(rule(&["body"]).stricter(&rule(&[])), rule(&[]));
+        let two = rule(&["header:x-a", "query:b"]);
+        assert_eq!(trusted.stricter(&two), trusted);
     }
 
     #[test]

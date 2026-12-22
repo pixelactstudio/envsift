@@ -164,6 +164,37 @@ fn a_command_in_a_command_gets_fakes_too() {
 }
 
 #[test]
+fn another_envsift_is_no_way_out_of_fakes() {
+    let provider = Provider::start();
+    let (project, key) = project_with_key(&provider);
+    for way in ["ENVSIFT_BROKER=1", "env -u ENVSIFT_BROKER"] {
+        let script = format!("{way} '{ENVSIFT}' exec -- sh -c 'env > seen'");
+        let outer = ["exec", "--fake-keys", "--", "sh", "-c", &script];
+        let (code, shown) = project.in_terminal(&outer, "");
+        assert_eq!(code, Some(0), "{shown}");
+        assert!(project.read("seen").contains("ACME_API_KEY=acme-"), "{shown}");
+        assert_hidden(&project.read("seen"), &[&key]);
+    }
+}
+
+#[test]
+fn a_program_that_ignores_the_proxy_is_named() {
+    let provider = Provider::start();
+    let (project, _) = project_with_key(&provider);
+    let hint = "went around EnvSift's proxy";
+    for (script, is_named) in [
+        ("echo 'status code 401'; exit 1", true),
+        ("echo '2 tests failed'; exit 1", false),
+        ("echo 'status code 401'", false),
+    ] {
+        let mut agent = project.agent();
+        let output = agent.args(["exec", "--", "sh", "-c", script]).output();
+        let (_, stderr) = texts(&output.unwrap());
+        assert_eq!(stderr.contains(hint), is_named, "{script}: {stderr}");
+    }
+}
+
+#[test]
 fn people_get_the_real_key_unless_they_ask_for_fakes() {
     let provider = Provider::start();
     let (project, key) = project_with_key(&provider);

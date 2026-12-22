@@ -23,7 +23,8 @@ use crate::broker::approvals::Question;
 use crate::broker::caller::client_can_answer;
 use crate::broker::display::{printable, shorten};
 use crate::broker::gate::{self, refuse_if_denied};
-use crate::broker::{lock, process, values};
+use crate::broker::process::{self, Finished};
+use crate::broker::{lock, values};
 use crate::commands::Context;
 use crate::commands::team::resolve_env;
 use crate::error::CliError;
@@ -269,7 +270,12 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             OUTPUT_LIMIT,
             timeout,
         )?;
-        notes.extend(release.finish(ctx, captured.exit_code, captured.hidden));
+        let finished = Finished {
+            exit_code: captured.exit_code,
+            hidden: captured.passed.hidden,
+            looks_refused: captured.passed.looks_refused,
+        };
+        notes.extend(release.finish(ctx, &finished));
 
         let timeout = if captured.timed_out {
             " (stopped after the timeout)"

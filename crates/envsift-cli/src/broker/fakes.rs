@@ -23,6 +23,7 @@ use super::caller::{BROKER_ENV, FAKE_KEYS};
 use super::display::names;
 use super::lock::Launch;
 use super::policy::{Policy, Rule};
+use super::process::Finished;
 use super::values::Variable;
 use crate::config::process_env;
 use crate::error::CliError;
@@ -218,13 +219,14 @@ impl Fakes {
     }
 
     /// Stops the proxy and sums up what went through it.
-    pub fn finish(self, exit_code: u8) -> Report {
+    pub fn finish(self, finished: &Finished) -> Report {
         let Some(proxy) = self.running else {
             return Report::default();
         };
         proxy.stop();
         let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        report(&seen, self.open, exit_code)
+        let is_refused = finished.exit_code != 0 && finished.looks_refused;
+        report(&seen, self.open, is_refused)
     }
 }
 
@@ -279,7 +281,8 @@ fn note(seen: &Mutex<Vec<Seen>>, event: &Event) {
     }
 }
 
-fn report(seen: &[Seen], mut open: Vec<Destination>, exit_code: u8) -> Report {
+/// `is_refused` says that the command failed and showed that a service did not take its key.
+fn report(seen: &[Seen], mut open: Vec<Destination>, is_refused: bool) -> Report {
     let is_needed = |destination: &Destination| {
         seen.iter().any(|seen| match &destination.key {
             Some(key) => {
@@ -299,15 +302,10 @@ fn report(seen: &[Seen], mut open: Vec<Destination>, exit_code: u8) -> Report {
             "{more} more notes like these are in `envsift agent log --verbose`."
         ));
     }
-    if exit_code != 0 && seen.is_empty() {
-        notes.push(
-            "The command failed, and no request with a key came through EnvSift. Some programs \
-             ignore proxy settings: Node.js before 22.21, Java, Python's aiohttp, containers. They \
-             send the fake key, which is refused. If that is what happened, a person can let the \
-             command have the real key: `fake = false` under `[variables.<NAME>]` in \
-             .envsift/agent.toml, then `envsift agent trust`."
-                .to_owned(),
-        );
+    if is_refused && seen.is_empty() {
+        let note = "If a fake key was refused, the program went around EnvSift's proxy: see \"Fake \
+                    keys\" in `docs/agents.md`.";
+        notes.push(note.to_owned());
     }
     Report {
         uses: seen.iter().map(Seen::for_log).collect(),
@@ -516,7 +514,12 @@ mod tests {
         assert!(given["HTTPS_PROXY"].contains("127.0.0.1"));
         assert!(given["NODE_OPTIONS"].starts_with("--no-warnings --require="));
         assert_eq!(given[BROKER_ENV], FAKE_KEYS);
-        assert_eq!(fakes.finish(0).notes, Vec::<String>::new());
+        let finished = Finished {
+            exit_code: 0,
+            hidden: 0,
+            looks_refused: true,
+        };
+        assert_eq!(fakes.finish(&finished).notes, Vec::<String>::new());
     }
 
     fn seen(host: &str, action: Action, reason: Option<Reason>) -> Seen {
@@ -545,30 +548,30 @@ mod tests {
         ];
 
         let stayed = seen("a.example", Action::KeptFake, Some(Reason::NotApproved));
-        let result = report(&[stayed], all.clone(), 0);
+        let result = report(&[stayed], all.clone(), false);
         assert_eq!(result.open, [used]);
         assert_eq!(result.notes, Vec::<String>::new());
         assert_eq!(result.uses[0].action, "kept-fake");
         assert_eq!(result.uses[0].reason.as_deref(), Some("not-approved"));
 
         let failed = seen("c.example", Action::Refused, Some(Reason::Unreachable));
-        let result = report(&[failed], all, 1);
+        let result = report(&[failed], all, true);
         assert_eq!(result.open, [proxy]);
     }
 
     #[test]
     fn says_what_to_do_when_a_key_was_not_used() {
-        let notes = |seen: &[Seen], code: u8| report(seen, Vec::new(), code).notes;
+        let notes = |seen: &[Seen], refused: bool| report(seen, Vec::new(), refused).notes;
         let swapped = seen("a.example", Action::Swapped, None);
-        assert_eq!(notes(&[], 0), Vec::<String>::new());
+        assert_eq!(notes(&[], false), Vec::<String>::new());
         assert_eq!(
-            notes(std::slice::from_ref(&swapped), 1),
+            notes(std::slice::from_ref(&swapped), true),
             Vec::<String>::new()
         );
-        assert!(notes(&[], 1)[0].contains("Node.js before 22.21"));
+        assert!(notes(&[], true)[0].contains("around EnvSift's proxy"));
 
         let wrong_host = seen("b.example", Action::KeptFake, Some(Reason::WrongHost));
-        let found = notes(&[swapped, wrong_host], 0);
+        let found = notes(&[swapped, wrong_host], false);
         assert_eq!(found.len(), 1);
         assert!(
             found[0].starts_with("A_KEY stayed fake at b.example"),
@@ -585,7 +588,7 @@ mod tests {
                 )
             })
             .collect();
-        let found = notes(&many, 0);
+        let found = notes(&many, false);
         assert_eq!(found.len(), MAX_NOTES + 1);
         assert!(found[MAX_NOTES].starts_with("4 more"), "{found:?}");
     }

@@ -86,11 +86,12 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
         Finished {
             exit_code: child::run(&mut launch.command, program)?,
             hidden: 0,
+            looks_refused: false,
         }
     } else {
         process::run_streaming(&mut launch, program, &release.scrubber)?
     };
-    for note in release.finish(ctx, finished.exit_code, finished.hidden) {
+    for note in release.finish(ctx, &finished) {
         ctx.output.warn(&note);
     }
     Ok(ExitStatus::Code(finished.exit_code))
