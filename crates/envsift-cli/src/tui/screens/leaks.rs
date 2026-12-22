@@ -9,7 +9,8 @@ use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 use super::{split, step_for};
 use crate::commands::exposed::{place_lines, seen_by_ai};
 use crate::error::CliError;
-use crate::ops::exposed::{Exposed, Exposure, Location, places};
+use crate::ops::ai::Tool;
+use crate::ops::exposed::{Exposed, Exposure, Location, Source, places};
 use crate::ops::home_dir;
 use crate::tui::app::{Action, Effect};
 use crate::tui::look::{Canvas, List, ListId, Rows, cells, ends, focus};
@@ -55,7 +56,7 @@ impl Leaks {
             News::Found(Ok(mut found)) => {
                 self.list = List::default();
                 // An AI got it and it still works: nothing is more urgent.
-                let urgency = |it: &Exposure| (!is_urgent(it), !seen_by_ai(it));
+                let urgency = |it: &Exposure| (is_in_place(it), !is_urgent(it), !seen_by_ai(it));
                 found.exposures.sort_by_key(urgency);
                 State::Found(found)
             }
@@ -166,11 +167,11 @@ impl Leaks {
         match &self.state {
             State::Idle => dim("not checked"),
             State::Looking(_) => dim("looking"),
-            State::Found(found) if !found.exposures.is_empty() => {
-                bad(format!("{} found", found.exposures.len()))
-            }
-            State::Found(found) if found.ai.unreadable.is_empty() => good("none found"),
-            State::Found(_) => warn("not all checked"),
+            State::Found(found) => match outside(found) {
+                0 if found.ai.unreadable.is_empty() => good("none found"),
+                0 => warn("not all checked"),
+                count => bad(format!("{count} found")),
+            },
         }
     }
 
@@ -276,19 +277,48 @@ fn unread(result: &Exposed, width: usize) -> Vec<Text> {
 
 /// How many secrets there are and what is worst about them.
 fn headline(result: &Exposed, width: usize) -> Vec<Text> {
-    let secrets = plural(result.exposures.len(), "secret");
-    let line = bad("✗ ") + strong(secrets) + " in " + places(result.places());
-    let mut lines = vec![ends(&line, score(result.score.value), width)];
+    let found = outside(result);
+    let first = match found {
+        0 if result.ai.unreadable.is_empty() => {
+            good("✓ ") + strong("No secret outside of your env files")
+        }
+        0 => warn("! ") + strong("No secret outside of your env files in what could be read"),
+        _ => {
+            let line = bad("✗ ") + strong(plural(found, "secret")) + " outside of your env files";
+            ends(&line, score(result.score.value), width)
+        }
+    };
+    let mut lines = vec![first.shorten(width)];
     let count = |is: fn(&Exposure) -> bool| result.exposures.iter().filter(|it| is(it)).count();
     let (seen, urgent) = (count(seen_by_ai), count(is_urgent));
     if urgent > 0 {
-        let line = format!("  {seen} went to an AI, {urgent} still in use. Rotate those first.");
+        let line =
+            format!("  {seen} went to an AI, {urgent} of them still in use. Rotate those first.");
         lines.push(bad(line).shorten(width));
     } else if seen > 0 {
-        lines.push(dim(format!("  {seen} went to an AI, none is in your env files any more.")));
+        lines.push(dim(format!(
+            "  {seen} went to an AI, none is in your env files any more."
+        )));
+    }
+    let kept = result.exposures.len() - found;
+    if kept > 0 {
+        let more = if found > 0 { " more" } else { "" };
+        lines.push(dim(format!("  {kept}{more} only in env files.")));
     }
     lines.extend(unread(result, width));
     lines
+}
+
+/// Whether only env files have it, which is where a secret belongs.
+fn is_in_place(exposure: &Exposure) -> bool {
+    let mut places = exposure.locations.iter();
+    places.all(|place| place.source == Source::EnvFile)
+}
+
+/// How many secrets are somewhere else than in an env file.
+fn outside(result: &Exposed) -> usize {
+    let exposures = result.exposures.iter();
+    exposures.filter(|it| !is_in_place(it)).count()
 }
 
 /// Whether an AI got it in a chat and an env file still has it.
@@ -298,13 +328,18 @@ fn is_urgent(exposure: &Exposure) -> bool {
 
 /// A secret in the list.
 fn leak_lines(exposure: &Exposure, width: usize) -> Vec<Text> {
-    let title = mark(tone(exposure.severity)) + " " + strong(&exposure.label);
+    let tone = if is_in_place(exposure) {
+        Tone::Dim
+    } else {
+        tone(exposure.severity)
+    };
+    let title = mark(tone) + " " + strong(&exposure.label);
     let mut about = dim(format!("  {}", exposure.masked));
     let tools = tools(exposure);
     if !tools.is_empty() {
         about += bad(format!("  seen by {tools}"));
     }
-    if !exposure.in_use.is_empty() {
+    if !exposure.in_use.is_empty() && !is_in_place(exposure) {
         about += dim("  still in use");
     }
     let note = if is_urgent(exposure) {
@@ -317,7 +352,7 @@ fn leak_lines(exposure: &Exposure, width: usize) -> Vec<Text> {
 
 /// The AI tools whose chats have it.
 fn tools(exposure: &Exposure) -> String {
-    let tools = exposure.seen_by().into_iter().map(|tool| tool.name());
+    let tools = exposure.seen_by().into_iter().map(Tool::name);
     tools.collect::<Vec<_>>().join(", ")
 }
 

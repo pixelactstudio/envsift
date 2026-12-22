@@ -28,7 +28,8 @@ use envsift_core::envfiles;
 use envsift_core::trace::{self, Access, TraceEvent, TraceSummary};
 use serde::Serialize;
 
-use self::allow::{AllowFile, DEFAULT_ALLOW_FILE};
+use self::allow::AllowFile;
+pub use self::allow::DEFAULT_ALLOW_FILE;
 use self::hooks::{InstalledHooks, Native};
 pub use self::print::deeds;
 

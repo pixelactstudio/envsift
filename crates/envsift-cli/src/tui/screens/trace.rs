@@ -9,7 +9,7 @@ use ratatui_core::layout::Rect;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 
 use super::{search_line, split, step_for};
-use crate::commands::trace::{TraceData, deeds};
+use crate::commands::trace::{DEFAULT_ALLOW_FILE, TraceData, deeds};
 use crate::error::CliError;
 use crate::tui::app::{Action, Effect};
 use crate::tui::fuzzy;
@@ -164,6 +164,7 @@ impl Trace {
             News::Allowed => {
                 if let Some(data) = &mut self.data {
                     data.needs_review.clear();
+                    data.allow_file = Some(DEFAULT_ALLOW_FILE.to_owned());
                 }
             }
             News::Ended(result) => {
@@ -452,7 +453,10 @@ impl Trace {
                 };
                 warn("! ") + strong(count) + " can see secrets. Check that this is expected."
             }
-            (true, true) => dim("No package read a secret it should not need so far."),
+            (true, true) => dim("No package did anything that needs a look so far."),
+            (true, false) if data.allow_file.is_some() => {
+                good("✓ ") + "Packages did only what you allowed."
+            }
             (true, false) => good("✓ ") + "No package read a secret it should not need.",
         }
     }
@@ -502,22 +506,26 @@ fn details(row: &Row, width: usize) -> Vec<Text> {
         Row::Package(_) => {
             pairs.row("It", row.about());
             if let Some((file, line)) = row.place() {
-                pairs.row("First at", format!("{file}:{line}"));
+                let place = Text::from(format!("{file}:{line}"));
+                pairs.row("First at", place.shorten_path(width.saturating_sub(11)));
             }
             let advice = "`w` after the run saves what packages did as allowed. \
                           `envsift trace --check` then finds what is new.";
             pairs.row("Expected?", marked(advice));
         }
         Row::Variable(reads) => {
+            let readers = reads.iter().map(|read| Text::from(reader(&read.by)).width());
+            let room = width.saturating_sub(readers.max().unwrap_or(0) + 2);
             for read in reads {
                 let place = place(read.file.as_ref(), read.line);
                 let place = place.map_or_else(String::new, |(file, line)| format!("{file}:{line}"));
-                let times = if read.count == 1 {
+                let times = dim(if read.count == 1 {
                     String::new()
                 } else {
                     format!("  {} times", read.count)
-                };
-                pairs.row(reader(&read.by), Text::from(place) + dim(times));
+                });
+                let place = Text::from(place).shorten_path(room.saturating_sub(times.width()));
+                pairs.row(reader(&read.by), place + times);
             }
         }
     }

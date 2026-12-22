@@ -40,7 +40,7 @@ pub fn step_for(key: KeyEvent) -> Option<Step> {
 /// list in a wide window, else `height` lines below it. `None` when the window is too small.
 fn split(area: Rect, height: u16) -> (Rect, Option<Rect>) {
     let (list, details) = if area.width >= WIDE {
-        let width = area.width * 3 / 5;
+        let width = area.width / 2;
         let x = area.x + width;
         let right = area.width - width;
         (

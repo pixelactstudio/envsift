@@ -22,6 +22,7 @@ use super::screens::leaks::{self, Leaks};
 use super::screens::trace::{self, Trace};
 use super::screens::variables::{Revealed, Variables};
 use crate::broker::approvals::Decision;
+use crate::commands::trace::DEFAULT_ALLOW_FILE;
 use crate::error::CliError;
 use crate::ui::{self, Text, Tone, accent, bad, dim, strong, warn};
 
@@ -411,7 +412,7 @@ impl App {
             }
             Msg::Trace(news) => {
                 if matches!(news, trace::News::Allowed) {
-                    self.say(Tone::Good, "Saved in `.envsift/packages.toml`");
+                    self.say(Tone::Good, &format!("Saved in `{DEFAULT_ALLOW_FILE}`"));
                 }
                 if let Some(error) = self.trace.receive(news, now) {
                     self.fail(&error);

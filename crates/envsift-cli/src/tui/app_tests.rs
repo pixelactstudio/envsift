@@ -276,16 +276,30 @@ fn exposed() -> Box<Exposed> {
         masked: "sk_l••••9F2".into(),
         revoke_url: Some("https://dashboard.stripe.com/apikeys".into()),
         locations: vec![
-            place(Source::AiChat, "~/.claude/projects/shop/1.jsonl", Some(chat)),
+            place(
+                Source::AiChat,
+                "~/.claude/projects/shop/1.jsonl",
+                Some(chat),
+            ),
             place(Source::EnvFile, "~/code/shop/.env", None),
         ],
         in_use: vec!["STRIPE_SECRET_KEY in ~/code/shop/.env".into()],
         action: "Rotate it, then delete the chat: the model provider has received it.".into(),
         ..github.clone()
     };
+    let resend = Exposure {
+        fingerprint: "c".into(),
+        label: "Resend API key".into(),
+        provider: Some("Resend".into()),
+        masked: "re_4••••Qz1".into(),
+        locations: vec![place(Source::EnvFile, "~/code/shop/.env", None)],
+        in_use: vec!["RESEND_API_KEY in ~/code/shop/.env".into()],
+        action: "Delete stale copies and keep one .env per project.".into(),
+        ..github.clone()
+    };
     Box::new(Exposed {
         score: Score::from_value(40),
-        exposures: vec![github, stripe],
+        exposures: vec![resend, github, stripe],
         files: 1200,
         roots: Vec::new(),
         ai: AiSummary::default(),
@@ -883,6 +897,8 @@ fn what_packages_did_can_be_allowed() {
     let screen = driver.screen();
     assert!(screen.contains("Saved in"), "{screen}");
     assert!(!screen.contains("left-pad"), "{screen}");
+    // It did read secrets.
+    assert!(screen.contains("did only what you allowed"), "{screen}");
     assert_eq!(driver.keys("w"), None);
 }
 
@@ -918,12 +934,31 @@ fn looks_for_leaks_only_when_asked() {
     // Known to an AI and in use counts more than how bad a leak of this kind can be.
     let place = |label: &str| screen.find(label).unwrap();
     assert!(place("Stripe live") < place("GitHub personal"), "{screen}");
+    // A secret that is only in an env file did not leak.
+    assert!(screen.contains("✗ 2 secrets outside of your env files"), "{screen}");
+    assert!(place("GitHub personal") < place("• Resend"), "{screen}");
     assert!(screen.contains("rotate first"), "{screen}");
     assert!(screen.contains("seen by Claude Code"), "{screen}");
     let url = "https://dashboard.stripe.com/apikeys".to_owned();
     assert_eq!(driver.keys("d"), Some(Effect::Browse(url)));
     driver.keys("1");
     assert!(driver.screen().contains("Leaks   2 found"));
+}
+
+#[test]
+fn a_secret_in_its_env_file_is_no_leak() {
+    let mut driver = driver();
+    driver.keys("5");
+    driver.press(KeyCode::Enter);
+    let mut result = exposed();
+    result.exposures.retain(|it| it.label.starts_with("Resend"));
+    driver.receive(Msg::Leaks(leaks::News::Found(Ok(result))));
+    let screen = driver.screen();
+    let title = "✓ No secret outside of your env files";
+    assert!(screen.contains(title), "{screen}");
+    assert!(screen.contains("1 only in env files."), "{screen}");
+    driver.keys("1");
+    assert!(driver.screen().contains("Leaks   none found"));
 }
 
 #[test]
@@ -965,7 +1000,10 @@ fn opens_the_place_of_a_leak() {
         panic!("{effect:?}");
     };
     // An editor does not know what `~` is.
-    assert!(file.ends_with("shop/.env") && !file.starts_with('~'), "{file}");
+    assert!(
+        file.ends_with("shop/.env") && !file.starts_with('~'),
+        "{file}"
+    );
     driver.press(KeyCode::Esc);
     assert!(driver.screen().contains("GitHub personal"));
 }

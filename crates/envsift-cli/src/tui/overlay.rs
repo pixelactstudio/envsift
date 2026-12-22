@@ -138,11 +138,9 @@ impl Overlay {
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
         match self {
             Self::Picker(_) => vec![("↵", "choose"), ("↑↓", "move"), ("esc", "close")],
-            Self::Edit(_)
-            | Self::Document(_)
-            | Self::Send(_)
-            | Self::Command(_)
-            | Self::Help => Vec::new(),
+            Self::Edit(_) | Self::Document(_) | Self::Send(_) | Self::Command(_) | Self::Help => {
+                Vec::new()
+            }
         }
     }
 

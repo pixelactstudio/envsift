@@ -297,7 +297,11 @@ fn health(view: &View<'_>, others: &[(&str, Text)]) -> Vec<Text> {
         row("State", state),
         row("Files", Text::from(plural(files, "env file"))),
     ];
-    lines.extend(others.iter().map(|(label, value)| row(label, value.clone())));
+    lines.extend(
+        others
+            .iter()
+            .map(|(label, value)| row(label, value.clone())),
+    );
     lines
 }
 
