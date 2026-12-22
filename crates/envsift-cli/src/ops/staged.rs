@@ -267,6 +267,8 @@ fn is_noise_path(path: &str) -> bool {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
     let extension = Path::new(name).extension();
     extension.is_some_and(|extension| extension.eq_ignore_ascii_case("lock"))
+        // Such as the compiled `ci.lock.yml` of agent workflows.
+        || name.contains(".lock.")
         || LOCK_FILES.contains(&name)
         || name.contains(".min.")
         || folders
@@ -279,7 +281,7 @@ fn is_sample_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let (folders, name) = lower.rsplit_once('/').unwrap_or(("", &lower));
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-    matches!(extension, Some("md" | "mdx" | "rst" | "adoc"))
+    matches!(extension, Some("md" | "mdx" | "rst" | "adoc" | "defaults"))
         || name.contains("openapi")
         || name.contains("swagger")
         || folders
@@ -308,11 +310,22 @@ fn is_test_path(path: &str) -> bool {
                 | "cypress"
         )
     });
+    let marks = [
+        ".test.",
+        ".spec.",
+        "_test.",
+        "_spec.",
+        ".e2e.",
+        ".e2e-spec.",
+        ".servertest.",
+        ".clienttest.",
+        ".stories.",
+    ];
     test_folder
-        || [".test.", ".spec.", "_test.", "_spec.", ".e2e.", ".e2e-spec."]
-            .iter()
-            .any(|mark| name.contains(mark))
+        || marks.iter().any(|mark| name.contains(mark))
         || name.starts_with("test_")
+        || name.starts_with("tests.")
+        || matches!(name.as_str(), "conftest.py" | "pytest.ini")
 }
 
 /// Whether a finding blocks the commit, is worth a warning or is neither. `written` is its
@@ -342,8 +355,11 @@ fn weigh(found: &Found, path: &str, written: &str, text: &str) -> Option<Level> 
         return None;
     }
     let tests = is_test_path(path);
+    let samples = tests || is_sample_path(path);
+    // Where made up values are written.
+    let unsure = samples || environment_of(file_name(path)) == "example";
     let block_if = |sure: bool| {
-        Some(if sure && !tests && !is_sample_path(path) {
+        Some(if sure && !samples {
             Level::Block
         } else {
             Level::Warn
@@ -360,21 +376,23 @@ fn weigh(found: &Found, path: &str, written: &str, text: &str) -> Option<Level> 
                 return block_if(false);
             };
             let weak = detect::is_weak_password(login.user, login.password);
-            if weak && detect::is_local_host(login.host) {
+            let local = detect::is_local_host(login.host);
+            if local && (weak || unsure) {
                 None
             } else {
-                block_if(!weak && !detect::is_local_host(login.host))
+                block_if(!weak && !local)
             }
         }
         // Firebase and Maps keys ship to browsers.
         Some(GOOGLE_KEY_RULE) => block_if(!detect::mentions_public_google_key(text)),
-        Some(_) if detection.live => Some(Level::Block),
+        // Test data is full of made up keys in a provider's format.
+        Some(_) if detection.live && !tests => Some(Level::Block),
         Some(_) => Some(Level::Warn),
         // Found by its name only: weaker evidence than a provider format or an env copy, so it
         // never blocks.
         None => {
             let noise = written.len() > MAX_WRITTEN_LINE || is_noise_path(path);
-            let made_up = tests && !detect::looks_random(&found.value);
+            let made_up = unsure && !detect::has_random_run(&found.value);
             (!noise && !made_up).then_some(Level::Warn)
         }
     }
@@ -770,7 +788,9 @@ mod tests {
         let warn = [Level::Warn];
         let text = format!("const a = \"{test_key}\";\nconst b = \"{live}\";\n");
         assert_eq!(levels("src/pay.ts", &text), block);
-        assert_eq!(levels("test/pay.ts", &text), block);
+        assert_eq!(levels("test/pay.ts", &text), warn);
+        assert_eq!(levels("src/Key.stories.tsx", &text), warn);
+        assert_eq!(levels("README.md", &text), block);
         // Found by its name only: never more than a warning.
         let text = format!("API_SECRET={secret}\n");
         assert_eq!(levels("deploy/prod.yaml", &text), warn);
@@ -849,6 +869,9 @@ mod tests {
             "apps/x/__tests__/a.ts",
             "src/a.test.ts",
             "a_test.go",
+            "src/a.servertest.ts",
+            "src/guardrails/tests.rs",
+            "api/conftest.py",
         ] {
             assert!(is_test_path(path), "{path}");
         }

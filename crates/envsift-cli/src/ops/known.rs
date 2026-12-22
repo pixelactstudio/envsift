@@ -225,7 +225,7 @@ fn secrets<'a>(name: &str, value: &'a str, test_file: bool) -> Vec<(&'a str, boo
     // Test files hold made up passwords on purpose, so only random values count there.
     if !test_file && is_secret_key(&upper) && detect::is_distinctive(value) {
         vec![(value, true)]
-    } else if detect::looks_random(value) && has_random_run(value) {
+    } else if detect::looks_random(value) && detect::has_random_run(value) {
         vec![(value, false)]
     } else {
         Vec::new()
@@ -236,17 +236,6 @@ fn is_secret_key(upper: &str) -> bool {
     detect::is_secret_variable(upper)
         || upper.split('_').any(|word| word == "SALT")
         || KEY_NAMES.iter().any(|key| upper.ends_with(key))
-}
-
-/// Whether a value holds a long run of mixed letters and digits, as generated keys do and
-/// model names, image tags and option strings do not.
-fn has_random_run(value: &str) -> bool {
-    let mut runs = value.split(|character: char| !character.is_ascii_alphanumeric());
-    runs.any(|run| {
-        run.len() >= MIN_PART
-            && run.bytes().any(|byte| byte.is_ascii_digit())
-            && run.bytes().any(|byte| byte.is_ascii_alphabetic())
-    })
 }
 
 /// Whether a variable of an env file holds a secret that should not be committed.

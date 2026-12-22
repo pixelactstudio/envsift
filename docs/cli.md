@@ -646,15 +646,16 @@ Git hooks that keep secrets out of commits. `install` writes `pre-commit`, `post
 your hooks. `uninstall` removes only what envsift installed.
 
 - `pre-commit` checks the lines the commit adds; in a merge, only those new against both sides.
-  It **blocks** live provider keys, private keys, database URLs with a strong password for a
-  remote host, Google API keys and JSON web tokens that are not public or sample ones, and a
-  **copy of a secret from a local env file**, also encoded. A staged env file is judged by what it
+  It **blocks** a **copy of a secret from a local env file**, also encoded, live provider keys,
+  private keys, database URLs with a strong password for a remote host, and Google API keys and
+  JSON web tokens that are not public or sample ones. A staged env file is judged by what it
   holds: blocked when it has a secret, a warning when it has only settings, and nothing when it is
   encrypted (dotenvx). It **warns**, and lets the commit through, about what it is not sure of:
-  values that only their name marks as secret, copies of other generated values, private keys,
-  tokens and database URLs in tests or documentation, and public browser keys. In lock files,
-  translations and vendored code only provider keys and env copies count; sample keys and ids are
-  left alone. UTF-16 files are read; files it cannot check (binary, or over 10 MB) are named.
+  values that only their name marks as secret, copies of other generated values, public browser
+  keys, provider keys in tests and stories, and private keys, tokens and database URLs in tests or
+  documentation. In lock files, translations and vendored code only provider keys and env copies
+  count; sample keys, ids and typed filler are left alone. UTF-16 files are read; files it cannot
+  check (binary, or over 10 MB) are named.
 - A false positive: `envsift guard allow <path>:<line>` writes it to `.guard-allow` with a
   fingerprint of the value, so that the same value in that file is let through and a new one is
   not. Commit the file. `envsift:allow` on a line works too, also in env files. `git commit

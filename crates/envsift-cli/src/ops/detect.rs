@@ -43,6 +43,12 @@ const MAX_PEM_LINES: usize = 200;
 /// Shortest run of base64 that is key material.
 const MIN_KEY_LINE: usize = 40;
 
+/// Letters in order, which no generated key holds.
+const ALPHABET_RUN: &str = "abcdefgh";
+
+/// One character this often in a row is filler, not randomness.
+const FILLER_RUN: usize = 8;
+
 /// Findings kept per line: more would only repeat themselves, and make the check quadratic.
 pub const MAX_PER_LINE: usize = 100;
 
@@ -300,7 +306,7 @@ pub fn is_real(rule: &SecretRule, matched: &str) -> bool {
 }
 
 /// Whether a value in a provider's format is one that documentation and tests write:
-/// placeholders, and words like `xoxb-test-token` with no random part.
+/// placeholders, typed-in filler and words like `xoxb-test-token` with no random part.
 pub fn is_sample(value: &str) -> bool {
     let words = || value.split(['-', '_']);
     let sample_word = |word: &str| {
@@ -309,7 +315,31 @@ pub fn is_sample(value: &str) -> bool {
             .any(|sample| word.eq_ignore_ascii_case(sample))
     };
     is_placeholder(value)
+        || is_filler(value)
         || (words().all(|word| word.len() < MIN_RANDOM_LEN) && words().any(sample_word))
+}
+
+/// `sk-abcdefgh...` and `whsec_00000000...`: typed, not generated.
+fn is_filler(value: &str) -> bool {
+    let mut last = 0;
+    let mut run = 0;
+    value.to_ascii_lowercase().contains(ALPHABET_RUN)
+        || value.bytes().any(|byte| {
+            run = if byte == last { run + 1 } else { 1 };
+            last = byte;
+            run >= FILLER_RUN && byte.is_ascii_alphanumeric()
+        })
+}
+
+/// Whether a value holds a long run of mixed letters and digits, as generated keys do and made
+/// up values, model names and image tags do not.
+pub fn has_random_run(value: &str) -> bool {
+    let mut runs = value.split(|character: char| !character.is_ascii_alphanumeric());
+    runs.any(|run| {
+        run.len() >= MIN_RANDOM_LEN
+            && run.bytes().any(|byte| byte.is_ascii_digit())
+            && run.bytes().any(|byte| byte.is_ascii_alphabetic())
+    })
 }
 
 /// Classifies a lone value: a provider rule, else a generic credential with `label` when the
@@ -602,6 +632,13 @@ fn assignments(line: &str) -> impl Iterator<Item = Assignment<'_>> {
     })
 }
 
+/// `resolved-by-dify`, `encrypted_server_url`.
+fn is_words(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || b"-_.".contains(&byte))
+}
+
 /// Whether an assignment holds a secret, judging by its name.
 fn holds_secret(assignment: &Assignment<'_>) -> bool {
     let name = normalize_name(assignment.name);
@@ -609,6 +646,9 @@ fn holds_secret(assignment: &Assignment<'_>) -> bool {
         && !describes_secret(&name)
         && !is_public_name(&name)
         && assignment.value.is_ascii()
+        // A number, or the default of `${VAR:-default}` and other options.
+        && assignment.value.parse::<f64>().is_err()
+        && !assignment.value.starts_with('-')
         && !is_encrypted(assignment.value)
         && plausible_credential(assignment.value)
         && is_distinctive(assignment.value)
@@ -633,9 +673,10 @@ fn is_reference(assignment: &Assignment<'_>) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
     let words = normalize_name(value);
     let label = !value.bytes().any(|byte| byte.is_ascii_digit())
-        && ["SECRET", "TOKEN", "PASSWORD", "KEY"]
-            .iter()
-            .any(|word| words.contains(word));
+        && (is_dotted_path(value)
+            || ["SECRET", "TOKEN", "PASSWORD", "CREDENTIAL", "KEY"]
+                .iter()
+                .any(|word| words.contains(word)));
     let code =
         !assignment.quoted && (assignment.rest.starts_with(['(', '[']) || is_dotted_path(value));
     env_name || label || code
@@ -675,9 +716,11 @@ pub(super) fn scan_line(line: &str, number: usize, names: Names, found: &mut Vec
     }
     // What no rule knows: by name, as a bearer token or as the login of a URL.
     for assignment in &assigned {
-        // In source code a UUID or an address is an id, not a credential.
+        // In source code a UUID is an id, and lowercase words are a name, not a credential.
         let literal = names == Names::Settings
-            || (assignment.quoted && !is_identifier(assignment.value));
+            || (assignment.quoted
+                && !is_identifier(assignment.value)
+                && !is_words(assignment.value));
         if literal && holds_secret(assignment) {
             let detection = Detection::credential(format!("Credential ({})", assignment.name));
             let name = Some(assignment.name);
@@ -694,7 +737,9 @@ pub(super) fn scan_line(line: &str, number: usize, names: Names, found: &mut Vec
     }
     for url in LOGIN_URL.find_iter(line) {
         if let Some((detection, secret)) = url_secret(url.as_str()) {
-            push(found, detection, &secret, None, number);
+            if detection.rule_id.is_none() || !is_sample(&secret) {
+                push(found, detection, &secret, None, number);
+            }
         }
     }
 }
@@ -1015,6 +1060,28 @@ mod tests {
         let line = format!("token = \"{uuid}\"");
         assert_eq!(values(&line, Names::Source).len(), 0);
         assert_eq!(values(&line, Names::Settings).len(), 1);
+    }
+
+    #[test]
+    fn leaves_numbers_words_and_filler_alone() {
+        let filler = format!("sk-proj-{}1234", "abcdefghijklmnopqrstuvwxyz");
+        let zeros = format!("whsec_{}", "0".repeat(28));
+        for line in [
+            "\"cached_content_token_count\": 0.0375e-6,",
+            "POSTGRES_PASSWORD=${DB_PASSWORD:-difyai123456}",
+        ] {
+            assert_eq!(values(line, Names::Settings).len(), 0, "{line}");
+        }
+        for line in [
+            "credentials = {\"api_key\": \"resolved-by-caller\"}".to_owned(),
+            "SOURCE_SECRET_REF_CONFLICT: 'taskFailure.conflict',".to_owned(),
+            format!("key: \"{filler}\""),
+            format!("content: \"{zeros}\""),
+        ] {
+            assert_eq!(values(&line, Names::Source).len(), 0, "{line}");
+        }
+        assert!(has_random_run(&random()));
+        assert!(!has_random_run("fake-access-token-001"));
     }
 
     #[test]
