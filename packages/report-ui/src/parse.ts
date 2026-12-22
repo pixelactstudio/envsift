@@ -1,22 +1,29 @@
 import {
   FINDING_KINDS,
   GRADES,
+  SETUP_STATES,
   SEVERITIES,
   SHAPE_KINDS,
   USAGE_CONTEXTS,
+  VARIABLE_STATUSES,
 } from "./report"
 import type {
+  App,
   EnvFile,
   Finding,
+  Loss,
   Machine,
   MachineFinding,
   PerFileEntry,
   Report,
+  Score,
   Shape,
   Team,
   Trace,
+  Unreadable,
   Usage,
   Variable,
+  VariableApp,
 } from "./report"
 
 export const REPORT_ELEMENT_ID = "envsift-report"
@@ -67,6 +74,14 @@ function count(value: unknown, path: string, minimum = 0): number {
 
 function optionalLine(value: unknown, path: string): number | undefined {
   return value === undefined ? undefined : count(value, path, 1)
+}
+
+function optional<T>(
+  value: unknown,
+  path: string,
+  parse: (value: unknown, path: string) => T
+): T | undefined {
+  return value === undefined ? undefined : parse(value, path)
 }
 
 function array<T>(
@@ -127,13 +142,16 @@ function parseShape(value: unknown, path: string): Shape {
 
 function parseEnvFile(value: unknown, path: string): EnvFile {
   const input = object(value, path)
-  return {
-    path: string(input.path, `${path}.path`),
-    environment: string(input.environment, `${path}.environment`),
-    variables: count(input.variables, `${path}.variables`),
-    gitignored: boolean(input.gitignored, `${path}.gitignored`),
-    tracked: boolean(input.tracked, `${path}.tracked`),
-  }
+  return withOptional<EnvFile>(
+    {
+      path: string(input.path, `${path}.path`),
+      environment: string(input.environment, `${path}.environment`),
+      variables: count(input.variables, `${path}.variables`),
+      gitignored: boolean(input.gitignored, `${path}.gitignored`),
+      tracked: boolean(input.tracked, `${path}.tracked`),
+    },
+    { example: optional(input.example, `${path}.example`, boolean) }
+  )
 }
 
 function parsePerFile(value: unknown, path: string): PerFileEntry {
@@ -172,13 +190,45 @@ function parseVariable(value: unknown, path: string): Variable {
   for (const [file, entry] of Object.entries(perFileInput)) {
     perFile[file] = parsePerFile(entry, `${path}.perFile["${file}"]`)
   }
-  return {
-    name: string(input.name, `${path}.name`),
-    perFile,
-    usages: array(input.usages, `${path}.usages`, parseUsage),
-    public: boolean(input.public, `${path}.public`),
-    secretLike: boolean(input.secretLike, `${path}.secretLike`),
-  }
+  return withOptional<Variable>(
+    {
+      name: string(input.name, `${path}.name`),
+      perFile,
+      usages: array(input.usages, `${path}.usages`, parseUsage),
+      public: boolean(input.public, `${path}.public`),
+      secretLike: boolean(input.secretLike, `${path}.secretLike`),
+    },
+    {
+      status: optional(input.status, `${path}.status`, (status, statusPath) =>
+        oneOf(status, statusPath, VARIABLE_STATUSES)
+      ),
+      apps: optional(input.apps, `${path}.apps`, (apps, appsPath) =>
+        array(apps, appsPath, parseVariableApp)
+      ),
+    }
+  )
+}
+
+function parseVariableApp(value: unknown, path: string): VariableApp {
+  const input = object(value, path)
+  return withOptional<VariableApp>(
+    { app: string(input.app, `${path}.app`) },
+    {
+      direct: optional(input.direct, `${path}.direct`, boolean),
+      source:
+        input.source === null
+          ? null
+          : optional(input.source, `${path}.source`, parseSource),
+    }
+  )
+}
+
+function parseSource(value: unknown, path: string) {
+  const input = object(value, path)
+  return withOptional<{ file: string; line?: number }>(
+    { file: string(input.file, `${path}.file`) },
+    { line: optionalLine(input.line, `${path}.line`) }
+  )
 }
 
 function parseFinding(value: unknown, path: string): Finding {
@@ -197,7 +247,84 @@ function parseFinding(value: unknown, path: string): Finding {
       line: optionalLine(input.line, `${path}.line`),
       fix: optionalString(input.fix, `${path}.fix`),
       command: optionalString(input.command, `${path}.command`),
+      apps: optional(input.apps, `${path}.apps`, strings),
+      variables: optional(input.variables, `${path}.variables`, strings),
     }
+  )
+}
+
+function amount(value: unknown, path: string, maximum: number): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > maximum
+  ) {
+    fail(path, `a number from 0 to ${maximum}`)
+  }
+  return value
+}
+
+function parseLoss(value: unknown, path: string): Loss {
+  const input = object(value, path)
+  return withOptional<Loss>(
+    {
+      title: string(input.title, `${path}.title`),
+      points: amount(input.points, `${path}.points`, 100),
+    },
+    {
+      kind: optionalString(input.kind, `${path}.kind`),
+      severity: optional(input.severity, `${path}.severity`, (level, at) =>
+        oneOf(level, at, SEVERITIES)
+      ),
+      findings: optional(input.findings, `${path}.findings`, strings),
+      command: optionalString(input.command, `${path}.command`),
+    }
+  )
+}
+
+function parseScore(value: unknown, path: string): Score {
+  const input = object(value, path)
+  return withOptional<Score>(
+    {
+      value: amount(input.value, `${path}.value`, 100),
+      grade: oneOf(input.grade, `${path}.grade`, GRADES),
+    },
+    {
+      losses: optional(input.losses, `${path}.losses`, (losses, at) =>
+        array(losses, at, parseLoss)
+      ),
+    }
+  )
+}
+
+function parseSetup(value: unknown, path: string) {
+  return oneOf(value, path, SETUP_STATES)
+}
+
+function parseApp(value: unknown, path: string): App {
+  const input = object(value, path)
+  return withOptional<App>(
+    { app: string(input.app, `${path}.app`) },
+    {
+      name: optionalString(input.name, `${path}.name`),
+      framework: optionalString(input.framework, `${path}.framework`),
+      isApp: optional(input.isApp, `${path}.isApp`, boolean),
+      setup: optional(input.setup, `${path}.setup`, parseSetup),
+      envFiles: optional(input.envFiles, `${path}.envFiles`, strings),
+      example: optionalString(input.example, `${path}.example`),
+      variables: optional(input.variables, `${path}.variables`, count),
+      withoutValue: optional(input.withoutValue, `${path}.withoutValue`, count),
+      score: optional(input.score, `${path}.score`, parseScore),
+    }
+  )
+}
+
+function parseUnreadable(value: unknown, path: string): Unreadable {
+  const input = object(value, path)
+  return withOptional<Unreadable>(
+    { file: string(input.file, `${path}.file`) },
+    { reason: optionalString(input.reason, `${path}.reason`) }
   )
 }
 
@@ -264,7 +391,8 @@ function parseMachine(value: unknown, path: string): Machine {
 
 function validate(value: unknown): Report {
   const input = object(value, "")
-  if (input.schemaVersion !== 1) {
+  const { schemaVersion } = input
+  if (schemaVersion !== 1 && schemaVersion !== 2) {
     throw new ReportError(
       "This report uses an unsupported schema version. Update envsift or this viewer."
     )
@@ -273,20 +401,10 @@ function validate(value: unknown): Report {
   if (tool.name !== "envsift") fail("tool.name", '"envsift"')
   const project = object(input.project, "project")
   if (project.root !== ".") fail("project.root", '"."')
-  const score = object(input.score, "score")
-  const scoreValue = score.value
-  if (
-    typeof scoreValue !== "number" ||
-    !Number.isFinite(scoreValue) ||
-    scoreValue < 0 ||
-    scoreValue > 100
-  ) {
-    fail("score.value", "a number from 0 to 100")
-  }
 
   return withOptional<Report>(
     {
-      schemaVersion: 1,
+      schemaVersion,
       generatedAt: string(input.generatedAt, "generatedAt"),
       tool: { name: "envsift", version: string(tool.version, "tool.version") },
       project: {
@@ -301,12 +419,16 @@ function validate(value: unknown): Report {
       envFiles: array(input.envFiles, "envFiles", parseEnvFile),
       variables: array(input.variables, "variables", parseVariable),
       findings: array(input.findings, "findings", parseFinding),
-      score: {
-        value: scoreValue,
-        grade: oneOf(score.grade, "score.grade", GRADES),
-      },
+      score: parseScore(input.score, "score"),
     },
     {
+      setup: optional(input.setup, "setup", parseSetup),
+      apps: optional(input.apps, "apps", (apps, at) =>
+        array(apps, at, parseApp)
+      ),
+      unreadable: optional(input.unreadable, "unreadable", (files, at) =>
+        array(files, at, parseUnreadable)
+      ),
       trace:
         input.trace === undefined
           ? undefined

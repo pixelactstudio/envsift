@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import type { ReactNode } from "react"
 
 import { copyText } from "../clipboard"
+import { canCopy } from "../command"
+import { appName } from "../format"
 import { SEVERITY_LABELS } from "../markdown"
-import type { Severity } from "../report"
+import type { App, Severity } from "../report"
 import { CheckIcon, CopyIcon } from "./icons"
 
 export type Tone =
@@ -52,7 +54,9 @@ export function CommandBlock({ command }: { command: string }) {
   return (
     <div className="esr-command">
       <code>{command}</code>
-      <CopyButton text={command} label="Copy command" compact />
+      {canCopy(command) ? (
+        <CopyButton text={command} label="Copy command" compact />
+      ) : null}
     </div>
   )
 }
@@ -101,6 +105,36 @@ export function CopyButton({
       {state === "copied" ? <CheckIcon /> : <CopyIcon />}
       {compact ? null : <span aria-live="polite">{status}</span>}
     </button>
+  )
+}
+
+/** Narrows a list to one app of a repository with several. */
+export function AppSelect({
+  apps,
+  value = "",
+  onChange,
+}: {
+  apps: readonly App[]
+  value?: string
+  onChange: (app: string | undefined) => void
+}) {
+  const id = useId()
+  return (
+    <label className="esr-sort" htmlFor={id}>
+      <span>App</span>
+      <select
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value || undefined)}
+      >
+        <option value="">All apps</option>
+        {apps.map(({ app }) => (
+          <option key={app} value={app}>
+            {appName(app)}
+          </option>
+        ))}
+      </select>
+    </label>
   )
 }
 

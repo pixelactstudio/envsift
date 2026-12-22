@@ -390,6 +390,7 @@
   margin-top: 0.2rem;
   color: var(--esr-muted);
   font-size: 0.8rem;
+  overflow-wrap: anywhere;
 }
 
 .esr-empty {
@@ -687,6 +688,21 @@
 .esr-top-actions li {
   display: grid;
   gap: 0.35rem;
+}
+
+.esr-points {
+  margin-left: auto;
+  color: var(--esr-muted);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Apps */
+
+.esr-app {
+  display: grid;
+  gap: 0.8rem;
 }
 
 .esr-top-actions li + li {
@@ -1345,6 +1361,7 @@
   }
 
   .esr-finding,
+  .esr-app,
   .esr-top-actions li,
   .esr-table tr {
     break-inside: avoid;

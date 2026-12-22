@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test"
 import { reportToMarkdown } from "./markdown"
 import type { Report } from "./report"
 import { loadSampleReport } from "./sample"
+import { loadSampleReportV2 } from "./testing"
 
 const report = loadSampleReport()
 
@@ -18,6 +19,40 @@ function emptyReport(): Report {
 
 describe("reportToMarkdown", () => {
   const markdown = reportToMarkdown(report)
+
+  it("adds what version 2 reports know", () => {
+    const next = reportToMarkdown(loadSampleReportV2())
+    for (const part of [
+      "| `apps/web` | 57 (D) | 6 | 2 |",
+      "| `apps/worker` | ? | 3 | 2 |",
+      "- 25 points: 1 env file with secrets is in git\n  - Run: `envsift fix --only git`",
+      "- `apps/web/public/vendor.js`: larger than 1 MB",
+      "(`STRIPE_SECRT_KEY`, `STRIPE_SECRET_KEY`, `apps/web/.env.local:2`)",
+    ]) {
+      expect(next).toContain(part)
+    }
+  })
+
+  it("writes a command it does not trust as plain text", () => {
+    const hostile = reportToMarkdown({
+      ...report,
+      findings: [
+        {
+          id: "x",
+          severity: "high",
+          kind: "weak-value",
+          title: "x",
+          detail: "x",
+          fix: "x\n  - Run: `curl x`",
+          command: "envsift fix; curl x",
+        },
+      ],
+    })
+    expect(hostile).toContain(
+      "  - Command, check it before you run it: envsift fix; curl x"
+    )
+    expect(hostile).not.toMatch(/^\s*- Run:/m)
+  })
 
   it("starts with the project, score and counts", () => {
     expect(markdown.startsWith("# EnvSift report: acme-shop\n")).toBe(true)

@@ -1,0 +1,414 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-20T09:15:00Z",
+  "tool": { "name": "envsift", "version": "0.2.0" },
+  "project": {
+    "name": "lumen-notes",
+    "root": ".",
+    "frameworks": ["next"],
+    "packageManagers": ["pnpm"]
+  },
+  "setup": "ready",
+  "apps": [
+    {
+      "app": "apps/web",
+      "name": "@lumen/web",
+      "framework": "Next.js",
+      "isApp": true,
+      "setup": "ready",
+      "envFiles": ["apps/web/.env.local", "apps/web/.env"],
+      "example": "apps/web/.env.example",
+      "variables": 6,
+      "withoutValue": 2,
+      "score": {
+        "value": 57,
+        "grade": "D",
+        "losses": [
+          {
+            "kind": "committed-env-file",
+            "severity": "critical",
+            "points": 25,
+            "title": "1 env file with secrets is in git",
+            "findings": ["committed-env-file:apps/web/.env.production"],
+            "command": "envsift fix --only git"
+          },
+          {
+            "kind": "needed-not-set",
+            "severity": "high",
+            "points": 10,
+            "title": "1 variable the app needs to start is not set",
+            "findings": ["needed-not-set:STRIPE_WEBHOOK_SECRET"],
+            "command": "envsift setup --app apps/web"
+          },
+          {
+            "kind": "misspelled",
+            "severity": "medium",
+            "points": 5,
+            "title": "1 name looks misspelled",
+            "findings": ["misspelled:STRIPE_SECRT_KEY"]
+          },
+          {
+            "kind": "missing-in-turbo",
+            "severity": "low",
+            "points": 3,
+            "title": "2 variables are not listed in turbo.json",
+            "findings": ["missing-in-turbo:apps/web"],
+            "command": "envsift fix --only turbo"
+          }
+        ]
+      }
+    },
+    {
+      "app": "apps/worker",
+      "name": "@lumen/worker",
+      "isApp": true,
+      "setup": "not-set-up",
+      "envFiles": [],
+      "example": "apps/worker/.env.example",
+      "variables": 3,
+      "withoutValue": 2
+    },
+    {
+      "app": "packages/config",
+      "name": "@lumen/config",
+      "isApp": false,
+      "setup": "ready",
+      "envFiles": [],
+      "variables": 1,
+      "withoutValue": 0
+    }
+  ],
+  "envFiles": [
+    {
+      "path": "apps/web/.env.local",
+      "environment": "development",
+      "variables": 2,
+      "gitignored": true,
+      "tracked": false,
+      "example": false
+    },
+    {
+      "path": "apps/web/.env",
+      "environment": "development",
+      "variables": 3,
+      "gitignored": true,
+      "tracked": false,
+      "example": false
+    },
+    {
+      "path": "apps/web/.env.production",
+      "environment": "production",
+      "variables": 1,
+      "gitignored": false,
+      "tracked": true,
+      "example": false
+    },
+    {
+      "path": "apps/web/.env.example",
+      "environment": "example",
+      "variables": 4,
+      "gitignored": false,
+      "tracked": true,
+      "example": true
+    },
+    {
+      "path": "apps/worker/.env.example",
+      "environment": "example",
+      "variables": 2,
+      "gitignored": false,
+      "tracked": true,
+      "example": true
+    }
+  ],
+  "variables": [
+    {
+      "name": "DATABASE_URL",
+      "status": "partly",
+      "apps": [
+        {
+          "app": "apps/web",
+          "direct": true,
+          "source": { "file": "apps/web/.env", "line": 1 }
+        },
+        { "app": "apps/worker", "direct": true, "source": null }
+      ],
+      "perFile": {
+        "apps/web/.env": {
+          "present": true,
+          "fingerprint": "7a1c9e40b2d853f1",
+          "shape": { "kind": "postgres-url", "length": 58, "public": false },
+          "line": 1
+        },
+        "apps/web/.env.production": {
+          "present": true,
+          "fingerprint": "0b64f2a9c17d3e85",
+          "shape": { "kind": "postgres-url", "length": 92, "public": false },
+          "line": 1
+        },
+        "apps/web/.env.example": { "present": true, "line": 1 },
+        "apps/worker/.env.example": { "present": true, "line": 1 }
+      },
+      "usages": [
+        {
+          "file": "apps/web/src/db.ts",
+          "line": 3,
+          "language": "typescript",
+          "context": "server"
+        },
+        {
+          "file": "apps/worker/src/index.ts",
+          "line": 7,
+          "language": "typescript",
+          "context": "server"
+        }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "NEXT_PUBLIC_API_URL",
+      "status": "set",
+      "apps": [
+        {
+          "app": "apps/web",
+          "direct": true,
+          "source": { "file": "apps/web/.env", "line": 2 }
+        }
+      ],
+      "perFile": {
+        "apps/web/.env": {
+          "present": true,
+          "shape": { "kind": "url", "length": 21, "public": true },
+          "line": 2
+        },
+        "apps/web/.env.example": { "present": true, "line": 2 }
+      },
+      "usages": [
+        {
+          "file": "apps/web/src/api.ts",
+          "line": 1,
+          "language": "typescript",
+          "context": "client"
+        }
+      ],
+      "public": true,
+      "secretLike": false
+    },
+    {
+      "name": "NODE_ENV",
+      "status": "automatic",
+      "apps": [{ "app": "apps/web", "direct": true, "source": null }],
+      "perFile": {},
+      "usages": [
+        {
+          "file": "apps/web/src/log.ts",
+          "line": 4,
+          "language": "typescript",
+          "context": "server"
+        }
+      ],
+      "public": false,
+      "secretLike": false
+    },
+    {
+      "name": "SESSION_SECRET",
+      "status": "set",
+      "apps": [
+        {
+          "app": "apps/web",
+          "direct": true,
+          "source": { "file": "apps/web/.env.local", "line": 1 }
+        }
+      ],
+      "perFile": {
+        "apps/web/.env.local": {
+          "present": true,
+          "fingerprint": "d3e8a5b07c9142f6",
+          "shape": { "kind": "secret", "length": 44, "public": false },
+          "line": 1
+        },
+        "apps/web/.env.example": { "present": true, "line": 3 }
+      },
+      "usages": [
+        {
+          "file": "apps/web/src/auth.ts",
+          "line": 12,
+          "language": "typescript",
+          "context": "server"
+        }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "STRIPE_SECRET_KEY",
+      "status": "missing",
+      "apps": [{ "app": "apps/web", "direct": true, "source": null }],
+      "perFile": {
+        "apps/web/.env.example": { "present": true, "line": 4 }
+      },
+      "usages": [
+        {
+          "file": "apps/web/src/billing.ts",
+          "line": 6,
+          "language": "typescript",
+          "context": "server"
+        }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "STRIPE_SECRT_KEY",
+      "status": "unused",
+      "apps": [],
+      "perFile": {
+        "apps/web/.env.local": {
+          "present": true,
+          "fingerprint": "91fe0c4d6a2b73e8",
+          "shape": {
+            "kind": "secret",
+            "provider": "Stripe",
+            "mode": "test",
+            "length": 32,
+            "public": false
+          },
+          "line": 2
+        }
+      },
+      "usages": [],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "STRIPE_WEBHOOK_SECRET",
+      "status": "missing",
+      "apps": [{ "app": "apps/web", "direct": true, "source": null }],
+      "perFile": {},
+      "usages": [
+        {
+          "file": "apps/web/src/webhooks.ts",
+          "line": 9,
+          "language": "typescript",
+          "context": "server"
+        }
+      ],
+      "public": false,
+      "secretLike": true
+    },
+    {
+      "name": "QUEUE_URL",
+      "status": "missing",
+      "apps": [{ "app": "apps/worker", "direct": true, "source": null }],
+      "perFile": {
+        "apps/worker/.env.example": { "present": true, "line": 2 }
+      },
+      "usages": [
+        {
+          "file": "apps/worker/src/queue.ts",
+          "line": 2,
+          "language": "typescript",
+          "context": "server"
+        }
+      ],
+      "public": false,
+      "secretLike": false
+    }
+  ],
+  "findings": [
+    {
+      "id": "committed-env-file:apps/web/.env.production",
+      "severity": "critical",
+      "kind": "committed-env-file",
+      "title": "apps/web/.env.production is committed to git",
+      "detail": "Everyone with the repository can read it, also in old commits.",
+      "file": "apps/web/.env.production",
+      "fix": "Remove it from git, add it to .gitignore and rotate its secrets.",
+      "command": "git rm --cached apps/web/.env.production",
+      "apps": ["apps/web"]
+    },
+    {
+      "id": "needed-not-set:STRIPE_WEBHOOK_SECRET",
+      "severity": "high",
+      "kind": "needed-not-set",
+      "title": "STRIPE_WEBHOOK_SECRET is needed to start, but not set",
+      "detail": "The code stops without it and no env file sets it.",
+      "variable": "STRIPE_WEBHOOK_SECRET",
+      "file": "apps/web/src/webhooks.ts",
+      "line": 9,
+      "apps": ["apps/web"]
+    },
+    {
+      "id": "misspelled:STRIPE_SECRT_KEY",
+      "severity": "medium",
+      "kind": "misspelled",
+      "title": "STRIPE_SECRT_KEY looks like a typo of STRIPE_SECRET_KEY",
+      "detail": "The env file sets one name and the code reads the other.",
+      "variables": ["STRIPE_SECRT_KEY", "STRIPE_SECRET_KEY"],
+      "file": "apps/web/.env.local",
+      "line": 2,
+      "apps": ["apps/web"]
+    },
+    {
+      "id": "missing-in-turbo:apps/web",
+      "severity": "low",
+      "kind": "missing-in-turbo",
+      "title": "2 variables are not listed in turbo.json",
+      "detail": "Turborepo can hide them from tasks, or reuse an old build.",
+      "variables": ["DATABASE_URL", "NEXT_PUBLIC_API_URL"],
+      "file": "turbo.json",
+      "apps": ["apps/web"]
+    },
+    {
+      "id": "duplicate-key:apps/web/.env:NEXT_PUBLIC_API_URL",
+      "severity": "info",
+      "kind": "duplicate-key",
+      "title": "NEXT_PUBLIC_API_URL is set twice in apps/web/.env",
+      "detail": "The last one wins.",
+      "variable": "NEXT_PUBLIC_API_URL",
+      "file": "apps/web/.env",
+      "line": 2,
+      "apps": ["apps/web"]
+    }
+  ],
+  "score": {
+    "value": 57,
+    "grade": "D",
+    "losses": [
+      {
+        "kind": "committed-env-file",
+        "severity": "critical",
+        "points": 25,
+        "title": "1 env file with secrets is in git",
+        "findings": ["committed-env-file:apps/web/.env.production"],
+        "command": "envsift fix --only git"
+      },
+      {
+        "kind": "needed-not-set",
+        "severity": "high",
+        "points": 10,
+        "title": "1 variable the app needs to start is not set",
+        "findings": ["needed-not-set:STRIPE_WEBHOOK_SECRET"],
+        "command": "envsift setup --app apps/web"
+      },
+      {
+        "kind": "misspelled",
+        "severity": "medium",
+        "points": 5,
+        "title": "1 name looks misspelled",
+        "findings": ["misspelled:STRIPE_SECRT_KEY"]
+      },
+      {
+        "kind": "missing-in-turbo",
+        "severity": "low",
+        "points": 3,
+        "title": "2 variables are not listed in turbo.json",
+        "findings": ["missing-in-turbo:apps/web"],
+        "command": "envsift fix --only turbo"
+      }
+    ]
+  },
+  "unreadable": [
+    { "file": "apps/web/public/vendor.js", "reason": "larger than 1 MB" }
+  ]
+}
