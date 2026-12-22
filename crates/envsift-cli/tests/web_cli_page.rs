@@ -11,9 +11,6 @@ use serde::Deserialize;
 
 const PAGE: &str = include_str!("../../../apps/web/src/data/cli-commands.json");
 
-/// Commands that are being removed, so the page no longer lists them.
-const LEAVING: &[&str] = &["chaos"];
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page {
@@ -102,7 +99,6 @@ fn every_command_is_on_the_page() {
     runnable(&Cli::command(), "", &mut commands);
     let missing: Vec<&String> = commands
         .iter()
-        .filter(|name| !LEAVING.contains(&name.split(' ').next().unwrap_or_default()))
         .filter(|name| !listed.contains(*name))
         .collect();
     assert_eq!(

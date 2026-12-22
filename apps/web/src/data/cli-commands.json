@@ -94,15 +94,15 @@
     },
     {
       "name": "scan",
-      "usage": "envsift scan [--details]",
-      "summary": "List every env variable the code and config mention, and where each one runs: client, server, build or config.",
-      "example": "envsift scan --details",
+      "usage": "envsift scan [<name>...] [--missing] [--unused] [--undocumented] [--client] [--all] [--details] [--app <name|dir>]",
+      "summary": "List every variable your code and config read, app by app, with the file that sets it and what is missing, unused or undocumented.",
+      "example": "envsift scan --missing",
       "group": "understand"
     },
     {
       "name": "why",
-      "usage": "envsift why <VAR> [--mode <mode>]",
-      "summary": "Explain where a value comes from or why it is undefined: the files that set it, which one wins and where the code reads it.",
+      "usage": "envsift why [<VAR>...] [--mode <mode>] [--details] [--app <name|dir>]",
+      "summary": "Explain where a value comes from or why it is undefined, for every app that reads it. Without a name you pick one.",
       "example": "envsift why DATABASE_URL --mode production",
       "group": "understand"
     },
@@ -115,14 +115,14 @@
     },
     {
       "name": "trace",
-      "usage": "envsift trace [--save [<file>] | --check [<file>]] [--summary <file>] [--out <file>] -- <command>",
-      "summary": "Run a command and record which env files load and which packages read which variables. --save records what you allow, --check fails CI on anything new.",
+      "usage": "envsift trace [--save [<file>] | --check [<file>]] [--summary <file>] [--out <file>] [--raw] -- <command>",
+      "summary": "Run a command and record which env files load and which packages read variables or start programs, with secrets hidden in its output. --save records what you allow, --check fails CI on anything new.",
       "example": "envsift trace --check -- npm test",
       "group": "understand"
     },
     {
       "name": "check",
-      "usage": "envsift check [--base <ref>] [--github-comment]",
+      "usage": "envsift check [--base <ref>] [--app <name|dir>] [--markdown] [--github-comment]",
       "summary": "Fail a pull request that reads new variables missing from .env.example. Used by the GitHub Action.",
       "example": "envsift check --base origin/main",
       "group": "understand"
@@ -283,8 +283,8 @@
     },
     {
       "name": "setup",
-      "usage": "envsift setup [EXAMPLE] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
-      "summary": "Fill in .env from .env.example. Asks only for what the app needs and saves each answer; --yes exits with 1 if something is missing.",
+      "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
+      "summary": "Fill in .env from .env.example, for one app of a monorepo or all of them. Asks only for what the app needs and saves each answer; --yes exits with 1 if something is missing.",
       "example": "envsift setup",
       "group": "setup"
     },
