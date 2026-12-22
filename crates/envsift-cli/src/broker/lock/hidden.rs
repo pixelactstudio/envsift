@@ -74,8 +74,11 @@ impl Hidden {
             || self.copies.join(files.len().to_string()),
             |known| known.copy.clone(),
         );
-        // In place: what is mounted is this file, not its path.
-        fs::write(&copy, text)?;
+        // Only when it changed: a dev server that watches the file restarts on every write. In
+        // place, because what is mounted is this file and not its path.
+        if fs::read(&copy).ok().as_deref() != Some(text.as_bytes()) {
+            fs::write(&copy, text)?;
+        }
         let identity = identity(&found);
         if known.is_some_and(|known| known.identity == identity) {
             return Ok(Vec::new());
@@ -186,6 +189,14 @@ mod tests {
         assert_eq!(covers[0], (copies.join("0"), env.clone()));
         let copy = || fs::read_to_string(copies.join("0")).unwrap();
         assert!(copy().starts_with("PORT=3000\nAPI_TOKEN=hidden-by-envsift\n"));
+
+        // Another look does not touch the copy: programs inside may watch it.
+        let old = std::time::SystemTime::UNIX_EPOCH;
+        let written = || fs::metadata(copies.join("0")).unwrap().modified().unwrap();
+        let open = fs::File::options().write(true).open(copies.join("0"));
+        open.unwrap().set_modified(old).unwrap();
+        assert_eq!(hidden.add(&env).unwrap(), Vec::<Cover>::new());
+        assert_eq!(written(), old);
 
         // An edit in place only changes the copy.
         fs::write(&env, "PORT=4000\n").unwrap();
