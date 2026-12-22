@@ -309,9 +309,7 @@ fn nearest(red: u8, green: u8, blue: u8) -> Ansi256Color {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{
-        Callout, Page, Tree, accent, bad, badge, bar, dim, link, more, score, strong,
-    };
+    use crate::ui::{Callout, Page, Tree, accent, bad, badge, bar, dim, link, more, score, strong};
 
     fn theme(variables: &[(&str, &str)]) -> Theme {
         Theme::detect(true, true, &|name| {
@@ -359,7 +357,11 @@ mod tests {
     fn signs_are_ascii_where_nothing_else_arrives() {
         let mut page = Page::new();
         for tone in [Tone::Good, Tone::Bad, Tone::Warn, Tone::Dim, Tone::Info] {
-            page.add(Callout::new(tone, "title").detail("why").next_step("envsift", "what"));
+            page.add(
+                Callout::new(tone, "title")
+                    .detail("why")
+                    .next_step("envsift", "what"),
+            );
         }
         let mut tree = Tree::new("root");
         let mut branch = Tree::new("a");
