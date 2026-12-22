@@ -280,7 +280,7 @@ impl Live {
         // Its notes about hooks would write over the app's screen, so they are left out.
         let (command, _, _) = hooked_command(ctx, args, &run.trace_file)?;
         let mut launch = Launch::from(command);
-        let scrubber = values::scrub_set(ctx, None, None, &[])?;
+        let scrubber = values::scrub_set(ctx, None, None, None)?;
         let (sender, updates) = mpsc::channel();
         let events = Arc::default();
         let stop = Stop::after(args.time_limit);

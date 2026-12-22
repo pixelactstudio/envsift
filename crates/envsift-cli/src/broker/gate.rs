@@ -185,17 +185,12 @@ pub fn release(
         .err()
         .or_else(|| (policy.allow(request.env) == Allow::Deny).then(|| denied(request.env)));
     if let Some(error) = refused {
-        let scrubber = values::scrub_set(ctx, request.identity, None, &[])?;
+        let scrubber = values::scrub_set(ctx, request.identity, None, None)?;
         let entry = new_entry(ctx, request, &caller, &scrubber);
         return Err(refuse(ctx, entry, Outcome::Denied, error));
     }
     let (mut loaded, identities) = values::load(ctx, request.env, request.identity)?;
-    let scrubber = values::scrub_set(
-        ctx,
-        request.identity,
-        identities.as_ref(),
-        &loaded.variables,
-    )?;
+    let scrubber = values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
     let mut left_out = Vec::new();
     loaded.variables.retain(|variable| {
         let is_given = policy.rule(&variable.name).allows_command(request.argv);
@@ -535,6 +530,7 @@ mod tests {
                 .collect(),
             files: Vec::new(),
             real_files: Vec::new(),
+            workspace: None,
         }
     }
 
