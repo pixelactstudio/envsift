@@ -5,6 +5,8 @@
 //! mentioned. [`Inventory`] puts the two together. Code in a shared package runs in every app that
 //! depends on the package, so each of those apps counts as a [`Reader`].
 
+mod status;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
@@ -12,8 +14,9 @@ use std::sync::{Mutex, PoisonError};
 
 use aho_corasick::AhoCorasick;
 use ignore::{WalkBuilder, WalkState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+pub use self::status::{AppSource, Misspelled, Status, Unread};
 use crate::automatic;
 use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::needs::{self, Need};
@@ -29,7 +32,7 @@ use crate::workspace::{App, Workspace};
 const TEAM_FOLDER: &str = ".envsift";
 
 /// A place in a file of the repository.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Place {
     /// Path relative to the root of the workspace, with `/` separators.
     pub file: String,
@@ -90,6 +93,8 @@ pub struct Inventory {
     by_name: BTreeMap<String, Vec<usize>>,
     /// For each package the apps that run its code, as positions in `workspace.apps`.
     runs_in: Vec<Vec<usize>>,
+    /// For each app the assignment it gets for each name.
+    sources: Vec<BTreeMap<String, Place>>,
 }
 
 impl Inventory {
@@ -122,6 +127,7 @@ impl Inventory {
         Self {
             team: team_names(&workspace),
             turbo: Turbo::read(&workspace),
+            sources: status::sources(&workspace),
             workspace,
             usages: scanned.usages,
             files_scanned: scanned.files_scanned,
@@ -207,9 +213,14 @@ impl Inventory {
     }
 
     /// Whether a template or a team file lists `name` for the apps that read it: for every app
-    /// whose own code does, or for one of the apps when only shared packages do.
+    /// whose own code does, or for one of the apps when only shared packages do. For an app
+    /// without a template any template is enough, because it cannot list the name itself.
     pub fn is_documented(&self, name: &str, readers: &[Reader<'_>]) -> bool {
-        let is_listed = |reader: &Reader<'_>| !self.documented_in(reader.app, name).is_empty();
+        let is_listed = |reader: &Reader<'_>| {
+            let has_template = reader.app.example.is_some();
+            !self.documented_in(reader.app, name).is_empty()
+                || (!has_template && !self.listed_in(name).is_empty())
+        };
         let mut direct = readers.iter().filter(|reader| reader.direct).peekable();
         if self.team.contains(name) || readers.is_empty() {
             true
@@ -220,16 +231,22 @@ impl Inventory {
         }
     }
 
-    /// The template where `name` belongs: the one of the app whose own code reads it, and the
-    /// one closest to the root when several apps do. `None` when there is no template.
+    /// The template where `name` belongs: the one of the app whose own code reads it. When
+    /// several apps do, the first one that does not list it yet, closest to the root. `None` when
+    /// there is no template.
     pub fn template_for(&self, name: &str) -> Option<&str> {
         let readers = self.readers(name);
         let is_direct = readers.iter().any(|reader| reader.direct);
         readers
             .iter()
             .filter(|reader| reader.direct == is_direct)
-            .filter_map(|reader| reader.app.example.as_deref())
-            .min_by_key(|path| (path.matches('/').count(), *path))
+            .filter_map(|reader| {
+                let path = reader.app.example.as_deref()?;
+                let is_listed = !self.documented_in(reader.app, name).is_empty();
+                Some((is_listed, path.matches('/').count(), path))
+            })
+            .min()
+            .map(|(_, _, path)| path)
     }
 
     /// Env files with values that set `name`, sorted by path. Links are left out, because the
@@ -242,12 +259,27 @@ impl Inventory {
             .collect()
     }
 
+    /// Whether there is a template but no env file with values yet.
+    pub fn is_fresh_clone(&self) -> bool {
+        let files = &self.workspace.env_files;
+        !files.is_empty() && files.iter().all(EnvFile::is_example)
+    }
+
+    /// Templates that list `name`, sorted by path and without links.
+    pub fn listed_in(&self, name: &str) -> Vec<Place> {
+        let files = self.workspace.env_files.iter();
+        files
+            .filter(|file| file.is_example() && !file.is_link())
+            .filter_map(|file| place_in(file, name))
+            .collect()
+    }
+
     /// Names that an env file or a template has but that nothing in the repository seems to read,
     /// with every place that lists them. Names that a system or a library reads by itself are not
     /// among them, and neither is a name that appears anywhere in the code, for example in a
     /// schema that the scanner does not understand. Files that only containers get are left out.
-    pub fn unread(&self) -> BTreeMap<&str, Vec<Place>> {
-        let mut unread: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
+    pub fn unread(&self) -> Unread<'_> {
+        let mut unread = Unread::new();
         let files = self.workspace.env_files.iter();
         for file in files.filter(|file| !file.is_link() && !self.is_for_containers(file)) {
             for entry in file.document.unique_entries() {
@@ -293,7 +325,7 @@ impl Inventory {
     }
 
     /// Which of the names are used by another value, as in `URL=http://$HOST`.
-    fn references_in_env_files(&self, names: &BTreeMap<&str, Vec<Place>>) -> BTreeSet<String> {
+    fn references_in_env_files(&self, names: &Unread<'_>) -> BTreeSet<String> {
         let files = self.workspace.env_files.iter();
         let entries = files.flat_map(|file| &file.document.entries);
         let with_reference = entries.filter(|entry| entry.value.contains('$'));
@@ -303,6 +335,11 @@ impl Inventory {
             .map(str::to_owned)
             .collect()
     }
+}
+
+/// How an app is written in output and after `--app`: its folder, `.` for the root.
+pub fn label(app: &App) -> &str {
+    if app.dir.is_empty() { "." } else { &app.dir }
 }
 
 /// The package a file belongs to: the closest one above it. The first one is the root.
@@ -578,11 +615,64 @@ mod tests {
     }
 
     #[test]
+    fn an_app_without_a_template_does_not_ask_for_a_name_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let workspaces = r#"{"name": "acme", "workspaces": ["apps/*"]}"#;
+        write("package.json", workspaces);
+        for app in ["api", "web"] {
+            let manifest = format!(r#"{{"name": "{app}", "scripts": {{"start": "node ."}}}}"#);
+            write(&format!("apps/{app}/package.json"), &manifest);
+            let code = "process.env.SHARED;\nprocess.env.NEW;\n";
+            write(&format!("apps/{app}/index.js"), code);
+        }
+        write("apps/web/.env.example", "SHARED=\n");
+        let is_documented = |inventory: &Inventory, name: &str| {
+            let readers = inventory.readers(name);
+            assert_eq!(readers.len(), 2);
+            inventory.is_documented(name, &readers)
+        };
+        let web = Some("apps/web/.env.example");
+        let inventory = Inventory::read(dir.path()).unwrap();
+        assert!(is_documented(&inventory, "SHARED"));
+        assert!(!is_documented(&inventory, "NEW"));
+        assert_eq!(inventory.template_for("NEW"), web);
+
+        // With a template of its own the app has to list it there.
+        write("apps/api/.env.example", "NEW=\n");
+        let inventory = Inventory::read(dir.path()).unwrap();
+        assert!(!is_documented(&inventory, "SHARED"));
+        let api = Some("apps/api/.env.example");
+        assert_eq!(inventory.template_for("SHARED"), api);
+        assert!(!is_documented(&inventory, "NEW"));
+        assert_eq!(inventory.template_for("NEW"), web);
+    }
+
+    #[test]
     fn knows_what_turbo_does_not_list() {
-        let (_dir, inventory) = inventory();
+        let (dir, inventory) = inventory();
         let web = inventory.workspace.app("apps/web").unwrap();
         assert!(!inventory.is_missing_in_turbo(web, "DATABASE_URL"));
         assert!(inventory.is_missing_in_turbo(web, "WEB_KEY"));
+
+        let missing = |inventory: &Inventory| {
+            let readers = inventory.readers("WEB_KEY");
+            inventory.not_in_turbo("WEB_KEY", &readers).len()
+        };
+        assert_eq!(missing(&inventory), 1);
+        for config in [
+            // Nobody lists names here, or turbo passes all of them on.
+            r#"{"tasks": {"build": {"outputs": ["dist/**"]}}}"#,
+            r#"{"envMode": "loose", "globalEnv": ["DATABASE_URL"]}"#,
+        ] {
+            fs::write(dir.path().join("turbo.json"), config).unwrap();
+            let inventory = Inventory::read(dir.path()).unwrap();
+            assert_eq!(missing(&inventory), 0, "{config}");
+        }
     }
 
     #[test]

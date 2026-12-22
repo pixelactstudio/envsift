@@ -34,6 +34,7 @@ pub const SKIP_DIRS: &[&str] = &[
     ".svelte-kit",
     ".turbo",
     ".venv",
+    ".yarn",
     "__pycache__",
     "build",
     "coverage",
@@ -394,6 +395,7 @@ mod tests {
         write(root, "src/app.tsx", client);
         write(root, "node_modules/pkg/index.js", "process.env.DEP\n");
         write(root, "dist/out.js", "process.env.BUILT\n");
+        write(root, ".yarn/releases/yarn.cjs", "process.env.YARN\n");
         write(root, "ignored/file.js", "process.env.IGNORED\n");
         write(root, ".gitignore", "ignored/\n");
         write(root, "README.md", "process.env.NOT_CODE\n");

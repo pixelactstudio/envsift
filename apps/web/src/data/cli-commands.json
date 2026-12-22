@@ -143,9 +143,16 @@
     },
     {
       "name": "report",
-      "usage": "envsift report [--html <file>] [--json-file <file>] [--no-open] [--port <n>] [--machine] [--trace <file>]",
+      "usage": "envsift report [--html <file>] [--json-file <file>] [--no-open] [--port <n>] [--machine] [--trace <file>] [--app <name|dir>]",
       "summary": "Build a report with names, shapes and fingerprints only, with a score, then open it locally or export it.",
       "example": "envsift report --html envsift-report.html",
+      "group": "understand"
+    },
+    {
+      "name": "fix",
+      "usage": "envsift fix [<name>...] [--only <kind>] [--dry-run] [--yes] [--app <name|dir>]",
+      "summary": "Do what the report asks for: add names to example files, .gitignore and turbo.json, take env files out of git, rename typos and remove stale names. Shows each change and asks first.",
+      "example": "envsift fix --only example --dry-run",
       "group": "understand"
     },
     {

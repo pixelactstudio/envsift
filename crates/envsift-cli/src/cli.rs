@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 
 use crate::commands::{
-    agent, check, completions, drift, exec, exposed, guard, key, mask, mcp, open, panic, report,
-    scan, send, setup, team, telemetry, trace, why,
+    agent, check, completions, drift, exec, exposed, fix, guard, key, mask, mcp, open, panic,
+    report, scan, send, setup, team, telemetry, trace, why,
 };
 
 /// Understand, share and protect your env, without trusting a server.
@@ -58,6 +58,8 @@ pub enum Command {
     Why(why::WhyArgs),
     /// Build a report (names, shapes and fingerprints only) and open it.
     Report(report::ReportArgs),
+    /// Do what the report asks for: names in example files, .gitignore, turbo.json and more.
+    Fix(fix::FixArgs),
     /// Encrypt an env file to GitHub users' SSH keys.
     Send(send::SendArgs),
     /// Decrypt a link or file sent with `envsift send`.
@@ -106,6 +108,7 @@ impl Command {
             Self::Scan(_) => "scan",
             Self::Why(_) => "why",
             Self::Report(_) => "report",
+            Self::Fix(_) => "fix",
             Self::Send(_) => "send",
             Self::Open(_) => "open",
             Self::Key(args) => args.name(),
