@@ -693,7 +693,9 @@ line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`
 Node.js 16 and newer), `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so`
 (found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing
 off). The trace holds names, callers, file paths and program names, never values or a program's
-arguments.
+arguments. A cloned repository can bring links, so `trace` does not empty `envsift-trace.jsonl`
+when that is one, and `--save` asks before it writes the default allow file through a link that
+leaves the repository (without a terminal it refuses). Paths that you name are not checked.
 
 Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
 adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
