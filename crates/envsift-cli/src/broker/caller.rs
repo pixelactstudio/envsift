@@ -23,6 +23,8 @@ use crate::share::failed;
 
 /// Set for every command that runs with values from the broker.
 pub const BROKER_ENV: &str = "ENVSIFT_BROKER";
+/// Its value when the command has fake keys.
+pub const FAKE_KEYS: &str = "fake-keys";
 
 /// Variables that agents set for the commands they run, and the agent's name.
 const AGENT_VARIABLES: &[(&str, &str)] = &[
@@ -112,6 +114,19 @@ impl Caller {
             Self::Broker => "a command started by envsift",
             Self::Unattended => "an unattended job",
             Self::Unknown => "an unknown program",
+        }
+    }
+
+    /// Whether its commands get fake keys without anybody asking for that.
+    pub fn gets_fake_keys(&self) -> bool {
+        match self {
+            Self::Agent(_) => true,
+            // A command with fakes must not get to the real keys through another envsift. It can
+            // change its own variables, but not those of the processes above it.
+            Self::Broker => {
+                Process::own().has_fakes() || ancestors().iter().any(Process::has_fakes)
+            }
+            Self::Person | Self::Unattended | Self::Unknown => false,
         }
     }
 }
@@ -270,19 +285,28 @@ impl Process {
             .map(|(_, _, agent)| *agent)
     }
 
+    /// Whether this is envsift, and one of `words` is a part of its own command line.
+    fn is_envsift_with(&self, words: &[&str]) -> bool {
+        let is_envsift = |program: &String| program_name(program) == "envsift";
+        self.arguments.first().is_some_and(is_envsift)
+            && self
+                .arguments
+                .iter()
+                .skip(1)
+                .take_while(|argument| *argument != "--")
+                .any(|argument| words.contains(&argument.as_str()))
+    }
+
     /// Whether this is envsift running something with values, or a command below it.
     fn is_broker(&self) -> bool {
-        let runs_commands = self
-            .arguments
-            .iter()
-            .skip(1)
-            .take_while(|argument| *argument != "--")
-            .any(|argument| matches!(argument.as_str(), "exec" | "run" | "mcp"));
-        let envsift = self
-            .arguments
-            .first()
-            .is_some_and(|program| program_name(program) == "envsift");
-        self.has(BROKER_ENV) || (envsift && runs_commands)
+        self.has(BROKER_ENV) || self.is_envsift_with(&["exec", "run", "mcp"])
+    }
+
+    /// Whether this is envsift running something with fake keys, or a command below it.
+    fn has_fakes(&self) -> bool {
+        let mut variables = self.environment.iter();
+        variables.any(|(name, value)| name == BROKER_ENV && value == FAKE_KEYS)
+            || self.is_envsift_with(&["--fake-keys", "mcp"])
     }
 
     /// Whether this only starts envsift: the npm package, or npx on its way to it.
@@ -351,6 +375,17 @@ fn identify(own: &Process, ancestors: &[Process], terminal: bool, place: &Place)
     } else {
         Caller::Unknown
     }
+}
+
+/// Whether the label of a caller in the log is the name of an agent.
+pub fn is_agent(label: &str) -> bool {
+    let others = [
+        Caller::Person,
+        Caller::Broker,
+        Caller::Unattended,
+        Caller::Unknown,
+    ];
+    others.iter().all(|other| other.label() != label)
 }
 
 /// Name of the agent that `program` starts, or the program's own name.
@@ -586,6 +621,27 @@ mod tests {
 
     fn agent(name: &str) -> Caller {
         Caller::Agent(name.to_owned())
+    }
+
+    #[test]
+    fn fake_keys_are_found_in_the_processes_above() {
+        for (arguments, value, expected) in [
+            (
+                &["envsift", "exec", "--fake-keys", "--", "sh"][..],
+                "",
+                true,
+            ),
+            (&["/usr/bin/envsift", "mcp"], "", true),
+            (&["sh"], FAKE_KEYS, true),
+            (&["sh"], "1", false),
+            (&["envsift", "exec", "--", "sh"], "", false),
+            // The command does not decide it.
+            (&["envsift", "exec", "--", "tool", "--fake-keys"], "", false),
+            (&["tool", "--fake-keys"], "", false),
+        ] {
+            let found = process(arguments, &[(BROKER_ENV, value)]).has_fakes();
+            assert_eq!(found, expected, "{arguments:?} {value}");
+        }
     }
 
     #[test]

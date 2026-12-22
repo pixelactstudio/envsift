@@ -23,11 +23,11 @@ use crate::broker::approvals::Question;
 use crate::broker::caller::client_can_answer;
 use crate::broker::display::{printable, shorten};
 use crate::broker::gate::{self, refuse_if_denied};
-use crate::broker::{lock, process, values};
+use crate::broker::process::{self, Finished};
+use crate::broker::{lock, values};
 use crate::commands::Context;
 use crate::commands::team::resolve_env;
 use crate::error::CliError;
-use crate::share::files::read_optional;
 use crate::share::{failed, gitignore, merge, team_env};
 
 /// Most output kept per stream of `run_with_env`.
@@ -159,6 +159,12 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                 return Err(RpcError::new(INVALID_PARAMS, "arguments must be an object"));
             }
         };
+        // The gate says the same for `run_with_env`, and writes it to the log.
+        if name != "run_with_env" {
+            if let Err(error) = gate::refuse_when_paused(self.ctx) {
+                return Ok(text_result(&error.to_string(), true));
+            }
+        }
         let outcome = match name {
             "env_describe" => self.env_describe(arguments),
             "env_missing" => self.env_missing(arguments),
@@ -248,13 +254,15 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             env: &env,
             argv: &argv,
             identity: None,
+            fake_keys: true,
         };
         let mut ask = |question: &Question| self.approve(question);
-        let release = gate::release(ctx, &request, Some(&mut ask))?;
+        let mut release = gate::release(ctx, &request, Some(&mut ask))?;
+        let mut notes = release.notes();
 
         let program = &argv[0];
         let mut launch = lock::launch(program, &argv[1..], &ctx.root)?;
-        release.apply(&mut launch);
+        release.apply(ctx, &mut launch)?;
         let captured = process::run_captured(
             &mut launch,
             program,
@@ -262,15 +270,23 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             OUTPUT_LIMIT,
             timeout,
         )?;
-        release.finish(ctx, captured.exit_code, captured.hidden);
+        let finished = Finished {
+            exit_code: captured.exit_code,
+            hidden: captured.passed.hidden,
+            looks_refused: captured.passed.looks_refused,
+        };
+        notes.extend(release.finish(ctx, &finished));
 
-        let note = if captured.timed_out {
+        let timeout = if captured.timed_out {
             " (stopped after the timeout)"
         } else {
             ""
         };
+        let about_keys = notes
+            .iter()
+            .fold(String::new(), |all, note| all + "\n" + note);
         let text = format!(
-            "exit code {}{note}\n\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            "exit code {}{timeout}{about_keys}\n\n--- stdout ---\n{}\n--- stderr ---\n{}",
             captured.exit_code, captured.stdout, captured.stderr
         );
         let structured = json!({
@@ -280,6 +296,7 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             "stderr": captured.stderr,
             "truncated": captured.truncated,
             "timedOut": captured.timed_out,
+            "notes": notes,
         });
         Ok(json!({
             "content": [{ "type": "text", "text": text }],
@@ -480,13 +497,15 @@ fn store_value(
         return Ok(format!("{}/{env}.env", team::DIR));
     }
     let file_name = plain_file(env);
+    if ctx.root.join(".gitignore").is_symlink() {
+        // Git does not read it then, and envsift would write into the file behind it.
+        return Err(failed("strange_link", "`.gitignore` is a link"));
+    }
     gitignore::ensure_ignored(&ctx.root, &file_name)?;
     let path = ctx.root.join(&file_name);
     refuse_strange_link(&path)?;
-    let existing = read_optional(&path)?.unwrap_or_default();
     let incoming: team_env::Values = vec![(name.to_owned(), value.clone())];
-    let merged = merge::apply(&existing, &incoming)?;
-    lock::write_env_file(&path, merged.as_bytes())?;
+    lock::change_env_file(&path, |text| Ok(merge::apply(text, &incoming)?))?;
     Ok(file_name)
 }
 

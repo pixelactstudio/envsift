@@ -29,7 +29,7 @@ pub fn run(ctx: &Context, args: &MaskArgs) -> CommandResult {
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let scrubber = values::scrub_set(ctx, args.identity.as_deref(), None, &[])?;
+    let scrubber = values::scrub_set(ctx, args.identity.as_deref(), None, None)?;
     ctx.output.detail(&format!(
         "Hiding the values of {} variables",
         scrubber.names().len()
