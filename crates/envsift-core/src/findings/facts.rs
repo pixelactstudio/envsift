@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::score::Totals;
-use super::values::{Secrets, is_secret_like, is_shared_by_design, value_findings};
+use super::values::{
+    Secrets, is_secret_like, is_shared_by_design, place_for_secrets, value_findings,
+};
 use super::{DEPLOYED_ENVIRONMENTS, Finding, FindingKind, plural, sort};
 use crate::automatic;
 use crate::envfiles::{EnvFile, in_git_repo};
@@ -266,6 +268,7 @@ impl<'a> Facts<'a> {
         let path = file.path.as_str();
         let kind = FindingKind::CommittedEnvFile;
         let secrets = Secrets::of(file);
+        let is_shared = is_shared_by_design(file);
         if file.is_example() && (secrets.names.is_empty() || !file.tracked) {
             return None;
         }
@@ -289,8 +292,9 @@ impl<'a> Facts<'a> {
             let mut finding = Finding::new(kind, severity, title, detail.into()).file(path);
             finding.variables = secrets.names.iter().map(|&it| it.to_owned()).collect();
             // The app needs a file like this from git, so it has to stay.
-            return Some(if is_shared_by_design(file) {
-                let fix = "Move the secrets to a file that git ignores, then replace them.";
+            return Some(if is_shared {
+                let place = place_for_secrets(file);
+                let fix = format!("Move the secrets to {place}, then replace them.");
                 let mut finding = finding.fix(fix);
                 finding.command = quote_name(path).map(|it| format!("envsift panic --file {it}"));
                 finding
@@ -300,18 +304,35 @@ impl<'a> Facts<'a> {
             });
         }
         let is_harmless = secrets.names.is_empty();
-        if !self.in_git_repo || file.gitignored || (is_harmless && is_shared_by_design(file)) {
+        if !self.in_git_repo || file.gitignored || (is_harmless && is_shared) {
             return None;
         }
-        let severity = if is_harmless {
+        // In a file that people share, only the keys of a provider count.
+        let is_test_key = is_shared && !secrets.has_key;
+        let severity = if is_harmless || is_test_key {
             Severity::Low
         } else {
             Severity::Medium
         };
-        let title = format!("{path} is not ignored by git");
+        let title = match secrets.names.as_slice() {
+            [] => format!("{path} is not ignored by git"),
+            [name] => format!("{path} holds {name}, and git does not ignore it"),
+            names => {
+                let count = plural(names.len(), "secret");
+                format!("{path} holds {count}, and git does not ignore it")
+            }
+        };
         let detail = "One `git add .` away from being committed.";
-        let finding = Finding::new(kind, severity, title, detail.into()).file(path);
-        let finding = finding.fix("Add it to .gitignore.");
+        let mut finding = Finding::new(kind, severity, title, detail.into()).file(path);
+        finding.variables = secrets.names.iter().map(|&it| it.to_owned()).collect();
+        let finding = if is_shared {
+            let place = place_for_secrets(file);
+            finding.fix(format!(
+                "Move the secrets to {place}, or add the file to .gitignore if nobody shares it."
+            ))
+        } else {
+            finding.fix("Add it to .gitignore.")
+        };
         Some(finding.command("envsift fix --only gitignore"))
     }
 
@@ -655,6 +676,47 @@ mod tests {
             assert_eq!(committed(path).severity, Severity::Info, "{path}");
             assert_eq!(committed(path).command, None);
         }
+    }
+
+    #[test]
+    fn a_key_in_a_shared_file_is_reported() {
+        let key = |mode: &str| format!("STRIPE_KEY=sk_{mode}_{}\nPORT=1\n", "ab12".repeat(6));
+        let (live, test) = (key("live"), key("test"));
+        let (_dir, mut inventory) = inventory_of(&[
+            (".env.ci", "PORT=1\n"),
+            (".env.development", test.as_str()),
+            (".env.test", live.as_str()),
+        ]);
+        let of_files = |inventory: &Inventory| -> Vec<Finding> {
+            let mut facts = Facts::of_env_files(inventory);
+            facts.in_git_repo = true;
+            let mut found = facts.findings(NOW);
+            found.retain(|it| it.kind == FindingKind::CommittedEnvFile);
+            found
+        };
+        let found = of_files(&inventory);
+        let expected = [
+            "committed-env-file:.env.test",
+            "committed-env-file:.env.development",
+        ];
+        assert_eq!(ids(&found), expected);
+        assert_eq!(found[0].severity, Severity::Medium);
+        assert_eq!(found[1].severity, Severity::Low);
+        assert_eq!(found[1].variables, ["STRIPE_KEY"]);
+        let title = ".env.development holds STRIPE_KEY, and git does not ignore it";
+        assert_eq!(found[1].title, title);
+        let fix = found[1].fix.as_deref().unwrap();
+        assert!(fix.contains(".env.development.local"), "{fix}");
+
+        for file in &mut inventory.workspace.env_files {
+            file.tracked = true;
+        }
+        let found = of_files(&inventory);
+        assert_eq!(found[0].severity, Severity::Critical);
+        assert_eq!(found[1].severity, Severity::High);
+        // The project needs the file from git, so it stays there.
+        let command = "envsift panic --file .env.development";
+        assert_eq!(found[1].command.as_deref(), Some(command));
     }
 
     #[test]

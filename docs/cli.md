@@ -360,6 +360,11 @@ you saw the plan, nothing is written.
 | `--yes`             | Make the changes that only add names. The others still ask. |
 | `--app <NAME\|DIR>` | Look at one app of the repository, by name or folder.       |
 
+A file such as `.env.development` can be in git on purpose. When it holds the key of a provider and
+git does not ignore it, `gitignore` asks about that file by itself, also with `--yes`, and says
+where the key belongs. When git already has the file, `report` says what to do and `fix` leaves it
+alone.
+
 AI agents can run `envsift fix --yes`: it only adds names. Everything else is refused for them, and
 without a terminal it is left for later.
 
@@ -1180,9 +1185,14 @@ a token, or a link. A flag says that a platform has to answer.
 
 A name is _missing_ when an example file lists it and the code that runs in the app reads it, or
 when the app does not start without it. Those of the second kind come first in the commands. The
-code of an app is its own and that of the packages it uses, without tests, scripts and stories.
-Without an example file every name that this code reads counts, and when envsift finds no read at
-all, every name in the example file of the app. Names that the platform sets itself never do.
+code of an app is its own and that of the packages it uses, without tests, scripts and stories. When
+an app has an example file of its own, one further up only counts for names that the app's own code
+reads. Without an example file every name that this code reads counts, and when envsift finds no
+read at all, every name in the example file of the app. A note says so then, or that nothing is
+known. Names that the platform sets itself never do.
+
+EnvSift cannot tell which feature an app is used with. When it asks for a name that you do not need,
+write `# optional` above it in the example file.
 
 A name that the code can do without is not missing. It is _optional_ (see
 [`envsift scan`](#envsift-scan)), the code asks first whether it is there, as in

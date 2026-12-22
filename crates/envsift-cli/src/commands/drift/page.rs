@@ -69,13 +69,18 @@ fn platform(environments: &[Drift], page: &mut Page) {
         let text = format!(" Nothing is missing. {count} in {place}");
         page.line(mark(Tone::Good) + text);
     } else {
-        page.add(matrix(environments, &missing));
         let urgent = names(environments, |it| &it.needed_to_start);
+        page.add(matrix(environments, &missing, &urgent));
         if !urgent.is_empty() {
             let text = mark(Tone::Bad) + " The app does not start without ";
             page.add(text + listed(&urgent));
         }
-        commands(environments, &missing, page);
+        commands(environments, &missing, &urgent, page);
+        let is_from_example = first.provider != Provider::Github.as_str();
+        if is_from_example && missing.len() > urgent.len() {
+            let hint = "Not needed? Write `# optional` above the name in the example file.";
+            page.add(mark(Tone::Info) + " " + marked(hint));
+        }
     }
     let extra = names(environments, |it| &it.extra);
     if !extra.is_empty() {
@@ -115,15 +120,16 @@ fn label(drift: &Drift) -> &str {
     drift.environment.as_deref().unwrap_or("top level")
 }
 
-/// One row per missing name and one column per environment.
-fn matrix(environments: &[Drift], missing: &BTreeSet<&str>) -> Table {
+/// One row per missing name and one column per environment. What the app does not start without
+/// comes first.
+fn matrix(environments: &[Drift], missing: &BTreeSet<&str>, urgent: &BTreeSet<&str>) -> Table {
     let mut columns = vec![Column::new("Missing")];
     let is_single = environments.len() == 1 && environments[0].environment.is_none();
     if !is_single {
         columns.extend(environments.iter().map(|it| Column::new(label(it))));
     }
     let mut table = Table::new(columns);
-    for name in missing {
+    for name in urgent.iter().chain(missing.difference(urgent)) {
         let mut row = vec![strong(name)];
         if !is_single {
             row.extend(environments.iter().map(|it| {
@@ -139,8 +145,13 @@ fn matrix(environments: &[Drift], missing: &BTreeSet<&str>) -> Table {
     table
 }
 
-/// The commands that add the names, without repeats.
-fn commands(environments: &[Drift], missing: &BTreeSet<&str>, page: &mut Page) {
+/// The commands that add the names, in the order of the table and without repeats.
+fn commands(
+    environments: &[Drift],
+    missing: &BTreeSet<&str>,
+    urgent: &BTreeSet<&str>,
+    page: &mut Page,
+) {
     let mut commands: Vec<&str> = Vec::new();
     for command in environments.iter().flat_map(|it| &it.commands) {
         if !commands.contains(&command.as_str()) {
@@ -150,6 +161,7 @@ fn commands(environments: &[Drift], missing: &BTreeSet<&str>, page: &mut Page) {
     if commands.is_empty() {
         return;
     }
+    commands.sort_by_key(|command| !urgent.iter().any(|name| command.contains(name)));
     // Vercel asks for the environments, so the command does not name them.
     let is_asking = environments[0].provider == Provider::Vercel.as_str();
     let mut all = environments.iter();
@@ -165,6 +177,10 @@ fn commands(environments: &[Drift], missing: &BTreeSet<&str>, page: &mut Page) {
     }
     if commands.len() > LISTED {
         page.line(more(commands.len() - LISTED, "add --json"));
+    }
+    if commands.iter().any(|command| command.contains("<value>")) {
+        let note = "A value that you write into a command stays in the history of your shell.";
+        page.line(dim(note));
     }
 }
 
@@ -195,9 +211,9 @@ mod tests {
 
     #[test]
     fn shows_what_is_missing_where() {
-        let mut production = drift("production", &["API_KEY", "STRIPE_KEY"], &["OLD_FLAG"]);
-        production.needed_to_start = vec!["API_KEY".to_owned()];
-        let mut preview = drift("preview", &["STRIPE_KEY"], &[]);
+        let production = drift("production", &["API_KEY"], &["OLD_FLAG"]);
+        let mut preview = drift("preview", &["API_KEY", "STRIPE_KEY"], &[]);
+        preview.needed_to_start = vec!["STRIPE_KEY".to_owned()];
         preview.optional = vec!["LOG_LEVEL".to_owned(), "SENTRY_DSN".to_owned()];
         let report = Report {
             drift: true,
@@ -213,14 +229,16 @@ mod tests {
         let expected = "\
 apps/web on Vercel  shop · apps/web/.vercel/project.json
   Missing     production  preview
-  API_KEY     ✗ missing   ✓
-  STRIPE_KEY  ✗ missing   ✗ missing
+  STRIPE_KEY  ✓           ✗ missing
+  API_KEY     ✗ missing   ✗ missing
 
-  ✗ The app does not start without API_KEY
+  ✗ The app does not start without STRIPE_KEY
 
   Add them with:
-  → vercel env add API_KEY --cwd apps/web  asks for the environments
   → vercel env add STRIPE_KEY --cwd apps/web  asks for the environments
+  → vercel env add API_KEY --cwd apps/web  asks for the environments
+
+  • Not needed? Write `# optional` above the name in the example file.
 
   ! Only there: OLD_FLAG  nothing in the project mentions these
 
@@ -230,6 +248,25 @@ Not checked
   Fly.io for apps/api (apps/api/fly.toml): set FLY_API_TOKEN
 ";
         assert_eq!(page(&report).to_plain(80), expected);
+    }
+
+    #[test]
+    fn warns_about_values_in_commands() {
+        let mut live = drift("production", &["API_KEY"], &[]);
+        let note = "A value that you write into a command stays in the history of your shell.";
+        let report = |live: &Drift| {
+            let providers = vec![live.clone()];
+            let drift = true;
+            let report = Report {
+                drift,
+                providers,
+                ..Report::default()
+            };
+            page(&report).to_plain(80)
+        };
+        assert!(!report(&live).contains(note));
+        live.commands = vec!["fly secrets set API_KEY=<value>".to_owned()];
+        assert!(report(&live).contains(note));
     }
 
     #[test]

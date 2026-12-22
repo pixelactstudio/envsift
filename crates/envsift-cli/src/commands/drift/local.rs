@@ -25,6 +25,9 @@ pub struct Needed {
     pub to_start: BTreeSet<String>,
     /// Names that a template lists and that the code can do without.
     pub optional: BTreeSet<String>,
+    /// Whether no code was found that reads a variable. The names are those of the example file
+    /// then, when the app has one of its own.
+    pub is_unread: bool,
 }
 
 impl Needed {
@@ -50,8 +53,9 @@ impl Needed {
         let mut names: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
         // An example file for several apps does not say which of them needs a name.
         let folder = example(inventory, app).map(|(folder, _)| folder);
+        let is_unread = names.is_empty();
         if app.is_none_or(|app| folder == Some(app.dir.as_str())) {
-            if names.is_empty() {
+            if is_unread {
                 // The code can be in a language that the scanner does not know.
                 names.extend(items.iter().map(|item| item.name.as_str()));
             } else {
@@ -64,8 +68,11 @@ impl Needed {
         names.extend(needs.keys().map(String::as_str));
         let answered = needs::answered(root, &reads);
 
-        let mut needed = Self::default();
         names.retain(|name| automatic::set_by(name).is_none());
+        let mut needed = Self {
+            is_unread,
+            ..Self::default()
+        };
         for name in names {
             let item = items.iter().find(|item| item.name == name);
             let decorated = item.filter(|item| item.certainty == Certainty::Decorator);
@@ -105,23 +112,34 @@ fn reads(inventory: &Inventory, app: Option<&App>) -> Vec<Usage> {
     reads.map(|it| it.usage.clone()).collect()
 }
 
-/// The names in the templates for the packages of an app. For an app without a template those in
-/// every template, and without any every name that the code mentions.
+/// The names in the templates of an app and of the packages it uses. A template further up, such as
+/// the one at the root, is about other apps too, so there only names count that the own code of the
+/// app reads. An app without a template gets the names in every template, and without any template
+/// every name that the code mentions counts.
 fn listed<'a>(inventory: &'a Inventory, app: Option<&App>, own: &[&App]) -> BTreeSet<&'a str> {
     let files = inventory.workspace.env_files.iter();
-    let mut files: Vec<&EnvFile> = files.filter(|file| file.is_example()).collect();
+    let files: Vec<&EnvFile> = files.filter(|file| file.is_example()).collect();
     if files.is_empty() {
         return inventory.names().collect();
     }
-    if app.is_some_and(|app| app.example.is_some()) {
-        let folders: Vec<&Path> = own.iter().map(|it| Path::new(&it.dir)).collect();
-        files.retain(|file| {
-            let is_above = |folder: &&Path| folder.starts_with(file.directory());
-            folders.iter().any(is_above)
-        });
+    let folder = example(inventory, app).map(|(folder, _)| folder);
+    let app = app.filter(|app| app.example.is_some());
+    let is_read_by_app = |name: &str| {
+        let readers = inventory.readers(name).into_iter();
+        let mut direct = readers.filter(|reader| reader.direct);
+        direct.any(|reader| app.is_some_and(|app| reader.app.dir == app.dir))
+    };
+    let mut names = BTreeSet::new();
+    for file in files {
+        let found = file.document.entries.iter().map(|entry| entry.key.as_str());
+        let above = file.directory();
+        if app.is_none() || folder == Some(above) || own.iter().any(|it| it.dir == above) {
+            names.extend(found);
+        } else if app.is_some_and(|app| Path::new(&app.dir).starts_with(above)) {
+            names.extend(found.filter(|name| is_read_by_app(name)));
+        }
     }
-    let entries = files.into_iter().flat_map(|file| &file.document.entries);
-    entries.map(|entry| entry.key.as_str()).collect()
+    names
 }
 
 /// The example file of an app, or the main one of the repository, with the folder it is in.
@@ -401,6 +419,27 @@ mod tests {
     }
 
     #[test]
+    fn a_template_above_the_app_is_about_other_apps_too() {
+        let (_dir, inventory) = repository(&[
+            ROOT,
+            WEB,
+            DB,
+            (
+                "apps/web/index.js",
+                "use(process.env.DIRECT, process.env.OWN);\n",
+            ),
+            (
+                "packages/db/index.js",
+                "use(process.env.SHARED, process.env.OWN_SHARED);\n",
+            ),
+            (".env.example", "DIRECT=\nSHARED=\n"),
+            ("apps/web/.env.example", "OWN=\nOWN_SHARED=\n"),
+        ]);
+        let web = needed(&inventory, Some("apps/web"));
+        assert_eq!(web.required, set(&["DIRECT", "OWN", "OWN_SHARED"]));
+    }
+
+    #[test]
     fn names_that_the_code_asks_about_are_optional() {
         let (_dir, inventory) = repository(&[
             (
@@ -449,8 +488,10 @@ mod tests {
         let api = needed(&inventory, Some("apps/api"));
         assert_eq!(api.required, set(&["API_KEY"]));
         assert_eq!(api.optional, set(&["REGION"]));
+        assert!(api.is_unread);
         let web = needed(&inventory, Some("apps/web"));
         assert_eq!(web.required, set(&["WEB_KEY"]));
+        assert!(!web.is_unread);
     }
 
     #[test]

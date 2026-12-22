@@ -227,7 +227,7 @@ static NOTHING: LazyLock<Regex> = LazyLock::new(|| {
 static VALUE: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
         r#"^(?:[bfruBFRU]{0,2}["'`]|-?\.?\d|(?:true|false|True|False)\b|\["#,
-        r"|[A-Z][A-Z0-9_]+(?:$|[^\w.(\[])|[\w$.:]*(?i:default))",
+        r"|!?[A-Z][A-Z0-9_]+(?:$|[^\w.(\[])|[\w$.:]*(?i:default))",
     ))
 });
 
@@ -270,6 +270,7 @@ mod tests {
             ("process.env.A?.trim() || 'x'", "A"),
             ("process.env.A?.split(',') ?? ['x']", "A"),
             ("process.env.A || DEFAULT_PORT", "A"),
+            ("process.env.A || !IS_HOSTED;", "A"),
             ("process.env.A ?? options.defaultPort", "A"),
             ("process.env.A ?? false", "A"),
             ("process.env.A ??= 'x'", "A"),
