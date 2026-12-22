@@ -71,6 +71,9 @@ struct PanicReport<'a> {
 const SHALLOW: &str = "This clone is shallow, so older commits were not searched.\n\
                        Run `git fetch --unshallow`, then `envsift panic` again.";
 
+const PARTIAL: &str = "This is a partial clone, so some old versions were not read.\n\
+                       Run `git fetch --refetch --no-filter`, then `envsift panic` again.";
+
 /// Runs `envsift panic`.
 pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     if let Some(PanicCommand::Done { variables }) = &args.command {
@@ -119,6 +122,9 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     ctx.output.page(&file_page(&files));
     if shallow {
         ctx.output.warn(SHALLOW);
+    }
+    if files.iter().any(|file| file.unread > 0) {
+        ctx.output.warn(PARTIAL);
     }
     let bfg = history::bfg_command(&paths);
     let stashed = history::has_stash(&git);
@@ -267,8 +273,7 @@ fn file_page(files: &[CommittedFile]) -> Page {
         if file.unread > 0 {
             let versions = plural(file.unread, "version");
             page.line(format!(
-                "Not read: {versions} this partial clone lacks. Treat every value as leaked, or \
-                 clone without --filter to see them."
+                "Not read: {versions} this partial clone lacks. Treat every value as leaked."
             ));
         }
         for line in whereabouts(&file.reach) {
@@ -276,6 +281,7 @@ fn file_page(files: &[CommittedFile]) -> Page {
         }
     }
     page.end_section();
+    page.line(dim("Remote branches are as of your last fetch."));
     page
 }
 
@@ -295,7 +301,7 @@ fn whereabouts(reach: &Reach) -> Vec<String> {
             "In no branch or tag: only stashes or old commits hold it.".to_owned()
         } else {
             let names = names(&reach.local);
-            format!("Only here, in {names}: on no remote branch or tag, as of your last fetch.")
+            format!("Only here, in {names}: on no remote branch or tag.")
         });
     }
     if !reach.holding.is_empty() {

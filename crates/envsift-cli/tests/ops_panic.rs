@@ -185,8 +185,10 @@ fn says_what_a_partial_clone_lacks() {
     assert_eq!(report["files"][0]["unread"], 1, "{stdout}");
     let mut command = sandbox.envsift(&clone);
     command.args(["panic", "--yes"]);
-    let (stdout, _) = run(&mut command, 1);
+    let (stdout, stderr) = run(&mut command, 1);
     assert!(stdout.contains("Not read: 1 version"), "{stdout}");
+    let fetch = "git fetch --refetch --no-filter";
+    assert!(stderr.contains(fetch), "{stderr}");
 }
 
 #[test]
@@ -234,6 +236,7 @@ fn says_where_a_leaked_value_still_is() {
     assert!(stdout.contains("still used in .env"), "{stdout}");
     let pushed = "Pushed, so others can have it: origin/leak.";
     assert!(stdout.contains(pushed), "{stdout}");
+    assert_eq!(stdout.matches("as of your last fetch").count(), 1, "{stdout}");
 }
 
 #[test]

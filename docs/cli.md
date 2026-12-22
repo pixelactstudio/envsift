@@ -902,7 +902,7 @@ the commits, authors and dates and the secrets in those blobs, prints the comman
 (`git filter-repo`, force-push, what collaborators must do), warning first when there are stashes,
 which a rewrite can delete, then walks you through a rotation checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
 shallow clone lacks older commits: `panic` says so instead of calling the history clean. It never
-fetches, so for a partial clone it says how many versions it could not read.
+fetches, so for a partial clone it says how many versions it could not read, and how to get them.
 
 For each file it also says, from this clone alone, which remote branches (as of the last fetch),
 tags and local branches still lead to it, which of them still have a secret in their files, and
