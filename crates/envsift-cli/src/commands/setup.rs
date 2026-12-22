@@ -161,7 +161,13 @@ fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bo
         }
     }
 
-    let checks = if args.check {
+    let can_ask = interactive && !session.stopped && !session.filled.is_empty();
+    let question = "Check that the databases and services on this machine answer?";
+    let wants_check = args.check
+        || (can_ask
+            && probe::has_local(&plan)?
+            && prompt::confirm(question, true).unwrap_or(false));
+    let checks = if wants_check {
         let _spinner = Spinner::start(ctx.output, "Checking the services");
         Some(probe::check(&plan)?)
     } else {

@@ -285,7 +285,7 @@ fn decrypt(
     payload: &Payload,
 ) -> Result<(Terms, Zeroizing<Vec<u8>>), CliError> {
     let header = payload.header.as_ref();
-    let identities = identities::load(ctx, args.identity.as_deref())?;
+    let identities = identities::load_all(ctx, args.identity.as_deref())?;
     let (terms, content) =
         payload.open(&identities).map_err(|error| match error {
             Error::NoMatchingKey => {

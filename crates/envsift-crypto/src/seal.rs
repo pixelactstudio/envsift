@@ -5,6 +5,9 @@
 
 use std::io::{Read, Write};
 
+use age::DecryptError;
+use age::armor::{ArmoredReader, ArmoredWriter, Format};
+use age::secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -63,7 +66,7 @@ pub fn decrypt(identities: &Identities, ciphertext: &[u8]) -> Result<Zeroizing<V
     if identities.is_empty() {
         return Err(Error::NoMatchingKey);
     }
-    let reader = age::armor::ArmoredReader::new(trim_ascii_start(ciphertext));
+    let reader = ArmoredReader::new(trim_ascii_start(ciphertext));
     let decryptor = age::Decryptor::new_buffered(reader).map_err(map_decrypt_error)?;
     if decryptor.is_scrypt() {
         return Err(Error::Decrypt(
@@ -80,10 +83,47 @@ pub fn decrypt(identities: &Identities, ciphertext: &[u8]) -> Result<Zeroizing<V
     Ok(plaintext)
 }
 
-fn map_decrypt_error(error: age::DecryptError) -> Error {
+/// Encrypts `plaintext` with a passphrase, as text that `age -d` reads too.
+pub fn encrypt_with_passphrase(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+    let failed = |error: std::io::Error| Error::Encrypt(error.to_string());
+    let encryptor = age::Encryptor::with_user_passphrase(SecretString::from(passphrase.to_owned()));
+    let armored = ArmoredWriter::wrap_output(Vec::new(), Format::AsciiArmor).map_err(failed)?;
+    let mut writer = encryptor.wrap_output(armored).map_err(failed)?;
+    writer.write_all(plaintext).map_err(failed)?;
+    writer
+        .finish()
+        .and_then(ArmoredWriter::finish)
+        .map_err(failed)
+}
+
+/// Whether `bytes` are an age file that a passphrase opens, and not a key.
+pub fn needs_passphrase(bytes: &[u8]) -> bool {
+    let reader = ArmoredReader::new(trim_ascii_start(bytes));
+    age::Decryptor::new_buffered(reader).is_ok_and(|decryptor| decryptor.is_scrypt())
+}
+
+/// Decrypts what [`encrypt_with_passphrase`] or `age -p` made.
+pub fn decrypt_with_passphrase(passphrase: &str, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let reader = ArmoredReader::new(trim_ascii_start(ciphertext));
+    let decryptor = age::Decryptor::new_buffered(reader).map_err(map_decrypt_error)?;
+    let identity = age::scrypt::Identity::new(SecretString::from(passphrase.to_owned()));
+    let mut reader = decryptor
+        .decrypt(std::iter::once(&identity as &dyn age::Identity))
+        .map_err(|error| match error {
+            DecryptError::DecryptionFailed => Error::Decrypt("wrong passphrase".into()),
+            other => map_decrypt_error(other),
+        })?;
+    let mut plaintext = Zeroizing::new(Vec::new());
+    reader
+        .read_to_end(&mut plaintext)
+        .map_err(|error| Error::Decrypt(error.to_string()))?;
+    Ok(plaintext)
+}
+
+fn map_decrypt_error(error: DecryptError) -> Error {
     match error {
-        age::DecryptError::NoMatchingKeys => Error::NoMatchingKey,
-        age::DecryptError::KeyDecryptionFailed => Error::Decrypt(
+        DecryptError::NoMatchingKeys => Error::NoMatchingKey,
+        DecryptError::KeyDecryptionFailed => Error::Decrypt(
             "could not unlock your SSH key (wrong passphrase, or no passphrase given; set \
              ENVSIFT_SSH_PASSPHRASE when there is no terminal)"
                 .into(),
@@ -117,6 +157,21 @@ mod tests {
             .add_text(&pem, "test key", &no_passphrase())
             .unwrap();
         identities
+    }
+
+    #[test]
+    fn a_passphrase_opens_what_it_closed() {
+        let sealed = encrypt_with_passphrase("correct horse battery", b"a secret").unwrap();
+        assert!(sealed.starts_with(AGE_ARMOR_BEGIN) && needs_passphrase(&sealed));
+        let opened = decrypt_with_passphrase("correct horse battery", &sealed).unwrap();
+        assert_eq!(opened.as_slice(), b"a secret");
+        let wrong = decrypt_with_passphrase("correct horse", &sealed).unwrap_err();
+        assert!(wrong.to_string().contains("wrong passphrase"), "{wrong}");
+
+        let for_a_key = encrypt(&[public(&ed25519(1))], b"a secret").unwrap();
+        for other in [&for_a_key[..], b"a secret", b""] {
+            assert!(!needs_passphrase(other));
+        }
     }
 
     #[test]
