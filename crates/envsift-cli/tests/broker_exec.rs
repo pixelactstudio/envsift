@@ -241,10 +241,10 @@ fn a_command_sees_a_terminal_where_a_person_does() {
 fn a_command_ends_when_envsift_is_killed() {
     let project = Project::empty();
     project.write(".env", "GREETING=hello\n");
-    // The shell goes on after a write that fails.
+    // It gives envsift the time to start what ends it. The shell goes on after a write that fails.
     project.write(
         "server.sh",
-        "echo $$ > pid; kill -KILL $PPID; while :; do echo line; sleep 0.1; done\n",
+        "echo $$ > pid; sleep 1; kill -KILL $PPID; while :; do echo line; sleep 0.1; done\n",
     );
     let line = format!(
         "'{}' exec -- sh server.sh; sleep 2; \
