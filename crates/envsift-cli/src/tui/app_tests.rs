@@ -264,6 +264,7 @@ fn exposed() -> Box<Exposed> {
     };
     let github = Exposure {
         fingerprint: "a".into(),
+        id: None,
         label: "GitHub personal access token".into(),
         provider: Some("GitHub".into()),
         severity: Severity::Critical,
@@ -273,6 +274,7 @@ fn exposed() -> Box<Exposed> {
         fixes: Vec::new(),
         in_use: Vec::new(),
         action: "Rotate it, then delete the line from your shell history.".into(),
+        ignored_on: None,
     };
     let stripe = Exposure {
         fingerprint: "b".into(),
@@ -310,6 +312,7 @@ fn exposed() -> Box<Exposed> {
         roots: Vec::new(),
         ai: AiSummary::default(),
         fakes: 0,
+        ignored: 0,
         skipped: Skipped::default(),
         skipped_paths: Vec::new(),
     })
@@ -1317,6 +1320,18 @@ fn names_what_a_search_left_out() {
     assert!(screen.contains(&path) && !screen.contains('✓'), "{screen}");
     driver.keys("1");
     assert!(driver.screen().contains("Leaks   not all checked"));
+}
+
+#[test]
+fn says_that_ignored_secrets_are_left_out() {
+    let mut driver = driver();
+    driver.keys("5");
+    let mut found = exposed();
+    found.exposures.clear();
+    found.ignored = 2;
+    driver.receive(Msg::Leaks(leaks::News::Found(Ok(found))));
+    let screen = driver.screen();
+    assert!(screen.contains("Left out: 2 ignored secrets."), "{screen}");
 }
 
 #[test]

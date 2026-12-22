@@ -181,6 +181,9 @@ impl Leaks {
             State::Idle => dim("not checked"),
             State::Looking(_) => dim("looking"),
             State::Found(found) => match outside(found) {
+                0 if found.ignored > 0 && is_complete(found) => {
+                    dim(format!("{} ignored", found.ignored))
+                }
                 0 if is_complete(found) => good("none found"),
                 0 => warn("not all checked"),
                 count => bad(format!("{count} found")),
@@ -275,8 +278,15 @@ fn nothing(result: &Exposed, width: usize) -> Vec<Text> {
     };
     let looked = dim(format!("  Looked at {}.", plural(result.files, "file")));
     let mut lines = vec![Text::new(), title, looked];
+    lines.extend(on_purpose(result));
     lines.extend(left_out(result, width));
     lines
+}
+
+/// Says what a person chose to leave out, so that it is not forgotten.
+fn on_purpose(result: &Exposed) -> Option<Text> {
+    let secrets = plural(result.ignored, "ignored secret");
+    (result.ignored > 0).then(|| dim(format!("  Left out: {secrets}.")))
 }
 
 /// Whether the search could look at everything.
@@ -341,6 +351,7 @@ fn headline(result: &Exposed, width: usize) -> Vec<Text> {
         let more = if found > 0 { " more" } else { "" };
         lines.push(dim(format!("  {kept}{more} only in env files.")));
     }
+    lines.extend(on_purpose(result));
     lines.extend(unread(result, width));
     lines
 }
@@ -395,6 +406,10 @@ fn tools(exposure: &Exposure) -> String {
 fn details_of(exposure: &Exposure, width: usize) -> Vec<Text> {
     let mut pairs = Pairs::new();
     pairs.row("Do", exposure.action.as_str());
+    if let Some(day) = &exposure.ignored_on {
+        let seen = exposure.last_chat().unwrap_or_default();
+        pairs.row("Ignored", format!("on {day}, seen again on {seen}"));
+    }
     if let Some(first) = exposure.in_use.first() {
         let others = match exposure.in_use.len() {
             1 => Text::new(),
