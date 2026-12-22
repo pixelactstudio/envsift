@@ -213,9 +213,14 @@ impl Inventory {
     }
 
     /// Whether a template or a team file lists `name` for the apps that read it: for every app
-    /// whose own code does, or for one of the apps when only shared packages do.
+    /// whose own code does, or for one of the apps when only shared packages do. For an app
+    /// without a template any template is enough, because it cannot list the name itself.
     pub fn is_documented(&self, name: &str, readers: &[Reader<'_>]) -> bool {
-        let is_listed = |reader: &Reader<'_>| !self.documented_in(reader.app, name).is_empty();
+        let is_listed = |reader: &Reader<'_>| {
+            let has_template = reader.app.example.is_some();
+            !self.documented_in(reader.app, name).is_empty()
+                || (!has_template && !self.listed_in(name).is_empty())
+        };
         let mut direct = readers.iter().filter(|reader| reader.direct).peekable();
         if self.team.contains(name) || readers.is_empty() {
             true
@@ -226,16 +231,22 @@ impl Inventory {
         }
     }
 
-    /// The template where `name` belongs: the one of the app whose own code reads it, and the
-    /// one closest to the root when several apps do. `None` when there is no template.
+    /// The template where `name` belongs: the one of the app whose own code reads it. When
+    /// several apps do, the first one that does not list it yet, closest to the root. `None` when
+    /// there is no template.
     pub fn template_for(&self, name: &str) -> Option<&str> {
         let readers = self.readers(name);
         let is_direct = readers.iter().any(|reader| reader.direct);
         readers
             .iter()
             .filter(|reader| reader.direct == is_direct)
-            .filter_map(|reader| reader.app.example.as_deref())
-            .min_by_key(|path| (path.matches('/').count(), *path))
+            .filter_map(|reader| {
+                let path = reader.app.example.as_deref()?;
+                let is_listed = !self.documented_in(reader.app, name).is_empty();
+                Some((is_listed, path.matches('/').count(), path))
+            })
+            .min()
+            .map(|(_, _, path)| path)
     }
 
     /// Env files with values that set `name`, sorted by path. Links are left out, because the
@@ -601,6 +612,44 @@ mod tests {
         assert_eq!(inventory.template_for("API_KEY"), own);
         assert_eq!(inventory.template_for("DATABASE_URL"), Some(".env.example"));
         assert_eq!(inventory.set_in("DATABASE_URL"), [place(".env", 1)]);
+    }
+
+    #[test]
+    fn an_app_without_a_template_does_not_ask_for_a_name_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let workspaces = r#"{"name": "acme", "workspaces": ["apps/*"]}"#;
+        write("package.json", workspaces);
+        for app in ["api", "web"] {
+            let manifest = format!(r#"{{"name": "{app}", "scripts": {{"start": "node ."}}}}"#);
+            write(&format!("apps/{app}/package.json"), &manifest);
+            let code = "process.env.SHARED;\nprocess.env.NEW;\n";
+            write(&format!("apps/{app}/index.js"), code);
+        }
+        write("apps/web/.env.example", "SHARED=\n");
+        let is_documented = |inventory: &Inventory, name: &str| {
+            let readers = inventory.readers(name);
+            assert_eq!(readers.len(), 2);
+            inventory.is_documented(name, &readers)
+        };
+        let web = Some("apps/web/.env.example");
+        let inventory = Inventory::read(dir.path()).unwrap();
+        assert!(is_documented(&inventory, "SHARED"));
+        assert!(!is_documented(&inventory, "NEW"));
+        assert_eq!(inventory.template_for("NEW"), web);
+
+        // With a template of its own the app has to list it there.
+        write("apps/api/.env.example", "NEW=\n");
+        let inventory = Inventory::read(dir.path()).unwrap();
+        assert!(!is_documented(&inventory, "SHARED"));
+        let api = Some("apps/api/.env.example");
+        assert_eq!(inventory.template_for("SHARED"), api);
+        assert!(!is_documented(&inventory, "NEW"));
+        assert_eq!(inventory.template_for("NEW"), web);
     }
 
     #[test]
