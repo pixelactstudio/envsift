@@ -7,18 +7,15 @@
 use std::collections::BTreeMap;
 
 use envsift_core::parser::parse;
-use envsift_core::rules::rules;
 use envsift_core::schema::service_word;
-use envsift_core::shape::KeyMode;
 use envsift_core::writer::{Unwritable, format_entry};
 use zeroize::Zeroizing;
 
 use super::plan::{Entry, Plan, Proposal, Source, State, random_for};
-use super::template::{is_inside, relative};
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::files::{read_optional, write_private};
-use crate::share::{failed, gitignore, merge};
+use crate::share::{failed, gitignore, live_keys, merge};
 
 /// Title of the variables that belong to no group.
 const NO_GROUP: &str = "Other";
@@ -296,26 +293,16 @@ impl<'a> Session<'a> {
 
     /// Makes sure that git ignores the file, when it is inside the project.
     pub fn keep_out_of_git(&mut self) -> Result<(), CliError> {
-        let repository = &self.plan.repository;
-        if is_inside(repository, &self.plan.target) {
-            let name = relative(repository, &self.plan.target);
-            self.gitignore_updated |= gitignore::ensure_ignored(repository, &name)?;
-        }
+        self.gitignore_updated |= gitignore::keep_out(&self.plan.repository, &self.plan.target)?;
         Ok(())
     }
 
     /// Names of written keys that work on live data.
     pub fn live_keys(&self) -> Vec<&str> {
-        self.filled
-            .iter()
-            .map(|(at, proposal)| (self.plan.entries[*at].item.name.as_str(), proposal))
-            .filter(|(name, proposal)| {
-                rules()
-                    .provider_rule(name, &proposal.value)
-                    .is_some_and(|rule| rule.mode == Some(KeyMode::Live))
-            })
-            .map(|(name, _)| name)
-            .collect()
+        live_keys(self.filled.iter().map(|(at, proposal)| {
+            let name = &self.plan.entries[*at].item.name;
+            (name.as_str(), proposal.value.as_str())
+        }))
     }
 }
 
