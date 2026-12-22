@@ -12,6 +12,9 @@ use envsift_core::writer::{Unwritable, format_entry};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
+/// Writes `NAME=value` for a name and a value.
+type Formatter<'a> = &'a dyn Fn(&str, &str) -> Result<Zeroizing<String>, Unwritable>;
+
 /// What a merge would change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct MergePlan {
@@ -89,7 +92,7 @@ pub fn apply(
 pub fn apply_with(
     existing: &str,
     incoming: &[(String, Zeroizing<String>)],
-    format: &dyn Fn(&str, &str) -> Result<Zeroizing<String>, Unwritable>,
+    format: Formatter<'_>,
 ) -> Result<Zeroizing<String>, Unwritable> {
     let entries = parse(existing).entries;
     let lines = raw_lines(existing);
