@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::comments::{Syntax, blank_comments, blank_literals};
+use crate::frameworks::Framework;
 use crate::workspace::{App, Workspace, contains, join, read_small};
 
 /// Names of the config file, in the root and in packages.
@@ -23,9 +24,11 @@ const INFERRED: &[(&str, &str)] = &[
     ("nuxt", "NUXT_*"),
     ("nuxt", "NITRO_*"),
     ("nuxt", "SERVER_*"),
-    ("remix", "REMIX_*"),
     ("sveltekit", "VITE_*"),
 ];
+
+/// Packages of Remix 2, for which turbo adds only `REMIX_*`. React Router comes with Vite.
+const REMIX: &[&str] = &["@remix-run/dev", "@remix-run/react", "@remix-run/serve"];
 
 /// Variables every task gets without being listed. See `BUILTIN_PASS_THROUGH_ENV` and
 /// `DEFAULT_ENV_VARS` in turbo's `turborepo-env`.
@@ -160,8 +163,11 @@ impl Turbo {
         let packages: Vec<Package> = workspace
             .apps
             .iter()
-            .filter(|app| workspace.root.join(&app.dir).join("package.json").is_file())
-            .filter_map(|app| Package::new(app, &configs))
+            .filter_map(|app| {
+                let folder = workspace.root.join(&app.dir);
+                let manifest = read_small(&folder.join("package.json"))?;
+                Package::new(app, &manifest, &configs)
+            })
             .collect();
         (!packages.is_empty()).then_some(Self { packages })
     }
@@ -210,7 +216,7 @@ impl Turbo {
 }
 
 impl Package {
-    fn new(app: &App, configs: &[Config]) -> Option<Self> {
+    fn new(app: &App, manifest: &str, configs: &[Config]) -> Option<Self> {
         let roots = configs.iter().filter(|config| config.extends.is_none());
         let root = roots
             .filter(|config| contains(&config.dir, &app.dir))
@@ -265,24 +271,30 @@ impl Package {
         });
         let mode = root.json.get("envMode");
         let mode = mode.or_else(|| settings?.get("envMode"));
-        let framework = app.framework;
-        let prefixes = framework.map(|framework| framework.public_prefixes.as_slice());
-        let inferred = INFERRED
-            .iter()
-            .filter(|(id, _)| framework.is_some_and(|framework| framework.id == *id))
-            .map(|(_, pattern)| (*pattern).to_owned());
         Some(Self {
             dir: app.dir.clone(),
             is_loose: mode.and_then(Value::as_str) == Some("loose"),
-            inferred: prefixes
-                .unwrap_or_default()
-                .iter()
-                .map(|prefix| format!("{prefix}*"))
-                .chain(inferred)
-                .collect(),
+            inferred: inferred(app.framework, manifest),
             lists: lists.chain(tasks).collect(),
         })
     }
+}
+
+/// Patterns of the names turbo adds for a framework.
+fn inferred(framework: Option<&Framework>, manifest: &str) -> Vec<String> {
+    let Some(framework) = framework else {
+        return Vec::new();
+    };
+    let has = |package: &&str| manifest.contains(&format!("\"{package}\""));
+    if framework.id == "remix" && REMIX.iter().any(has) {
+        return vec!["REMIX_*".to_owned()];
+    }
+    let prefixes = framework.public_prefixes.iter();
+    let others = INFERRED.iter().filter(|(id, _)| framework.id == *id);
+    prefixes
+        .map(|prefix| format!("{prefix}*"))
+        .chain(others.map(|(_, pattern)| (*pattern).to_owned()))
+        .collect()
 }
 
 impl List {
@@ -486,6 +498,23 @@ mod tests {
         let hidden = turbo.lists("apps/web", "NEXT_PUBLIC_HIDDEN");
         assert_eq!(hidden, Some(Listed::BuiltIn));
         assert_eq!(turbo.lists("packages/db", "VITE_URL"), None);
+    }
+
+    #[test]
+    fn remix_gets_no_vite_variables() {
+        let remix = r#"{"dependencies": {"@remix-run/react": "2"},
+            "devDependencies": {"@remix-run/dev": "2", "vite": "6"}}"#;
+        let router = r#"{"devDependencies": {"@react-router/dev": "8", "vite": "8"}}"#;
+        let turbo = turbo(&[
+            ("turbo.json", "{}"),
+            ("apps/shop/package.json", remix),
+            ("apps/blog/package.json", router),
+        ]);
+        let turbo = turbo.unwrap();
+        assert_eq!(turbo.lists("apps/shop", "VITE_URL"), None);
+        let framework = Some(Listed::Framework);
+        assert_eq!(turbo.lists("apps/shop", "REMIX_KEY"), framework);
+        assert_eq!(turbo.lists("apps/blog", "VITE_URL"), framework);
     }
 
     #[test]

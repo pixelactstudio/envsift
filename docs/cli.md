@@ -73,9 +73,11 @@ These files count as env files, up to eight folders below the root:
 - `.env` and `.env.<name>`
 - `<name>.env`, for example `docker.env`
 - `.dev.vars` and `.dev.vars.<name>` (Cloudflare Workers)
+- `.env-<environment>`, for example `.env-production` or `.env_local`
 
 A name that ends in `example`, `sample`, `template`, `dist`, `defaults` or `schema` is a template,
-also after another name: `.env.staging.example`. Links count when they lead to a file in the same
+also after another name, with `-` or `_`, or without the first dot: `.env.staging.example`,
+`.env-template`, `env.example`. Links count when they lead to a file in the same
 repository. Dependency and build folders, and encrypted copies such as `.env.age`, are skipped.
 
 Values are read the way dotenv reads them, which most apps use to load their files:
