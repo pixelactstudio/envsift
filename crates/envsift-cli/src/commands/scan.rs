@@ -37,7 +37,7 @@ pub struct ScanArgs {
     #[arg(value_name = "NAME")]
     pub names: Vec<String>,
 
-    /// Only what code reads but nothing sets.
+    /// Only what code reads and needs, but nothing sets.
     #[arg(long)]
     pub missing: bool,
 
@@ -76,7 +76,7 @@ impl ScanArgs {
     }
 
     fn keeps(&self, variable: &ScannedVariable) -> bool {
-        (!self.missing || variable.status.lacks_a_value())
+        (!self.missing || variable.is_missing())
             && (!self.undocumented || !variable.documented)
             && (!self.client || variable.contexts.contains(&UsageContext::Client))
     }
@@ -143,8 +143,10 @@ pub struct ScannedVariable {
     pub set_in: Vec<Place>,
     /// Templates that list it.
     pub documented_in: Vec<Place>,
-    /// Whether a template or a team file lists it for the apps that read it.
+    /// False when a template should list it and none does for the apps that read it.
     pub documented: bool,
+    /// Whether the code can do without it, because of a schema or a default.
+    pub optional: bool,
     /// Where the code stops when it is not set. Only looked up for variables without a value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needed_by: Option<Place>,
@@ -155,6 +157,13 @@ pub struct ScannedVariable {
     pub contexts: Vec<UsageContext>,
     /// Every mention, those in the app first.
     pub usages: Vec<Usage>,
+}
+
+impl ScannedVariable {
+    /// Whether an app goes without a value that it may need.
+    fn is_missing(&self) -> bool {
+        self.status.lacks_a_value() && !self.optional
+    }
 }
 
 /// Runs `envsift scan`.
@@ -179,7 +188,7 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     let mut variables = scan.variables.iter();
-    let lacks_values = variables.any(|variable| variable.status.lacks_a_value());
+    let lacks_values = variables.any(ScannedVariable::is_missing);
     if lacks_values && project.inventory.is_fresh_clone() {
         ctx.output.next_step("envsift setup", FRESH_CLONE);
         return Ok(ExitStatus::Success);
@@ -306,6 +315,7 @@ fn describe(project: &Project, name: &str, in_shell: bool) -> Option<ScannedVari
         set_in: inventory.set_in(name),
         documented_in: inventory.listed_in(name),
         documented: !inventory.is_undocumented(name, &readers),
+        optional: inventory.is_optional(name),
         needed_by: None,
         scope: Some(scope),
         contexts,
@@ -344,6 +354,7 @@ fn unused(project: &Project, args: &ScanArgs) -> Vec<ScannedVariable> {
             set_in,
             documented: !documented_in.is_empty(),
             documented_in,
+            optional: false,
             needed_by: None,
             scope: None,
             contexts: Vec::new(),
@@ -528,8 +539,7 @@ fn pick(scan: &Scan, is_wanted: impl Fn(&ScannedVariable) -> bool) -> Vec<&Scann
 /// `12 variables, 3 not set`.
 fn summary(variables: &[&ScannedVariable]) -> String {
     let count = plural(variables.len(), "variable");
-    let missing = variables.iter();
-    let missing = missing.filter(|variable| variable.status.lacks_a_value());
+    let missing = variables.iter().filter(|variable| variable.is_missing());
     match missing.count() {
         0 => count,
         missing => format!("{count}, {missing} not set"),
@@ -594,12 +604,18 @@ fn origin(variable: &ScannedVariable, scan: &Scan) -> Text {
             let lacking = variable.apps.iter();
             let lacking = lacking.filter(|app| app.direct && app.source.is_none());
             let lacking: Vec<&str> = lacking.map(|app| app.app.as_str()).collect();
-            warn(match lacking.as_slice() {
+            let text = match lacking.as_slice() {
                 [app] => format!("not in {app}"),
                 _ => format!("not in {}", plural(lacking.len(), "app")),
-            })
+            };
+            if variable.optional {
+                dim(text)
+            } else {
+                warn(text)
+            }
         }
         Status::Missing => match variable.set_in.first() {
+            _ if variable.optional => dim("not set, optional"),
             Some(place) => warn(format!("only in {}", place.file)),
             None if variable.needed_by.is_some() => bad("not set, needed"),
             None => warn("not set"),
@@ -651,7 +667,7 @@ fn more_to_see(scan: &Scan, args: &ScanArgs) -> Pairs {
     };
     let variables = || scan.variables.iter();
     if !args.is_filtered() {
-        let missing = variables().filter(|variable| variable.status.lacks_a_value());
+        let missing = variables().filter(|variable| variable.is_missing());
         add(missing.count(), "read but not set", "--missing");
         let undocumented = variables().filter(|variable| !variable.documented);
         add(undocumented.count(), "in no example file", "--undocumented");

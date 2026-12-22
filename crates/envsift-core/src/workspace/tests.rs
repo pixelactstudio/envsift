@@ -493,6 +493,20 @@ fn names_workspace_tools() {
 }
 
 #[test]
+fn knows_a_project_from_any_other_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "shop/src/deep/notes.txt", "");
+    let deep = dir.path().join("shop/src/deep");
+    assert!(!has_project(&deep));
+    write(dir.path(), "shop/go.mod", "module shop\n");
+    assert!(has_project(&deep));
+    assert!(!has_project(dir.path()));
+    if let Some(home) = std::env::var_os("HOME") {
+        assert!(!has_project(Path::new(&home)), "also not when it is in git");
+    }
+}
+
+#[test]
 fn rejects_missing_folders() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing");

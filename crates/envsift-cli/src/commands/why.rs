@@ -254,6 +254,8 @@ pub struct Explanation {
     pub named_in: Option<Place>,
     /// Where the code stops when it is not set.
     pub needed_by: Option<Place>,
+    /// Where a schema calls it optional, or where the code has a default for it.
+    pub optional_by: Option<Place>,
     /// Templates that list it.
     pub documented_in: Vec<Place>,
     /// Prefix that makes a framework send it to the browser.
@@ -421,8 +423,19 @@ fn explain(
         Verdict::Unknown
     };
 
-    let needs = inventory.needs(&BTreeSet::from([name.to_owned()]));
-    let needed_by = needs.into_values().find(|need| need.required);
+    let need = inventory
+        .needs(&BTreeSet::from([name.to_owned()]))
+        .remove(name);
+    let is_required = need.as_ref().is_some_and(|need| need.required);
+    let need = need.map(|need| Place {
+        file: need.file,
+        line: need.line,
+    });
+    let (needed_by, optional_by) = if is_required {
+        (need, None)
+    } else {
+        (None, need)
+    };
     let public_prefix = asked
         .iter()
         .find_map(|(app, _)| public_prefix(inventory, app, name))
@@ -450,10 +463,8 @@ fn explain(
         other_apps,
         used_in: used_in(project, name),
         named_in,
-        needed_by: needed_by.map(|need| Place {
-            file: need.file,
-            line: need.line,
-        }),
+        needed_by,
+        optional_by,
         documented_in,
         public_prefix: public_prefix.map(str::to_owned),
         secret_like,
@@ -1141,6 +1152,11 @@ impl View<'_> {
         } else if let Some(file) = app.and_then(|it| file_to_edit(&self.project.inventory, it)) {
             let text = format!("Add `{name}=` to `{file}`, then restart the app.");
             callout = callout.detail(marked(&text));
+        }
+        if let Some(place) = &it.optional_by {
+            let place = location(self.root, &place.file, place.line);
+            let text = Text::from("The code can do without it: ");
+            callout = callout.detail(text + place);
         }
         if let Some(place) = &it.needed_by {
             let place = location(self.root, &place.file, place.line);

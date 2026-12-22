@@ -13,7 +13,9 @@ All numbers come from the `Performance` workflow (`.github/workflows/perf.yml`) 
   the representative run per page; the full reports are in the `lighthouse-reports` artifact.
 - **CLI, end to end.** `scripts/perf/cli-bench.sh` times the release binary with hyperfine:
   `envsift --version` (startup), and `scan`, `report --json-file` and `why` on a generated
-  project of 3,000 source files (`scripts/perf/generate-scan-fixture.sh`). Telemetry is off.
+  project of 3,000 source files (`scripts/perf/generate-scan-fixture.sh`), and the pre-commit
+  hook with 5 and with 500 staged files in a repository of 3,000
+  (`scripts/perf/generate-hook-fixture.sh`). Telemetry is off.
 - **CLI, hot paths.** Criterion benches in `crates/envsift-core/benches/`: `scan` (scanner,
   report builder and parser over 5,000 files) and `scrub` (the `exec`/`mask` output scrubber, in
   MiB/s). They run in the same job; `scripts/perf/criterion-summary.sh` writes the table.

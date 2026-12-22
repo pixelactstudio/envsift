@@ -29,7 +29,7 @@ use crate::share::files::{resolve, shown, write_public};
 use crate::share::identities::default_signing_key;
 use crate::share::prompt::{choose, passphrase_prompt};
 use crate::share::select::{Selection, assignments};
-use crate::share::{github_user, live_keys, moment};
+use crate::share::{github_user, is_cut_key, live_keys, moment};
 use crate::ui::{Column, Page, Pairs, Table, Text, dim, plural, prompt, strong};
 
 /// The longest message Discord takes, which has the lowest limit of the common chats.
@@ -133,6 +133,16 @@ impl Content {
         }
     }
 
+    /// Variables with a key over several lines that has no quotes, and their lines.
+    fn cut_keys(&self) -> Vec<(String, usize)> {
+        parse(&self.text)
+            .unique_entries()
+            .into_iter()
+            .filter(|entry| is_cut_key(&entry.value))
+            .map(|entry| (entry.key.clone(), entry.line))
+            .collect()
+    }
+
     /// Only the variables that the flags name.
     fn selected(self, select: &Selection) -> Result<Self, CliError> {
         if select.is_empty() {
@@ -209,7 +219,9 @@ pub fn run(ctx: &Context, args: &SendArgs) -> CommandResult {
         check_out(ctx, args, out)?;
     }
     let content = Content::new(read_input(ctx, args.input.as_deref())?);
+    let cut = content.cut_keys();
     let mut content = content.selected(&args.select)?;
+    refuse_cut_keys(args, &cut, &content)?;
     let users = unique(&args.recipients);
     let github = GitHub::from_env(&process_env);
     let (recipients, report) = find_recipients(ctx, &github, &users)?;
@@ -277,6 +289,32 @@ pub fn run(ctx: &Context, args: &SendArgs) -> CommandResult {
     Ok(ExitStatus::Success)
 }
 
+/// Stops before a key goes out of which the recipient would only get the first line.
+fn refuse_cut_keys(
+    args: &SendArgs,
+    cut: &[(String, usize)],
+    content: &Content,
+) -> Result<(), CliError> {
+    let sent = cut.iter().filter(|(name, _)| content.names.contains(name));
+    let (names, lines): (Vec<&str>, Vec<String>) = sent
+        .map(|(name, line)| (name.as_str(), format!("{name} on line {line}")))
+        .unzip();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(CliError::Usage(format!(
+        "{} of {} is a key without quotes",
+        lines.join(" and "),
+        source(args)
+    ))
+    .why("programs only read its first line, and whoever opens it would get no more than that")
+    .next_step(format!(
+        "put a double quote before -----BEGIN and one behind the END line, or leave it out with \
+         `--except {}`",
+        names.join(",")
+    )))
+}
+
 /// Checks that the flags fit the file to write.
 fn check_out(ctx: &Context, args: &SendArgs, out: &Path) -> Result<(), CliError> {
     if is_age_path(out) && (args.sign || args.expires.is_some() || args.note.is_some()) {
@@ -313,12 +351,8 @@ fn preview(
     expires_at: Option<&str>,
 ) {
     let mut page = Page::new();
-    let source = match args.input.as_deref() {
-        None => ".env",
-        Some("-") => "stdin",
-        Some(path) => path,
-    };
-    page.section("Encrypting", &format!("{} from {source}", content.count()));
+    let title = format!("{} from {}", content.count(), source(args));
+    page.section("Encrypting", &title);
     if !content.names.is_empty() {
         page.line(content.names.join(", "));
     }
@@ -425,6 +459,15 @@ fn encrypt(
     }
     payload.header = Some(header);
     Ok(payload)
+}
+
+/// How the input is called in messages.
+fn source(args: &SendArgs) -> &str {
+    match args.input.as_deref() {
+        None => ".env",
+        Some("-") => "stdin",
+        Some(path) => path,
+    }
 }
 
 /// The file to send, unless it is stdin.
