@@ -245,7 +245,7 @@ fn many_variables_get_a_summary() {
         "and 42 more (envsift scan --undocumented)",
         "Unused  51, ",
         "and 41 more (envsift scan --unused)",
-        "108 variables, 51 of them only in env files",
+        "108 variables, 51 of them not in the code of an app",
         "→ envsift scan --all  every variable",
     ] {
         assert!(text.contains(expected), "{expected} is not in {text}");

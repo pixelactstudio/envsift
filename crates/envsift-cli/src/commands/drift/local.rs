@@ -121,7 +121,7 @@ fn reads(inventory: &Inventory, app: Option<&App>) -> Vec<Usage> {
     let mentions = inventory.names().flat_map(|name| inventory.mentions(name));
     let reads = mentions.filter(|it| {
         it.scope == Scope::App
-            && app.is_none_or(|app| inventory.runs(app, it.package))
+            && app.is_none_or(|app| inventory.runs_mention(app, it))
             && !CONFIG_LANGUAGES.contains(&it.usage.language.as_str())
             && runs_at_start(&it.usage.file)
     });

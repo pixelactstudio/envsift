@@ -324,6 +324,13 @@ pub fn is_read_by(package: &str, version: &str, name: &str) -> bool {
     })
 }
 
+/// Words that many packages and variables start with, so they connect none of them.
+const COMMON_WORDS: &[&str] = &[
+    "api", "app", "auth", "cache", "client", "code", "cookie", "data", "database", "date", "db",
+    "email", "env", "file", "form", "http", "image", "log", "mail", "max", "node", "queue",
+    "server", "session", "test", "url", "user", "web",
+];
+
 /// Whether the variable is called like `package`, as `STRIPE_API_KEY` is like `stripe` and
 /// `OCI_CONFIG_FILE` like `oci-common`. Then the package may read it by itself, but nobody knows.
 pub fn is_named_like(package: &str, name: &str) -> bool {
@@ -333,11 +340,18 @@ pub fn is_named_like(package: &str, name: &str) -> bool {
     let word = name.split('_').next().unwrap_or(name).to_ascii_lowercase();
     let package = package.trim_start_matches('@').to_ascii_lowercase();
     let (owner, own) = package.split_once('/').unwrap_or(("", package.as_str()));
-    let first = own.split(|c: char| !c.is_ascii_alphanumeric()).next();
     // `is-hotkey` says nothing about `IS_PREMIUM`.
+    let is_telling = word.len() > 2 && !COMMON_WORDS.contains(&word.as_str());
+    let starts = |text: &str| {
+        let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+        words.next() == Some(word.as_str())
+    };
+    // `@lexical/code` is not about `CODE_LIMIT`, `@tryvital/vital-node` is about `VITAL_KEY`.
+    let is_own = owner.is_empty() || owner.contains(&word);
+    let is_same = word == owner || (owner.is_empty() && word == own);
     !word.is_empty()
         && owner != "types"
-        && (word == owner || word == own || (word.len() > 2 && first == Some(word.as_str())))
+        && (is_same || (is_telling && (starts(owner) || (is_own && starts(own)))))
 }
 
 #[cfg(test)]
@@ -391,6 +405,11 @@ mod tests {
         assert!(is_named_like("@stripe/stripe-js", "NEXT_PUBLIC_STRIPE_KEY"));
         assert!(is_named_like("oci-common", "OCI_CONFIG_FILE"));
         assert!(is_named_like("ai", "AI_MODEL"));
+        assert!(is_named_like("@daily-co/daily-js", "DAILY_SECRET"));
+        assert!(is_named_like("@tryvital/vital-node", "VITAL_KEY"));
+        assert!(!is_named_like("@lexical/code-core", "CODE_LIMIT"));
+        assert!(!is_named_like("@react-email/render", "RENDER_URL"));
+        assert!(!is_named_like("email-validator", "EMAIL_FROM_OLD"));
         assert!(!is_named_like("is-hotkey", "NEXT_PUBLIC_IS_PREMIUM"));
         assert!(!is_named_like("next", "NEXT_PUBLIC_STRIPE_KEY"));
         assert!(!is_named_like("stripe", "ORG_CREDITS"));

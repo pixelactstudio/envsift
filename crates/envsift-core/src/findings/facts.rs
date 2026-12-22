@@ -182,10 +182,10 @@ impl<'a> Facts<'a> {
         findings
     }
 
-    /// Whether it is about code in `package`.
-    pub fn runs(&self, package: &App) -> bool {
+    /// Whether it is about the code in `file`.
+    pub fn runs(&self, file: &str) -> bool {
         let app = self.app;
-        app.is_none_or(|app| self.inventory.runs(app, package))
+        app.is_none_or(|app| self.inventory.runs_file(app, file))
     }
 
     fn is_here(&self, path: &str) -> bool {

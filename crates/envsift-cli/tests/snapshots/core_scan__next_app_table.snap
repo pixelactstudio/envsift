@@ -11,6 +11,6 @@ NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY  .env.local:2  client          components/che
 SESSION_SECRET                      .env:4        server          lib/auth.ts:1                        1
 STRIPE_SECRET_KEY                   .env.local:1  server, client  app/api/checkout/route.ts:3          2
 
-8 variables, 1 of them only in env files, 8 mentions in 6 files · 3 client, 4 server
+8 variables, 1 of them not in the code of an app, 8 mentions in 6 files · 3 client, 4 server
 
 2 in no example file  → envsift scan --undocumented

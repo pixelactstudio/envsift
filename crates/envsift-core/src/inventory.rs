@@ -17,6 +17,7 @@ use aho_corasick::AhoCorasick;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use self::imports::Imported;
 pub use self::status::{AppSource, CONFIG_LANGUAGES, Misspelled, Status, Unread};
 use crate::automatic;
 use crate::comments::{Syntax, blank_comments};
@@ -100,6 +101,8 @@ pub struct Inventory {
     by_name: BTreeMap<String, Vec<usize>>,
     /// For each package the apps that run its code, as positions in `workspace.apps`.
     runs_in: Vec<Vec<usize>>,
+    /// The code that apps run besides, because they import it.
+    imported: Imported,
     /// For each app the assignment it gets for each name.
     sources: Vec<BTreeMap<String, Place>>,
     /// What the code says about the names it reads, once somebody asked for all of them.
@@ -120,8 +123,8 @@ impl Inventory {
     }
 
     /// Joins a workspace with a scan of its root.
-    pub fn new(mut workspace: Workspace, scanned: ScanResult) -> Self {
-        imports::follow(&mut workspace, &scanned.imports);
+    pub fn new(workspace: Workspace, scanned: ScanResult) -> Self {
+        let imported = imports::follow(&workspace, &scanned.files, &scanned.imports);
         let positions = positions(&workspace.apps);
         let owners = scanned
             .usages
@@ -149,6 +152,7 @@ impl Inventory {
             owners,
             by_name,
             runs_in,
+            imported,
         }
     }
 
@@ -185,7 +189,7 @@ impl Inventory {
         names.extend(self.names().filter(|name| {
             self.mentions(name).any(|mention| {
                 // Without what only code of other apps mentions.
-                let is_here = app.is_none_or(|app| self.runs(app, mention.package));
+                let is_here = app.is_none_or(|app| self.runs_mention(app, &mention));
                 mention.scope == Scope::App && is_here
             })
         }));
@@ -204,14 +208,27 @@ impl Inventory {
     pub fn readers(&self, name: &str) -> Vec<Reader<'_>> {
         // Position of the app -> whether its own code reads the name.
         let mut found: BTreeMap<usize, bool> = BTreeMap::new();
+        // Libraries of which apps run other files.
+        let mut idle: BTreeMap<usize, bool> = BTreeMap::new();
         for &position in self.by_name.get(name).into_iter().flatten() {
             let (package, scope) = self.owners[position];
             if scope != Scope::App {
                 continue;
             }
+            let mut packages = self.imported.packages.iter();
+            let is_idle = self.runs_in[package] == [package]
+                && packages.any(|(_, imported)| *imported == package);
+            let readers = if is_idle { &mut idle } else { &mut found };
             for &app in &self.runs_in[package] {
-                *found.entry(app).or_default() |= app == package;
+                *readers.entry(app).or_default() |= app == package;
             }
+            let importing = self.imported.files.get(&self.usages[position].file);
+            for &app in importing.into_iter().flatten() {
+                found.entry(app).or_default();
+            }
+        }
+        if found.is_empty() {
+            found = idle;
         }
         let found = found.into_iter();
         found
@@ -222,9 +239,30 @@ impl Inventory {
             .collect()
     }
 
-    /// Whether `app` runs the code of `package`.
+    /// Whether `app` runs code of `package`, which can be only a part of it.
     pub fn runs(&self, app: &App, package: &App) -> bool {
-        app.dir == package.dir || app.uses.contains(&package.dir)
+        let apps = &self.workspace.apps;
+        let is_it = |&(by, library): &(usize, usize)| {
+            apps[by].dir == app.dir && apps[library].dir == package.dir
+        };
+        uses(app, package) || self.imported.packages.iter().any(is_it)
+    }
+
+    /// Whether `app` runs the code with this mention.
+    pub fn runs_mention(&self, app: &App, mention: &Mention<'_>) -> bool {
+        self.runs_code(app, mention.package, &mention.usage.file)
+    }
+
+    /// Whether `app` runs the code in `file`.
+    pub fn runs_file(&self, app: &App, file: &str) -> bool {
+        let package = self.workspace.app_for_path(file);
+        package.is_some_and(|package| self.runs_code(app, package, file))
+    }
+
+    fn runs_code(&self, app: &App, package: &App, file: &str) -> bool {
+        let imported = self.imported.files.get(file).into_iter().flatten();
+        let mut imported = imported.map(|&by| &self.workspace.apps[by]);
+        uses(app, package) || imported.any(|by| by.dir == app.dir)
     }
 
     /// Whether `turbo.json` does not list `name` for an app whose tasks turbo runs.
@@ -238,9 +276,11 @@ impl Inventory {
     /// The templates that list `name` for `app`: those in its folder, also further down, as in
     /// `docker/envs/middleware.env.example`, and in the folders above.
     pub fn documented_in(&self, app: &App, name: &str) -> Vec<Place> {
+        // One for the tests tells nobody what the app needs.
         let is_own = |file: &EnvFile| {
             let owner = self.workspace.app_for_path(&file.path);
-            owner.is_some_and(|owner| owner.dir == app.dir)
+            let is_for_tests = Scope::of(&file.path) == Scope::Test;
+            !is_for_tests && owner.is_some_and(|owner| owner.dir == app.dir)
         };
         let templates = self.workspace.env_files.iter();
         templates
@@ -447,7 +487,7 @@ impl Inventory {
         let positions = positions(&self.workspace.apps);
         let is_running = |file: &&String| {
             let package = &self.workspace.apps[package_of(&positions, file)];
-            app.is_none_or(|app| self.runs(app, package))
+            app.is_none_or(|app| self.runs_code(app, package, file))
                 && runs_at_start(file)
                 && Scope::of(file) == Scope::App
         };
@@ -534,7 +574,12 @@ fn package_of(positions: &HashMap<&str, usize>, file: &str) -> usize {
     0
 }
 
-/// For each package the apps that run its code. A library that no app uses runs by itself.
+/// Whether `package` is `app` itself or a library that its manifest leads to.
+fn uses(app: &App, package: &App) -> bool {
+    app.dir == package.dir || app.uses.contains(&package.dir)
+}
+
+/// For each package the apps whose manifests lead to it. A library that no app uses runs by itself.
 fn runs_in(apps: &[App], positions: &HashMap<&str, usize>) -> Vec<Vec<usize>> {
     let mut runs_in: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); apps.len()];
     for (position, app) in apps.iter().enumerate().filter(|(_, app)| app.is_app) {
@@ -857,6 +902,24 @@ mod tests {
         assert_eq!(inventory.unread(), BTreeMap::from(expected));
         let image = inventory.named_in_code("IMAGE_TAG");
         assert_eq!(image, Some(place("Makefile", 2)));
+    }
+
+    #[test]
+    fn a_template_for_the_tests_documents_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("package.json", r#"{"name": "acme"}"#);
+        write("app.js", "process.env.HOST_KEY;\nprocess.env.FAKE_KEY;\n");
+        write("docker/middleware.env.example", "HOST_KEY=\n");
+        write("test/.env.example", "FAKE_KEY=\n");
+        let inventory = Inventory::read(dir.path()).unwrap();
+        let root = &inventory.workspace.apps[0];
+        assert_eq!(inventory.documented_in(root, "HOST_KEY").len(), 1);
+        assert_eq!(inventory.documented_in(root, "FAKE_KEY").len(), 0);
     }
 
     #[test]

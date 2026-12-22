@@ -178,8 +178,9 @@ Dart, when code in it uses the env.
 Each variable is shown with the file that sets it, where it runs (client, server, build, config),
 where it is first read and how often. In a repository with several apps there is one table per app,
 one for variables that several apps read, and one for libraries that no app uses. Code in a shared
-package counts for every app that depends on the package or imports it. Names that only tests, CI
-or scripts use (code in a folder called `scripts`) are counted, not listed.
+package counts for every app whose manifest leads to the package. Other files count for the apps that
+import them. Names that only tests, CI or scripts use (code in a folder called `scripts`) are counted,
+not listed.
 
 With more than 40 variables you get a summary: each app with its numbers, and at most ten names of
 each group that needs attention, with the command that lists the others. `--all`, `--details`, a

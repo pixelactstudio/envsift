@@ -504,10 +504,8 @@ impl<'a> ReportBuilder<'a> {
         } else {
             Setup::Ready
         };
-        let unreadable = inventory.unreadable.iter().filter(|it| {
-            let owner = workspace.app_for_path(&it.file);
-            owner.is_none_or(|owner| facts.runs(owner))
-        });
+        let unreadable = inventory.unreadable.iter();
+        let unreadable = unreadable.filter(|it| facts.runs(&it.file));
         Ok(Report {
             schema_version: SCHEMA_VERSION,
             generated_at: iso_from_unix(now),
@@ -561,9 +559,8 @@ fn summary(facts: &Facts<'_>, app: &App, findings: &[Finding], is_only: bool) ->
     let without_value = facts.names().iter().filter(|(name, fact)| {
         let mut readers = fact.readers.iter();
         let reader = readers.find(|reader| reader.app.dir == app.dir);
-        let status = |reader| facts.inventory.status(name, &[reader], fact.in_shell);
-        let lacks_a_value = reader.is_some_and(|reader| status(*reader).lacks_a_value());
-        lacks_a_value && !facts.inventory.is_optional(name)
+        let inventory = facts.inventory;
+        reader.is_some_and(|reader| inventory.is_not_set(name, *reader, fact.in_shell))
     });
     AppSummary {
         app: name.to_owned(),
@@ -609,7 +606,7 @@ fn variables(facts: &Facts<'_>, fingerprinter: &Fingerprinter) -> Vec<Variable> 
             }
         }
         let mentions = inventory.mentions(name);
-        let mentions = mentions.filter(|it| facts.runs(it.package));
+        let mentions = mentions.filter(|it| facts.runs(&it.usage.file));
         let readers = fact.readers.iter();
         variables.push(Variable {
             name: name.to_owned(),

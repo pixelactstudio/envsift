@@ -328,7 +328,7 @@ fn pick(project: &Project) -> Result<String, CliError> {
         inventory.scope(name) == Some(Scope::App)
             && project.app().is_none_or(|app| {
                 let mut mentions = inventory.mentions(name);
-                mentions.any(|mention| inventory.runs(app, mention.package))
+                mentions.any(|mention| inventory.runs_mention(app, &mention))
             })
     };
     let mut names: Vec<String> = inventory
@@ -936,7 +936,7 @@ impl Subject<'_> {
         let in_browser = mentions.find(|mention| {
             mention.usage.context == UsageContext::Client
                 && mention.scope == Scope::App
-                && self.inventory.runs(self.app, mention.package)
+                && self.inventory.runs_mention(self.app, mention)
         });
         let prefix = framework.public_prefixes.first();
         let (Some(mention), Some(prefix)) = (in_browser, prefix.filter(|_| !is_public)) else {
@@ -974,7 +974,7 @@ impl Subject<'_> {
         self.inventory.mentions(self.name).any(|mention| {
             mention.usage.context == UsageContext::Server
                 && mention.scope == Scope::App
-                && self.inventory.runs(self.app, mention.package)
+                && self.inventory.runs_mention(self.app, mention)
         })
     }
 }
@@ -1314,10 +1314,15 @@ impl View<'_> {
                 page.end_section();
             } else if it.verdict != Verdict::Unknown {
                 page.section("Read by", "");
-                let text = if automatic::is_read_by_libraries(&it.variable) {
-                    "No code here mentions it. A library may read it by itself."
+                let package = self.project.inventory.may_be_read_by(&it.variable);
+                let text = if let Some(package) = package {
+                    format!(
+                        "No code here mentions it. The package {package} may read it by itself."
+                    )
+                } else if automatic::is_read_by_libraries(&it.variable) {
+                    "No code here mentions it. A library may read it by itself.".to_owned()
                 } else {
-                    "Nothing in the code or config mentions it."
+                    "Nothing in the code or config mentions it.".to_owned()
                 };
                 page.line(dim(text));
                 page.end_section();

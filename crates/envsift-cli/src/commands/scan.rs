@@ -168,6 +168,9 @@ pub struct ScannedVariable {
     pub needed_by: Option<Place>,
     /// The apps that do not start without it and get no value. Empty: it is not missing.
     pub missing_in: Vec<String>,
+    /// The apps that get no value for it, those of `missing_in` included.
+    #[serde(skip)]
+    pub not_set_in: Vec<String>,
     /// A package that may read it by itself, when nothing here does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maybe_read_by: Option<String>,
@@ -191,18 +194,10 @@ impl ScannedVariable {
         self.status.lacks_a_value() && !self.optional && !self.is_missing()
     }
 
-    /// Whether the code of `app` reads it, gets no value and does not say what that means.
+    /// Whether `app` goes without a value, and the code does not say what that means.
     fn is_unclear_in(&self, app: &str) -> bool {
-        let is_read = !matches!(
-            self.status,
-            Status::Automatic | Status::Unset | Status::Unused
-        );
-        let mut apps = self.apps.iter();
-        is_read
-            && !self.optional
-            && !self.in_shell
-            && !self.missing_in.iter().any(|it| it == app)
-            && apps.any(|it| it.app == app && it.source.is_none())
+        let is_in = |apps: &[String]| apps.iter().any(|it| it == app);
+        is_in(&self.not_set_in) && !is_in(&self.missing_in)
     }
 }
 
@@ -331,14 +326,12 @@ fn add_needs(project: &Project, variables: &mut [ScannedVariable]) {
 /// that mentions it.
 fn describe(project: &Project, name: &str, in_shell: bool) -> Option<ScannedVariable> {
     let inventory = &project.inventory;
-    let is_wanted = |package: &App| match project.app() {
-        Some(app) => inventory.runs(app, package),
-        None => true,
+    let is_wanted = |mention: &Mention<'_>| {
+        let app = project.app();
+        app.is_none_or(|app| inventory.runs_mention(app, mention))
     };
-    let mut mentions: Vec<Mention<'_>> = inventory
-        .mentions(name)
-        .filter(|mention| is_wanted(mention.package))
-        .collect();
+    let mentions = inventory.mentions(name).filter(is_wanted);
+    let mut mentions: Vec<Mention<'_>> = mentions.collect();
     let scope = mentions.iter().map(|mention| mention.scope).min()?;
     // Stable, so files stay sorted inside each scope.
     mentions.sort_by_key(|mention| mention.scope);
@@ -352,6 +345,8 @@ fn describe(project: &Project, name: &str, in_shell: bool) -> Option<ScannedVari
             source: inventory.source(reader.app, name).cloned(),
         })
         .collect();
+    let not_set = readers.iter().copied();
+    let not_set = not_set.filter(|reader| inventory.is_not_set(name, *reader, in_shell));
     let mut contexts: Vec<_> = mentions
         .iter()
         .map(|mention| mention.usage.context)
@@ -370,6 +365,7 @@ fn describe(project: &Project, name: &str, in_shell: bool) -> Option<ScannedVari
         optional: inventory.is_optional(name),
         needed_by: None,
         missing_in: Vec::new(),
+        not_set_in: not_set.map(|it| label(it.app).to_owned()).collect(),
         maybe_read_by: None,
         scope: Some(scope),
         contexts,
@@ -411,6 +407,7 @@ fn unused(project: &Project, args: &ScanArgs) -> Vec<ScannedVariable> {
             optional: false,
             needed_by: None,
             missing_in: Vec::new(),
+            not_set_in: Vec::new(),
             maybe_read_by: inventory.may_be_read_by(name).map(str::to_owned),
             scope: None,
             contexts: Vec::new(),
@@ -599,9 +596,16 @@ fn overview(scan: &Scan, unused: &[ScannedVariable], args: &ScanArgs) -> Page {
             continue;
         }
         page.section(title, &format!("{}, {note}", variables.len()));
-        let mut table = Table::new([Column::new(""), Column::new("").path()]);
+        let mut table = Table::new([
+            Column::new(""),
+            Column::new("").path(),
+            Column::new("").shorten().optional(),
+        ]);
         for variable in variables.iter().take(LISTED) {
-            table.row([strong(&variable.name), reason(variable, scan)]);
+            let package = variable.maybe_read_by.as_deref();
+            let package = package.map(|package| dim(format!("maybe read by {package}")));
+            let cells = [strong(&variable.name), reason(variable, scan)];
+            table.row(cells.into_iter().chain(package));
         }
         let left = variables.len().saturating_sub(LISTED);
         if left > 0 {
@@ -702,7 +706,7 @@ fn kind(app: &ScannedApp) -> &str {
         Some(framework) => framework,
         None if app.is_app => "app",
         None if app.app == "." => "root of the repository",
-        None => "library that no app here uses",
+        None => "library no app uses",
     }
 }
 
@@ -812,13 +816,14 @@ fn origin(variable: &ScannedVariable, scan: &Scan) -> Text {
 }
 
 /// `7 variables, 8 mentions in 6 files · 2 client, 5 server`. Without a filter it counts all of
-/// them: `9 variables, 2 of them only in env files, 8 mentions in 6 files`.
+/// them: `9 variables, 2 of them not in the code of an app, 8 mentions in 6 files`.
 fn total(scan: &Scan, args: &ScanArgs) -> Text {
     let listed = scan.variables.len();
     let is_all = !args.is_filtered() && !args.all;
-    let only_in_files = scan.total.saturating_sub(listed);
-    let variables = if is_all && only_in_files > 0 {
-        let rest = format!(", {only_in_files} of them only in env files");
+    // Env files have them. Nothing reads them, or only tests, scripts and CI do.
+    let others = scan.total.saturating_sub(listed);
+    let variables = if is_all && others > 0 {
+        let rest = format!(", {others} of them not in the code of an app");
         strong(plural(scan.total, "variable")) + rest
     } else {
         strong(plural(listed, "variable"))

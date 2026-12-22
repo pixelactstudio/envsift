@@ -287,7 +287,7 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
                 && (usage.language != "compose" || is_interpolated(inventory, &usage.file, name))
                 && project
                     .app()
-                    .is_none_or(|app| inventory.runs(app, mention.package))
+                    .is_none_or(|app| inventory.runs_mention(app, mention))
         });
         let Some(first) = first else {
             continue;

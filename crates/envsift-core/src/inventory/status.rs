@@ -154,15 +154,25 @@ impl Inventory {
         need: Option<&Need>,
     ) -> Vec<&'a App> {
         let need = need.filter(|need| need.required && automatic::set_by(name).is_none());
-        let package = need.and_then(|need| self.workspace.app_for_path(&need.file));
-        let Some(package) = package else {
+        let Some(file) = need.map(|need| need.file.as_str()) else {
+            return Vec::new();
+        };
+        let Some(package) = self.workspace.app_for_path(file) else {
             return Vec::new();
         };
         let is_direct = readers.iter().any(|reader| reader.direct);
         let readers = readers.iter().filter(|it| it.direct == is_direct);
+        let lacks_it = |app: &&'a App| {
+            self.runs_code(app, package, file) && self.source(app, name).is_none()
+        };
         let apps = readers.map(|reader| reader.app);
-        apps.filter(|app| self.runs(app, package) && self.source(app, name).is_none())
-            .collect()
+        apps.filter(lacks_it).collect()
+    }
+
+    /// Whether the app of `reader` goes without a value, for a name that the code does not call
+    /// optional. This is what counts as "not set" for an app.
+    pub fn is_not_set(&self, name: &str, reader: Reader<'_>, in_shell: bool) -> bool {
+        self.status(name, &[reader], in_shell).lacks_a_value() && !self.is_optional(name)
     }
 
     /// Whether code that one of `readers` runs reads `name`. Files that configure or start things
@@ -183,7 +193,7 @@ impl Inventory {
             mention.scope == Scope::App
                 && !CONFIG_LANGUAGES.contains(&language)
                 && is_wanted(mention.usage)
-                && readers.any(|reader| self.runs(reader.app, mention.package))
+                && readers.any(|reader| self.runs_mention(reader.app, &mention))
         })
     }
 
