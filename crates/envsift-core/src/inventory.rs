@@ -19,68 +19,14 @@ use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::needs::{self, Need};
 use crate::parser::parse;
 use crate::scanner::{
-    Language, MAX_FILE_BYTES, SKIP_DIRS, ScanError, ScanOptions, ScanResult, Usage, UsageContext,
-    relative_path, scan,
+    Language, MAX_FILE_BYTES, SKIP_DIRS, ScanError, ScanOptions, ScanResult, Scope, Unreadable,
+    Usage, relative_path, scan,
 };
+use crate::turbo::Turbo;
 use crate::workspace::{App, Workspace};
 
 /// Folder with the encrypted files of team mode. Their names are plain text.
 const TEAM_FOLDER: &str = ".envsift";
-
-/// Folders with code that only tests run.
-const TEST_FOLDERS: &[&str] = &[
-    "__checks__",
-    "__fixtures__",
-    "__mocks__",
-    "__tests__",
-    "cypress",
-    "e2e",
-    "fixtures",
-    "playwright",
-    "spec",
-    "test",
-    "testdata",
-    "testing",
-    "tests",
-];
-
-/// Starts of the names of files that configure a test runner.
-const TEST_CONFIGS: &[&str] = &["conftest.", "cypress.", "jest.", "playwright.", "vitest."];
-
-/// What kind of code mentions a variable, the most important first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scope {
-    /// The app itself, its config and its scripts.
-    App,
-    /// Tests and their setup.
-    Test,
-    /// Workflows of the CI system.
-    Ci,
-}
-
-impl Scope {
-    /// The scope of a file, from its path.
-    fn of(usage: &Usage) -> Self {
-        if usage.language == Language::GithubActions.as_str() || usage.file.starts_with(".github/")
-        {
-            return Self::Ci;
-        }
-        let (folders, name) = usage.file.rsplit_once('/').unwrap_or(("", &usage.file));
-        let stem = name.split('.').next().unwrap_or_default();
-        let is_test = folders
-            .split('/')
-            .any(|folder| TEST_FOLDERS.contains(&folder))
-            || TEST_CONFIGS.iter().any(|start| name.starts_with(start))
-            || [".test.", ".spec.", ".e2e."]
-                .iter()
-                .any(|part| name.contains(part))
-            || stem.starts_with("test_")
-            || stem.ends_with("_test")
-            || stem.ends_with("_spec");
-        if is_test { Self::Test } else { Self::App }
-    }
-}
 
 /// A place in a file of the repository.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -132,6 +78,10 @@ pub struct Inventory {
     pub usages: Vec<Usage>,
     /// How many files the scanner read.
     pub files_scanned: usize,
+    /// Files and folders with code that could not be read, so names in them are missing.
+    pub unreadable: Vec<Unreadable>,
+    /// What `turbo.json` lists, when the workspace uses it.
+    pub turbo: Option<Turbo>,
     /// Names in the team files of [`TEAM_FOLDER`].
     team: BTreeSet<String>,
     /// Package and scope of each usage. The package is its position in `workspace.apps`.
@@ -146,8 +96,7 @@ impl Inventory {
     /// Reads the repository around `start`, which may be any folder inside it.
     pub fn read(start: &Path) -> Result<Self, InventoryError> {
         let workspace = Workspace::discover(start)?;
-        let mut scanned = scan(&workspace.root, &ScanOptions::default())?;
-        add_schema_names(&workspace, &mut scanned);
+        let scanned = scan(&workspace.root, &ScanOptions::default())?;
         Ok(Self::new(workspace, scanned))
     }
 
@@ -162,7 +111,7 @@ impl Inventory {
         let owners = scanned
             .usages
             .iter()
-            .map(|usage| (package_of(&positions, &usage.file), Scope::of(usage)))
+            .map(|usage| (package_of(&positions, &usage.file), usage.scope()))
             .collect();
         let runs_in = runs_in(&workspace.apps, &positions);
         let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -172,9 +121,11 @@ impl Inventory {
         }
         Self {
             team: team_names(&workspace),
+            turbo: Turbo::read(&workspace),
             workspace,
             usages: scanned.usages,
             files_scanned: scanned.files_scanned,
+            unreadable: scanned.unreadable,
             owners,
             by_name,
             runs_in,
@@ -236,6 +187,14 @@ impl Inventory {
     /// Whether `app` runs the code of `package`.
     pub fn runs(&self, app: &App, package: &App) -> bool {
         app.dir == package.dir || app.uses.contains(&package.dir)
+    }
+
+    /// Whether `turbo.json` does not list `name` for an app whose tasks turbo runs.
+    pub fn is_missing_in_turbo(&self, app: &App, name: &str) -> bool {
+        let Some(turbo) = &self.turbo else {
+            return false;
+        };
+        turbo.runs(&app.dir) && turbo.lists(&app.dir, name).is_none()
     }
 
     /// The templates that list `name` for `app`: those in its folder and in the folders above.
@@ -307,8 +266,8 @@ impl Inventory {
         let referenced = self.references_in_env_files(&unread);
         unread.retain(|name, _| !referenced.contains(*name));
         let names: Vec<&str> = unread.keys().copied().collect();
-        let named = named_in_code(&self.workspace.root, &names);
-        unread.retain(|name, _| !named.contains_key(*name));
+        let found = named_in_code(&self.workspace.root, &names);
+        unread.retain(|name, _| !found.contains_key(*name));
         unread
     }
 
@@ -334,34 +293,6 @@ impl Inventory {
             .map(str::to_owned)
             .collect()
     }
-}
-
-/// Adds names of env files that code only reads through a validation schema, such as
-/// `z.object({ API_KEY: z.string() }).parse(process.env)`.
-fn add_schema_names(workspace: &Workspace, scanned: &mut ScanResult) {
-    let known: BTreeSet<&str> = scanned.variables().into_iter().collect();
-    let files = workspace.env_files.iter();
-    let open: BTreeSet<String> = files
-        .flat_map(|file| file.document.keys())
-        .filter(|name| !known.contains(name))
-        .map(str::to_owned)
-        .collect();
-    if open.is_empty() {
-        return;
-    }
-    let needs = needs::find_with(&workspace.root, &[], &open);
-    let usages = needs.into_values().filter_map(|need| {
-        Some(Usage {
-            language: Language::detect(&need.file)?.as_str().to_owned(),
-            variable: need.variable,
-            file: need.file,
-            line: need.line,
-            context: UsageContext::Server,
-        })
-    });
-    scanned.usages.extend(usages);
-    let key = |usage: &Usage| (usage.file.clone(), usage.line);
-    scanned.usages.sort_by_cached_key(key);
 }
 
 /// The package a file belongs to: the closest one above it. The first one is the root.
@@ -532,6 +463,7 @@ mod tests {
         ),
         (".env.example", "DATABASE_URL=\nSTALE_KEY=\n"),
         (".envsift/production.env", "TEAM_KEY=sealed\n"),
+        ("turbo.json", r#"{"globalEnv": ["DATABASE_URL"]}"#),
         ("Makefile", "up:\n\tdocker run app:$(IMAGE_TAG)\n"),
         (
             ".github/workflows/ci.yml",
@@ -613,36 +545,6 @@ mod tests {
     }
 
     #[test]
-    fn knows_test_files_by_their_path() {
-        let scope = |file: &str| {
-            Scope::of(&Usage {
-                variable: "KEY".to_owned(),
-                file: file.to_owned(),
-                line: 1,
-                context: UsageContext::Server,
-                language: "typescript".to_owned(),
-            })
-        };
-        for file in [
-            "src/pay.test.ts",
-            "src/pay.spec.ts",
-            "e2e/login.ts",
-            "apps/web/playwright/setup.ts",
-            "playwright.config.ts",
-            "tests/conftest.py",
-            "api/test_pay.py",
-            "pay_test.go",
-            "spec/pay_spec.rb",
-        ] {
-            assert_eq!(scope(file), Scope::Test, "{file}");
-        }
-        for file in ["src/latest.ts", "src/contest/a.ts", "testimonials.ts"] {
-            assert_eq!(scope(file), Scope::App, "{file}");
-        }
-        assert_eq!(scope(".github/scripts/release.js"), Scope::Ci);
-    }
-
-    #[test]
     fn each_app_has_its_own_template() {
         let (_dir, inventory) = inventory();
         let is_documented = |name: &str| {
@@ -661,6 +563,14 @@ mod tests {
     }
 
     #[test]
+    fn knows_what_turbo_does_not_list() {
+        let (_dir, inventory) = inventory();
+        let web = inventory.workspace.app("apps/web").unwrap();
+        assert!(!inventory.is_missing_in_turbo(web, "DATABASE_URL"));
+        assert!(inventory.is_missing_in_turbo(web, "WEB_KEY"));
+    }
+
+    #[test]
     fn unread_leaves_out_names_that_something_uses() {
         let (_dir, inventory) = inventory();
         // `SITE_HOST` is part of another value, libpq reads `PGHOST`, and the Makefile has
@@ -671,8 +581,8 @@ mod tests {
             ("STALE_KEY", vec![place(".env.example", 2)]),
         ];
         assert_eq!(inventory.unread(), BTreeMap::from(expected));
-        let named = inventory.named_in_code("IMAGE_TAG");
-        assert_eq!(named, Some(place("Makefile", 2)));
+        let image = inventory.named_in_code("IMAGE_TAG");
+        assert_eq!(image, Some(place("Makefile", 2)));
     }
 
     #[test]

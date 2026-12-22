@@ -170,3 +170,24 @@ fn an_unknown_app_is_a_usage_error() {
         assert!(stderr.contains(help), "{stderr}");
     }
 }
+
+#[test]
+fn why_says_when_turbo_drops_a_variable_of_the_shell() {
+    let project = monorepo();
+    let answer = |config: &str| {
+        project.write("turbo.json", config);
+        let mut command = envsift(&project);
+        command.env("API_PORT", "4001");
+        stdout(command.args(["why", "API_PORT", "--app", "api"]), 0)
+    };
+    let hint = "`turbo.json` does not list API_PORT, so tasks that Turborepo runs do not get it.";
+    let text = answer(r#"{ "tasks": { "dev": {} } }"#);
+    assert!(text.contains(hint), "{text}");
+    for config in [
+        r#"{ "tasks": { "dev": { "env": ["API_PORT"] } } }"#,
+        r#"{ "envMode": "loose", "tasks": { "dev": {} } }"#,
+    ] {
+        let text = answer(config);
+        assert!(!text.contains("turbo.json"), "{text}");
+    }
+}

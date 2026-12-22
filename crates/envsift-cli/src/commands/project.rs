@@ -53,6 +53,15 @@ impl Project {
         self.focus.map(|position| &apps[position])
     }
 
+    /// Whether the app to look at runs the code in `file`. Always true for all of them.
+    pub fn is_in_focus(&self, file: &str) -> bool {
+        let owner = self.inventory.workspace.app_for_path(file);
+        match (self.app(), owner) {
+            (Some(app), Some(owner)) => self.inventory.runs(app, owner),
+            _ => true,
+        }
+    }
+
     /// Whether the repository has more than one app or package, so that output has to say which
     /// one it is about.
     pub fn has_many(&self) -> bool {

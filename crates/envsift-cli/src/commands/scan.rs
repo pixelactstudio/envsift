@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 use clap::Args;
 use envsift_core::automatic;
-use envsift_core::inventory::{Inventory, Mention, Place, Reader, Scope};
-use envsift_core::scanner::{Usage, UsageContext};
+use envsift_core::envfiles::EnvFile;
+use envsift_core::inventory::{Inventory, Mention, Place, Reader};
+use envsift_core::scanner::{Scope, Unreadable, Usage, UsageContext};
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::App;
 use serde::Serialize;
@@ -19,8 +20,8 @@ use crate::config::process_env;
 use crate::error::ExitStatus;
 pub(crate) use crate::ui::plural;
 use crate::ui::{
-    Callout, Column, Page, Pairs, Table, Text, Tone, bad, dim, info, location, next_step, strong,
-    warn,
+    Callout, Column, Page, Pairs, Table, Text, Tone, bad, dim, info, location, more, next_step,
+    strong, warn,
 };
 
 /// Languages whose files configure or start things. A name in them does not have to be set.
@@ -33,6 +34,9 @@ const CONFIG_LANGUAGES: &[&str] = &[
     "toml",
     "vercel",
 ];
+
+/// Files that could not be read and are listed by name.
+const UNREADABLE: usize = 5;
 
 /// Arguments for `envsift scan`.
 #[derive(Debug, Clone, Default, Args)]
@@ -72,11 +76,7 @@ pub struct ScanArgs {
 impl ScanArgs {
     /// Whether the arguments leave something out, besides tests and CI.
     fn is_filtered(&self) -> bool {
-        self.missing
-            || self.unused
-            || self.undocumented
-            || self.client
-            || !self.names.is_empty()
+        self.missing || self.unused || self.undocumented || self.client || !self.names.is_empty()
     }
 
     fn matches(&self, name: &str) -> bool {
@@ -129,6 +129,8 @@ pub struct Scan {
     pub variables: Vec<ScannedVariable>,
     /// Names left out because only tests or CI use them.
     pub hidden: Hidden,
+    /// Files and folders with code that could not be read, so names in them are missing.
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// How many names were left out, by who uses them.
@@ -207,11 +209,19 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
         ctx.output.json(&scan)?;
         return Ok(ExitStatus::Success);
     }
-    if scan.variables.is_empty() && args.is_filtered() {
-        ctx.output.page(&nothing_left(&project, args));
+    let is_empty = scan.variables.is_empty() && args.is_filtered();
+    let mut page = if is_empty {
+        nothing_left(&project, args)
+    } else {
+        page(&scan, args)
+    };
+    if !scan.unreadable.is_empty() {
+        page.add(not_read(&scan.unreadable));
+    }
+    ctx.output.page(&page);
+    if is_empty {
         return Ok(ExitStatus::Success);
     }
-    ctx.output.page(&page(&scan, args));
     let variables = scan.variables.iter();
     let most_used = variables.max_by_key(|variable| variable.usages.len());
     if let Some(variable) = most_used.filter(|_| !args.unused) {
@@ -253,12 +263,15 @@ pub fn collect(project: &Project, args: &ScanArgs, in_shell: &dyn Fn(&str) -> bo
         .collect();
     let apps = inventory.workspace.apps.iter();
     let apps = apps.filter(|app| readers.contains(label(app)));
+    let unreadable = inventory.unreadable.iter();
+    let unreadable = unreadable.filter(|it| project.is_in_focus(&it.file));
     Scan {
         root: inventory.workspace.root.clone(),
         files_scanned: inventory.files_scanned,
         apps: apps.map(ScannedApp::from).collect(),
         variables,
         hidden,
+        unreadable: unreadable.cloned().collect(),
     }
 }
 
@@ -433,12 +446,15 @@ fn unused(project: &Project, args: &ScanArgs) -> Vec<ScannedVariable> {
     let workspace = &inventory.workspace;
     let is_template = |place: &Place| {
         let file = workspace.env_file(&place.file);
-        file.is_some_and(|file| file.is_example())
+        file.is_some_and(EnvFile::is_example)
     };
     let belongs_here = |place: &Place| {
         project.app().is_none_or(|app| {
+            // Files in the app's folder count in every mode, not only those it loads now.
+            let owner = workspace.app_for_path(&place.file);
             let mut loaded = app.env_files.iter();
-            loaded.any(|file| file.real_path() == place.file)
+            owner.is_some_and(|owner| owner.dir == app.dir)
+                || loaded.any(|file| file.real_path() == place.file)
                 || app.example.as_ref() == Some(&place.file)
         })
     };
@@ -517,6 +533,22 @@ fn nothing_left(project: &Project, args: &ScanArgs) -> Page {
     page
 }
 
+/// Says which files are missing from the result.
+pub(super) fn not_read(files: &[Unreadable]) -> Callout {
+    let title = "Not every file could be read";
+    let detail = "Variables in these files are missing here:";
+    let mut callout = Callout::new(Tone::Warn, title).detail(detail);
+    for file in files.iter().take(UNREADABLE) {
+        let reason = dim(format!("  {}", file.reason));
+        callout = callout.detail(Text::from(&file.file) + reason);
+    }
+    let left = files.len().saturating_sub(UNREADABLE);
+    if left > 0 {
+        callout = callout.detail(more(left, "add --json"));
+    }
+    callout
+}
+
 fn page(scan: &Scan, args: &ScanArgs) -> Page {
     let mut page = Page::new();
     if scan.variables.is_empty() && scan.hidden == Hidden::default() {
@@ -546,9 +578,9 @@ fn page(scan: &Scan, args: &ScanArgs) -> Page {
         page.end_section();
     }
     page.add(total(scan));
-    let more = more_to_see(scan, args);
-    if !more.is_empty() {
-        page.add(more);
+    let steps = more_to_see(scan, args);
+    if !steps.is_empty() {
+        page.add(steps);
     }
     page
 }
@@ -679,8 +711,7 @@ fn origin(variable: &ScannedVariable, scan: &Scan) -> Text {
     match variable.status {
         Status::Set => {
             let sources = variable.apps.iter();
-            let sources: BTreeSet<&Place> =
-                sources.filter_map(|app| app.source.as_ref()).collect();
+            let sources: BTreeSet<&Place> = sources.filter_map(|app| app.source.as_ref()).collect();
             if !sources.is_empty() {
                 places(sources)
             } else if variable.in_shell {

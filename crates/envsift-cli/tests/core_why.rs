@@ -4,7 +4,7 @@
 
 mod core_common;
 
-use core_common::{assert_no_values, envsift, fixture, stdout};
+use core_common::{assert_no_values, envsift, fixture, project, stdout};
 use serde_json::Value;
 
 /// The first explanation in `why --json` output.
@@ -204,4 +204,53 @@ fn uses_the_primary_framework_of_each_project() {
         assert_eq!(app["framework"], framework, "{project}");
         assert_eq!(app["source"], source, "{project}");
     }
+}
+
+#[test]
+fn shows_a_mode_only_when_it_picks_the_files() {
+    for (project, variable) in [("compose-stack", "WEB_PORT"), ("laravel-app", "APP_KEY")] {
+        let project = fixture(project);
+        let mut command = envsift(&project);
+        command.env_remove(variable).args(["why", variable]);
+        let text = stdout(&mut command, 0);
+        assert!(!text.contains(" mode"), "{text}");
+    }
+}
+
+#[test]
+fn does_not_send_people_to_env_files_that_nothing_reads() {
+    let project = project(&[
+        (
+            "package.json",
+            r#"{ "name": "app", "dependencies": { "@angular/core": "21" } }"#,
+        ),
+        ("src/main.ts", "const url = process.env.API_ORIGIN;\n"),
+    ]);
+    let mut command = envsift(&project);
+    command.env_remove("API_ORIGIN").args(["why", "API_ORIGIN"]);
+    let text = stdout(&mut command, 1);
+    assert!(text.contains("Angular reads no env files"), "{text}");
+    assert!(!text.contains("Add `API_ORIGIN="), "{text}");
+}
+
+#[test]
+fn the_public_prefix_of_sveltekit_ends_with_version_3() {
+    let answer = |version: &str| {
+        let package = format!(r#"{{ "devDependencies": {{ "@sveltejs/kit": "{version}" }} }}"#);
+        let project = project(&[
+            ("package.json", package.as_str()),
+            (".env", "API_ORIGIN=http://localhost\n"),
+            (
+                "src/lib/api.ts",
+                "import { API_ORIGIN } from \"$env/static/public\";\n",
+            ),
+        ]);
+        let mut command = envsift(&project);
+        command.env_remove("API_ORIGIN").args(["why", "API_ORIGIN"]);
+        stdout(&mut command, 0)
+    };
+    let text = answer("^2.20.0");
+    assert!(text.contains("Rename it to PUBLIC_API_ORIGIN."), "{text}");
+    let text = answer("^3.0.0");
+    assert!(!text.contains("PUBLIC_"), "{text}");
 }

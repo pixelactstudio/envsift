@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use super::CheckOutcome;
+use super::{CheckOutcome, TURBO};
+use crate::commands::scan::not_read;
 use crate::ui::{
     Callout, Column, Page, Table, Text, Tone, bad, dim, location, mark, marked, more, plural,
     strong, warn,
@@ -14,6 +15,7 @@ const NAMES: usize = 12;
 pub(super) fn page(outcome: &CheckOutcome, root: &Path) -> Page {
     let mut page = Page::new();
     variables(outcome, root, &mut page);
+    turbo(outcome, &mut page);
     if !outcome.stale.is_empty() {
         let count = plural(outcome.stale.len(), "name");
         let title = format!("{count} in an example file without a reader");
@@ -29,6 +31,9 @@ pub(super) fn page(outcome: &CheckOutcome, root: &Path) -> Page {
         page.add(table);
     }
     platforms(outcome, &mut page);
+    if !outcome.unreadable.is_empty() {
+        page.add(not_read(&outcome.unreadable));
+    }
     let files = plural(outcome.changed_files, "changed file");
     let scope = match &outcome.app {
         Some(app) => format!(" of {app}"),
@@ -56,9 +61,10 @@ fn variables(outcome: &CheckOutcome, root: &Path, page: &mut Page) {
         1 => "1 new variable is in no example file".to_owned(),
         count => format!("{count} new variables are in no example file"),
     };
-    page.add(Callout::new(Tone::Bad, &title).detail(
-        "Add them with a safe placeholder, so that the next person knows to set them.",
-    ));
+    page.add(
+        Callout::new(Tone::Bad, &title)
+            .detail("Add them with a safe placeholder, so that the next person knows to set them."),
+    );
     let mut table = Table::new([
         Column::new("Variable"),
         Column::new("Add to").path(),
@@ -87,6 +93,23 @@ fn variables(outcome: &CheckOutcome, root: &Path, page: &mut Page) {
     if documented > 0 {
         let count = plural(documented, "new variable");
         table.footer(dim(format!("{count} more in an example file already")));
+    }
+    page.add(table);
+}
+
+/// New variables that Turborepo does not know.
+fn turbo(outcome: &CheckOutcome, page: &mut Page) {
+    let variables = outcome.not_in_turbo();
+    if variables.is_empty() {
+        return;
+    }
+    let count = plural(variables.len(), "new variable");
+    let title = format!("{count} missing in turbo.json");
+    page.add(Callout::new(Tone::Warn, &title).detail(marked(TURBO)));
+    let mut table = Table::new([Column::new("Variable"), Column::new("Read by").shorten()]);
+    for variable in variables {
+        let apps = variable.not_in_turbo.join(", ");
+        table.row([strong(&variable.name), Text::from(apps)]);
     }
     page.add(table);
 }

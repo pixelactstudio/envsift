@@ -5,6 +5,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -12,14 +13,15 @@ use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
 use envsift_core::expand::Syntax;
 use envsift_core::findings::{is_public_secret, is_secret_like};
-use envsift_core::inventory::{Inventory, Mention, Place, Scope};
+use envsift_core::inventory::{Inventory, Mention, Place};
 use envsift_core::parser::{Entry, is_env_name};
 use envsift_core::rules::{known_var, rules};
-use envsift_core::scanner::UsageContext;
+use envsift_core::scanner::{Scope, UsageContext};
 use envsift_core::shape::{KeyMode, Shape, ShapeKind, shape};
 use envsift_core::suggest::{levenshtein, suggestions};
 use envsift_core::workspace::{App, AppEnvFile, LoadReason};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::project::{AppArg, Project, label};
 use super::scan::context;
@@ -34,7 +36,7 @@ use crate::ui::{
 /// Modes that decide which env files a framework loads.
 const MODES: &[&str] = &["development", "production", "test"];
 
-/// Default mode of frameworks that pick no env files by mode, as the rules write it.
+/// Default mode of frameworks that run without one until something sets it, as the rules write it.
 const NO_MODE: &str = "unset";
 
 /// Places listed one by one. More are counted per package.
@@ -338,8 +340,10 @@ fn pick(project: &Project) -> Result<String, CliError> {
         names.dedup();
     }
     if names.is_empty() {
-        return Err(CliError::failed("no_variables", "there are no env variables here")
-            .why("no code mentions one, and there is no env file"));
+        return Err(
+            CliError::failed("no_variables", "there are no env variables here")
+                .why("no code mentions one, and there is no env file"),
+        );
     }
     prompt::select("Which variable?", names)
 }
@@ -420,8 +424,12 @@ fn explain(
     let needed_by = needs.into_values().find(|need| need.required);
     let public_prefix = asked
         .iter()
-        .find_map(|(app, _)| app.framework?.public_prefix(name))
-        .or_else(|| rules().public_prefix(name).map(|it| it.prefix.as_str()));
+        .find_map(|(app, _)| public_prefix(inventory, app, name))
+        .or_else(|| {
+            let is_open = asked.iter().all(|(app, _)| app.framework.is_none());
+            let prefix = rules().public_prefix(name).filter(|_| is_open);
+            prefix.map(|it| it.prefix.as_str())
+        });
     let mut files = workspace.env_files.iter();
     let secret_like = rules().is_secret_name(name)
         || files.any(|file| {
@@ -474,11 +482,7 @@ fn templates_with(inventory: &Inventory, name: &str) -> Vec<Place> {
 }
 
 /// Apps outside the answer that get a value.
-fn other_apps(
-    inventory: &Inventory,
-    asked: &[(&App, Option<bool>)],
-    name: &str,
-) -> Vec<AppPlace> {
+fn other_apps(inventory: &Inventory, asked: &[(&App, Option<bool>)], name: &str) -> Vec<AppPlace> {
     let is_asked = |app: &App| asked.iter().any(|(it, _)| it.dir == app.dir);
     let apps = inventory.workspace.apps.iter();
     apps.filter(|app| app.is_app && !is_asked(app))
@@ -639,10 +643,35 @@ fn answer(
     answer
 }
 
-/// The mode an app is in when nobody names one. `None` when its framework has no modes.
+/// The mode an app is in when nobody names one. `None` when no env file depends on it.
 fn default_mode(app: &App) -> Option<&str> {
-    let mode = app.framework?.default_mode.as_str();
-    Some(mode).filter(|mode| *mode != NO_MODE)
+    let framework = app.framework?;
+    let has_modes = framework.load_order.iter().any(|it| it.contains("{mode}"));
+    let mode = framework.default_mode.as_str();
+    (has_modes && mode != NO_MODE).then_some(mode)
+}
+
+/// The prefix that makes the framework of `app` send `name` to the browser.
+fn public_prefix(inventory: &Inventory, app: &App, name: &str) -> Option<&'static str> {
+    let prefix = app.framework?.public_prefix(name)?;
+    (!ignores_prefixes(inventory, app)).then_some(prefix)
+}
+
+/// Whether the names of variables do not decide what the browser gets. From SvelteKit 3 on,
+/// `src/env.ts` does.
+fn ignores_prefixes(inventory: &Inventory, app: &App) -> bool {
+    if app.framework.is_none_or(|it| it.id != "sveltekit") {
+        return false;
+    }
+    let path = inventory.workspace.root.join(&app.dir).join("package.json");
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let package: Value = serde_json::from_str(&text).unwrap_or_default();
+    ["devDependencies", "dependencies"].iter().any(|section| {
+        let version = package[section]["@sveltejs/kit"].as_str();
+        let version = version.map(|it| it.trim_start_matches(|c: char| !c.is_ascii_digit()));
+        let major = version.and_then(|it| it.split('.').next()?.parse::<u32>().ok());
+        major.is_some_and(|major| major >= 3)
+    })
 }
 
 /// Env files with the variable that the app does not load in this mode.
@@ -713,13 +742,42 @@ impl Subject<'_> {
         let mut hints = Vec::new();
         self.value_hints(answer, &mut hints);
         self.browser_hints(answer, &mut hints);
-        if let Some(framework) = self.app.framework.filter(|_| self.winner.is_some()) {
+        self.turbo_hint(answer, &mut hints);
+        let Some(framework) = self.app.framework else {
+            return hints;
+        };
+        // What a framework without env files says about them is why the app gets nothing.
+        if self.winner.is_some() || framework.load_order.is_empty() {
             hints.push(Hint::note(&framework.restart_hint));
-            let rebuild = framework.rebuild_hint.as_ref();
-            let is_public = framework.public_prefix(self.name).is_some();
-            hints.extend(rebuild.filter(|_| is_public).map(Hint::note));
+        }
+        if self.winner.is_some() && self.public_prefix().is_some() {
+            hints.extend(framework.rebuild_hint.as_ref().map(Hint::note));
         }
         hints
+    }
+
+    fn public_prefix(&self) -> Option<&str> {
+        public_prefix(self.inventory, self.app, self.name)
+    }
+
+    /// Turborepo in strict mode drops variables from outside the app that it does not know.
+    fn turbo_hint(&self, answer: &AppAnswer, hints: &mut Vec<Hint>) {
+        let dir = self.app.dir.as_str();
+        // A script of the root loads the file before turbo starts the app.
+        let is_from_root = self.winner.is_some_and(|(file, _)| match &file.reason {
+            LoadReason::Script { file, .. } => file == "package.json" && !dir.is_empty(),
+            _ => false,
+        });
+        let is_from_outside = is_from_root || answer.source.as_deref() == Some("shell");
+        let turbo = self.inventory.turbo.as_ref();
+        let is_strict = turbo.is_some_and(|turbo| !turbo.is_loose(dir));
+        if is_from_outside && is_strict && self.inventory.is_missing_in_turbo(self.app, self.name) {
+            hints.push(Hint::warning(format!(
+                "`turbo.json` does not list {}, so tasks that Turborepo runs do not get it. Add \
+                 it to `env` or `globalEnv`.",
+                self.name
+            )));
+        }
     }
 
     /// Mistakes in the assignment that wins.
@@ -758,9 +816,9 @@ impl Subject<'_> {
                      it in.",
                     hidden.file
                 ),
-                None => format!(
-                    "`{path}` has the name but no value, so the app gets an empty string."
-                ),
+                None => {
+                    format!("`{path}` has the name but no value, so the app gets an empty string.")
+                }
             }));
         }
         let Some(document) = self.inventory.workspace.env_file(path) else {
@@ -833,7 +891,10 @@ impl Subject<'_> {
             return;
         };
         let name = self.name;
-        let is_public = framework.public_prefix(name).is_some();
+        if ignores_prefixes(self.inventory, self.app) {
+            return;
+        }
+        let is_public = self.public_prefix().is_some();
         let files = answer.files.iter();
         let entries = files.filter_map(|file| assignment(self.inventory, &file.file, name));
         let mut values = entries
@@ -900,8 +961,8 @@ fn references(value: &str) -> Vec<(&str, bool)> {
 }
 
 /// The file to add a missing variable to: the private file the app loads first, else the one its
-/// framework would load.
-fn file_to_edit(inventory: &Inventory, app: &App) -> String {
+/// framework would load. `None` when nothing in the app reads env files.
+fn file_to_edit(inventory: &Inventory, app: &App) -> Option<String> {
     let workspace = &inventory.workspace;
     let mut loaded = app.env_files.iter();
     let private = loaded.find(|file| {
@@ -909,18 +970,21 @@ fn file_to_edit(inventory: &Inventory, app: &App) -> String {
         file.is_some_and(|file| file.gitignored || !file.tracked)
     });
     if let Some(file) = private {
-        return file.real_path().to_owned();
+        return Some(file.real_path().to_owned());
+    }
+    if app.env_files.is_empty() && app.framework.is_some_and(|it| it.load_order.is_empty()) {
+        return None;
     }
     let order = app.framework.map_or(&[][..], |it| it.load_order.as_slice());
     let name = [".env.local", ".dev.vars"]
         .into_iter()
         .find(|name| order.iter().any(|file| file == name))
         .unwrap_or(".env");
-    if app.dir.is_empty() {
+    Some(if app.dir.is_empty() {
         name.to_owned()
     } else {
         format!("{}/{name}", app.dir)
-    }
+    })
 }
 
 fn page(why: &Why, project: &Project, args: &WhyArgs) -> Page {
@@ -1032,7 +1096,7 @@ impl View<'_> {
             _ => None,
         };
         if let Some(place) = it.other_apps.first() {
-            let own = app.map(|app| file_to_edit(&self.project.inventory, app));
+            let own = app.and_then(|app| file_to_edit(&self.project.inventory, app));
             let mut text = format!("`{}` gets it from `{}`.", place.app, place.place.file);
             if let Some(own) = own {
                 let _ = write!(
@@ -1041,8 +1105,7 @@ impl View<'_> {
                 );
             }
             callout = callout.detail(marked(&text));
-        } else if let Some(app) = app {
-            let file = file_to_edit(&self.project.inventory, app);
+        } else if let Some(file) = app.and_then(|it| file_to_edit(&self.project.inventory, it)) {
             let text = format!("Add `{name}=` to `{file}`, then restart the app.");
             callout = callout.detail(marked(&text));
         }
@@ -1280,7 +1343,12 @@ fn status_text(file: &FileLine) -> Text {
         }
         FileStatus::OtherApp { apps } => match apps.as_slice() {
             [app] => return dim(format!("only loaded by {app}")),
-            _ => return dim(format!("only loaded by {}", plural(apps.len(), "other app"))),
+            _ => {
+                return dim(format!(
+                    "only loaded by {}",
+                    plural(apps.len(), "other app")
+                ));
+            }
         },
         FileStatus::NotLoaded => return dim("no app loads it"),
     };

@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use super::CheckOutcome;
+use super::{CheckOutcome, TURBO};
 use crate::ui::plural;
 
 /// Marks the sticky pull request comment, so that later runs update it. Checks of one app have a
@@ -25,6 +25,11 @@ pub fn annotations(outcome: &CheckOutcome) -> Vec<String> {
         let title = "Undocumented variable";
         let (file, line) = (&variable.file, variable.line);
         lines.push(annotation("error", file, line, title, &message));
+    }
+    for variable in outcome.not_in_turbo() {
+        let message = format!("turbo.json does not list {}", variable.name);
+        let (file, line) = (&variable.file, variable.line);
+        lines.push(annotation("warning", file, line, "Turborepo", &message));
     }
     for stale in &outcome.stale {
         let message = format!("Nothing reads {} any more", stale.name);
@@ -74,8 +79,16 @@ pub fn render(outcome: &CheckOutcome) -> String {
         None => writeln!(text, "## EnvSift check\n"),
     };
     render_variables(&mut text, outcome);
+    render_turbo(&mut text, outcome);
     render_stale(&mut text, outcome);
     render_drift(&mut text, outcome);
+    for file in &outcome.unreadable {
+        let (name, reason) = (code(&file.file), cell(&file.reason));
+        let _ = writeln!(
+            text,
+            "\n! {name} could not be read ({reason}), so variables in it are missing."
+        );
+    }
     let files = plural(outcome.changed_files, "file");
     let _ = writeln!(
         text,
@@ -133,6 +146,21 @@ fn render_variables(text: &mut String, outcome: &CheckOutcome) {
     }
 }
 
+fn render_turbo(text: &mut String, outcome: &CheckOutcome) {
+    let variables = outcome.not_in_turbo();
+    if variables.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        text,
+        "\n! `turbo.json` does not list these new variables. {TURBO}\n"
+    );
+    for variable in variables {
+        let apps = code_list(&variable.not_in_turbo);
+        let _ = writeln!(text, "- {}, read by {apps}", code(&variable.name));
+    }
+}
+
 fn render_stale(text: &mut String, outcome: &CheckOutcome) {
     if outcome.stale.is_empty() {
         return;
@@ -182,6 +210,7 @@ fn render_drift(text: &mut String, outcome: &CheckOutcome) {
 #[cfg(test)]
 mod tests {
     use envsift_core::inventory::Place;
+    use envsift_core::scanner::Unreadable;
 
     use super::super::{NewVariable, StaleName};
     use super::*;
@@ -197,6 +226,7 @@ mod tests {
             documented,
             example: Some(".env.example".to_owned()),
             required: false,
+            not_in_turbo: vec![],
         }
     }
 
@@ -249,6 +279,25 @@ mod tests {
         assert!(text.contains("| ✗ vercel (production) | `STRIPE_KEY` | - |"));
         assert!(text.contains("\n! fly: set FLY_API_TOKEN\n"));
         assert!(text.contains("New variables already documented (1)"));
+    }
+
+    #[test]
+    fn warns_about_turbo_and_unreadable_files() {
+        let mut result = outcome(vec![variable("API_KEY", true)]);
+        result.variables[0].not_in_turbo = vec!["apps/api".into(), "apps/web".into()];
+        result.unreadable.push(Unreadable {
+            file: "src/data.js".into(),
+            reason: "larger than 1024 KB".into(),
+        });
+        assert!(result.passed());
+        let text = render(&result);
+        let line = "- `API_KEY`, read by `apps/api`, `apps/web`\n";
+        assert!(text.contains(line), "{text}");
+        let line = "\n! `src/data.js` could not be read (larger than 1024 KB)";
+        assert!(text.contains(line), "{text}");
+        let expected = "::warning file=src/pay.ts,line=12,title=Turborepo::\
+                        turbo.json does not list API_KEY";
+        assert_eq!(annotations(&result), [expected]);
     }
 
     #[test]

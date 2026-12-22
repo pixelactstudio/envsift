@@ -17,9 +17,10 @@ use std::io::Write as _;
 
 use clap::Args;
 use envsift_core::automatic;
-use envsift_core::inventory::{Inventory, Place, Scope};
+use envsift_core::envfiles::EnvFile;
+use envsift_core::inventory::{Inventory, Place, Reader};
 use envsift_core::parser::parse;
-use envsift_core::scanner::scan_source;
+use envsift_core::scanner::{Scope, Unreadable, scan_source};
 use envsift_core::workspace::App;
 use serde::Serialize;
 use serde_json::json;
@@ -43,6 +44,10 @@ const SKIPPED_LANGUAGES: &[&str] = &[
     "toml",
     "vercel",
 ];
+
+/// Why a name has to be in `turbo.json`.
+const TURBO: &str = "Turborepo can reuse a cached build with an old value, and in strict mode \
+                     tasks do not get them. Add them to `env` of the task or to `globalEnv`.";
 
 /// Arguments for `envsift check`.
 #[derive(Debug, Clone, Default, Args)]
@@ -84,6 +89,8 @@ pub struct NewVariable {
     pub example: Option<String>,
     /// Whether the code stops when it is not set.
     pub required: bool,
+    /// The apps that read it and whose `turbo.json` does not list it.
+    pub not_in_turbo: Vec<String>,
 }
 
 /// A name in an example file that nothing reads any more.
@@ -119,6 +126,8 @@ pub struct CheckOutcome {
     pub drift: Vec<Drift>,
     /// Platforms that could not be checked.
     pub drift_errors: Vec<String>,
+    /// Changed files that could not be read, so variables in them are missing.
+    pub unreadable: Vec<Unreadable>,
     /// Something that makes the result less exact.
     #[serde(skip)]
     pub warning: Option<String>,
@@ -130,6 +139,14 @@ impl CheckOutcome {
         self.variables
             .iter()
             .filter(|variable| !variable.documented)
+            .collect()
+    }
+
+    /// New variables that `turbo.json` does not list. They do not fail the check.
+    pub fn not_in_turbo(&self) -> Vec<&NewVariable> {
+        let variables = self.variables.iter();
+        variables
+            .filter(|variable| !variable.not_in_turbo.is_empty())
             .collect()
     }
 
@@ -185,25 +202,25 @@ pub fn collect(project: &Project, base: Option<&str>) -> Result<CheckOutcome, Cl
     let base = git::base(root, base)?;
     let changed = git::changed_files(root, &base.commit)?;
     let before = Before::read(inventory, &base.commit, &changed)?;
-    let is_wanted = |file: &str| match (project.app(), workspace.app_for_path(file)) {
-        (Some(app), Some(package)) => inventory.runs(app, package),
-        _ => true,
-    };
     let templates = envsift_core::envfiles::main_example(&workspace.env_files);
     let example = project.app().and_then(|app| app.example.clone());
     let example = example.or_else(|| templates.map(|file| file.path.clone()));
     let present = changed.iter().filter(|file| root.join(file).is_file());
     let app = project.app().filter(|_| project.has_many());
+    let unreadable = inventory.unreadable.iter();
+    let unreadable = unreadable.filter(|it| before.changed.contains(&it.file));
+    let unreadable = unreadable.filter(|it| project.is_in_focus(&it.file));
     Ok(CheckOutcome {
         app: app.map(|app| label(app).to_owned()),
         base: base.short().to_owned(),
         base_ref: base.reference,
         example: example.unwrap_or_else(|| ".env.example".to_owned()),
-        changed_files: present.filter(|file| is_wanted(file)).count(),
+        changed_files: present.filter(|file| project.is_in_focus(file)).count(),
         variables: new_variables(project, &before),
         stale: stale_names(project, &before),
         drift: Vec::new(),
         drift_errors: Vec::new(),
+        unreadable: unreadable.cloned().collect(),
         warning: base.warning,
     })
 }
@@ -228,7 +245,7 @@ impl Before {
         let workspace = &inventory.workspace;
         for (file, text) in git::contents(&workspace.root, base, changed)? {
             let env_file = workspace.env_file(&file);
-            if env_file.is_some_and(|file| file.is_example()) {
+            if env_file.is_some_and(EnvFile::is_example) {
                 let names = parse(&text).entries.into_iter().map(|entry| entry.key);
                 before.listed.insert(file, names.collect());
             } else {
@@ -282,6 +299,7 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
             documented: inventory.is_documented(name, &readers),
             example: inventory.template_for(name).map(str::to_owned),
             required: false,
+            not_in_turbo: not_in_turbo(inventory, name, &readers),
         });
     }
     let names = found.iter().map(|variable| variable.name.clone());
@@ -294,6 +312,17 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
     found
 }
 
+/// The apps that read `name` without a line in `turbo.json`. Apps that only run a shared package
+/// count when no app reads it in its own code.
+fn not_in_turbo(inventory: &Inventory, name: &str, readers: &[Reader<'_>]) -> Vec<String> {
+    let is_direct = readers.iter().any(|reader| reader.direct);
+    let readers = readers.iter().filter(|reader| reader.direct == is_direct);
+    readers
+        .filter(|reader| inventory.is_missing_in_turbo(reader.app, name))
+        .map(|reader| label(reader.app).to_owned())
+        .collect()
+}
+
 /// Whether a compose file takes the value from outside (`${NAME}`). A name under `environment:`
 /// with a value of its own needs no example.
 fn is_interpolated(inventory: &Inventory, file: &str, name: &str) -> bool {
@@ -301,8 +330,8 @@ fn is_interpolated(inventory: &Inventory, file: &str, name: &str) -> bool {
     let starts = [format!("${{{name}"), format!("${name}")];
     starts.iter().any(|start| {
         text.match_indices(start.as_str()).any(|(at, _)| {
-            let next = text[at + start.len()..].chars().next();
-            !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            let after = text[at + start.len()..].chars().next();
+            !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
         })
     })
 }
@@ -313,7 +342,7 @@ fn stale_names(project: &Project, before: &Before) -> Vec<StaleName> {
     let belongs_here = |place: &Place| {
         let file = inventory.workspace.env_file(&place.file);
         let app = |app: &App| app.example.as_ref() == Some(&place.file);
-        file.is_some_and(|file| file.is_example()) && project.app().is_none_or(app)
+        file.is_some_and(EnvFile::is_example) && project.app().is_none_or(app)
     };
     let mut stale = Vec::new();
     for (name, places) in inventory.unread() {

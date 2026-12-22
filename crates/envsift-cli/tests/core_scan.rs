@@ -182,7 +182,8 @@ fn filters_by_name_and_by_what_is_wrong() {
     let stripe = ["NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY", "STRIPE_SECRET_KEY"];
     assert_eq!(names(&["stripe"]), stripe);
     assert_eq!(names(&["STRIPE_*"]), ["STRIPE_SECRET_KEY"]);
-    assert_eq!(names(&["--client"]), stripe);
+    let client = ["NEXT_PUBLIC_API_URL", stripe[0], stripe[1]];
+    assert_eq!(names(&["--client"]), client);
     assert_eq!(names(&["--missing"]), ["BUILD_ID"]);
     assert_eq!(names(&["--undocumented"]), ["BUILD_ID", "JWT_SIGNING_KEY"]);
     assert_eq!(names(&["--unused"]), ["NEXT_PUBLIC_ADMIN_SECRET"]);
@@ -196,6 +197,20 @@ fn says_so_when_a_filter_leaves_nothing() {
     let title = "No variable matches `STRIPE_SECERT_KEY`";
     assert!(text.contains(title), "{text}");
     assert!(text.contains("STRIPE_SECRET_KEY"), "{text}");
+}
+
+#[test]
+fn says_which_files_it_could_not_read() {
+    let project = fixture("next-app");
+    project.write("lib/data.js", &" ".repeat(1024 * 1024 + 1));
+    let text = stdout(envsift(&project).arg("scan"), 0);
+    assert!(text.contains("! Not every file could be read"), "{text}");
+    let line = "lib/data.js  larger than 1024 KB";
+    assert!(text.contains(line), "{text}");
+    let json = stdout(envsift(&project).args(["scan", "--json"]), 0);
+    let output: Value = serde_json::from_str(&json).unwrap();
+    let file = json!([{ "file": "lib/data.js", "reason": "larger than 1024 KB" }]);
+    assert_eq!(output["unreadable"], file);
 }
 
 #[test]

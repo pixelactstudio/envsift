@@ -44,6 +44,7 @@ pub const SKIP_DIRS: &[&str] = &[
 
 /// Folders with tests.
 const TEST_DIRS: &[&str] = &[
+    "__checks__",
     "__fixtures__",
     "__mocks__",
     "__tests__",
@@ -54,6 +55,7 @@ const TEST_DIRS: &[&str] = &[
     "spec",
     "test",
     "testdata",
+    "testing",
     "tests",
 ];
 
@@ -457,6 +459,9 @@ mod tests {
             ("scripts/test.sh", Scope::App),
             ("src/a.test.ts", Scope::Test),
             ("tests/run.py", Scope::Test),
+            ("__checks__/home.ts", Scope::Test),
+            ("src/testing/setup.ts", Scope::Test),
+            ("spec/pay_spec.rb", Scope::Test),
             ("api/conftest.py", Scope::Test),
             ("api/test_app.py", Scope::Test),
             ("pkg/env_test.go", Scope::Test),

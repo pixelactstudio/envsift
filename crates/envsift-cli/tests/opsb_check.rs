@@ -179,8 +179,8 @@ fn two_apps() -> Project {
 #[test]
 fn checks_one_app_against_its_own_example() {
     let project = two_apps();
-    let check = |app: &str, code: i32| {
-        let args = ["check", "--base", "main", "--markdown", "--app", app];
+    let check = |name: &str, code: i32| {
+        let args = ["check", "--base", "main", "--markdown", "--app", name];
         stdout(project.envsift().args(args), code)
     };
     let api = check("api", 1);
@@ -193,6 +193,21 @@ fn checks_one_app_against_its_own_example() {
     let marker = "<!-- envsift-check:apps/web -->\n";
     assert!(web.starts_with(marker), "{web}");
     assert!(!web.contains("API_KEY"), "{web}");
+}
+
+#[test]
+fn warns_about_new_variables_that_turbo_does_not_list() {
+    let project = two_apps();
+    let config = r#"{ "tasks": { "build": { "env": ["PORT"] } } }"#;
+    project.write("turbo.json", config);
+    project.write("apps/api/.env.example", "PORT=\nAPI_KEY=\n");
+    let args = ["check", "--base", "main", "--json"];
+    let out = stdout(project.envsift().args(args), 0);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["variables"][0]["notInTurbo"], json!(["apps/api"]));
+    let out = stdout(project.envsift().args(["check", "--base", "main"]), 0);
+    let title = "! 1 new variable missing in turbo.json";
+    assert!(out.contains(title), "{out}");
 }
 
 #[test]

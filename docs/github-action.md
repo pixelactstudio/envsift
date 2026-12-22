@@ -51,7 +51,8 @@ comment instead of adding new ones. It lists:
 - each new variable that is not documented, with the example file it belongs in, the file and line
   of its first use, where it runs (server, client) and whether the app stops without it,
 - new variables that are documented already,
-- names in example files that nothing reads any more. They do not fail the step,
+- names in example files that nothing reads any more, and new variables that `turbo.json` does not
+  list. They do not fail the step,
 - missing and extra variables on deploy platforms, when their tokens are set in the job
   environment (see `envsift drift`).
 
