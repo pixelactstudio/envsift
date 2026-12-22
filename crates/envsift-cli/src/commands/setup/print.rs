@@ -98,6 +98,10 @@ impl SetupReport {
                 report.filled.push(Filled { name, source });
                 continue;
             }
+            if session.found.contains_key(&at) {
+                report.kept.push(name);
+                continue;
+            }
             match &entry.state {
                 State::Set(_) => report.kept.push(name),
                 State::Needed(reason) => report.missing.push(Missing {
@@ -146,13 +150,13 @@ impl SetupReport {
                 self.kept.len()
             ));
         }
-        self.print_missing(ctx);
+        self.print_missing(ctx, plan);
         self.print_skipped(ctx, plan, session);
         self.print_checks(ctx);
-        self.print_notes(ctx, session);
+        self.print_notes(ctx, plan, session);
     }
 
-    fn print_missing(&self, ctx: &Context) {
+    fn print_missing(&self, ctx: &Context, plan: &Plan) {
         if self.missing.is_empty() {
             return;
         }
@@ -169,8 +173,8 @@ impl SetupReport {
             }
         }
         let next = format!(
-            "Add them to {}, or run `envsift setup` in a terminal.",
-            self.file
+            "Add them to {}, or run `{}` in a terminal.",
+            self.file, plan.command
         );
         hint(out, &next);
     }
@@ -185,7 +189,9 @@ impl SetupReport {
             out.line(&format!("Left blank: {}", self.skipped.join(", ")));
             return;
         }
-        let blank = |at: &&usize| !session.filled.contains_key(*at);
+        let blank = |at: &&usize| {
+            !session.filled.contains_key(*at) && !session.found.contains_key(*at)
+        };
         let groups = groups(plan);
         let titles: Vec<String> = groups
             .iter()
@@ -200,11 +206,16 @@ impl SetupReport {
         for line in wrap(&titles, 76) {
             out.line(&format!("  {line}"));
         }
-        if let Some(first) = groups.first().and_then(|group| group.entries.first()) {
+        let first = groups
+            .iter()
+            .flat_map(|group| &group.entries)
+            .find(blank);
+        if let Some(first) = first {
             let word = service_word(&plan.entries[*first].item.name);
+            let command = format!("{} --only \"*{word}*\"", plan.command);
             hint(
                 out,
-                &format!("Fill some in by name, for example `envsift setup --only \"*{word}*\"`."),
+                &format!("Fill some in by name, for example `{command}`."),
             );
         }
     }
@@ -239,7 +250,7 @@ impl SetupReport {
         }
     }
 
-    fn print_notes(&self, ctx: &Context, session: &Session<'_>) {
+    fn print_notes(&self, ctx: &Context, plan: &Plan, session: &Session<'_>) {
         let out = ctx.output;
         let live = session.live_keys();
         if !live.is_empty() {
@@ -262,9 +273,10 @@ impl SetupReport {
             );
         }
         if session.stopped {
+            let command = &plan.command;
             hint(
                 out,
-                "Stopped. Every answer so far is saved; run `envsift setup` again to go on.",
+                &format!("Stopped. Every answer so far is saved; run `{command}` to go on."),
             );
         }
     }

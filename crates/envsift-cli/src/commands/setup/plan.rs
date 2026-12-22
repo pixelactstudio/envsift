@@ -158,6 +158,8 @@ pub struct ComposeFile {
 
 /// Everything `setup` found out. Holds values, so it is never serialized.
 pub struct Plan {
+    /// The command that runs this setup again.
+    pub command: String,
     /// The example file, for example `.env.example`.
     pub example: String,
     /// The file to write, relative to the project when it is inside.
@@ -265,6 +267,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs) -> Result<Plan, CliError> {
         });
     }
     Ok(Plan {
+        command: template::command(ctx, args),
         example,
         file,
         target,
@@ -499,11 +502,14 @@ fn propose(
         .default_value()
         .filter(|value| item.validate(value).is_ok())
         .map(|value| found(Zeroizing::new(value.to_owned()), Source::Default));
+    // Where the example has a value, also `changeme`, the app gets one. Otherwise a random value
+    // could switch something on.
+    let filled = item.required && !item.example.trim().is_empty();
     // A secret from the example is the same for everybody who can read the repository.
     if let Some(spec) = item.generate_hint {
         let value = Zeroizing::new(generate(spec)?);
         return Ok(Some(Proposal {
-            offer: !required && default.is_none(),
+            offer: !required && !filled && default.is_none(),
             ..found(value, Source::Generated)
         }));
     }
@@ -524,7 +530,7 @@ fn propose(
     };
     let value = Zeroizing::new(format!("{prefix}{}", generate(spec)?));
     Ok(Some(Proposal {
-        offer: !required,
+        offer: !required && !filled,
         ..found(value, Source::Generated)
     }))
 }
@@ -696,6 +702,15 @@ mod tests {
         assert_eq!(
             optional("# openssl rand -hex 2\nSYNC_SECRET=0123abcd\n"),
             ["SYNC_SECRET=0101 (generated)"]
+        );
+        // A placeholder says that the app gets a value, unless the comment says otherwise.
+        assert_eq!(
+            optional("# openssl rand -hex 2\nNEXTAUTH_SECRET=secret\n"),
+            ["NEXTAUTH_SECRET=0101 (generated)"]
+        );
+        assert_eq!(
+            optional("# Optional. openssl rand -hex 2\nSYNC_SECRET=changeme\n"),
+            ["SYNC_SECRET=0101 (generated?)"]
         );
     }
 

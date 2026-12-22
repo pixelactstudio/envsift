@@ -84,6 +84,8 @@ pub struct Session<'a> {
     plan: &'a Plan,
     /// Values written in this run, by position in the plan.
     pub filled: BTreeMap<usize, Proposal>,
+    /// Values that somebody else wrote to the file during this run, by position in the plan.
+    pub found: BTreeMap<usize, Proposal>,
     /// Whether `.gitignore` was changed.
     pub gitignore_updated: bool,
     /// Whether the person stopped before the last question.
@@ -97,6 +99,7 @@ impl<'a> Session<'a> {
             ctx,
             plan,
             filled: BTreeMap::new(),
+            found: BTreeMap::new(),
             gitignore_updated: false,
             stopped: false,
         }
@@ -110,7 +113,8 @@ impl<'a> Session<'a> {
             .into_iter()
             .filter_map(|at| Some((at, plan.entries[at].proposal.clone()?)))
             .collect();
-        self.save(values)
+        self.save(values)?;
+        Ok(())
     }
 
     /// Asks what is needed first, then offers the rest. With `all`, every variable is asked
@@ -162,9 +166,13 @@ impl<'a> Session<'a> {
             let planned = &plan.entries[at];
             let entry = Entry {
                 item: planned.item.clone(),
-                state: planned.state.clone(),
+                state: if self.found.contains_key(&at) {
+                    State::Set(plan.file.clone())
+                } else {
+                    planned.state.clone()
+                },
                 // After going back, the last answer is the suggestion.
-                proposal: self.filled.get(&at).or(planned.proposal.as_ref()).cloned(),
+                proposal: self.latest(at).or(planned.proposal.as_ref()).cloned(),
             };
             let section = planned.item.section.as_deref();
             let reply = prompter.question(&Question {
@@ -194,24 +202,64 @@ impl<'a> Session<'a> {
                     return Ok(());
                 }
             };
-            if let Some(proposal) = value.filter(|proposal| proposal.source != Source::Current) {
-                self.save(vec![(at, proposal)])?;
+            let value = value.filter(|proposal| proposal.source != Source::Current);
+            let saved = match value {
+                Some(proposal) => self.save(vec![(at, proposal)])?,
+                None => true,
+            };
+            // Otherwise the question comes again, now with the value that was found.
+            if saved {
+                next += 1;
             }
-            next += 1;
         }
         Ok(())
     }
 
-    /// Writes values to the env file. It is read again every time, because it may be open in an
-    /// editor, and it is kept out of git before the first value goes in.
-    fn save(&mut self, values: Vec<(usize, Proposal)>) -> Result<(), CliError> {
+    /// What this run last wrote or found in the file for a variable.
+    fn latest(&self, at: usize) -> Option<&Proposal> {
+        self.found.get(&at).or_else(|| self.filled.get(&at))
+    }
+
+    /// Writes values to the env file, and returns whether all of them were written. The file is
+    /// read again every time, because it may be open in an editor. A value that was not there
+    /// when the person was asked stays, and is kept in `found`. Git is told to ignore the file
+    /// before the first value goes in.
+    fn save(&mut self, mut values: Vec<(usize, Proposal)>) -> Result<bool, CliError> {
         if values.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         self.keep_out_of_git()?;
         let plan = self.plan;
         let target = &plan.target;
         let existing = Zeroizing::new(read_optional(target)?.unwrap_or_default());
+        let total = values.len();
+        let present = dotenv::to_pairs(dotenv::parse(&existing));
+        values.retain(|(at, new)| {
+            let name = &plan.entries[*at].item.name;
+            let Some((_, value)) = present.iter().find(|(key, _)| key == name) else {
+                return true;
+            };
+            let planned = plan.entries[*at].proposal.as_ref();
+            let known = self
+                .latest(*at)
+                .or(planned.filter(|proposal| proposal.source == Source::Current));
+            let expected = value.is_empty()
+                || *value == new.value
+                || known.is_some_and(|known| known.value == *value);
+            if !expected {
+                self.ctx.output.warn(&format!(
+                    "{name} got another value in {} in the meantime, which was kept",
+                    plan.file
+                ));
+                self.filled.remove(at);
+                self.found.insert(*at, current(value.clone()));
+            }
+            expected
+        });
+        let complete = values.len() == total;
+        if values.is_empty() {
+            return Ok(complete);
+        }
         let incoming: Vec<(String, Zeroizing<String>)> = values
             .iter()
             .map(|(at, proposal)| {
@@ -233,8 +281,11 @@ impl<'a> Session<'a> {
             }
         });
         write_private(target, merged.as_bytes())?;
+        for (at, _) in &values {
+            self.found.remove(at);
+        }
         self.filled.extend(values);
-        Ok(())
+        Ok(complete)
     }
 
     /// Makes sure that git ignores the file, when it is inside the project.
@@ -264,6 +315,14 @@ fn typed(value: Zeroizing<String>) -> Proposal {
     Proposal {
         value,
         source: Source::Input,
+        offer: false,
+    }
+}
+
+fn current(value: Zeroizing<String>) -> Proposal {
+    Proposal {
+        value,
+        source: Source::Current,
         offer: false,
     }
 }
@@ -318,7 +377,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::fmt::Write as _;
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use tempfile::TempDir;
 
@@ -335,14 +394,26 @@ mod tests {
         groups: Vec<usize>,
         asked: Vec<String>,
         offered: Vec<String>,
+        /// What somebody else writes to a file while the first question is open.
+        edit: Option<(PathBuf, &'static str)>,
+    }
+
+    impl Script {
+        fn edit_file(&mut self) {
+            if let Some((path, text)) = self.edit.take() {
+                fs::write(path, text).unwrap();
+            }
+        }
     }
 
     impl Prompter for Script {
         fn ready(&mut self, _: &Plan, _: &[usize]) -> Result<ReadyChoice, CliError> {
+            self.edit_file();
             Ok(self.ready.unwrap_or(ReadyChoice::Write))
         }
 
         fn question(&mut self, question: &Question<'_>) -> Result<Reply, CliError> {
+            self.edit_file();
             let proposal = question.entry.proposal.as_ref();
             let source = proposal.map_or_else(String::new, |found| found.source.label());
             self.asked
@@ -499,6 +570,40 @@ mod tests {
             ["C_TOKEN:", "A_TOKEN:current", "B_TOKEN:current"]
         );
         assert_eq!(env(dir.path()), "A_TOKEN=new\nB_TOKEN=keep\n");
+    }
+
+    #[test]
+    fn keeps_what_somebody_else_wrote_in_the_meantime() {
+        let example = "A_TOKEN=\nB_TOKEN=\n";
+        let (dir, ctx) = project(example);
+        let mut script = Script {
+            replies: VecDeque::from([value("mine"), Reply::Accept, value("b")]),
+            edit: Some((dir.path().join(".env"), "A_TOKEN=theirs\n")),
+            ..Script::default()
+        };
+        assert!(!run(&ctx, &SetupArgs::default(), &mut script));
+        assert_eq!(script.asked, ["A_TOKEN:", "A_TOKEN:current", "B_TOKEN:"]);
+        assert_eq!(env(dir.path()), "A_TOKEN=theirs\nB_TOKEN=b\n");
+
+        // Whoever has seen that value may replace it.
+        let (dir, ctx) = project(example);
+        let mut script = Script {
+            replies: VecDeque::from([value("mine"), value("mine"), Reply::Stop]),
+            edit: Some((dir.path().join(".env"), "A_TOKEN=theirs\n")),
+            ..Script::default()
+        };
+        run(&ctx, &SetupArgs::default(), &mut script);
+        assert_eq!(script.asked, ["A_TOKEN:", "A_TOKEN:current", "B_TOKEN:"]);
+        assert_eq!(env(dir.path()), "A_TOKEN=mine\n");
+
+        // The same for values that are written without a question.
+        let (dir, ctx) = project(EXAMPLE);
+        let mut script = Script {
+            edit: Some((dir.path().join(".env"), "PORT=4000\n")),
+            ..Script::default()
+        };
+        run(&ctx, &SetupArgs::default(), &mut script);
+        assert_eq!(env(dir.path()), "PORT=4000\n");
     }
 
     #[test]

@@ -508,8 +508,10 @@ Every answer is saved right away. Press Ctrl-C at any time and run `envsift setu
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
 random secret.
 
-Existing lines are never changed unless you name the variable with `--only`. `.env` is kept out of
-git, and values in `.env.local`, `.env.development` and `.env.development.local` count as set.
+Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
+value in the file while `setup` asks for it, that value stays and the question comes again. The file
+is replaced in one step, so a full disk or a crash leaves the old one. `.env` is kept out of git,
+and values in `.env.local`, `.env.development` and `.env.development.local` count as set.
 Passwords and other secrets are never printed.
 
 **What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
@@ -521,7 +523,8 @@ all of them.
 **Where values come from**, in order: `--from` files, team mode, `@from compose:<service>`,
 `@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
 Compose service that fits the name and publishes its port, and a random value for well known
-secrets. Placeholders such as `your-api-key` are not used. For a variable the app does not need,
+secrets. Placeholders such as `your-api-key` are not used; a secret with a placeholder gets a random
+value when the comment or its name says how to make one. For a blank variable the app does not need,
 guesses are only suggested, because a value can switch a feature on.
 
 `.env.example` comments can carry decorators:

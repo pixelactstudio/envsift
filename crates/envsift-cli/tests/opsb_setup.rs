@@ -7,7 +7,7 @@ mod opsb_common;
 
 use std::fmt::Write as _;
 
-use opsb_common::{Project, output, stdout};
+use opsb_common::{Project, describe, output, stdout};
 use serde_json::{Value, json};
 
 fn env_value(text: &str, name: &str) -> Option<String> {
@@ -320,9 +320,55 @@ fn fills_in_other_example_files() {
     assert_eq!(project.read("apps/api/.env"), "PORT=5555\n");
     assert!(project.read(".gitignore").contains("/apps/api/.env"));
 
+    // What to run next is the same command again.
+    project.write("web/.env.example", "A_TOKEN=\n");
+    let args = ["-C", "web", "setup", "--yes", "--out", ".env.local"];
+    let run = output(project.envsift().args(args), 1);
+    assert!(
+        describe(&run).contains("`envsift -C web setup --out .env.local`"),
+        "{}",
+        describe(&run)
+    );
+
     let args = [".env.appStore.example", "--yes", "--out", ".env.example"];
     let refused = output(project.envsift().arg("setup").args(args), 2);
     assert!(String::from_utf8_lossy(&refused.stderr).contains("people commit"));
+}
+
+/// A limit on the size of files makes a write stop in the middle, like a full disk does.
+#[cfg(unix)]
+#[test]
+fn a_failed_write_leaves_the_old_file() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::empty();
+    let app = project.root.join("app");
+    project.write("app/.env.example", &format!("LONG={}\n", "word-".repeat(800)));
+    project.write("app/.gitignore", ".env\n");
+    project.write("app/.env", "KEEP=1\n");
+    // The second time nothing can be created next to the file, so it is written in place.
+    for mode in [0o755, 0o555] {
+        fs::set_permissions(&app, fs::Permissions::from_mode(mode)).unwrap();
+        let envsift = project.envsift();
+        let mut shell = std::process::Command::new("sh");
+        shell
+            .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" setup --yes"])
+            .arg(envsift.get_program())
+            .current_dir(&app);
+        for (name, value) in envsift.get_envs() {
+            match value {
+                Some(value) => shell.env(name, value),
+                None => shell.env_remove(name),
+            };
+        }
+        let run = output(&mut shell, 3);
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("writing"), "{stderr}");
+        assert_eq!(project.read("app/.env"), "KEEP=1\n");
+        assert_eq!(fs::read_dir(&app).unwrap().count(), 3);
+    }
 }
 
 #[test]

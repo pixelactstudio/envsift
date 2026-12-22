@@ -88,6 +88,22 @@ pub fn load(ctx: &Context, args: &SetupArgs) -> Result<Template, CliError> {
     })
 }
 
+/// The command that sets up the same file again.
+pub fn command(ctx: &Context, args: &SetupArgs) -> String {
+    let mut parts = vec!["envsift".to_owned()];
+    if ctx.root != Path::new(".") {
+        parts.extend(["-C".to_owned(), ctx.root.display().to_string()]);
+    }
+    parts.push("setup".to_owned());
+    if let Some(example) = &args.example {
+        parts.push(example.display().to_string());
+    }
+    if let Some(out) = &args.out {
+        parts.extend(["--out".to_owned(), out.display().to_string()]);
+    }
+    parts.join(" ")
+}
+
 /// The project's example and schema files merged, or `None` when there are none. Decorator
 /// warnings are dropped; `setup` prints them.
 pub fn read_schema(root: &Path) -> Result<Option<Schema>, CliError> {
@@ -163,8 +179,13 @@ fn no_example(ctx: &Context) -> CliError {
         ctx.root.display().to_string()
     };
     let mut message = format!("no {} in {place}", EXAMPLE_FILES[0]);
-    let commands: Vec<String> = envfiles::discover(&ctx.root)
-        .unwrap_or_default()
+    let mut files = envfiles::discover(&ctx.root).unwrap_or_default();
+    // The nearest folders first, and `.env.dev.example` before `.env.dev-azure.example`.
+    files.sort_by_key(|file| {
+        let folders = file.path.matches('/').count();
+        (folders, file.directory().to_owned(), file.path.len())
+    });
+    let commands: Vec<String> = files
         .iter()
         .filter(|file| without_ending(Path::new(file.file_name())).is_some())
         .map(|file| match (file.directory(), file.file_name()) {
