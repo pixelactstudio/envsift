@@ -310,7 +310,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "Which file format is used?",
         answer:
-          "The payload is a standard age file. The .envsift file and link wrap it with a small header naming the recipients; the age bytes also decrypt with age -d -i ~/.ssh/id_ed25519.",
+          "The payload is a standard age file. The .envsift file and link add a small header that anyone who has them can read: the recipients, the time, the number of variables and, from the command line, the sender's GitHub name. Links made here compress the text before encrypting, so open them here or with envsift open. age -d -i ~/.ssh/id_ed25519 reads the file from Download .age, which is there when you set no note and no end date.",
       },
     ],
     guide: "prevent-environment-configuration-drift",
@@ -342,7 +342,7 @@ export const TOOL_CONTENT: Record<ToolName, ToolContent> = {
       {
         question: "What does the signature status mean?",
         answer:
-          "Links sent with envsift send --sign carry an SSH signature. EnvSift checks it against the sender's public keys on GitHub. Links made in the browser are unsigned.",
+          "envsift send signs by itself when the sender's SSH key is on their GitHub profile and no passphrase has to be typed for it. With --sign it asks for the passphrase. EnvSift checks the signature against the sender's public keys on GitHub. Links made in the browser are unsigned.",
       },
       {
         question: "Why does my key not work?",
