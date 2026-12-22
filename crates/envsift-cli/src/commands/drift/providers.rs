@@ -755,17 +755,14 @@ fn workers(name: &str, wrangler: &Wrangler, wanted: Option<&str>) -> Vec<(Enviro
         let worker = worker.unwrap_or_else(|| format!("{name}-{}", it.name));
         (environment, worker)
     });
-    match wanted {
-        Some(wanted) => {
-            let mut known = known.filter(|(it, _)| it.name.as_deref() == Some(wanted));
-            let unknown = || (Environment::new(wanted), format!("{name}-{wanted}"));
-            vec![known.next().unwrap_or_else(unknown)]
-        }
-        None => {
-            let mut workers = vec![(top, name.to_owned())];
-            workers.extend(known);
-            workers
-        }
+    if let Some(wanted) = wanted {
+        let mut known = known.filter(|(it, _)| it.name.as_deref() == Some(wanted));
+        let unknown = || (Environment::new(wanted), format!("{name}-{wanted}"));
+        vec![known.next().unwrap_or_else(unknown)]
+    } else {
+        let mut workers = vec![(top, name.to_owned())];
+        workers.extend(known);
+        workers
     }
 }
 

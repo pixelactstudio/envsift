@@ -164,7 +164,8 @@ fn hides_names_that_only_tests_and_ci_use() {
     assert!(text.contains(hidden), "{text}");
     let json = stdout(envsift(&project).args(["scan", "--json"]), 0);
     let output: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(output["hidden"], json!({ "tests": 1, "ci": 1 }));
+    let hidden = json!({ "tests": 1, "ci": 1, "optional": 0 });
+    assert_eq!(output["hidden"], hidden);
 
     let text = stdout(envsift(&project).args(["scan", "--all"]), 0);
     assert!(text.contains("\nTests  1 variable\n"), "{text}");

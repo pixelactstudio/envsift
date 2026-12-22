@@ -1115,7 +1115,11 @@ impl View<'_> {
             }
             callout = callout.detail(marked(&text));
         } else if let Some(file) = app.and_then(|it| file_to_edit(&self.project.inventory, it)) {
-            let add = if is_optional { "If you need it, add" } else { "Add" };
+            let add = if is_optional {
+                "If you need it, add"
+            } else {
+                "Add"
+            };
             let text = format!("{add} `{name}=` to `{file}`, then restart the app.");
             callout = callout.detail(marked(&text));
         }

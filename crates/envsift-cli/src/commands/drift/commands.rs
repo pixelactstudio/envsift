@@ -108,7 +108,7 @@ mod tests {
             let place = Place {
                 link: &link,
                 target: &target,
-                service: Some("web").filter(|_| provider == Provider::Railway),
+                service: (provider == Provider::Railway).then_some("web"),
                 environment,
                 is_variable: false,
                 here: "",
