@@ -364,9 +364,7 @@ fn commit_msg(ctx: &Context, args: &[String]) -> CommandResult {
 fn pre_push(ctx: &Context, args: &[String]) -> CommandResult {
     let git = Git::toplevel(&ctx.root)?;
     let checked = pushed(args)
-        .and_then(|(updates, remote)| {
-            staged::check_pushed(&git, &updates, remote.as_deref())
-        })
+        .and_then(|(updates, remote)| staged::check_pushed(&git, &updates, remote.as_deref()))
         .map_err(|error| {
             let step = "The push was not checked. `git push --no-verify` sends it all the same.";
             unchecked(error, step)
@@ -677,7 +675,9 @@ fn message_advice(checked: &Checked, agent: bool) -> Callout {
          --no-verify` skips the check once."
     };
     Callout::new(Tone::Bad, "envsift guard blocked this commit message")
-        .detail(marked("Take the secret out of the message and commit again."))
+        .detail(marked(
+            "Take the secret out of the message and commit again.",
+        ))
         .detail(marked(skip))
 }
 

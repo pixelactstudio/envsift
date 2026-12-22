@@ -828,8 +828,8 @@ impl<'a> Versions<'a> {
 
 /// Checks the message of a commit that is being made, in the file git hands the hook.
 pub fn check_message(git: &Git, file: &Path) -> Result<Checked, CliError> {
-    let bytes = fs::read(file)
-        .map_err(|error| CliError::io("could not read the commit message", error))?;
+    let bytes =
+        fs::read(file).map_err(|error| CliError::io("could not read the commit message", error))?;
     let message = String::from_utf8_lossy(&bytes);
     let message: String = message
         .split_inclusive('\n')

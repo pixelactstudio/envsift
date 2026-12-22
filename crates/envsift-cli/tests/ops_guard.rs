@@ -686,7 +686,13 @@ fn a_merge_needs_no_contents_of_the_other_side() {
     for setting in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
         sandbox.git(&server, &["config", setting, "true"]);
     }
-    let clone = ["clone", "-q", "--no-local", "--filter=blob:none", "--sparse"];
+    let clone = [
+        "clone",
+        "-q",
+        "--no-local",
+        "--filter=blob:none",
+        "--sparse",
+    ];
     let clone = [&clone[..], &["server", "app"]].concat();
     sandbox.git(&sandbox.work, &clone);
     let repo = sandbox.work.join("app");
