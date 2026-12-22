@@ -200,20 +200,13 @@ fn an_mcp_session_never_reveals_values() {
 
     let described = session.call("env_describe", json!({}));
     assert_eq!(described["isError"], false, "{described}");
-    let lines: Vec<&str> = text(&described).lines().collect();
-    assert_eq!(
-        lines,
-        [
-            "development: 3 variables from .env.",
-            "",
-            "Secrets (2)",
-            "  API_TOKEN: secret, 32 long",
-            "  DB_PASSWORD: secret, 24 long",
-            "",
-            "Configuration (1)",
-            "  PORT: number",
-        ]
+    let expected = format!(
+        "development: 3 variables from .env.\n\nSecrets (2)\n  API_TOKEN: secret, {} long\n  \
+         DB_PASSWORD: secret, {} long\n\nConfiguration (1)\n  PORT: number",
+        token.len(),
+        password.len()
     );
+    assert_eq!(text(&described), expected);
 
     let missing = session.call("env_missing", json!({}));
     let shown = text(&missing);
@@ -303,7 +296,10 @@ fn a_call_can_name_an_app() {
     assert!(!shown[3].contains("API_TOKEN"), "{}", shown[3]);
     let output = results[4]["structuredContent"]["stdout"].as_str().unwrap();
     assert!(output.ends_with("apps/web\n[API_TOKEN]\n"), "{output}");
-    for (result, part) in [(&results[5], "no app `nope`"), (&results[6], "secrets, config")] {
+    for (result, part) in [
+        (&results[5], "no app `nope`"),
+        (&results[6], "secrets, config"),
+    ] {
         assert_eq!(result["isError"], true, "{result}");
         assert!(text(result).contains(part), "{result}");
     }

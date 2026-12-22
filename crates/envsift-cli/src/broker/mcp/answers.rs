@@ -41,7 +41,10 @@ pub const NEEDS: [(&str, &str); 4] = [
     ("required", "The code stops without these"),
     ("unclear", "The code reads these, and no default was found"),
     ("optional", "The code can do without these"),
-    ("example", "An example file lists these, but no code reads them"),
+    (
+        "example",
+        "An example file lists these, but no code reads them",
+    ),
 ];
 /// Position of `optional` in [`NEEDS`].
 const OPTIONAL: usize = 2;
@@ -114,12 +117,11 @@ impl Part {
 
 /// An answer with the parts that have something in them. When not everything fits, the first parts
 /// go first.
-fn render(heading: &str, parts: &[Part], notes: &[String], filter: &Filter) -> String {
+fn render(heading: &str, parts: &[Part], note: &str, filter: &Filter) -> String {
     let limit = if filter.details { LONG } else { SHORT };
-    let notes: String = notes.iter().map(|note| format!("\n{note}")).collect();
     let narrow = "\nNames only where there are too many to say more. Use `query`, `only` or `app` \
                   to ask about fewer.";
-    let mut room = limit.saturating_sub(heading.len() + 1 + notes.len() + narrow.len());
+    let mut room = limit.saturating_sub(heading.len() + note.len() + narrow.len() + 2);
     let parts: Vec<&Part> = parts.iter().filter(|part| !part.items.is_empty()).collect();
     let mut text = format!("{heading}\n");
     let mut is_short = false;
@@ -136,7 +138,9 @@ fn render(heading: &str, parts: &[Part], notes: &[String], filter: &Filter) -> S
         room = room.saturating_sub(shown.len());
         text += &shown;
     }
-    text += &notes;
+    if !note.is_empty() {
+        text = text + "\n" + note;
+    }
     if is_short {
         text += narrow;
     }
@@ -175,8 +179,7 @@ pub fn described(loaded: &EnvValues, filter: &Filter) -> String {
     let heading = format!("{}: {count}{from}.", loaded.env);
     let elsewhere = loaded.workspace.as_ref();
     let elsewhere = elsewhere.and_then(|workspace| other_apps(workspace, &loaded.files, filter));
-    let notes: Vec<String> = elsewhere.into_iter().collect();
-    render(&heading, &parts, &notes, filter)
+    render(&heading, &parts, &elsewhere.unwrap_or_default(), filter)
 }
 
 /// Where a variable belongs in [`SORTS`], and what its value looks like.
@@ -258,21 +261,19 @@ pub fn missing(
     } else {
         format!("{env}{place}: no variable with such a name needs a value.")
     };
-    let mut notes = Vec::new();
+    let mut note = String::new();
     let optional = parts[OPTIONAL].items.len();
     if filter.only.is_none() && optional > 0 {
         parts[OPTIONAL].items.clear();
         let optional = plural(optional, "optional variable");
-        notes.push(format!(
-            "Left out: {optional} without a value. `only`: \"optional\" lists them."
-        ));
+        note = format!("Left out: {optional} without a value. `only`: \"optional\" lists them.");
     }
     for (position, part) in parts.iter_mut().enumerate() {
         if !filter.shows(position) {
             part.items.clear();
         }
     }
-    render(&heading, &parts, &notes, filter)
+    render(&heading, &parts, &note, filter)
 }
 
 /// What has no value, sorted into [`NEEDS`].
@@ -392,11 +393,11 @@ mod tests {
     fn an_answer_never_gets_too_long() {
         let filter = Filter::default();
         // Everything fits.
-        let text = render("dev: 5", &[part("a", 2), part("b", 3)], &[], &filter);
+        let text = render("dev: 5", &[part("a", 2), part("b", 3)], "", &filter);
         assert!(text.starts_with("dev: 5\n\na (2)\n  A_000: xx"), "{text}");
         assert!(!text.contains("Names only"), "{text}");
         // The first part says more, the second still has every name.
-        let text = render("dev", &[part("a", 5), part("b", 200)], &[], &filter);
+        let text = render("dev", &[part("a", 5), part("b", 200)], "", &filter);
         assert!(text.contains("  A_004: xx"), "{text}");
         assert!(text.contains("b (200): B_000, B_001, "), "{text}");
         assert!(text.contains("B_199\n"), "{text}");
@@ -405,8 +406,7 @@ mod tests {
         // Not even the names fit.
         for count in [600, 5000] {
             let parts = [part("a", count), part("b", count)];
-            let notes = ["a note".to_owned()];
-            let text = render("dev", &parts, &notes, &filter);
+            let text = render("dev", &parts, "a note", &filter);
             assert!(text.len() <= SHORT, "{}", text.len());
             assert!(text.contains(" more\n"), "{text}");
             assert!(text.contains("a note"), "{text}");
@@ -415,7 +415,7 @@ mod tests {
             details: true,
             ..Filter::default()
         };
-        let text = render("dev", &[part("a", 200)], &[], &details);
+        let text = render("dev", &[part("a", 200)], "", &details);
         assert!(text.contains("  A_199: xx"), "{text}");
     }
 
