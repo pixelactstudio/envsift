@@ -97,6 +97,10 @@ const EXAMPLES: &[(&str, &[Example])] = &[
                 "envsift trace --check -- npm test",
                 "fail CI on anything new",
             ),
+            (
+                "envsift trace --live --for 30s -- npm start",
+                "watch a server for a while",
+            ),
         ],
     ),
     (

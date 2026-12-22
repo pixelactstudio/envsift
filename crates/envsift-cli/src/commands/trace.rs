@@ -5,27 +5,29 @@
 //! `NODE_OPTIONS`, `PYTHONPATH`, `LD_PRELOAD` (Linux, when the native shim is found) and
 //! `ENVSIFT_TRACE_FILE` set, passes its exit code on and summarizes the trace. The command's
 //! output is scrubbed like `envsift exec`'s. The trace holds names, callers and file paths,
-//! never values.
+//! never values. [`live`] follows a run while it goes.
 
 mod allow;
 mod hooks;
+pub mod live;
 mod print;
 mod versions;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use clap::Args;
 use envsift_core::envfiles;
-use envsift_core::trace::{self, Access, TraceSummary};
+use envsift_core::trace::{self, Access, TraceEvent, TraceSummary};
 use serde::Serialize;
 
 use self::allow::{AllowFile, DEFAULT_ALLOW_FILE};
-use self::hooks::Native;
+use self::hooks::{InstalledHooks, Native};
 
 use super::{CommandResult, Context};
 
@@ -34,6 +36,8 @@ use crate::broker::{process, values};
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
 use crate::share::child;
+
+const DEFAULT_OUT: &str = "envsift-trace.jsonl";
 
 const NATIVE_DISABLED: &str = "Native tracing is off (ENVSIFT_TRACE_LIB is empty).";
 const NATIVE_UNSUPPORTED: &str = "Native tracing needs Linux; tracing Node.js and Python only.";
@@ -48,7 +52,7 @@ const NOTHING_TRACED_NEXT: &str = "trace the command that starts your app, such 
 #[derive(Debug, Clone, Args)]
 pub struct TraceArgs {
     /// Where to write the trace (JSON lines).
-    #[arg(long, value_name = "FILE", default_value = "envsift-trace.jsonl")]
+    #[arg(long, value_name = "FILE", default_value = DEFAULT_OUT)]
     pub out: PathBuf,
 
     /// Also write the result as JSON to FILE, leaving the command's output where it is.
@@ -79,9 +83,62 @@ pub struct TraceArgs {
     #[arg(long)]
     pub raw: bool,
 
+    /// Show each variable, file and program as it happens, while the command runs.
+    #[arg(long)]
+    pub live: bool,
+
+    /// Stop the command after this long, such as 10s or 2m, and show what it did. The command
+    /// gets no input.
+    #[arg(long = "for", value_name = "TIME", value_parser = parse_time, conflicts_with = "raw")]
+    pub time_limit: Option<Duration>,
+
+    /// Only show what this package did (`app` for your own code).
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["save", "check"])]
+    pub package: Option<String>,
+
+    /// Only show who read this variable.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["save", "check"])]
+    pub var: Option<String>,
+
+    /// Only list the variables of your env files that nothing read.
+    #[arg(long, conflicts_with_all = ["save", "check", "package"])]
+    pub unused: bool,
+
+    /// Show what a second trace file does that a first one did not, without running anything.
+    #[arg(
+        long,
+        num_args = 2,
+        value_names = ["OLD", "NEW"],
+        conflicts_with_all = [
+            "command", "save", "check", "raw", "live", "time_limit", "summary", "unused",
+            "package", "var",
+        ]
+    )]
+    pub compare: Option<Vec<PathBuf>>,
+
     /// Command to run, after `--`.
-    #[arg(last = true, required = true, value_name = "COMMAND")]
+    #[arg(last = true, required_unless_present = "compare", value_name = "COMMAND")]
     pub command: Vec<String>,
+}
+
+impl TraceArgs {
+    /// `command`, with every option at its default.
+    pub fn of(command: Vec<String>) -> Self {
+        Self {
+            out: PathBuf::from(DEFAULT_OUT),
+            summary: None,
+            save: None,
+            check: None,
+            raw: false,
+            live: false,
+            time_limit: None,
+            package: None,
+            var: None,
+            unused: false,
+            compare: None,
+            command,
+        }
+    }
 }
 
 /// What `envsift trace` found. `--json` prints it, and `--summary` writes it.
@@ -106,6 +163,9 @@ pub struct TraceData {
     /// Whether the run could be checked: a hook saw the program, or an install ran no script.
     #[serde(skip)]
     pub traced: bool,
+    /// Set when `--for` stopped the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_after_seconds: Option<u64>,
     /// What the run did.
     #[serde(flatten)]
     pub summary: TraceSummary,
@@ -130,7 +190,16 @@ pub struct Saved {
 
 /// Runs `envsift trace`.
 pub fn run(ctx: &Context, args: &TraceArgs) -> CommandResult {
-    let data = collect(ctx, args)?;
+    if let Some(files) = &args.compare {
+        return compare(ctx, files);
+    }
+    let mut data = collect(ctx, args)?;
+    if args.package.is_some() || args.var.is_some() {
+        let (package, variable) = (args.package.as_deref(), args.var.as_deref());
+        data.summary.narrow(package, variable);
+        let kept = &data.summary.accesses;
+        data.needs_review.retain(|access| kept.contains(access));
+    }
     if let Some(file) = &args.summary {
         write_summary(&ctx.root.join(file), &data)?;
     }
@@ -145,73 +214,114 @@ pub fn collect(ctx: &Context, args: &TraceArgs) -> Result<TraceData, CliError> {
     if args.raw {
         Person::at_terminal()?;
     }
-    let allow_path = ctx.root.join(allow_name(args));
-    let mut allow = read_allow_file(ctx, args, &allow_path)?;
+    let run = Run::prepare(ctx, args)?;
+    let (exit_code, timed_out) = trace_command(ctx, &run)?;
+    run.finished(exit_code, timed_out)
+}
 
-    let trace_file = absolute(&ctx.root.join(&args.out))?;
-    if let Err(error) = fs::write(&trace_file, b"") {
-        return Err(CliError::io("could not create the trace file", error));
+/// A run: where it writes, and what it is held against.
+struct Run {
+    root: PathBuf,
+    args: TraceArgs,
+    trace_file: PathBuf,
+    allow_path: PathBuf,
+    allow: Option<AllowFile>,
+    /// The names in the env files when the command started.
+    names: EnvNames,
+}
+
+impl Run {
+    /// Reads the allow file and empties the trace file, before the command runs.
+    fn prepare(ctx: &Context, args: &TraceArgs) -> Result<Self, CliError> {
+        let allow_path = ctx.root.join(allow_name(args));
+        let allow = read_allow_file(ctx, args, &allow_path)?;
+        let trace_file = absolute(&ctx.root.join(&args.out))?;
+        if let Err(error) = fs::write(&trace_file, b"") {
+            return Err(CliError::io("could not create the trace file", error));
+        }
+        Ok(Self {
+            root: ctx.root.clone(),
+            args: args.clone(),
+            trace_file,
+            allow_path,
+            allow,
+            names: env_names(&ctx.root),
+        })
     }
-    let exit_code = trace_command(ctx, args, &trace_file)?;
 
-    let log = match trace::read_jsonl(&trace_file) {
-        Ok(log) => log,
-        Err(error) => return Err(CliError::io("could not read the trace file", error)),
-    };
-    let names = env_names(&ctx.root);
-    let defined = names.defined.iter().map(String::as_str).collect();
-    let documented = names.documented.iter().map(String::as_str).collect();
-    let mut summary = trace::summarize_project(&log.events, &defined, &documented, None);
-    summary.skipped_lines = log.skipped;
-    keep_expanded(&mut summary.unused, &names.expands);
-    for access in &mut summary.accesses {
-        access.version = versions::find(&ctx.root, access);
-    }
+    /// Sums up what the hooks wrote and holds it against the allow file.
+    fn data(&self, events: &[TraceEvent], exit_code: u8, names: &EnvNames) -> TraceData {
+        let defined = names.defined.iter().map(String::as_str).collect();
+        let documented = names.documented.iter().map(String::as_str).collect();
+        let mut summary = trace::summarize_project(events, &defined, &documented, None);
+        keep_expanded(&mut summary.unused, &names.expands);
+        for access in &mut summary.accesses {
+            access.version = versions::find(&self.root, access);
+        }
 
-    // A run that was not hooked proves nothing, so it is neither checked nor saved.
-    let traced = summary.hooked > 0 || (summary.managers > 0 && installs(&args.command));
-    let allow_file = allow
-        .is_some()
-        .then(|| allow_name(args).display().to_string());
-    let check = allow
-        .as_ref()
-        .filter(|_| args.check.is_some() && traced)
-        .map(|allow| {
+        // A run that was not hooked proves nothing, so it is neither checked nor saved.
+        let args = &self.args;
+        let traced = summary.hooked > 0 || (summary.managers > 0 && installs(&args.command));
+        let allow = self.allow.as_ref();
+        let checked = allow.filter(|_| args.check.is_some() && traced);
+        let check = checked.map(|allow| {
             let denied = summary.accesses.iter().filter(|a| !allow.allows(a));
             Check {
                 violations: denied.cloned().collect(),
                 unused_entries: allow.unused_entries(&summary.accesses),
             }
         });
-    let saved = match &mut allow {
-        Some(allow) if args.save.is_some() && traced => {
-            Some(save(allow, &allow_path, &summary.accesses)?)
-        }
-        _ => None,
-    };
-    let needs_review = summary
-        .accesses
-        .iter()
-        .filter(|access| access.unexpected)
-        .filter(|access| !allow.as_ref().is_some_and(|file| file.allows(access)))
-        .cloned()
-        .collect();
+        let needs_review = summary
+            .accesses
+            .iter()
+            .filter(|access| access.unexpected)
+            .filter(|access| !allow.is_some_and(|file| file.allows(access)))
+            .cloned()
+            .collect();
 
-    Ok(TraceData {
-        trace_file: trace_file.display().to_string(),
-        exit_code,
-        needs_review,
-        check,
-        saved,
-        allow_file,
-        traced,
-        summary,
-    })
+        TraceData {
+            trace_file: self.trace_file.display().to_string(),
+            exit_code,
+            needs_review,
+            check,
+            saved: None,
+            allow_file: allow.map(|_| allow_name(args).display().to_string()),
+            traced,
+            stopped_after_seconds: None,
+            summary,
+        }
+    }
+
+    /// The data of a run that ended, saved to the allow file for `--save`.
+    fn finished(&self, exit_code: u8, timed_out: bool) -> Result<TraceData, CliError> {
+        // Being stopped by `--for` is how such a run is meant to end.
+        let exit_code = if timed_out { 0 } else { exit_code };
+        let log = match trace::read_jsonl(&self.trace_file) {
+            Ok(log) => log,
+            Err(error) => return Err(CliError::io("could not read the trace file", error)),
+        };
+        // Env files that the command made count too.
+        let mut data = self.data(&log.events, exit_code, &env_names(&self.root));
+        data.summary.skipped_lines = log.skipped;
+        if timed_out {
+            let limit = self.args.time_limit;
+            data.stopped_after_seconds = limit.map(|limit| limit.as_secs().max(1));
+        }
+        if self.args.save.is_some() && data.traced {
+            let mut allow = self.allow.clone().unwrap_or_default();
+            data.saved = Some(save(&mut allow, &self.allow_path, &data.summary.accesses)?);
+            data.needs_review.retain(|access| !allow.allows(access));
+        }
+        Ok(data)
+    }
 }
 
-/// Runs the command with the hooks in its environment and returns its exit code.
-fn trace_command(ctx: &Context, args: &TraceArgs, trace_file: &Path) -> Result<u8, CliError> {
-    let output = ctx.output;
+/// The command with the hooks in its environment, the hooks, and the native shim.
+fn hooked_command(
+    ctx: &Context,
+    args: &TraceArgs,
+    trace_file: &Path,
+) -> Result<(Command, InstalledHooks, Native), CliError> {
     let lookup = process_env;
     let cache = hooks::cache_dir(&ctx.paths.state, &lookup);
     let root = absolute(&ctx.root)?;
@@ -219,11 +329,8 @@ fn trace_command(ctx: &Context, args: &TraceArgs, trace_file: &Path) -> Result<u
         Ok(installed) => installed,
         Err(error) => return Err(CliError::io("could not write the trace hooks", error)),
     };
-    output.detail(&format!("Node.js hook: {}", installed.node.display()));
-    output.detail(&format!("Python hook: {}", installed.python_dir.display()));
     let exe = std::env::current_exe().ok();
     let native = hooks::find_native(&lookup, exe.as_deref());
-    note_native(output, &native);
     let vars = hooks::child_env(&installed, trace_file, &root, &native, &lookup);
 
     let Some((program, rest)) = args.command.split_first() else {
@@ -231,20 +338,80 @@ fn trace_command(ctx: &Context, args: &TraceArgs, trace_file: &Path) -> Result<u
     };
     let mut command = Command::new(program);
     command.args(rest).current_dir(&ctx.root).envs(vars);
+    Ok((command, installed, native))
+}
+
+/// Runs the command under the hooks. Returns its exit code, and whether `--for` stopped it.
+fn trace_command(ctx: &Context, run: &Run) -> Result<(u8, bool), CliError> {
+    let args = &run.args;
+    let output = ctx.output;
+    let (mut command, installed, native) = hooked_command(ctx, args, &run.trace_file)?;
+    output.detail(&format!("Node.js hook: {}", installed.node.display()));
+    output.detail(&format!("Python hook: {}", installed.python_dir.display()));
+    note_native(output, &native);
+
+    let program = args.command.first().map_or("", String::as_str);
     if args.raw {
         if output.is_json() {
             command.stdout(io::stderr());
         }
-        return child::run(&mut command, program);
+        let exit_code = follow_live(run, output, || child::run(&mut command, program))?;
+        return Ok((exit_code, false));
     }
     // The command reads the project's secrets itself, so they are hidden like `exec` does.
     let scrubber = values::scrub_set(ctx, None, None, &[])?;
-    let finished = if output.is_json() {
-        process::run_streaming_to(&mut command, program, &scrubber, io::stderr())?
+    let stdout: Box<dyn Write + Send> = if output.is_json() {
+        Box::new(io::stderr())
     } else {
-        process::run_streaming(&mut command, program, &scrubber)?
+        Box::new(io::stdout())
     };
-    Ok(finished.exit_code)
+    let stop = args.time_limit.map(|limit| live::Stop::after(Some(limit)));
+    if let Some(stop) = &stop {
+        stop.on_signals()?;
+    }
+    follow_live(run, output, || -> Result<(u8, bool), CliError> {
+        let Some(stop) = &stop else {
+            let finished = process::run_streaming_to(&mut command, program, &scrubber, stdout)?;
+            return Ok((finished.exit_code, false));
+        };
+        let errors = io::stderr();
+        let (finished, timed_out) =
+            live::run_stoppable(&mut command, program, &scrubber, stdout, errors, stop)?;
+        Ok((finished.exit_code, timed_out))
+    })
+}
+
+/// Runs the command, printing with `--live` what it does while it does it.
+fn follow_live<T>(run: &Run, output: Output, command: impl FnOnce() -> T) -> T {
+    if !run.args.live || output.is_quiet() {
+        return command();
+    }
+    let mut feed = print::Feed::new(&run.root, &run.args, run.names.defined.clone());
+    let each = move |events: Vec<TraceEvent>| feed.tell(output, &events);
+    live::follow(run.trace_file.clone(), each, command)
+}
+
+/// Shows what the second trace file does that the first did not, and the other way round.
+fn compare(ctx: &Context, files: &[PathBuf]) -> CommandResult {
+    let [old, new] = files else {
+        return Err(CliError::Usage("--compare takes two trace files".into()));
+    };
+    let names = env_names(&ctx.root);
+    let read = |file: &Path| -> Result<TraceSummary, CliError> {
+        let log = trace::read_jsonl(&ctx.root.join(file)).map_err(|error| {
+            CliError::io(format!("could not read {}", file.display()), error)
+        })?;
+        let defined = names.defined.iter().map(String::as_str).collect();
+        let documented = names.documented.iter().map(String::as_str).collect();
+        Ok(trace::summarize_project(&log.events, &defined, &documented, None))
+    };
+    let found = read(old)?.compare(&read(new)?);
+    if ctx.output.is_json() {
+        ctx.output.json(&found)?;
+    } else {
+        ctx.output.page(&print::compared(&found, &ctx.root));
+    }
+    Ok(ExitStatus::Success)
 }
 
 /// The allow file as named by `--check` or `--save`, or the default one.
@@ -309,6 +476,10 @@ fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliErro
     if nothing_to_check(args, data) {
         return Ok(());
     }
+    if args.unused {
+        output.aside(&print::unused(data));
+        return Ok(());
+    }
     let view = print::View {
         root: ctx.root.clone(),
         trace_file: args.out.display().to_string(),
@@ -316,6 +487,7 @@ fn show(ctx: &Context, args: &TraceArgs, data: &TraceData) -> Result<(), CliErro
         save: suggest(ctx, args, "--save"),
         check: suggest(ctx, args, "--check"),
         verbose: output.is_verbose(),
+        narrowed: args.package.is_some() || args.var.is_some(),
     };
     if output.is_quiet() {
         Output::plain().aside(&print::failures(data, &view));
@@ -352,6 +524,22 @@ fn installs(command: &[String]) -> bool {
         "pnpm" => matches!(verb, Some("install" | "i" | "add" | "rebuild" | "update")),
         "yarn" => matches!(verb, None | Some("install" | "add" | "rebuild" | "up")),
         _ => false,
+    }
+}
+
+/// `10s`, `500ms`, `2m` or a number of seconds.
+fn parse_time(text: &str) -> Result<Duration, String> {
+    let digits = text.find(|c: char| !c.is_ascii_digit());
+    let (number, unit) = text.split_at(digits.unwrap_or(text.len()));
+    let millis = match unit {
+        "" | "s" => 1000,
+        "ms" => 1,
+        "m" => 60_000,
+        _ => return Err("use ms, s or m, as in `10s`".into()),
+    };
+    match number.parse::<u64>() {
+        Ok(number) if number > 0 => Ok(Duration::from_millis(number.saturating_mul(millis))),
+        _ => Err("give a time above zero, as in `10s`".into()),
     }
 }
 
@@ -499,6 +687,17 @@ mod tests {
         let other = ["npm test", "npm run build", "pnpm dev", "node i.js"];
         for line in other {
             assert!(!installs(&command(line)), "{line}");
+        }
+    }
+
+    #[test]
+    fn reads_time_limits() {
+        assert_eq!(parse_time("10s"), Ok(Duration::from_secs(10)));
+        assert_eq!(parse_time("90"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_time("500ms"), Ok(Duration::from_millis(500)));
+        assert_eq!(parse_time("2m"), Ok(Duration::from_secs(120)));
+        for wrong in ["0s", "ten", "1h", ""] {
+            assert!(parse_time(wrong).is_err(), "{wrong}");
         }
     }
 

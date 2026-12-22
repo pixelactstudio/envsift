@@ -8,7 +8,9 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use envsift_core::trace::ReadSummary;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -390,6 +392,56 @@ fn a_check_fails_when_a_package_starts_a_program_with_secrets() {
     assert_eq!(updated.status.code(), Some(1), "{updated:?}");
     let text = String::from_utf8_lossy(&updated.stderr);
     assert!(text.contains("starts sh with secrets"), "{text}");
+}
+
+/// The terminal app drives a run through this: updates while it goes, then the result.
+#[test]
+fn a_live_run_sends_events_output_and_the_result() {
+    use envsift_cli::commands::Context;
+    use envsift_cli::commands::trace::TraceArgs;
+    use envsift_cli::commands::trace::live::{Live, Update};
+    use envsift_cli::config::Paths;
+    use envsift_cli::output::Output;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let app = "console.log(\"up\", typeof process.env.LIVE_PROBE)\nsetInterval(() => {}, 1000)\n";
+    write(&project.path().join("app.mjs"), app);
+    let ctx = Context {
+        output: Output::plain(),
+        paths: Paths {
+            config: home.path().join("config"),
+            state: home.path().join("state"),
+        },
+        root: project.path().to_path_buf(),
+    };
+    let args = TraceArgs::of(vec!["node".to_owned(), "app.mjs".to_owned()]);
+    let mut live = Live::start(&ctx, &args).unwrap();
+
+    let started = Instant::now();
+    let (mut output, mut seen, mut done) = (Vec::new(), false, None);
+    while done.is_none() && started.elapsed() < Duration::from_secs(60) {
+        match live.try_next() {
+            Some(Update::Output(bytes)) => output.extend(bytes),
+            Some(Update::Events(events)) => {
+                seen |= events
+                    .iter()
+                    .any(|event| event.var.as_deref() == Some("LIVE_PROBE"));
+            }
+            Some(Update::Done(data)) => done = Some(data),
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+        // The server never ends by itself: stop it once it said what it had to.
+        if seen && !output.is_empty() {
+            live.stop();
+        }
+    }
+
+    let data = (*done.expect("no result")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&output), "up undefined\n");
+    let probe = |read: &ReadSummary| read.variable == "LIVE_PROBE";
+    assert!(data.summary.reads.iter().any(probe));
+    assert!(live.data().summary.reads.iter().any(probe));
 }
 
 /// Packs the folder `package` for npm to install, and returns the tarball's name.

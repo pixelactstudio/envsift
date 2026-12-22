@@ -6,11 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use envsift_core::trace::{
-    Access, CallerKind, CallerSummary, TraceSummary, is_env_loader, is_sensitive_name,
+    Access, CallerKind, CallerSummary, Comparison, Deed, EventKind, TraceEvent, TraceSummary,
+    is_env_loader, is_sensitive_name, package_matches_name,
 };
 
-use super::{Check, Saved, TraceData};
-use crate::ui::{Callout, Page, Pairs, Text, Tone, dim, location, mark, next_step, strong};
+use super::{Check, Saved, TraceArgs, TraceData};
+use crate::output::Output;
+use crate::ui::{
+    Callout, Column, Page, Pairs, Table, Text, Tone, dim, location, mark, next_step, strong,
+};
 
 /// Names shown per list before "and N more".
 const MAX_NAMES: usize = 8;
@@ -29,6 +33,8 @@ pub struct View {
     pub check: String,
     /// Whether to list what is otherwise only counted.
     pub verbose: bool,
+    /// Whether `--package` or `--var` left out the rest.
+    pub narrowed: bool,
 }
 
 /// `envsift trace <flag> [FILE] -- <command>`, ready to paste.
@@ -61,7 +67,11 @@ fn quote(word: &str) -> String {
 pub fn page(data: &TraceData, view: &View) -> Page {
     let summary = &data.summary;
     let mut page = Page::new();
-    if summary.events == 0 && summary.hooked == 0 {
+    let found = [summary.reads.len(), summary.writes.len()];
+    let started = [summary.enumerations.len(), summary.spawns.len()];
+    if view.narrowed && found == [0, 0] && started == [0, 0] {
+        page.add(Callout::new(Tone::Dim, "Nothing in this run matched"));
+    } else if summary.events == 0 && summary.hooked == 0 {
         let callout = Callout::new(Tone::Dim, "No env access was recorded");
         let detail = "envsift traces Node.js, Python and, on Linux, native programs.";
         page.add(callout.detail(detail));
@@ -69,16 +79,12 @@ pub fn page(data: &TraceData, view: &View) -> Page {
         verdict(data, view, &mut page);
         page.end_section();
         page.line(headline(summary));
-        // 128 + SIGINT: someone stopped a server, which is how those end.
-        if data.exit_code == 130 {
-            page.line(dim("Stopped with Ctrl-C."));
-        } else if data.exit_code != 0 {
-            let code = data.exit_code;
-            let text = format!(" The command failed (exit code {code}): parts may not have run.");
-            page.line(mark(Tone::Warn) + text);
-        }
+        ending(data, &mut page);
         loads(summary, &mut page);
         reads(summary, &mut page);
+        if view.narrowed {
+            first_reads(summary, &view.root, &mut page);
+        }
         page.end_section();
         rest(summary, view.verbose, &mut page);
     }
@@ -91,6 +97,212 @@ pub fn page(data: &TraceData, view: &View) -> Page {
     let report = format!("envsift report --trace {}", quote(trace_file));
     page.line(next_step(&report, "add it to a report"));
     page
+}
+
+/// How the command ended, when that changes what the result means.
+fn ending(data: &TraceData, page: &mut Page) {
+    if let Some(seconds) = data.stopped_after_seconds {
+        page.line(dim(format!("Stopped after {seconds} s, as --for asked.")));
+    } else if data.exit_code == 130 {
+        // 128 + SIGINT: someone stopped a server, which is how those end.
+        page.line(dim("Stopped with Ctrl-C."));
+    } else if data.exit_code != 0 {
+        let code = data.exit_code;
+        let text = format!(" The command failed (exit code {code}): parts may not have run.");
+        page.line(mark(Tone::Warn) + text);
+    }
+}
+
+/// Where each read of a narrowed view happened first.
+fn first_reads(summary: &TraceSummary, root: &Path, page: &mut Page) {
+    let mut table = Table::new([
+        Column::new("Variable"),
+        Column::new("Read by"),
+        Column::new("First at").path(),
+    ]);
+    for read in &summary.reads {
+        let own = matches!(read.caller, CallerKind::App | CallerKind::Package);
+        if let Some(file) = read.file.as_deref().filter(|_| own) {
+            table.row([
+                strong(&read.variable),
+                Text::from(read.by.as_str()),
+                place(root, file, read.line),
+            ]);
+        }
+    }
+    if !table.is_empty() {
+        page.section("Where", "");
+        page.add(table);
+    }
+}
+
+fn place(root: &Path, file: &str, line: Option<u32>) -> Text {
+    match line {
+        Some(line) => location(root, file, line as usize),
+        None => Text::from(file),
+    }
+}
+
+/// Every variable of the env files that nothing read, for `--unused`.
+pub fn unused(data: &TraceData) -> Page {
+    let summary = &data.summary;
+    let mut page = Page::new();
+    if !data.traced {
+        let text = " Nothing was traced, so no variable can be called unused.";
+        page.line(mark(Tone::Warn) + text);
+    } else if let Some(by) = &summary.read_all {
+        page.line(reads_all(by));
+    } else if summary.unused.is_empty() {
+        let text = " Every variable of your env files was read.";
+        page.line(mark(Tone::Good) + text);
+    } else {
+        let count = plural(summary.unused.len(), "variable", "variables");
+        page.section("Never read in this run", &count);
+        for name in &summary.unused {
+            page.line(name.as_str());
+        }
+    }
+    page
+}
+
+fn reads_all(by: &str) -> String {
+    let by = if by == "app" { "your code" } else { by };
+    format!("Which variables go unused cannot be seen: {by} reads them all at once.")
+}
+
+/// What `--compare` found.
+pub fn compared(found: &Comparison, root: &Path) -> Page {
+    let mut page = Page::new();
+    if found.added.is_empty() && found.removed.is_empty() {
+        page.line(mark(Tone::Good) + " Both traces did the same.");
+        return page;
+    }
+    let sides = [
+        ("New in the second trace", &found.added),
+        ("Only in the first trace", &found.removed),
+    ];
+    for (title, deeds) in sides {
+        if deeds.is_empty() {
+            continue;
+        }
+        let mut table = Table::new([
+            Column::new("By"),
+            Column::new("Did"),
+            Column::new("First at").path().optional(),
+        ]);
+        for deed in deeds {
+            let file = deed.file.as_deref();
+            let at = file.map_or_else(|| Text::from(""), |file| place(root, file, deed.line));
+            table.row([strong(&deed.by), Text::from(did(deed)), at]);
+        }
+        page.section(title, "");
+        page.add(table);
+    }
+    page
+}
+
+fn did(deed: &Deed) -> String {
+    let name = deed.name.as_deref().unwrap_or_default();
+    match deed.kind {
+        EventKind::Enumerate => "lists every variable".to_owned(),
+        EventKind::Spawn => format!("starts {name}"),
+        EventKind::Load => format!("loads {name}"),
+        _ => format!("reads {name}"),
+    }
+}
+
+/// What `--live` prints: each env file loaded, and each read, listing and started program of
+/// the app and its packages, the first time.
+pub struct Feed {
+    root: PathBuf,
+    package: Option<String>,
+    variable: Option<String>,
+    /// The names in the env files.
+    own: BTreeSet<String>,
+    told: BTreeSet<String>,
+    listed: BTreeSet<String>,
+}
+
+impl Feed {
+    pub fn new(root: &Path, args: &TraceArgs, own: BTreeSet<String>) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            package: args.package.clone(),
+            variable: args.var.clone(),
+            own,
+            told: BTreeSet::new(),
+            listed: BTreeSet::new(),
+        }
+    }
+
+    /// Prints what is new in `events`, to standard error.
+    pub fn tell(&mut self, output: Output, events: &[TraceEvent]) {
+        let page = self.news(events);
+        if !page.is_empty() {
+            output.aside(&page);
+        }
+    }
+
+    fn news(&mut self, events: &[TraceEvent]) -> Page {
+        let mut page = Page::new();
+        for event in events {
+            if let Some(line) = self.line(event) {
+                page.line(line);
+            }
+        }
+        page
+    }
+
+    fn line(&mut self, event: &TraceEvent) -> Option<Text> {
+        let by = event.by.as_str();
+        let caller = CallerKind::classify(by, event.runtime, event.file.as_deref());
+        let left_out = self.package.as_deref().is_some_and(|package| package != by);
+        if left_out || !matches!(caller, CallerKind::App | CallerKind::Package) {
+            return None;
+        }
+        let package = caller == CallerKind::Package;
+        let (said, warn) = match event.kind {
+            EventKind::Load => (format!("loads {}", event.file.as_deref()?), false),
+            EventKind::Read => {
+                let name = event.var.as_deref()?;
+                let secret = is_sensitive_name(name);
+                let asked = self.variable.as_deref().is_none_or(|wanted| wanted == name);
+                let expected = is_env_loader(by) || self.listed.contains(by);
+                if !asked || expected || !(secret || self.own.contains(name)) {
+                    return None;
+                }
+                let odd = secret && !package_matches_name(by, name);
+                (format!("reads {name}"), package && odd)
+            }
+            EventKind::Enumerate => {
+                self.listed.insert(by.to_owned());
+                let warn = package && !is_env_loader(by);
+                ("lists every variable".to_owned(), warn)
+            }
+            EventKind::Spawn => {
+                let program = event.program.as_deref()?;
+                let secret = |key: &String| is_sensitive_name(key) && !package_matches_name(by, key);
+                let warn = package && event.keys.iter().any(secret);
+                (format!("starts {program}"), warn)
+            }
+            _ => return None,
+        };
+        if !self.told.insert(format!("{by} {said}")) {
+            return None;
+        }
+        let tone = if warn { Tone::Warn } else { Tone::Dim };
+        let mut line = dim("envsift ") + mark(tone) + " " + strong(by) + format!(" {said}");
+        // The file of a load is the env file; `from` is the code that read it.
+        let file = match event.kind {
+            EventKind::Load => event.from.as_deref(),
+            _ => event.file.as_deref(),
+        };
+        if let Some(file) = file {
+            line += "  ";
+            line += place(&self.root, file, event.line);
+        }
+        Some(line)
+    }
 }
 
 /// The part that `--quiet` still shows: what failed a check.
@@ -186,10 +398,7 @@ fn entries(accesses: &[Access], root: &Path) -> Vec<Text> {
             .find_map(|a| Some((a.file.as_deref()?, a.line)));
         if let Some((file, line)) = found {
             entry += "\n  ";
-            entry += match line {
-                Some(line) => location(root, file, line as usize),
-                None => Text::from(file),
-            };
+            entry += place(root, file, line);
         }
         entries.push(entry);
     }
@@ -327,10 +536,7 @@ fn rest(summary: &TraceSummary, verbose: bool, page: &mut Page) {
     }
     let read_all = summary.read_all.as_deref();
     if let Some(by) = read_all.filter(|_| !summary.loads.is_empty()) {
-        let by = if by == "app" { "your code" } else { by };
-        page.line(format!(
-            "Which variables go unused cannot be seen: {by} reads them all at once."
-        ));
+        page.line(reads_all(by));
     }
     let hidden = noise_names(summary).len();
     if hidden > 0 {
@@ -427,6 +633,7 @@ mod tests {
             saved: None,
             allow_file: None,
             traced: summary.hooked > 0,
+            stopped_after_seconds: None,
             summary,
         }
     }
@@ -439,6 +646,7 @@ mod tests {
             save: "envsift trace --save -- node app.js".to_owned(),
             check: "envsift trace --check -- node app.js".to_owned(),
             verbose: false,
+            narrowed: false,
         }
     }
 
@@ -548,6 +756,68 @@ mod tests {
         let text = page(&data, &verbose).to_plain(80);
         assert!(text.contains("Programs started"), "{text}");
         assert!(text.contains("  fake-pkg  sh"), "{text}");
+    }
+
+    #[test]
+    fn tells_each_fact_once_while_running() {
+        let own = BTreeSet::from(["PORT".to_owned()]);
+        let mut feed = Feed::new(Path::new("."), &TraceArgs::of(Vec::new()), own);
+        let events = [
+            r#"{"t":"load","by":"dotenv","file":".env","keys":["PORT"],"runtime":"node"}"#,
+            r#"{"t":"read","var":"PORT","by":"dotenv","runtime":"node"}"#,
+            r#"{"t":"read","var":"PORT","by":"app","runtime":"node"}"#,
+            r#"{"t":"read","var":"PORT","by":"app","runtime":"node"}"#,
+            r#"{"t":"read","var":"LANG","by":"app","runtime":"node"}"#,
+            r#"{"t":"read","var":"API_TOKEN","by":"fake-pkg","runtime":"node",
+                "file":"node_modules/fake-pkg/index.js","line":3}"#,
+            r#"{"t":"enumerate","by":"debug","runtime":"node"}"#,
+            r#"{"t":"read","var":"API_TOKEN","by":"debug","runtime":"node"}"#,
+        ];
+        let text = feed.news(&events.map(event)).to_plain(120);
+        let expected = "envsift • dotenv loads .env\n\
+                        envsift • app reads PORT\n\
+                        envsift ! fake-pkg reads API_TOKEN  node_modules/fake-pkg/index.js:3\n\
+                        envsift ! debug lists every variable\n";
+        assert_eq!(text, expected);
+        assert!(feed.news(&events.map(event)).is_empty());
+    }
+
+    #[test]
+    fn narrows_the_page_to_where_reads_happened() {
+        let mut data = data(&sample(), &[]);
+        data.summary.narrow(Some("fake-pkg"), None);
+        let narrowed = View {
+            narrowed: true,
+            ..view()
+        };
+        let text = page(&data, &narrowed).to_plain(80);
+        assert!(text.contains("Where"), "{text}");
+        assert!(text.contains("node_modules/fake-pkg/index.js:3"), "{text}");
+        data.summary.narrow(Some("nobody"), None);
+        let text = page(&data, &narrowed).to_plain(80);
+        assert!(text.contains("Nothing in this run matched"), "{text}");
+    }
+
+    #[test]
+    fn lists_every_unused_variable() {
+        let text = unused(&data(&sample(), &["PORT", "OLD_ONE"])).to_plain(80);
+        assert!(text.contains("Never read in this run"), "{text}");
+        assert!(text.contains("OLD_ONE"), "{text}");
+        assert!(!text.contains("PORT"), "{text}");
+        let text = unused(&data(&sample(), &["PORT"])).to_plain(80);
+        assert!(text.contains("Every variable"), "{text}");
+    }
+
+    #[test]
+    fn shows_what_a_second_trace_does_anew() {
+        let old = data(&sample()[..1], &[]).summary;
+        let new = data(&sample(), &[]).summary;
+        let text = compared(&old.compare(&new), Path::new(".")).to_plain(100);
+        assert!(text.contains("New in the second trace"), "{text}");
+        assert!(text.contains("reads API_TOKEN"), "{text}");
+        assert!(!text.contains("Only in the first trace"), "{text}");
+        let text = compared(&new.compare(&new), Path::new(".")).to_plain(100);
+        assert!(text.contains("Both traces did the same."), "{text}");
     }
 
     #[test]
