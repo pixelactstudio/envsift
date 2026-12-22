@@ -17,6 +17,7 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, resolve, write_private};
@@ -80,6 +81,7 @@ struct OpenReport {
 
 /// Runs `envsift open`.
 pub fn run(ctx: &Context, args: &OpenArgs) -> CommandResult {
+    refuse_agents("show decrypted values")?;
     let payload = load_payload(ctx, &args.input)?;
     let signature = match &payload.header {
         Some(header) => check_header(ctx, header, &payload.age)?,

@@ -221,7 +221,7 @@ fn an_mcp_session_never_reveals_values() {
     let refused = session.call("run_with_env", production);
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(
-        text(&refused).contains("envsift agent grant production"),
+        text(&refused).contains("envsift agent approve"),
         "{refused}"
     );
 

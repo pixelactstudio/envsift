@@ -33,7 +33,8 @@ const INVALID_PARAMS: i64 = -32_602;
 const INSTRUCTIONS: &str = "EnvSift keeps this project's secret values away from you. Use \
     env_describe to see variable names and value shapes, env_missing to find variables the code \
     uses but nobody defined, run_with_env to run a command with the values (output is scrubbed), \
-    and request_value to ask the user for a value you never see. Do not read .env files.";
+    and request_value to ask the user for a value you never see. Do not read .env files. Live keys \
+    and protected environments need a person's approval; only a person can give it.";
 
 /// A JSON-RPC error answer.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,7 +1,8 @@
 //! Audit log of agent runs: `<state>/agent-log.jsonl`, one JSON object per line.
 //!
-//! Entries hold names only: the environment, the variable names, the program (argv[0]) and the
-//! exit code. Never values, never the rest of the command line.
+//! Entries hold names only: the environment, the variable names, the command line with secrets
+//! replaced, and the exit code. Never values. When the file gets large, it moves to
+//! `agent-log.old.jsonl` and a new one starts.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -10,10 +11,17 @@ use std::path::{Path, PathBuf};
 use envsift_core::time::{iso_from_unix, now_unix};
 use serde::{Deserialize, Serialize};
 
+use super::display::shorten;
 use crate::error::CliError;
 
 /// File name of the audit log inside the state directory.
 pub const FILE: &str = "agent-log.jsonl";
+/// Where older entries go.
+const OLD_FILE: &str = "agent-log.old.jsonl";
+/// Size after which a new file starts.
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Longest command line kept.
+const MAX_COMMAND_LINE: usize = 500;
 
 /// What happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +46,20 @@ impl Outcome {
     }
 }
 
+/// Why a command got the values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Approval {
+    /// The policy allows it without asking.
+    Policy,
+    /// A grant was active.
+    Grant,
+    /// A person approved this run.
+    Person,
+    /// A CI job or server, where nobody is there to ask.
+    Unattended,
+}
+
 /// One line of the audit log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,16 +76,29 @@ pub struct Entry {
     pub variables: Vec<String>,
     /// The program (argv[0]).
     pub command: String,
+    /// The whole command line, with secrets replaced.
+    #[serde(default)]
+    pub command_line: String,
+    /// Who started it, for example `Claude Code`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     /// What happened.
     pub outcome: Outcome,
+    /// Why it was allowed, when it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
     /// Exit code of the command, when it ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<u8>,
+    /// How many secrets were replaced in its output.
+    #[serde(default)]
+    pub hidden: usize,
 }
 
 impl Entry {
-    /// An entry stamped with the current time, without variables or exit code.
-    pub fn new(via: &str, root: &Path, env: &str, command: &str, outcome: Outcome) -> Self {
+    /// An entry stamped with the current time, without variables or exit code. `command_line` has
+    /// its secrets replaced already (see [`super::display::command_line`]).
+    pub fn new(via: &str, root: &Path, env: &str, program: &str, command_line: &str) -> Self {
         let project = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         Self {
             time: iso_from_unix(now_unix()),
@@ -71,9 +106,13 @@ impl Entry {
             project: project.to_string_lossy().into_owned(),
             env: env.to_owned(),
             variables: Vec::new(),
-            command: command.to_owned(),
-            outcome,
+            command: program.to_owned(),
+            command_line: shorten(command_line, MAX_COMMAND_LINE),
+            caller: None,
+            outcome: Outcome::NotGranted,
+            approval: None,
             exit_code: None,
+            hidden: 0,
         }
     }
 }
@@ -88,6 +127,9 @@ pub fn append(state: &Path, entry: &Entry) -> Result<(), CliError> {
     let path = path(state);
     let context = || format!("writing {}", path.display());
     fs::create_dir_all(state).map_err(|error| CliError::io(context(), error))?;
+    if fs::metadata(&path).is_ok_and(|file| file.len() > MAX_BYTES) {
+        fs::rename(&path, state.join(OLD_FILE)).map_err(|error| CliError::io(context(), error))?;
+    }
     let mut line = serde_json::to_string(entry)?;
     line.push('\n');
     let mut options = OpenOptions::new();
@@ -130,8 +172,12 @@ mod tests {
             env: "development".into(),
             variables: vec!["API_TOKEN".into()],
             command: command.into(),
+            command_line: format!("{command} --flag"),
+            caller: Some("Codex".into()),
             outcome,
+            approval: exit_code.map(|_| Approval::Policy),
             exit_code,
+            hidden: 2,
         }
     }
 
@@ -150,5 +196,28 @@ mod tests {
         assert_eq!(read(&dir).unwrap(), [first, second]);
         assert!(text.contains("\"outcome\":\"not-granted\""), "{text}");
         assert!(text.contains("\"exitCode\":0"), "{text}");
+    }
+
+    #[test]
+    fn reads_entries_of_older_versions() {
+        let state = tempfile::tempdir().unwrap();
+        let line = r#"{"time":"2026-12-09T10:00:00Z","via":"exec","project":"/work/app","env":"development","variables":["A"],"command":"npm","outcome":"ran","exitCode":0}"#;
+        fs::write(path(state.path()), format!("{line}\n")).unwrap();
+        let entries = read(state.path()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].command.as_str(), entries[0].hidden), ("npm", 0));
+    }
+
+    #[test]
+    fn starts_a_new_file_when_the_log_is_large() {
+        let state = tempfile::tempdir().unwrap();
+        let old = "x".repeat(usize::try_from(MAX_BYTES).unwrap() + 1);
+        fs::write(path(state.path()), &old).unwrap();
+        append(state.path(), &entry("npm", Outcome::Ran, Some(0))).unwrap();
+        assert_eq!(read(state.path()).unwrap().len(), 1);
+        assert_eq!(
+            fs::read_to_string(state.path().join(OLD_FILE)).unwrap(),
+            old
+        );
     }
 }

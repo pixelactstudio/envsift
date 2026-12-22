@@ -1,8 +1,8 @@
 //! `envsift mask`: run a command and replace secret values in its output.
 //!
-//! Hidden values: every value in the project's env files, every team environment the user can
-//! decrypt, and the variables of envsift's own environment whose name or value looks secret.
-//! The command runs with the environment it would get anyway; only its output changes.
+//! Hidden: the secrets in every env file of the repository, in every team environment the user can
+//! decrypt, and in envsift's own environment. Configuration stays readable. The command runs with
+//! the environment it would get anyway; only its output changes.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -30,18 +30,13 @@ pub fn run(ctx: &Context, args: &MaskArgs) -> CommandResult {
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let pairs = values::mask_pairs(ctx, args.identity.as_deref())?;
-    let scrubber = values::scrubber(
-        pairs
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-    )?;
+    let scrubber = values::scrub_set(ctx, args.identity.as_deref(), None, &[])?;
     ctx.output.detail(&format!(
         "Hiding the values of {} variables",
         scrubber.names().len()
     ));
     let mut command = Command::new(program);
     command.args(rest).current_dir(&ctx.root);
-    let code = process::run_streaming(&mut command, program, &scrubber)?;
-    Ok(ExitStatus::Code(code))
+    let finished = process::run_streaming(&mut command, program, &scrubber)?;
+    Ok(ExitStatus::Code(finished.exit_code))
 }
