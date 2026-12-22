@@ -20,10 +20,12 @@ export const Route = createFileRoute("/agents")({
 })
 
 // Everything here is in docs/agents.md, and the output is what the CLI prints.
+// The fake key is cut short.
 const RUN = [
   "$ envsift exec -- ./migrate.sh",
   "Fake keys: STRIPE_SECRET_KEY. Real values: DATABASE_URL.",
   "Connecting to [DATABASE_URL]",
+  "Stripe key sk_test_VuQa…",
   "Listening on port 3000",
 ]
 
@@ -162,7 +164,7 @@ function AgentsPage() {
           </ul>
           <Terminal
             lines={RUN}
-            caption="The database address is real and the Stripe key a fake. Whoever reads the output sees names."
+            caption="The script got the real database address and a fake Stripe key. Whoever reads the output sees neither secret."
           />
         </Section>
 
@@ -190,8 +192,9 @@ function AgentsPage() {
             </li>
             <li>
               A program that ignores proxy settings sends the fake, and the
-              service refuses it. Nothing leaks. <Code>fake = false</Code> gives
-              such a command the real key.
+              service refuses it. Nothing leaks. To give such a command the real
+              key, set <Code>fake = false</Code> and run{" "}
+              <Code>envsift agent trust</Code>.
             </li>
             <li>
               Your own commands get real values. For an agent that EnvSift does

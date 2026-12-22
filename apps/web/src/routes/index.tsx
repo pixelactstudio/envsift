@@ -30,11 +30,13 @@ export const Route = createFileRoute("/")({
   component: HomePage,
 })
 
-// What `envsift exec` prints when a script writes out what it was given.
+// What `envsift exec` prints when a script writes out what it was given. The
+// fake key is cut short.
 const RUN = [
   "$ envsift exec -- ./migrate.sh",
   "Fake keys: STRIPE_SECRET_KEY. Real values: DATABASE_URL.",
   "Connecting to [DATABASE_URL]",
+  "Stripe key sk_test_VuQa…",
   "Listening on port 3000",
 ]
 
@@ -85,7 +87,7 @@ function HomePage() {
         </div>
         <Terminal
           lines={RUN}
-          caption="The database address is real, the Stripe key a fake. An agent reading this sees names."
+          caption="The script got the real database address and a fake Stripe key. An agent reading this sees neither secret."
         />
       </section>
 
