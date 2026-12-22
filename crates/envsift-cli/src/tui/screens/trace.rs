@@ -4,12 +4,12 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use envsift_core::trace::{Access, CallerKind, ReadSummary};
+use envsift_core::trace::{Access, CallerKind, ReadSummary, Runtime};
 use ratatui_core::layout::Rect;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 
 use super::{search_line, split, step_for};
-use crate::commands::trace::{DEFAULT_ALLOW_FILE, TraceData, deeds};
+use crate::commands::trace::{DEFAULT_ALLOW_FILE, TraceData, deeds, why_unseen};
 use crate::error::CliError;
 use crate::tui::app::{Action, Effect};
 use crate::tui::fuzzy;
@@ -243,6 +243,10 @@ impl Trace {
                 });
             }
             KeyCode::Char('w') if self.can_allow() => return self.allow(),
+            KeyCode::Char('w') if !is_running && self.is_partly_unseen() => {
+                let text = "Part of the run could not be seen, so it cannot be saved as allowed.";
+                return Some(Action::Notice(text));
+            }
             KeyCode::Enter | KeyCode::Char('o') => return self.open(),
             _ => {}
         }
@@ -274,10 +278,17 @@ impl Trace {
         self.has_details = true;
     }
 
-    /// Whether the run is over and packages did something that nobody allowed.
+    /// Whether the run is over and packages did something that nobody allowed. A run with a part
+    /// that was not seen is not saved.
     fn can_allow(&self) -> bool {
         let data = self.data.as_ref();
-        !self.is_running() && data.is_some_and(|data| !data.needs_review.is_empty())
+        let has_news = data.is_some_and(|data| !data.needs_review.is_empty());
+        has_news && !self.is_running() && !self.is_partly_unseen()
+    }
+
+    fn is_partly_unseen(&self) -> bool {
+        let data = self.data.as_ref();
+        data.is_some_and(|data| !data.summary.unseen.is_empty())
     }
 
     fn allow(&self) -> Option<Action> {
@@ -429,21 +440,37 @@ impl Trace {
         if !files.is_empty() {
             lines.push((dim("Loaded ") + files).shorten(width));
         }
-        lines.extend(self.verdict(data).wrap(width));
+        for text in self.verdict(data) {
+            lines.extend(text.wrap(width));
+        }
         lines
     }
 
-    /// What the run says about packages.
-    fn verdict(&self, data: &TraceData) -> Text {
+    /// What the run says about packages, and which code was not seen.
+    fn verdict(&self, data: &TraceData) -> Vec<Text> {
+        let is_running = self.is_running();
+        // Deno tells what it read a little later, so only the end shows that it did not.
+        let unseen = data.summary.unseen.iter();
+        let unseen = unseen.filter(|runtime| !is_running || **runtime == Runtime::Bun);
+        let mut lines: Vec<Text> = unseen
+            .map(|runtime| {
+                let (what, why) = why_unseen(*runtime);
+                warn("! ") + strong(what) + ". " + marked(why)
+            })
+            .collect();
+        // Nothing may look like a clean result next to it.
+        if !lines.is_empty() && data.needs_review.is_empty() {
+            return lines;
+        }
         let packages = self.rows.iter();
         let packages = packages.filter(|row| matches!(row, Row::Package(_)));
         let is_filtered = !self.query.is_empty();
-        match (data.traced, self.is_running()) {
-            (false, true) => dim("Waiting for a Node.js or Python program to start."),
+        lines.push(match (data.traced, is_running) {
+            (false, true) => dim("Waiting for a Node.js, Python or Deno program to start."),
             (false, false) => {
                 warn("! ")
-                    + "Nothing was traced. It has to start a Node.js or Python program besides \
-                       the package manager."
+                    + "Nothing was traced. It has to start a Node.js, Python or Deno program \
+                       besides the package manager."
             }
             (true, _) if !data.needs_review.is_empty() => {
                 let count = if is_filtered {
@@ -458,7 +485,8 @@ impl Trace {
                 good("✓ ") + "Packages did only what you allowed."
             }
             (true, false) => good("✓ ") + "No package read a secret it should not need.",
-        }
+        });
+        lines
     }
 }
 
@@ -478,7 +506,7 @@ fn introduction(width: usize) -> Vec<Text> {
         strong("See who reads your env variables while a command runs"),
     ];
     let about = "Which env files it loads, which variables your code and each package read, and \
-                 which packages can see your secrets. It works with Node.js and Python.";
+                 which packages can see your secrets. It works with Node.js, Python and Deno.";
     lines.extend(dim(about).wrap(width));
     lines.push(Text::new());
     lines.push(accent("↵") + " choose a command");

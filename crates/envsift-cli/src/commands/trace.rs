@@ -34,7 +34,7 @@ use serde::Serialize;
 use self::allow::AllowFile;
 pub use self::allow::DEFAULT_ALLOW_FILE;
 use self::hooks::{InstalledHooks, Native};
-pub use self::print::deeds;
+pub use self::print::{deeds, why_unseen};
 
 use super::{CommandResult, Context};
 

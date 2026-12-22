@@ -94,19 +94,24 @@ pub fn page(data: &TraceData, view: &View) -> Page {
     page
 }
 
+/// What a runtime did that was not watched, and why.
+pub fn why_unseen(runtime: Runtime) -> (&'static str, &'static str) {
+    match runtime {
+        Runtime::Bun => (
+            "Bun ran code that envsift cannot see",
+            "`Bun.env` cannot be watched. Run that code with Node.js to trace it.",
+        ),
+        _ => (
+            "Deno ran and told nothing about what it read",
+            "Deno 2.5 or later records it, except on Windows.",
+        ),
+    }
+}
+
 /// Code that ran without being watched.
 fn unseen(runtimes: &[Runtime], page: &mut Page) {
     for runtime in runtimes {
-        let (title, why) = match runtime {
-            Runtime::Bun => (
-                "Bun ran code that envsift cannot see",
-                "`Bun.env` cannot be watched. Run that code with Node.js to trace it.",
-            ),
-            _ => (
-                "Deno ran and told nothing about what it read",
-                "Deno 2.5 or later records it, except on Windows.",
-            ),
-        };
+        let (title, why) = why_unseen(*runtime);
         let callout = Callout::new(Tone::Warn, title);
         let callout = callout.detail("Nothing here shows what it did with your secrets.");
         page.add(callout.detail(why));

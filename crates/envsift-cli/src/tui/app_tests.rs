@@ -903,6 +903,44 @@ fn what_packages_did_can_be_allowed() {
 }
 
 #[test]
+fn a_run_with_code_that_was_not_seen_is_not_clean() {
+    let partly = || {
+        let mut data = traced();
+        data.summary.unseen = vec![Runtime::Deno, Runtime::Bun];
+        data
+    };
+    let mut driver = trace_running();
+    driver.receive(Msg::Trace(trace::News::Data(partly())));
+    let screen = driver.screen();
+    assert!(screen.contains("! Bun ran code"), "{screen}");
+    // It may still tell what it read.
+    assert!(!screen.contains("Deno ran"), "{screen}");
+
+    driver.receive(Msg::Trace(trace::News::Ended(Ok(partly()))));
+    let screen = driver.screen();
+    assert!(screen.contains("! Deno ran and told nothing"), "{screen}");
+    assert!(screen.contains("1 package can see secrets"), "{screen}");
+    // A run that says only a part is not a list of what is allowed.
+    assert!(!screen.contains("save as allowed"), "{screen}");
+    assert_eq!(driver.keys("w"), None);
+    assert!(driver.screen().contains("cannot be saved as allowed"));
+
+    for (allow_file, traced) in [(None, true), (Some(String::new()), true), (None, false)] {
+        let mut data = partly();
+        data.needs_review.clear();
+        data.allow_file = allow_file;
+        data.traced = traced;
+        driver.receive(Msg::Trace(trace::News::Ended(Ok(data))));
+        let screen = driver.screen();
+        assert!(screen.contains("! Bun ran code"), "{screen}");
+        let claims = ["No package read", "did only what", "Nothing was traced"];
+        for claim in claims {
+            assert!(!screen.contains(claim), "{claim}: {screen}");
+        }
+    }
+}
+
+#[test]
 fn a_command_that_cannot_start_is_an_error() {
     let mut driver = driver();
     driver.keys("4");
