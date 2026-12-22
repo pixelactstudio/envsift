@@ -310,6 +310,8 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
     for variable in &mut found {
         let need = needs.get(&variable.name);
         variable.required = need.is_some_and(|need| need.required);
+        // An empty line in an env file would take the place of a default.
+        variable.documented |= need.is_some_and(|need| !need.required);
     }
     found
 }

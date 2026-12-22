@@ -104,7 +104,7 @@ fn render_variables(text: &mut String, outcome: &CheckOutcome) {
     let names = outcome.variables.iter().filter(|it| it.documented);
     let documented: Vec<String> = names.map(|variable| variable.name.clone()).collect();
     if missing.is_empty() {
-        let _ = writeln!(text, "✓ Every new variable is in an example file.");
+        let _ = writeln!(text, "✓ No new variable is missing in an example file.");
     } else {
         let title = match missing.len() {
             1 => "✗ 1 new variable is in no example file:".to_owned(),
@@ -138,7 +138,8 @@ fn render_variables(text: &mut String, outcome: &CheckOutcome) {
     if !documented.is_empty() {
         let _ = writeln!(
             text,
-            "\n<details><summary>New variables already documented ({})</summary>\n\n{}\n\n\
+            "\n<details><summary>New variables already documented, or optional ({})\
+             </summary>\n\n{}\n\n\
              </details>",
             documented.len(),
             code_list(&documented)
@@ -246,8 +247,9 @@ mod tests {
         assert_eq!(
             text,
             "<!-- envsift-check -->\n## EnvSift check\n\n\
-             ✓ Every new variable is in an example file.\n\n\
-             <details><summary>New variables already documented (1)</summary>\n\n`PORT`\n\n\
+             ✓ No new variable is missing in an example file.\n\n\
+             <details><summary>New variables already documented, or optional (1)</summary>\
+             \n\n`PORT`\n\n\
              </details>\n\n\
              <sub>Compared 3 files with `abc1234`. Names only, no values. \
              [EnvSift](https://envsift.damnlabs.com)</sub>\n"
@@ -278,7 +280,7 @@ mod tests {
         assert!(text.contains(row), "{text}");
         assert!(text.contains("| ✗ vercel (production) | `STRIPE_KEY` | - |"));
         assert!(text.contains("\n! fly: set FLY_API_TOKEN\n"));
-        assert!(text.contains("New variables already documented (1)"));
+        assert!(text.contains("already documented, or optional (1)"));
     }
 
     #[test]

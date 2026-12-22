@@ -118,7 +118,7 @@ fn passes_once_the_example_lists_them() {
         "DATABASE_URL=\nSTRIPE_KEY=\nPAYMENTS_URL=\n",
     );
     let out = stdout(project.envsift().args(["check", "--base", "main"]), 0);
-    let title = "✓ 2 new variables, all in an example file";
+    let title = "✓ 2 new variables, none is missing";
     assert!(out.contains(title), "{out}");
 }
 

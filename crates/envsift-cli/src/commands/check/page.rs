@@ -52,7 +52,7 @@ fn variables(outcome: &CheckOutcome, root: &Path, page: &mut Page) {
     if missing.is_empty() {
         let title = match documented {
             0 => "No new variables".to_owned(),
-            count => format!("{}, all in an example file", plural(count, "new variable")),
+            count => format!("{}, none is missing", plural(count, "new variable")),
         };
         page.add(Callout::new(Tone::Good, &title));
         return;
@@ -92,7 +92,9 @@ fn variables(outcome: &CheckOutcome, root: &Path, page: &mut Page) {
     }
     if documented > 0 {
         let count = plural(documented, "new variable");
-        table.footer(dim(format!("{count} more in an example file already")));
+        table.footer(dim(format!(
+            "{count} more in an example file already, or optional"
+        )));
     }
     page.add(table);
 }

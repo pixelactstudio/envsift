@@ -164,9 +164,10 @@ anything: `envsift scan 'STRIPE_*'`.
 | `--app <NAME\|DIR>` | Only one app, by package name or folder. Inside an app this is the default. |
 
 Variables that the system, a platform or a tool sets, such as `NODE_ENV` or `VERCEL_URL`, are never
-missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, that
-appears anywhere in the code, or whose env file only goes to containers (`env_file` in a Compose
-file) is never unused.
+missing or undocumented. A name that a schema calls optional or gives a default is not undocumented
+either: an empty line for it in an env file would take the place of the default. A name that a
+library may read by itself, such as `AWS_REGION`, that appears anywhere in the code, or whose env
+file only goes to containers (`env_file` in a Compose file) is never unused.
 
 Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
@@ -1022,7 +1023,7 @@ pull request's base branch, or `origin`'s default branch) and reports:
 - variables that code starts to read and that no example file (`.env.example`, `.env.schema`) or
   team file lists, with the example file they belong in and whether the app stops without them. In a
   repository with several apps that is the file of the app that reads them. A variable that moved
-  to another file is not new.
+  to another file is not new, and one that a schema calls optional or gives a default can stay out.
 - names in example files that lost their last reader, or were added without one. They are a warning
   and do not fail the check.
 - new variables that `turbo.json` does not list for an app that reads them, as a warning.
