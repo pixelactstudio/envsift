@@ -13,7 +13,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anstream::eprintln;
 use clap::Args;
 use envsift_core::trace::{self, TraceSummary};
 use serde::Serialize;
@@ -99,10 +98,10 @@ pub fn run(ctx: &Context, args: &TraceArgs) -> CommandResult {
             summary: &summary,
         };
         output.json(&report)?;
-    } else if !output.is_quiet() {
+    } else {
         let shown = args.out.display().to_string();
         for line in print::render(&summary, &shown) {
-            eprintln!("{line}");
+            output.note(&line);
         }
     }
 

@@ -13,35 +13,40 @@ pub mod output;
 pub mod report_page;
 pub mod share;
 pub mod telemetry;
+pub mod ui;
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use clap::Parser;
+use clap::FromArgMatches;
+use clap::error::ErrorKind;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, GlobalArgs, help};
 use crate::commands::Context;
 use crate::config::{Paths, process_env};
-use crate::error::EXIT_USAGE;
+use crate::error::{CliError, EXIT_OK};
 use crate::output::Output;
 use crate::telemetry::{CommandEvent, EXIT_WAIT, Endpoint, HttpTransport};
 
 /// Parses the arguments, runs the command, records telemetry and returns the exit code.
 pub fn run() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    // Read before parsing, so that help and usage errors follow them too.
+    if has_flag(&args, "--no-color") {
+        anstream::ColorChoice::Never.write_global();
+    }
+    let cli = match parse(&args) {
         Ok(cli) => cli,
-        Err(error) => {
-            let _printed = error.print();
-            let code = u8::try_from(error.exit_code()).unwrap_or(EXIT_USAGE);
-            return ExitCode::from(code);
-        }
+        Err(error) => return ExitCode::from(explain_and_stop(&error, &args)),
     };
     let output = Output::from_args(&cli.global);
+    ui::prompt::apply_theme();
     let paths = match Paths::resolve(&process_env) {
         Ok(paths) => paths,
         Err(error) => {
-            output.error(&error.to_string());
+            output.failure(&error);
             return ExitCode::from(error.exit_code());
         }
     };
@@ -54,10 +59,11 @@ pub fn run() -> ExitCode {
     };
 
     let started = Instant::now();
-    let result = commands::dispatch(&cli.command, &ctx);
+    let result = check_folder(cli.global.directory.as_deref())
+        .and_then(|()| commands::dispatch(&cli.command, &ctx));
     let event = CommandEvent {
         command: cli.command.name(),
-        error_kind: result.as_ref().err().map(error::CliError::kind),
+        error_kind: result.as_ref().err().map(CliError::kind),
         duration: started.elapsed(),
     };
     let pending = telemetry::record(
@@ -69,10 +75,14 @@ pub fn run() -> ExitCode {
         |notice| output.warn(notice),
     );
 
+    let result = result.and_then(|status| match output::take_write_error() {
+        Some(error) => Err(error),
+        None => Ok(status),
+    });
     let code = match result {
         Ok(status) => status.code(),
         Err(error) => {
-            output.error(&error.to_string());
+            output.failure(&error);
             error.exit_code()
         }
     };
@@ -80,4 +90,72 @@ pub fn run() -> ExitCode {
         pending.wait(EXIT_WAIT);
     }
     ExitCode::from(code)
+}
+
+fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
+    let matches = help::command().try_get_matches_from(args)?;
+    Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut help::command()))
+}
+
+/// Prints the help or version that was asked for, or a usage error. Returns the exit code.
+fn explain_and_stop(error: &clap::Error, args: &[OsString]) -> u8 {
+    let json = has_flag(args, "--json");
+    let output = Output::from_args(&GlobalArgs {
+        json,
+        ..GlobalArgs::default()
+    });
+    if !error.use_stderr() {
+        output::write_stdout(error.render().ansi().to_string().as_bytes());
+        return match output::take_write_error() {
+            Some(error) => {
+                output.failure(&error);
+                error.exit_code()
+            }
+            None => EXIT_OK,
+        };
+    }
+    let usage = help::usage_error(error, args);
+    if error.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand && !json {
+        // The help says more than the error.
+        let _printed = error.print();
+    } else {
+        output.failure(&usage);
+    }
+    usage.exit_code()
+}
+
+/// `-C` must name a folder. Checked here, so that every command says the same.
+fn check_folder(folder: Option<&Path>) -> Result<(), CliError> {
+    let Some(folder) = folder.filter(|folder| !folder.is_dir()) else {
+        return Ok(());
+    };
+    let what = if folder.exists() {
+        "something that is not a folder"
+    } else {
+        "a folder that does not exist"
+    };
+    Err(
+        CliError::Usage(format!("cannot run in {}", folder.display()))
+            .why(format!("`-C` points to {what}"))
+            .next_step("check the path after `-C`"),
+    )
+}
+
+/// Whether a global flag is among envsift's own arguments, the ones before `--`.
+fn has_flag(args: &[OsString], flag: &str) -> bool {
+    let mut own = args.iter().skip(1).take_while(|arg| *arg != "--");
+    own.any(|arg| arg == flag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_flags_only_before_the_command_to_run() {
+        let args = |line: &str| -> Vec<OsString> { line.split(' ').map(OsString::from).collect() };
+        assert!(has_flag(&args("envsift scan --json"), "--json"));
+        assert!(!has_flag(&args("envsift exec -- app --json"), "--json"));
+        assert!(!has_flag(&args("envsift scan"), "--json"));
+    }
 }

@@ -11,9 +11,6 @@ pub mod merge;
 pub mod prompt;
 pub mod team_env;
 
-use anstream::eprintln;
-use owo_colors::OwoColorize;
-
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::output::Output;
@@ -35,16 +32,12 @@ impl From<envsift_crypto::Error> for CliError {
 
 /// Prints a progress or info line to stderr, unless `--quiet`.
 pub fn note(output: Output, text: &str) {
-    if !output.is_quiet() {
-        eprintln!("{text}");
-    }
+    output.note(text);
 }
 
 /// Prints a dimmed hint line to stderr, unless `--quiet`.
 pub fn hint(output: Output, text: &str) {
-    if !output.is_quiet() {
-        eprintln!("{}", text.dimmed());
-    }
+    output.hint(text);
 }
 
 /// The user's GitHub username from `ENVSIFT_GITHUB_USER` or `git config github.user`.
