@@ -101,8 +101,9 @@ pub fn render(outcome: &CheckOutcome) -> String {
 
 fn render_variables(text: &mut String, outcome: &CheckOutcome) {
     let missing = outcome.missing();
-    let names = outcome.variables.iter().filter(|it| it.documented);
-    let documented: Vec<String> = names.map(|variable| variable.name.clone()).collect();
+    let others = outcome.variables.iter();
+    let others = others.filter(|it| it.documented || it.optional);
+    let others: Vec<String> = others.map(|variable| variable.name.clone()).collect();
     if missing.is_empty() {
         let _ = writeln!(text, "✓ No new variable is missing in an example file.");
     } else {
@@ -135,14 +136,14 @@ fn render_variables(text: &mut String, outcome: &CheckOutcome) {
             "\nAdd them with a safe placeholder, so that the next person knows to set them."
         );
     }
-    if !documented.is_empty() {
+    if !others.is_empty() {
         let _ = writeln!(
             text,
             "\n<details><summary>New variables already documented, or optional ({})\
              </summary>\n\n{}\n\n\
              </details>",
-            documented.len(),
-            code_list(&documented)
+            others.len(),
+            code_list(&others)
         );
     }
 }
@@ -225,6 +226,7 @@ mod tests {
             context: "server",
             apps: vec![".".to_owned()],
             documented,
+            optional: false,
             example: Some(".env.example".to_owned()),
             required: false,
             not_in_turbo: vec![],

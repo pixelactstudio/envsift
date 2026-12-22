@@ -1044,8 +1044,9 @@ Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a 
 outside a git repository or when the base is not found.
 
 `--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
-apps, documented, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
-driftErrors, unreadable: [{ file, reason }], passed }`.
+apps, documented, optional, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
+driftErrors, unreadable: [{ file, reason }], passed }`. A variable is missing when it is neither
+`documented` nor `optional`.
 
 The [GitHub Action](./github-action.md) runs this command on pull requests.
 
