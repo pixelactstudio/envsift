@@ -1,8 +1,11 @@
-//! `envsift setup --yes` on a project with decorators and a compose file.
+//! `envsift setup` without a terminal: what it writes, what it leaves and what it says. The
+//! questions are covered by the unit tests of `setup::session` and by `system_setup.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod opsb_common;
+
+use std::fmt::Write as _;
 
 use opsb_common::{Project, output, stdout};
 use serde_json::{Value, json};
@@ -13,6 +16,56 @@ fn env_value(text: &str, name: &str) -> Option<String> {
         .rev()
         .find_map(|line| line.strip_prefix(&prefix))
         .map(|value| value.trim_matches('"').to_owned())
+}
+
+fn report(project: &Project, args: &[&str], code: i32) -> Value {
+    let out = stdout(project.envsift().arg("setup").args(args).arg("--json"), code);
+    serde_json::from_str(&out).unwrap()
+}
+
+fn names(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().or(item.as_str()).unwrap())
+        .collect()
+}
+
+/// An example file in the style of a large app: no decorators, and a blank variable for every
+/// feature. Only the code says which ones matter.
+fn large_project() -> Project {
+    let project = Project::empty();
+    let mut example = String::from(
+        "# - DATABASE ************************************\n\
+         DATABASE_URL=\"postgresql://postgres:@localhost:5450/app\"\n\
+         INSIGHTS_DATABASE_URL=\n\
+         # ***********************************************\n\n\
+         #   - AUTH\n\
+         # @see: https://auth.example/docs\n\
+         # You can use: `openssl rand -base64 32` to generate one\n\
+         AUTH_SECRET=\n\n\
+         # Turns credential sync on. Generate with: openssl rand -hex 32\n\
+         SYNC_SECRET=\n\n\
+         # Get your key here: https://mail.example/keys\n\
+         MAIL_KEY=\n\n\
+         # Stripe\nSTRIPE_KEY=\nSTRIPE_CLIENT=\n\n",
+    );
+    for number in 0..12 {
+        writeln!(example, "FEATURE_{number}=").unwrap();
+    }
+    project.write(".env.example", &example);
+    project.write(
+        "docker-compose.yml",
+        "services:\n  database:\n    image: postgres\n    environment:\n      \
+         - POSTGRES_USER=unicorn\n      - POSTGRES_PASSWORD=magical-words\n    \
+         ports: ['5432:5432']\n",
+    );
+    project.write(
+        "apps/web/next.config.ts",
+        "if (!process.env.AUTH_SECRET) throw new Error('Please set AUTH_SECRET');\n\
+         if (!process.env.MAIL_KEY) throw new Error('Please set MAIL_KEY');\n",
+    );
+    project
 }
 
 #[test]
@@ -72,8 +125,7 @@ fn keeps_existing_values_and_the_rest_of_the_file() {
         ".env",
         "# my notes\nDATABASE_URL=postgres://me@localhost/mine\nEXTRA=1\nSESSION_SECRET=\n",
     );
-    let out = stdout(project.envsift().args(["setup", "--yes", "--json"]), 0);
-    let report: Value = serde_json::from_str(&out).unwrap();
+    let report = report(&project, &["--yes"], 0);
     assert_eq!(report["kept"], json!(["DATABASE_URL"]));
 
     let env = project.read(".env");
@@ -86,19 +138,186 @@ fn keeps_existing_values_and_the_rest_of_the_file() {
 }
 
 #[test]
-fn fails_without_writing_when_a_required_value_is_unknown() {
+fn writes_what_it_can_and_lists_the_rest() {
     let project = Project::empty();
     project.write(
         ".env.example",
         "# @docs https://example.com/keys\nPAYMENT_API_KEY=\n# @type=port\nPORT=8080\n",
     );
-    let out = output(project.envsift().args(["setup", "--yes"]), 3);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("PAYMENT_API_KEY (see https://example.com/keys)"),
-        "{stderr}"
+    let out = stdout(project.envsift().args(["setup", "--yes"]), 1);
+    assert!(out.contains("Wrote 1 value to .env"), "{out}");
+    assert!(out.contains("1 value still needed"), "{out}");
+    assert!(out.contains("PAYMENT_API_KEY"), "{out}");
+    assert!(out.contains("https://example.com/keys"), "{out}");
+    assert_eq!(project.read(".env"), "PORT=8080\n");
+
+    // Once a person has added it, there is nothing left to do.
+    project.write(".env", "PORT=8080\nPAYMENT_API_KEY=abc\n");
+    let out = stdout(project.envsift().arg("setup"), 0);
+    assert!(out.contains(".env has every value the app needs"), "{out}");
+}
+
+#[test]
+fn large_examples_only_need_what_the_code_needs() {
+    let project = large_project();
+    let report = report(&project, &["--yes"], 1);
+    assert_eq!(
+        report["filled"],
+        json!([
+            { "name": "DATABASE_URL", "source": "default" },
+            { "name": "AUTH_SECRET", "source": "generated" },
+        ])
     );
+    assert_eq!(
+        report["missing"],
+        json!([{
+            "name": "MAIL_KEY",
+            "reason": "apps/web/next.config.ts:2 stops without it",
+            "section": "AUTH",
+            "docs": "https://mail.example/keys",
+        }])
+    );
+    let skipped = names(&report["skipped"]);
+    assert_eq!(skipped.len(), 16);
+    // A guess would point at the wrong database or switch a feature on.
+    assert!(skipped.contains(&"INSIGHTS_DATABASE_URL"));
+    assert!(skipped.contains(&"SYNC_SECRET"));
+
+    let env = project.read(".env");
+    assert_eq!(
+        env_value(&env, "DATABASE_URL").as_deref(),
+        Some("postgresql://postgres:@localhost:5450/app"),
+        "the example wins over a guess from the compose file"
+    );
+    let secret = env_value(&env, "AUTH_SECRET").unwrap();
+    assert_eq!(secret.len(), 44, "openssl rand -base64 32");
+}
+
+#[test]
+fn a_dry_run_shows_the_plan_and_writes_nothing() {
+    let project = large_project();
+    let run = output(project.envsift().args(["setup", "--dry-run"]), 0);
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(out.contains("Would write to .env:"), "{out}");
+    assert!(out.contains("postgresql://localhost:5450/app"), "{out}");
+    assert!(out.contains("a random value"), "{out}");
+    assert!(out.contains("MAIL_KEY"), "{out}");
+    assert!(out.contains("Stripe 2"), "{out}");
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert!(!stderr.contains("decorator"), "`@see` is no mistake: {stderr}");
     assert!(!project.root.join(".env").exists());
+    assert!(!project.root.join(".gitignore").exists());
+
+    let report = report(&project, &["--dry-run"], 0);
+    assert_eq!(report["dryRun"], json!(true));
+    assert_eq!(report["written"], json!(false));
+    assert_eq!(names(&report["filled"]), ["DATABASE_URL", "AUTH_SECRET"]);
+}
+
+#[test]
+fn never_prints_a_password() {
+    let project = Project::empty();
+    project.write(".env.example", "DATABASE_DIRECT_URL=\nPOSTGRES_PASSWORD=\n");
+    project.write(
+        "compose.yaml",
+        "services:\n  db:\n    image: postgres\n    environment:\n      \
+         POSTGRES_PASSWORD: magical-words\n    ports: ['5433:5432']\n",
+    );
+    for flag in ["--dry-run", "--yes"] {
+        let run = output(project.envsift().args(["setup", flag]), 0);
+        let printed = opsb_common::describe(&run);
+        assert!(!printed.contains("magical-words"), "{printed}");
+    }
+    let dry = Project::empty();
+    dry.write(".env.example", "DATABASE_DIRECT_URL=\n");
+    dry.write("compose.yaml", &project.read("compose.yaml"));
+    let out = stdout(dry.envsift().args(["setup", "--dry-run"]), 0);
+    assert!(out.contains("postgres://••••@localhost:5433/postgres"), "{out}");
+    assert!(project.read(".env").contains("magical-words"));
+}
+
+#[test]
+fn takes_values_from_another_file() {
+    let project = Project::empty();
+    project.write(".env.example", "A_TOKEN=\nB_TOKEN=\nPORT=3000\n");
+    project.write("../old/.env", "A_TOKEN=from-old\nPORT=4000\nOTHER=1\n");
+    let report = report(&project, &["--yes", "--from", "../old/.env"], 1);
+    assert_eq!(
+        report["filled"],
+        json!([
+            { "name": "A_TOKEN", "source": "file:../old/.env" },
+            { "name": "PORT", "source": "file:../old/.env" },
+        ])
+    );
+    assert_eq!(names(&report["missing"]), ["B_TOKEN"]);
+    assert_eq!(project.read(".env"), "A_TOKEN=from-old\nPORT=4000\n");
+
+    let missing = output(
+        project.envsift().args(["setup", "--yes", "--from", "nope.env"]),
+        3,
+    );
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("nope.env"));
+}
+
+#[test]
+fn only_limits_the_run_to_some_variables() {
+    let project = Project::empty();
+    project.write(".env.example", "APP_PORT=1\nAPP_HOST=0.0.0.0\nOTHER=2\n");
+    let report = report(&project, &["--yes", "--only", "APP_*"], 0);
+    assert_eq!(names(&report["filled"]), ["APP_PORT", "APP_HOST"]);
+
+    let typo = output(
+        project.envsift().args(["setup", "--yes", "--only", "APP_PROT"]),
+        2,
+    );
+    let stderr = String::from_utf8_lossy(&typo.stderr);
+    assert!(stderr.contains("did you mean APP_PORT"), "{stderr}");
+}
+
+#[test]
+fn values_in_env_local_count() {
+    let project = Project::empty();
+    project.write(".env.example", "A_TOKEN=\nPORT=3000\n");
+    project.write(".env.local", "A_TOKEN=mine\nPORT=4000\n");
+    let report = report(&project, &["--yes"], 0);
+    assert_eq!(report["kept"], json!(["A_TOKEN", "PORT"]));
+    assert!(!project.root.join(".env").exists());
+}
+
+#[test]
+fn fills_in_other_example_files() {
+    let project = Project::empty();
+    project.write(".env.appStore.example", "PORT=3000\n");
+    project.write("apps/api/.env.example", "PORT=5555\n");
+
+    // Without the usual example file, the error has the commands for the others.
+    let run = output(project.envsift().args(["setup", "--yes"]), 2);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("envsift setup .env.appStore.example --out .env"), "{stderr}");
+    assert!(stderr.contains("envsift -C apps/api setup"), "{stderr}");
+
+    let first = report(&project, &[".env.appStore.example", "--yes"], 0);
+    assert_eq!(first["file"], json!(".env.appStore"));
+    assert_eq!(project.read(".env.appStore"), "PORT=3000\n");
+    let second = report(&project, &["apps/api/.env.example", "--yes"], 0);
+    assert_eq!(second["file"], json!("apps/api/.env"));
+    assert_eq!(project.read("apps/api/.env"), "PORT=5555\n");
+    assert!(project.read(".gitignore").contains("/apps/api/.env"));
+
+    let args = [".env.appStore.example", "--yes", "--out", ".env.example"];
+    let refused = output(project.envsift().arg("setup").args(args), 2);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("people commit"));
+}
+
+#[test]
+fn warns_when_git_tracks_the_file() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\n");
+    project.write(".env", "OTHER=1\n");
+    project.init_git();
+    let run = output(project.envsift().args(["setup", "--yes"]), 0);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains(".env is tracked by git"), "{stderr}");
 }
 
 #[test]

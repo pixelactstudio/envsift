@@ -77,21 +77,34 @@ pub fn plan(existing: &str, incoming: &[(String, Zeroizing<String>)]) -> MergePl
 
 /// The merged file text: changed values replaced in place, new values appended.
 pub fn apply(existing: &str, incoming: &[(String, Zeroizing<String>)]) -> Zeroizing<String> {
+    apply_with(existing, incoming, &dotenv::format_entry)
+}
+
+/// Like [`apply`], with the caller writing the `NAME=value` lines.
+pub fn apply_with(
+    existing: &str,
+    incoming: &[(String, Zeroizing<String>)],
+    format: &dyn Fn(&str, &str) -> Zeroizing<String>,
+) -> Zeroizing<String> {
     let entries = dotenv::parse(existing);
+    let lines: Vec<&str> = existing.split('\n').collect();
     let mut replacements: BTreeMap<usize, (usize, Zeroizing<String>)> = BTreeMap::new();
     let mut additions: Vec<Zeroizing<String>> = Vec::new();
     for (name, value) in incoming {
         match entries.iter().rev().find(|entry| entry.key == *name) {
             Some(entry) if entry.value.as_str() == value.as_str() => {}
             Some(entry) => {
-                let line = dotenv::format_entry(name, value);
+                let mut line = Zeroizing::new(String::new());
+                if lines[entry.first_line].trim_start().starts_with("export ") {
+                    line.push_str("export ");
+                }
+                line.push_str(&format(name, value));
                 replacements.insert(entry.first_line, (entry.last_line, line));
             }
-            None => additions.push(dotenv::format_entry(name, value)),
+            None => additions.push(format(name, value)),
         }
     }
 
-    let lines: Vec<&str> = existing.split('\n').collect();
     let mut merged = Zeroizing::new(String::with_capacity(existing.len() + 64));
     let mut index = 0;
     while index < lines.len() {
@@ -151,6 +164,12 @@ mod tests {
         let existing = "# keep me\nA=1\nB=\"multi\nline\"\nC=3";
         let merged = apply(existing, &incoming(&[("B", "new"), ("D", "4"), ("A", "1")]));
         assert_eq!(merged.as_str(), "# keep me\nA=1\nB=new\nC=3\nD=4\n");
+    }
+
+    #[test]
+    fn keeps_exports() {
+        let merged = apply("export A=1\n  export B=2\n", &incoming(&[("A", "x"), ("B", "y")]));
+        assert_eq!(merged.as_str(), "export A=x\nexport B=y\n");
     }
 
     #[test]

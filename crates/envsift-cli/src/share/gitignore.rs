@@ -35,6 +35,19 @@ pub fn ensure_ignored(root: &Path, name: &str) -> Result<bool, CliError> {
     Ok(true)
 }
 
+/// Whether git tracks `name`, which no ignore rule changes.
+pub fn is_tracked(root: &Path, name: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "--error-unmatch", "--", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or
 /// outside a repository.
 fn git_ignores(root: &Path, name: &str) -> Option<bool> {
