@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test"
 
 import {
   countBySeverity,
+  findingsByVariable,
   groupBySeverity,
   groupFindings,
+  isExampleFile,
   readsByPackage,
   reportStats,
   sortFindings,
@@ -20,6 +22,7 @@ import {
 import type { VariableQuery } from "./filters"
 import type { Finding } from "./report"
 import { loadSampleReport } from "./sample"
+import { loadSampleReportV2 } from "./testing"
 
 const report = loadSampleReport()
 const summaries = summarizeVariables(report)
@@ -285,6 +288,69 @@ describe("filterFindings", () => {
       "critical",
       "critical",
       "info",
+    ])
+  })
+})
+
+describe("version 2 reports", () => {
+  const next = loadSampleReportV2()
+
+  function flags(name: string) {
+    const all = summarizeVariables(next)
+    return all.find((entry) => entry.variable.name === name)!.flags
+  }
+
+  it("takes missing and unused from the status", () => {
+    expect(flags("DATABASE_URL").missing).toBe(true)
+    expect(flags("SESSION_SECRET").missing).toBe(false)
+    // No file defines it, but the system sets it.
+    expect(flags("NODE_ENV").missing).toBe(false)
+    expect(flags("STRIPE_SECRT_KEY").unused).toBe(true)
+  })
+
+  it("flags no name as missing before the project is set up", () => {
+    const fresh = { ...next, setup: "not-set-up" as const, findings: [] }
+    expect(reportStats(fresh).missing).toBe(0)
+  })
+
+  it("links a finding about several names to each", () => {
+    const byName = findingsByVariable(next.findings)
+    const kinds = (name: string) => byName.get(name)?.map(({ kind }) => kind)
+    expect(kinds("DATABASE_URL")).toEqual(["missing-in-turbo"])
+    expect(kinds("STRIPE_SECRET_KEY")).toEqual(["misspelled"])
+  })
+
+  it("believes the report about which files are templates", () => {
+    const file = next.envFiles[0]!
+    expect(isExampleFile({ ...file, path: ".env.defaults" })).toBe(false)
+  })
+
+  it("narrows the lists to one app or to some findings", () => {
+    const worker = filterVariables(summarizeVariables(next), {
+      ...DEFAULT_QUERY,
+      app: "apps/worker",
+    })
+    expect(worker.map((entry) => entry.variable.name)).toEqual([
+      "DATABASE_URL",
+      "QUEUE_URL",
+    ])
+
+    // A finding without `apps` is about all of them.
+    const shared: Finding = {
+      id: "shared",
+      severity: "info",
+      kind: "invalid-line",
+      title: "A line cannot be read",
+      detail: "",
+    }
+    const ids = (query: Partial<typeof DEFAULT_FINDING_QUERY>) =>
+      filterFindings([...next.findings, shared], {
+        ...DEFAULT_FINDING_QUERY,
+        ...query,
+      }).map(({ id }) => id)
+    expect(ids({ app: "apps/worker" })).toEqual(["shared"])
+    expect(ids({ ids: ["misspelled:STRIPE_SECRT_KEY"] })).toEqual([
+      "misspelled:STRIPE_SECRT_KEY",
     ])
   })
 })

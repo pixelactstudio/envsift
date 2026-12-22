@@ -1,16 +1,22 @@
 import { useId, useState } from "react"
 import type { RefObject } from "react"
 
-import { countBySeverity, groupFindings, KIND_LABELS } from "../derive"
+import {
+  countBySeverity,
+  findingNames,
+  groupFindings,
+  KIND_LABELS,
+} from "../derive"
 import type { FindingGroup } from "../derive"
 import { DEFAULT_FINDING_QUERY, filterFindings } from "../filters"
 import type { FindingQuery } from "../filters"
 import { location, plural } from "../format"
 import { SEVERITY_LABELS } from "../markdown"
 import { SEVERITIES } from "../report"
-import type { Finding, Severity } from "../report"
+import type { App, Finding, Severity } from "../report"
 import { SearchIcon } from "./icons"
 import {
+  AppSelect,
   CommandBlock,
   CopyButton,
   EmptyState,
@@ -49,12 +55,15 @@ function FindingItem({
   onSelectVariable?: (name: string) => void
 }) {
   const where = location(finding.file, finding.line)
-  if (single && !finding.variable && !where) return null
+  const names = findingNames(finding)
+  if (single && names.length === 0 && !where) return null
   return (
     <li>
       <p className="esr-finding-where">
-        {finding.variable ? (
-          <VariableRef name={finding.variable} onSelect={onSelectVariable} />
+        {names.length > 0 ? (
+          names.map((name) => (
+            <VariableRef key={name} name={name} onSelect={onSelectVariable} />
+          ))
         ) : single ? null : (
           <span>{finding.title}</span>
         )}
@@ -166,6 +175,7 @@ export function FindingsList({
 /** The findings tab: search and severity filters over the grouped list. */
 export function FindingsPanel({
   findings,
+  apps,
   query,
   onQueryChange,
   searchRef,
@@ -173,6 +183,8 @@ export function FindingsPanel({
   onSelectVariable,
 }: {
   findings: readonly Finding[]
+  /** Given when there are several, to narrow the list to one. */
+  apps?: readonly App[]
   query: FindingQuery
   onQueryChange: (query: FindingQuery) => void
   searchRef?: RefObject<HTMLInputElement | null>
@@ -180,9 +192,15 @@ export function FindingsPanel({
   onSelectVariable?: (name: string) => void
 }) {
   const searchId = useId()
-  const counts = countBySeverity(findings)
+  const counts = countBySeverity(
+    filterFindings(findings, { ...DEFAULT_FINDING_QUERY, app: query.app })
+  )
   const shown = filterFindings(findings, query)
-  const filtering = query.search !== "" || query.severities.length > 0
+  const filtering =
+    query.search !== "" ||
+    query.severities.length > 0 ||
+    query.app !== undefined ||
+    query.ids !== undefined
 
   function toggle(severity: Severity) {
     const severities = query.severities.includes(severity)
@@ -231,6 +249,13 @@ export function FindingsPanel({
                 )
               )}
             </div>
+            {apps ? (
+              <AppSelect
+                apps={apps}
+                value={query.app}
+                onChange={(app) => onQueryChange({ ...query, app })}
+              />
+            ) : null}
           </div>
           <p className="esr-muted esr-result-count" aria-live="polite">
             Showing {shown.length} of {plural(findings.length, "finding")}

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test"
 import { reportToMarkdown } from "./markdown"
 import type { Report } from "./report"
 import { loadSampleReport } from "./sample"
+import { loadSampleReportV2 } from "./testing"
 
 const report = loadSampleReport()
 
@@ -18,6 +19,19 @@ function emptyReport(): Report {
 
 describe("reportToMarkdown", () => {
   const markdown = reportToMarkdown(report)
+
+  it("adds what version 2 reports know", () => {
+    const next = reportToMarkdown(loadSampleReportV2())
+    for (const part of [
+      "| `apps/web` | 57 (D) | 6 | 2 |",
+      "| `apps/worker` | ? | 3 | 2 |",
+      "- 25 points: 1 env file with secrets is in git\n  - Run: `envsift fix --only git`",
+      "- `apps/web/public/vendor.js`: larger than 1 MB",
+      "(`STRIPE_SECRT_KEY`, `STRIPE_SECRET_KEY`, `apps/web/.env.local:2`)",
+    ]) {
+      expect(next).toContain(part)
+    }
+  })
 
   it("starts with the project, score and counts", () => {
     expect(markdown.startsWith("# EnvSift report: acme-shop\n")).toBe(true)
