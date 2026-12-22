@@ -1,12 +1,17 @@
 // EnvSift trace hook for Node.js.
 //
-// `envsift trace` loads this file with NODE_OPTIONS="--import <file URL>".
-// When ENVSIFT_TRACE_FILE is set, it replaces `process.env` with a Proxy that
-// records which variables are read, listed, set or deleted, and by whom (the
-// app or an npm package). It also records `.env*` files read through
-// `fs.readFileSync` or `fs.promises.readFile` (dotenv, @next/env, Vite).
-// Events are JSON lines appended to ENVSIFT_TRACE_FILE. Values are never
-// recorded. Without ENVSIFT_TRACE_FILE the module does nothing.
+// `envsift trace` loads this file with
+// NODE_OPTIONS="--import <file URL>?trace=<file>&root=<project>". The query
+// survives tools that start tasks with a filtered environment (Turborepo keeps
+// NODE_OPTIONS but drops other variables); ENVSIFT_TRACE_FILE and
+// ENVSIFT_TRACE_ROOT are the fallback.
+//
+// It replaces `process.env` with a Proxy that records which variables are read,
+// listed, set or deleted, and by whom (the app or an npm package, with file and
+// line). It also records `.env*` files read through `fs.readFileSync`,
+// `fs.promises.readFile`, `process.loadEnvFile` or `--env-file`. Events are JSON
+// lines. Values are never recorded. Without a trace file the module does
+// nothing.
 
 import { Buffer } from "node:buffer"
 import fs from "node:fs"
@@ -17,13 +22,19 @@ import { setInterval } from "node:timers"
 import { URL, fileURLToPath } from "node:url"
 
 export const TRACE_FILE_ENV = "ENVSIFT_TRACE_FILE"
+export const TRACE_ROOT_ENV = "ENVSIFT_TRACE_ROOT"
 
 const FLUSH_INTERVAL_MS = 1000
 const STACK_LIMIT = 20
 const INSTALLED = Symbol.for("envsift.trace.installed")
 const HOOK_URL = import.meta.url
 const HOOK_FILE = fileURLToPath(HOOK_URL)
-const { openSync, writeSync } = fs
+const HOOK_PARAMS = new URL(HOOK_URL).searchParams
+const { openSync, realpathSync, writeSync } = fs
+const originalReadFileSync = fs.readFileSync
+const ROOT = realPath(
+  HOOK_PARAMS.get("root") || process.env[TRACE_ROOT_ENV] || process.cwd()
+)
 
 // Property names that runtimes and libraries probe on any object. They only
 // count as env reads when the variable really exists.
@@ -67,6 +78,14 @@ function guarded(action, fallback) {
   }
 }
 
+function realPath(file) {
+  try {
+    return realpathSync(file)
+  } catch {
+    return file
+  }
+}
+
 function toPath(file) {
   if (!file.startsWith("file:")) {
     return file
@@ -78,10 +97,17 @@ function toPath(file) {
   }
 }
 
-function relativeFile(file) {
+// Relative to the project root, or absolute when the file is outside it.
+function displayFile(file) {
+  // Bundler ids such as `webpack-internal:` are not paths.
+  if (file.includes("://") && !file.startsWith("file:")) {
+    return file
+  }
   try {
-    const relative = path.relative(process.cwd(), toPath(file))
-    return relative.split(path.sep).join("/")
+    const full = path.resolve(toPath(file))
+    const relative = path.relative(ROOT, full)
+    const outside = relative.startsWith("..") || path.isAbsolute(relative)
+    return (outside ? full : relative).split(path.sep).join("/")
   } catch {
     return file
   }
@@ -109,25 +135,51 @@ export function packageFromPath(file) {
   return first || "app"
 }
 
+// Stack frames repeat on every read, so each file is described once.
+const described = new Map()
+
+function describeFile(file) {
+  let info = described.get(file)
+  if (!info) {
+    const by = packageFromPath(file)
+    info = { by, shown: by === null ? undefined : displayFile(file) }
+    described.set(file, info)
+  }
+  return info
+}
+
+// Which part of Node.js sits between `process.env` and the code that called it.
+function internalFrame(file, via) {
+  if (via === "spawn" || file.includes("child_process")) {
+    return "spawn"
+  }
+  return via ?? (file.includes("internal/modules/") ? "modules" : "node")
+}
+
 /**
  * The caller described by V8 call sites: the first frame outside this file
- * and outside Node.js internals. App callers keep their file and line.
+ * and outside Node.js internals, with its file and position. `via` says that
+ * Node.js itself touched `process.env` while that caller was running.
  */
 export function callerFromSites(sites) {
+  let via
   for (const site of sites) {
     const file = site.getFileName?.()
     if (!file || file === HOOK_URL || file === HOOK_FILE) {
       continue
     }
-    const by = packageFromPath(file)
+    const { by, shown } = describeFile(file)
     if (by === null) {
+      via = internalFrame(file, via)
       continue
     }
-    if (by !== "app") {
-      return { by }
+    return {
+      by,
+      file: shown,
+      line: site.getLineNumber?.() ?? undefined,
+      column: site.getColumnNumber?.() ?? undefined,
+      via,
     }
-    const line = site.getLineNumber?.() ?? undefined
-    return { by, file: relativeFile(file), line }
   }
   return { by: "node" }
 }
@@ -237,7 +289,7 @@ export function createRecorder(traceFile, options = {}) {
       entry.pending += 1
       return
     }
-    seen.set(key, { kind, name, by: caller.by, pending: 0 })
+    seen.set(key, { kind, name, caller, pending: 0 })
     write([event(kind, name, caller, 1)])
   }
 
@@ -250,8 +302,8 @@ export function createRecorder(traceFile, options = {}) {
     const events = []
     for (const entry of seen.values()) {
       if (entry.pending > 0) {
-        const caller = { by: entry.by }
-        events.push(event(entry.kind, entry.name, caller, entry.pending))
+        const { kind, name, caller, pending } = entry
+        events.push(event(kind, name, caller, pending))
         entry.pending = 0
       }
     }
@@ -265,14 +317,29 @@ export function createRecorder(traceFile, options = {}) {
  * Wraps an env object (normally `process.env`) in a Proxy that reports reads,
  * listings, writes and deletes to `recorder`. Every operation is forwarded to
  * the original object, so Node.js semantics (string coercion, `delete`, `in`,
- * `Object.keys`, spreading, JSON) stay the same. Reads made by a caller while
- * it lists the variables (spreading, `Object.keys` loops) in the same tick
- * count as part of the listing.
+ * `Object.keys`, spreading, JSON) stay the same.
+ *
+ * A listing reads every variable by itself; those reads are part of it, told
+ * apart by their call site. A child process started with the whole environment
+ * is a `spawn`, not a listing. What Node.js reads on its own account while
+ * some code runs (module loading, colors, TLS) belongs to `node`.
  */
 export function createEnvProxy(target, recorder, findCaller = captureCaller) {
   let listing = null
 
-  function track(kind, key) {
+  // The descriptor checks of a listing (a `for...in` loop checks every name on
+  // its own line), and the value reads of a spread or `Object.entries`.
+  function partOfListing(trap, caller) {
+    return (
+      listing !== null &&
+      listing.by === caller.by &&
+      listing.file === caller.file &&
+      listing.line === caller.line &&
+      (trap !== "get" || listing.column === caller.column)
+    )
+  }
+
+  function track(kind, key, trap) {
     if (typeof key !== "string") {
       return
     }
@@ -281,36 +348,39 @@ export function createEnvProxy(target, recorder, findCaller = captureCaller) {
         return
       }
       const caller = findCaller()
-      if (kind !== "read" || listing !== caller.by) {
-        recorder.record(kind, key, caller)
+      if (kind === "read" && partOfListing(trap, caller)) {
+        return
       }
+      recorder.record(kind, key, caller.via ? { by: "node" } : caller)
     })
   }
 
   function trackListing() {
     guarded(() => {
       const caller = findCaller()
-      recorder.record("enumerate", undefined, caller)
+      const kind = caller.via === "spawn" ? "spawn" : "enumerate"
+      const reader = caller.via === "modules" ? { by: "node" } : caller
+      recorder.record(kind, undefined, reader)
       if (listing === null) {
         Promise.resolve().then(() => {
           listing = null
         })
       }
-      listing = caller.by
+      listing = caller
     })
   }
 
   return new Proxy(target, {
     get(env, key) {
-      track("read", key)
+      track("read", key, "get")
       return Reflect.get(env, key)
     },
     has(env, key) {
-      track("read", key)
+      track("read", key, "has")
       return Reflect.has(env, key)
     },
     getOwnPropertyDescriptor(env, key) {
-      track("read", key)
+      track("read", key, "describe")
       return Reflect.getOwnPropertyDescriptor(env, key)
     },
     ownKeys(env) {
@@ -357,7 +427,7 @@ function envFileCaller(file) {
 function noteLoad(recorder, file, content, caller) {
   guarded(() => {
     const text = Buffer.isBuffer(content) ? content.toString("utf8") : content
-    const loaded = relativeFile(pathOf(file))
+    const loaded = displayFile(pathOf(file))
     recorder.load(loaded, caller, envFileKeys(String(text)))
   })
 }
@@ -384,8 +454,39 @@ function patchFs(recorder) {
     return content
   }
 
-  // ESM named imports of node:fs only see the patched functions after this.
-  syncBuiltinESMExports()
+}
+
+// `process.loadEnvFile` reads natively, past the patched `fs` functions.
+function patchLoadEnvFile(recorder) {
+  const loadEnvFile = process.loadEnvFile
+  if (typeof loadEnvFile !== "function") {
+    return
+  }
+  process.loadEnvFile = function envsiftLoadEnvFile(...args) {
+    const result = Reflect.apply(loadEnvFile, this, args)
+    noteEnvFile(recorder, args[0] ?? ".env", captureCaller())
+    return result
+  }
+}
+
+function noteEnvFile(recorder, file, caller) {
+  try {
+    noteLoad(recorder, file, originalReadFileSync(file), caller)
+  } catch {
+    // A missing `--env-file-if-exists` file loads nothing.
+  }
+}
+
+/** The files named by `--env-file` flags, which Node.js loads before hooks. */
+export function envFileArgs(args) {
+  const files = []
+  for (const [index, arg] of args.entries()) {
+    const match = /^--env-file(?:-if-exists)?(?:=(.*))?$/.exec(arg)
+    if (match) {
+      files.push(match[1] ?? args[index + 1])
+    }
+  }
+  return files.filter(Boolean)
 }
 
 function replaceProcessEnv(proxy) {
@@ -407,9 +508,17 @@ export function install(traceFile) {
     return globalThis[INSTALLED]
   }
   const recorder = createRecorder(traceFile)
+  recorder.record("start", undefined, { by: "node" })
+  for (const file of envFileArgs(process.execArgv)) {
+    noteEnvFile(recorder, file, { by: "node" })
+  }
   const proxy = createEnvProxy(process.env, recorder)
   replaceProcessEnv(proxy)
   patchFs(recorder)
+  patchLoadEnvFile(recorder)
+  // ESM named imports of node:fs and node:process only see the patches after
+  // this.
+  syncBuiltinESMExports()
   setInterval(recorder.flush, FLUSH_INTERVAL_MS).unref()
   process.on("exit", recorder.flush)
   const state = { recorder, proxy }
@@ -417,7 +526,7 @@ export function install(traceFile) {
   return state
 }
 
-const traceFile = process.env[TRACE_FILE_ENV]
+const traceFile = HOOK_PARAMS.get("trace") || process.env[TRACE_FILE_ENV]
 if (traceFile) {
   try {
     install(traceFile)

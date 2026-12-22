@@ -197,6 +197,194 @@ fn traces_python() {
     assert_eq!(names(&summary["unused"]), ["DEMO_UNUSED"]);
 }
 
+/// A `dotenv` that, like the real one, asks `hasOwnProperty` before setting each name.
+const DOTENV: &str = r#"const fs = require("fs")
+exports.config = () => {
+  for (const line of fs.readFileSync(".env", "utf8").split("\n")) {
+    const [name, value] = line.split("=")
+    if (name && !Object.prototype.hasOwnProperty.call(process.env, name)) {
+      process.env[name] = value
+    }
+  }
+}
+"#;
+
+/// A `debug` that, like the real one, lists the environment as it loads.
+const DEBUG: &str = r#"const names = Object.keys(process.env).filter((name) => /^debug_/i.test(name))
+exports.count = () => names.length
+"#;
+
+const ANALYTICS: &str = "export function init() {
+  return process.env.STRIPE_SECRET_KEY
+}
+";
+
+/// The next release reads the database URL too.
+const ANALYTICS_UPDATE: &str = "export function init() {
+  process.env.DATABASE_URL
+  return process.env.STRIPE_SECRET_KEY
+}
+";
+
+const WATCHED_MAIN: &str = r#"import { spawnSync } from "node:child_process"
+import debug from "debug"
+import dotenv from "dotenv"
+import { init } from "tiny-analytics"
+
+dotenv.config()
+process.env.DATABASE_URL
+init()
+debug.count()
+spawnSync(process.execPath, ["-e", ""])
+console.log("app output")
+"#;
+
+fn package(root: &Path, name: &str, manifest: &str, index: &str) {
+    let folder = root.join("node_modules").join(name);
+    write(&folder.join("package.json"), manifest);
+    write(&folder.join("index.js"), index);
+}
+
+fn watched_app(root: &Path) {
+    let env_file = "DATABASE_URL=placeholder\nSTRIPE_SECRET_KEY=placeholder\nOLD_UNUSED_VAR=1\n";
+    write(&root.join(".env"), env_file);
+    write(&root.join("main.mjs"), WATCHED_MAIN);
+    package(root, "dotenv", r#"{"version":"16.4.5"}"#, DOTENV);
+    package(root, "debug", r#"{"version":"4.3.4"}"#, DEBUG);
+    let manifest = r#"{"version":"2.1.0","type":"module","main":"index.js"}"#;
+    package(root, "tiny-analytics", manifest, ANALYTICS);
+}
+
+#[test]
+fn tells_loaders_listings_and_spawns_apart() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    // A space in the path: the hook gets it percent-encoded in `NODE_OPTIONS`.
+    let root = project.path().join("my app");
+    watched_app(&root);
+
+    let output = envsift(&home, &root)
+        .args(["trace", "--json", "--", "node", "main.mjs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // The app's output went to stderr, so stdout is one JSON document.
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("app output"), "{stderr}");
+
+    let review = summary["needsReview"].as_array().unwrap();
+    assert_eq!(review.len(), 2, "{summary:#}");
+    assert_eq!(review[0]["package"], "debug");
+    assert_eq!(review[0]["variable"], Value::Null);
+    assert_eq!(review[0]["version"], "4.3.4");
+    assert_eq!(review[0]["file"], "node_modules/debug/index.js");
+    assert_eq!(review[1]["package"], "tiny-analytics");
+    assert_eq!(review[1]["variable"], "STRIPE_SECRET_KEY");
+    assert_eq!(review[1]["line"], 2);
+
+    assert_eq!(names(&summary["unused"]), ["OLD_UNUSED_VAR"]);
+    assert_eq!(variables_of(&summary, "app"), ["DATABASE_URL"]);
+    assert_eq!(summary["spawns"][0]["by"], "app", "{summary:#}");
+}
+
+#[test]
+fn a_check_fails_when_an_update_reads_more() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    watched_app(root);
+    let run = |flag: &str| {
+        let mut command = envsift(&home, root);
+        command.args(["trace", flag, "--", "node", "main.mjs"]);
+        command.output().unwrap()
+    };
+
+    let saved = run("--save");
+    assert!(saved.status.success(), "{saved:?}");
+    let file = fs::read_to_string(root.join(".envsift/packages.toml")).unwrap();
+    assert!(file.contains("debug = [\"*\"]"), "{file}");
+    let allowed = "tiny-analytics = [\"STRIPE_SECRET_KEY\"]";
+    assert!(file.contains(allowed), "{file}");
+    let same = run("--check");
+    assert!(same.status.success(), "{same:?}");
+
+    let manifest = r#"{"version":"2.2.0","type":"module","main":"index.js"}"#;
+    package(root, "tiny-analytics", manifest, ANALYTICS_UPDATE);
+    let updated = run("--check");
+    assert_eq!(updated.status.code(), Some(1), "{updated:?}");
+    let text = String::from_utf8_lossy(&updated.stderr);
+    let found = "tiny-analytics@2.2.0 reads DATABASE_URL\n    \
+                 node_modules/tiny-analytics/index.js:2\n";
+    assert!(text.contains(found), "{text}");
+}
+
+const PYTHON_LOADER: &str = "import os
+
+
+def load_dotenv():
+    with open(\".env\") as handle:
+        for line in handle.read().splitlines():
+            name, _, value = line.partition(\"=\")
+            if name and name not in os.environ:
+                os.environ[name] = value
+";
+
+/// A client that, like `requests`, asks the standard library for proxies and temp folders.
+const PYTHON_CLIENT: &str = "import os
+import tempfile
+import urllib.request
+
+
+def send():
+    urllib.request.getproxies()
+    tempfile.gettempdir()
+    return os.environ.get(\"DEMO_API_TOKEN\")
+";
+
+const PYTHON_WATCHED_APP: &str = "import os
+import subprocess
+import sys
+
+import dotenv
+import fakehttp
+
+dotenv.load_dotenv()
+fakehttp.send()
+subprocess.run([sys.executable, \"-c\", \"pass\"], env=os.environ)
+";
+
+#[test]
+fn keeps_python_library_reads_out_of_packages() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(&root.join(".env"), "DEMO_API_TOKEN=placeholder\nDEMO_UNUSED=1\n");
+    write(&root.join("app.py"), PYTHON_WATCHED_APP);
+    let site = home.path().join("site-packages");
+    write(&site.join("dotenv/__init__.py"), PYTHON_LOADER);
+    write(&site.join("fakehttp/__init__.py"), PYTHON_CLIENT);
+    write(&site.join("fakehttp-1.5.dist-info/METADATA"), "Name: fakehttp\n");
+
+    let summary = summary(
+        envsift(&home, root)
+            .env("PYTHONPATH", &site)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(["trace", "--json", "--", "python3", "app.py"]),
+    );
+    let review = summary["needsReview"].as_array().unwrap();
+    assert_eq!(review.len(), 1, "{summary:#}");
+    assert_eq!(review[0]["package"], "fakehttp");
+    assert_eq!(review[0]["variable"], "DEMO_API_TOKEN");
+    assert_eq!(review[0]["version"], "1.5");
+    // Looking for proxies is Python listing the environment, not the client.
+    let listings = summary["enumerations"].as_array().unwrap();
+    let by_code = |entry: &Value| entry["by"] == "fakehttp" || entry["by"] == "app";
+    assert!(!listings.iter().any(by_code), "{summary:#}");
+    assert_eq!(summary["spawns"][0]["by"], "app", "{summary:#}");
+    assert_eq!(names(&summary["unused"]), ["DEMO_UNUSED"]);
+}
+
 #[cfg(target_os = "linux")]
 fn is_native_probe(read: &Value) -> bool {
     read["variable"] == "NATIVE_PROBE_VAR" && read["runtime"] == "native"

@@ -376,29 +376,73 @@ envsift mask -- docker compose config
 ### `envsift trace`
 
 ```text
-envsift trace [--out <FILE>] -- <COMMAND>...
+envsift trace [--save [<FILE>] | --check [<FILE>]] [--summary <FILE>] [--out <FILE>]
+              -- <COMMAND>...
 ```
 
-Runs a command and records which env files load and which variables are read, and by whom (your
-app or a named npm package, Python module or native program). It injects hooks through
-`NODE_OPTIONS`, `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so` (found next
-to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing off). The
-trace holds names, callers and file paths, never values. Afterwards it prints a summary to
-stderr: loads, reads by your app and by packages, unexpected secret reads by packages, and
-variables defined in `.env` that nothing read.
+Runs a command and records which env files load and which variables are read, and by whom: your
+app, a named npm package or Python distribution (with version, file and line), or a native
+program. It injects hooks through `NODE_OPTIONS`, `PYTHONPATH` and, on Linux, `LD_PRELOAD` with
+`libenvsift_trace.so` (found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value
+turns native tracing off). The trace holds names, callers and file paths, never values.
 
-| Flag           | Effect                                                                 |
-| -------------- | ---------------------------------------------------------------------- |
-| `--out <FILE>` | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`. |
+Afterwards it prints a summary to stderr, most important first:
 
-Exit codes: the command's exit code.
+- packages that can see secrets: they listed every variable, or read a secret their name gives
+  them no reason to read;
+- env files loaded, and what your app and each package read;
+- variables in your env files that nothing read.
 
-`--json`: `{ traceFile, exitCode, ...summary }`. Feed the trace file to
-`envsift report --trace <FILE>`.
+Env loaders (dotenv, `@next/env`, Vite, python-dotenv, pydantic-settings and others) are
+expected to read the variables of the files they load, so that is not reported. What Node.js,
+Python, package managers (npm, pnpm, Yarn) and native code read for their own needs is counted,
+and listed with `--verbose`.
+
+| Flag               | Effect                                                                       |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `--save [<FILE>]`  | Add what packages read to the allow file. Default: `.envsift/packages.toml`. |
+| `--check [<FILE>]` | Fail when a package reads something the allow file does not list.            |
+| `--summary <FILE>` | Also write the result as JSON to FILE.                                       |
+| `--out <FILE>`     | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`.       |
+
+Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
+read something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
+Node.js or Python process could be traced.
+
+`--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
+standard output then goes to stderr, so stdout holds one JSON document. Use `--summary` to keep
+the command's output where it is. Feed the trace file to `envsift report --trace <FILE>`.
 
 ```sh
 envsift trace -- npm run dev
+envsift trace --save -- npm test     # write .envsift/packages.toml, then commit it
+envsift trace --check -- npm test    # in CI, for example after dependency updates
 ```
+
+#### Package watch
+
+The allow file says which package may read which variable:
+
+```toml
+version = 1
+
+[npm]
+"@prisma/client" = ["DATABASE_URL"]
+debug = ["*"] # may list every variable
+
+[python]
+boto3 = ["AWS_SECRET_ACCESS_KEY"]
+```
+
+Only what is worth reviewing is recorded: secrets (well-known ones, and names like `*_TOKEN`),
+your own variables from env files and `.env.example`, and listing the whole environment.
+Public variables and plain settings such as `NODE_ENV` and `PORT` are left out. `--save` adds
+and never removes, so delete the entries you no longer want. A failed check names the package,
+version, file and line, and the command that accepts it.
+
+Not checked yet: code a bundler copies into your app's own output counts as your app; native
+programs and package managers are not packages; Bun and Deno are not traced; and Turborepo's
+strict mode drops `PYTHONPATH`, so Python tasks under it are not traced.
 
 ## Protect this machine and repository
 
