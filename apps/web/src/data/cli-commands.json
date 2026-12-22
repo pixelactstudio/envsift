@@ -23,6 +23,13 @@
   ],
   "commands": [
     {
+      "name": "agent status",
+      "usage": "envsift agent status",
+      "summary": "See what is protected from AI agents in this project and what is not, with the command that closes each gap.",
+      "example": "envsift agent status",
+      "group": "agents"
+    },
+    {
       "name": "agent init",
       "usage": "envsift agent init [--yes]",
       "summary": "Set up a project for AI agents: the MCP server, Claude Code deny rules and instructions in AGENTS.md. Shows a diff and asks first.",

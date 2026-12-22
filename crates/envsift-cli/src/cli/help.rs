@@ -146,6 +146,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     (
         "agent",
         &[
+            ("envsift agent status", "what agents can open here"),
             ("envsift agent init", "protect this project from agents"),
             (
                 "envsift agent run -- claude",

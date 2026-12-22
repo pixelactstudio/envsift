@@ -8,12 +8,17 @@ use zeroize::Zeroizing;
 
 use super::Launch;
 use crate::commands::{CommandResult, Context};
-use crate::error::CliError;
+use crate::error::{CliError, ExitStatus};
 use crate::share::failed;
 use crate::share::files::{read_optional, write_private};
 
 /// Refuses: this system has no lock yet.
 pub fn run(_ctx: &Context, _command: &[String]) -> CommandResult {
+    check().map(|()| ExitStatus::Success)
+}
+
+/// Says why there is no lock.
+pub fn check() -> Result<(), CliError> {
     Err(failed(
         "lock_unavailable",
         "envsift cannot lock programs in on this system yet",

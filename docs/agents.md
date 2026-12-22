@@ -42,6 +42,12 @@ These rules and texts ask the agent to behave. To make sure of it, start the age
 With the sandbox of Claude Code turned on, its shell commands cannot read `.env` files at all, and
 that includes `envsift exec`. The MCP tools run outside the sandbox and keep working.
 
+To see how well a project is protected, and what to do next:
+
+```sh
+envsift agent status
+```
+
 ## Lock the agent in
 
 ```sh
@@ -184,7 +190,9 @@ fake = false                     # commands need the real value
 ```
 
 `commands` compares the whole command line. It keeps a key out of everything else an agent runs. It
-does not look into the command: whoever can change `package.json` decides what `npm test` does.
+does not look into the command: whoever can change `package.json` decides what `npm test` does. When
+several patterns fit a variable, for example `API_*` and `API_TOKEN`, a command has to be on both
+lists.
 
 **Live keys** need approval whatever file they are in, because a plain `.env` often holds one. A key
 counts as live when its provider marks it (`sk_live_...`), when the value says `live_`, or when it
@@ -300,12 +308,16 @@ Fake keys: OPENAI_API_KEY, STRIPE_SECRET_KEY. Real values: AUTH_SECRET, DATABASE
 - **Programs that ignore proxy settings** send the fake key, and the service refuses it. Nothing
   leaks, but the command fails. That happens with Node.js before 22.21, Java, Python's `aiohttp`, and
   in containers. On macOS and Windows, programs written in Go do not trust the proxy. EnvSift says
-  so when a run fails like that. If you want the command to have the real key, set `fake = false`
+  so when a run looks like that. If you want the command to have the real key, set `fake = false`
   for it and run `envsift agent trust`.
 - **Changes to the policy** that give a key away (`hosts`, `sent_in`, `fake = false`) only count after
   `envsift agent trust`, like every looser rule.
 
-Your own commands get real values. `envsift exec --fake-keys -- <command>` uses fakes for them too.
+Your own commands get real values, and so do programs that nobody can tell apart from them, such as a
+cron job or an editor. Agents are recognized by the variables they set and by their name: Claude
+Code, Codex, Cursor, Gemini CLI, OpenCode, GitHub Copilot, Amp, Aider and others. For an agent that
+is not, use the lock or `envsift exec --fake-keys -- <command>`, which works for your own commands
+too.
 
 Without a lock, an agent that wants to can still open `.env` itself. Fake keys and
 [the lock](#lock-the-agent-in) belong together: then a key is in no file, no variable and no process

@@ -16,6 +16,7 @@
 //! - [`lock`]: keeps an agent away from every value at the level of the operating system.
 //! - [`audit`]: the JSONL log of agent runs (names only), and [`display`] for command lines.
 //! - [`mcp`]: the MCP server behind `envsift mcp`.
+//! - [`status`]: what is protected in a project and what is not.
 //! - [`setup`], [`json`] and [`diff`]: the files `envsift agent init` writes, and their preview.
 
 pub mod agreed;
@@ -35,6 +36,7 @@ pub mod policy;
 pub mod process;
 pub mod seal;
 pub mod setup;
+pub mod status;
 pub mod unattended;
 pub mod values;
 

@@ -362,3 +362,46 @@ fn a_person_can_pause_all_agents() {
     let (stdout, _) = run_expecting(project.agent().args(print), 0);
     assert_eq!(stdout, "hello\n");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn status_says_what_is_open() {
+    let project = Project::empty();
+    let token = secret("token", 40);
+    project.write(".env", &format!("API_TOKEN={token}\nPORT=3000\n"));
+    project.write(".env.production", "PORT=80\n");
+    let agent = "#!/bin/sh\n";
+    project.write("bin/codex", agent);
+    let status = |project: &Project| -> serde_json::Value {
+        let mut command = project.envsift();
+        command.env("PATH", format!("{}/bin:/usr/bin:/bin", project.root.display()));
+        let (json, _) = run_expecting(command.args(["agent", "status", "--json"]), 0);
+        assert_hidden(&json, &[&token]);
+        serde_json::from_str(&json).unwrap()
+    };
+    let before = status(&project);
+    assert_eq!(before["secretFiles"], serde_json::json!([".env"]));
+    assert_eq!(before["real"], serde_json::json!(["API_TOKEN"]));
+    assert_eq!(before["runs"]["total"], 0);
+    let names = |status: &serde_json::Value| -> Vec<String> {
+        let environments = status["environments"].as_array().unwrap().iter();
+        let name = |environment: &serde_json::Value| {
+            let (name, allow) = (&environment["name"], &environment["allow"]);
+            format!("{}: {}", name.as_str().unwrap(), allow.as_str().unwrap())
+        };
+        environments.map(name).collect()
+    };
+    assert_eq!(names(&before), ["development: auto", "production: grant"]);
+    let commands = |status: &serde_json::Value| status["gaps"].to_string();
+    assert!(commands(&before).contains("envsift agent init"), "{before}");
+
+    run_expecting(project.envsift().args(["agent", "init", "--yes"]), 0);
+    run_expecting(project.agent().args(["exec", "--", "true"]), 0);
+    let after = status(&project);
+    assert!(!commands(&after).contains("envsift agent init"), "{after}");
+    assert_eq!(after["runs"], serde_json::json!({ "total": 1, "locked": 0 }));
+
+    let (page, _) = run_expecting(project.envsift().args(["agent", "status"]), 0);
+    assert!(page.contains("1 env file with secrets"), "{page}");
+    assert_hidden(&page, &[&token]);
+}

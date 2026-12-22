@@ -43,6 +43,41 @@ pub fn find() -> Result<PathBuf, CliError> {
         })
 }
 
+/// What makes a lock.
+const LOCK: &[&str] = &[
+    // What is mounted belongs to a user namespace that nothing in the lock is in. bubblewrap makes
+    // two for that when it also makes `/dev`.
+    "--unshare-user",
+    "--cap-drop",
+    "ALL",
+    // Its own process list: no other process can be looked into, and nothing stays behind.
+    "--unshare-pid",
+    "--die-with-parent",
+    "--dev-bind",
+    "/",
+    "/",
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+];
+
+/// Whether this system lets bubblewrap make a lock. Nothing is hidden for that.
+pub fn check() -> Result<(), CliError> {
+    let own = own_program().map_err(|error| CliError::io("finding envsift", error))?;
+    let output = Command::new(find()?)
+        .args(LOCK)
+        .arg("--")
+        .arg(own)
+        .arg("--version")
+        .output()
+        .map_err(|error| CliError::io("starting bubblewrap", error))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(explain(&String::from_utf8_lossy(&output.stderr)))
+}
+
 /// `program` in a new lock. The spec says what is hidden; the env files are covered when the
 /// first program inside asks the broker for it.
 pub fn launch(
@@ -55,14 +90,7 @@ pub fn launch(
         .map_err(|error| CliError::io(format!("opening {}", start_in.display()), error))?;
     let own = own_program().map_err(|error| CliError::io("finding envsift", error))?;
     let mut bwrap = Command::new(find()?);
-    bwrap
-        .env_clear()
-        // What is mounted belongs to a user namespace that nothing in the lock is in.
-        // bubblewrap makes two for that when it also makes `/dev`.
-        .args(["--unshare-user", "--cap-drop", "ALL"])
-        // Its own process list: no other process can be looked into, and nothing stays behind.
-        .args(["--unshare-pid", "--die-with-parent"])
-        .args(["--dev-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+    bwrap.env_clear().args(LOCK);
     let mut on = |option: &str, from: &OsStr, to: &OsStr| {
         bwrap.arg(option).arg(from).arg(to);
     };

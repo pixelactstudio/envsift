@@ -1,5 +1,7 @@
 //! `envsift agent`: let AI agents use secrets without reading them.
 
+mod status;
+
 use std::fs;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -35,6 +37,8 @@ pub struct AgentArgs {
 /// `envsift agent` subcommands.
 #[derive(Debug, Clone, Subcommand)]
 pub enum AgentCommand {
+    /// What is protected from agents in this project, what is not, and what to do about it.
+    Status,
     /// Configure MCP, deny rules and AGENTS.md for this project.
     Init {
         /// Apply the changes without asking.
@@ -102,6 +106,7 @@ impl AgentCommand {
     /// Full command name, for example `agent grant`.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Status => "agent status",
             Self::Init { .. } => "agent init",
             Self::Run { .. } => "agent run",
             Self::Approve { .. } => "agent approve",
@@ -119,6 +124,7 @@ impl AgentCommand {
 /// Runs `envsift agent`.
 pub fn run(ctx: &Context, args: &AgentArgs) -> CommandResult {
     match &args.command {
+        AgentCommand::Status => status::run(ctx),
         AgentCommand::Init { yes } => init(ctx, *yes),
         AgentCommand::Run { command } => lock::run(ctx, command),
         AgentCommand::Approve { id } => approve(ctx, id.as_deref()),

@@ -1,0 +1,243 @@
+//! The page of `envsift agent status`.
+
+use crate::broker::display::names;
+use crate::broker::policy::Allow;
+use crate::broker::status::{Agent, Environment, Status};
+use crate::commands::{CommandResult, Context};
+use crate::error::ExitStatus;
+use crate::ui::{Page, Pairs, Spinner, Text, Tone, dim, good, mark, marked, plural, strong, warn};
+
+/// Runs `envsift agent status`.
+pub fn run(ctx: &Context) -> CommandResult {
+    let spinner = Spinner::start(ctx.output, "Looking at the project");
+    let status = crate::broker::status::collect(ctx)?;
+    drop(spinner);
+    if ctx.output.is_json() {
+        ctx.output.json(&status)?;
+    } else {
+        ctx.output.page(&page(&status));
+    }
+    Ok(ExitStatus::Success)
+}
+
+fn page(status: &Status) -> Page {
+    let mut page = Page::new();
+    let (tone, headline) = headline(status);
+    page.line(mark(tone) + " " + strong(headline));
+    if status.inside_lock {
+        page.line(marked(
+            "Commands get values through `envsift exec -- <command>`.",
+        ));
+        return page;
+    }
+
+    page.section("Agents", "");
+    let mut agents = Pairs::new();
+    for agent in status.agents.iter().filter(|agent| agent.found) {
+        agents.row(&agent.name, told(agent));
+    }
+    if agents.is_empty() {
+        agents.row("found", dim("none that EnvSift knows on this machine"));
+    }
+    agents.row("lock", locked(status));
+    page.add(agents);
+
+    page.section("Values", "");
+    let mut values = Pairs::new();
+    for environment in &status.environments {
+        values.row(&environment.name, allowed(environment));
+    }
+    if !status.fake.is_empty() {
+        let text = " only go into requests to their service, commands get fakes";
+        values.row("keys", names(&status.fake) + text);
+    }
+    if !status.real.is_empty() {
+        let text = " are real for every command an agent may run";
+        values.row("secrets", names(&status.real) + text);
+    }
+    for host in &status.hosts {
+        values.row("agreed", format!("commands may {}", host.text()));
+    }
+    if values.is_empty() {
+        values.row("found", dim("no env files"));
+    }
+    page.add(values);
+
+    if !status.gaps.is_empty() {
+        page.section("Next", "");
+        let mut next = Pairs::new();
+        for gap in &status.gaps {
+            next.entry(strong(&gap.command), Text::from(&gap.what));
+        }
+        page.add(next);
+    }
+    page
+}
+
+/// The one thing to know.
+fn headline(status: &Status) -> (Tone, String) {
+    if status.inside_lock {
+        let text = "This is inside a lock: env files show names only.";
+        return (Tone::Good, text.to_owned());
+    }
+    if let Some(since) = &status.paused {
+        let text = format!("Agents are paused since {since}. They get no values.");
+        return (Tone::Warn, text);
+    }
+    let files = match status.secret_files.len() {
+        0 => return (Tone::Good, "No env file here has a secret in it.".to_owned()),
+        count => plural(count, "env file"),
+    };
+    if status.runs.are_locked() {
+        let text = format!("Agents here work in a lock. They cannot open the {files} with secrets.");
+        return (Tone::Good, text);
+    }
+    let text = format!("An agent that runs without a lock can open {files} with secrets.");
+    (Tone::Warn, text)
+}
+
+fn told(agent: &Agent) -> Text {
+    if agent.gaps.is_empty() {
+        return good("asked to leave env files alone and to use EnvSift");
+    }
+    let gaps: Vec<&str> = agent.gaps.iter().map(|gap| gap.what.as_str()).collect();
+    warn(gaps.join(", "))
+}
+
+fn locked(status: &Status) -> Text {
+    let runs = &status.runs;
+    if let Some(why) = &status.lock.why {
+        let next = status.lock.next.as_ref();
+        let next = next.map_or_else(Text::new, |next| marked(&format!(". To change that: {next}")));
+        return warn(why) + next;
+    }
+    match (runs.total, runs.locked) {
+        (0, _) => dim("works here, no agent ran anything in the last 7 days"),
+        (total, locked) if total == locked => {
+            good(format!("used for {} in the last 7 days", plural(total, "run")))
+        }
+        (total, locked) => warn(format!("used for {locked} of {total} runs in the last 7 days")),
+    }
+}
+
+fn allowed(environment: &Environment) -> Text {
+    match (environment.allow, &environment.granted_until) {
+        (Allow::Deny, _) => good("never for agents"),
+        (Allow::Auto, _) => Text::from("commands of agents use it without asking"),
+        (Allow::Grant, Some(until)) => warn(format!("open for agents until {until}")),
+        (Allow::Grant, None) => good("you are asked before every command"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::agreed::Destination;
+    use crate::broker::status::{Gap, Lock, Runs};
+
+    fn status() -> Status {
+        let gap = |what: &str, command: &str| Gap {
+            what: what.into(),
+            command: command.into(),
+        };
+        let agent = |name: &str, found: bool, gaps: Vec<Gap>| Agent {
+            name: name.into(),
+            program: name.to_lowercase(),
+            found,
+            gaps,
+        };
+        let environment = |name: &str, allow: Allow| Environment {
+            name: name.into(),
+            allow,
+            granted_until: None,
+        };
+        Status {
+            project: "/work/shop".into(),
+            lock: Lock {
+                available: true,
+                ..Lock::default()
+            },
+            secret_files: vec![".env".into(), "apps/web/.env.local".into()],
+            agents: vec![
+                agent("Claude Code", true, Vec::new()),
+                agent(
+                    "Codex",
+                    true,
+                    vec![gap("was not told to use EnvSift", "envsift agent init")],
+                ),
+                agent("OpenCode", false, Vec::new()),
+            ],
+            environments: vec![
+                environment("development", Allow::Auto),
+                environment("production", Allow::Grant),
+            ],
+            fake: vec!["OPENAI_API_KEY".into(), "STRIPE_SECRET_KEY".into()],
+            real: vec!["DATABASE_URL".into()],
+            hosts: vec![Destination {
+                key: Some("SUPABASE_SECRET_KEY".into()),
+                host: "abcdefghij.supabase.co".into(),
+                from: "SUPABASE_URL".into(),
+            }],
+            runs: Runs {
+                total: 14,
+                locked: 3,
+            },
+            gaps: vec![
+                gap(
+                    "an agent without a lock can open 2 env files with secrets",
+                    "envsift agent run -- claude",
+                ),
+                gap("not set up yet: Codex", "envsift agent init"),
+            ],
+            ..Status::default()
+        }
+    }
+
+    #[test]
+    fn says_what_is_open_and_what_to_do() {
+        let shown = page(&status()).to_plain(80);
+        for part in [
+            "! An agent that runs without a lock can open 2 env files with secrets.",
+            "asked to leave env files alone",
+            "was not told to use EnvSift",
+            "used for 3 of 14 runs",
+            "you are asked before every command",
+            "OPENAI_API_KEY, STRIPE_SECRET_KEY",
+            "DATABASE_URL are real",
+            "abcdefghij.supabase.co",
+            "envsift agent run -- claude",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(!shown.contains("OpenCode"), "{shown}");
+        assert!(shown.lines().all(|line| line.chars().count() <= 80), "{shown}");
+    }
+
+    #[test]
+    fn a_lock_and_a_pause_are_the_headline() {
+        let first = |status: &Status| {
+            let shown = page(status).to_plain(120);
+            shown.lines().next().unwrap_or_default().to_owned()
+        };
+        let mut status = status();
+        status.runs.locked = 14;
+        assert!(first(&status).contains("Agents here work in a lock"));
+        status.paused = Some("2026-12-22T10:00:00Z".into());
+        assert!(first(&status).contains("paused since 2026-12-22T10:00:00Z"));
+        status.inside_lock = true;
+        assert!(first(&status).contains("inside a lock"));
+    }
+
+    #[test]
+    fn says_why_there_is_no_lock() {
+        let mut status = status();
+        status.lock = Lock {
+            available: false,
+            why: Some("the lock needs bubblewrap".into()),
+            next: Some("install `bubblewrap`".into()),
+        };
+        let shown = page(&status).to_plain(120);
+        let line = "the lock needs bubblewrap. To change that: install `bubblewrap`";
+        assert!(shown.contains(line), "{shown}");
+    }
+}

@@ -50,6 +50,8 @@ use std::path::Path;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
+pub use bubblewrap::check;
+#[cfg(target_os = "linux")]
 use linux::{HELPER, LOCK_ENV, Spec, own_program};
 #[cfg(target_os = "linux")]
 pub use linux::{
@@ -58,7 +60,7 @@ pub use linux::{
 };
 #[cfg(not(target_os = "linux"))]
 pub use unavailable::{
-    change_env_file, command_in, exec_outside, helper, is_inside, locked, mcp_outside,
+    change_env_file, check, command_in, exec_outside, helper, is_inside, locked, mcp_outside,
     read_env_file, run, start_work, works_for,
 };
 
