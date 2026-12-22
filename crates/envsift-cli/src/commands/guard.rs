@@ -11,9 +11,7 @@ use crate::ops::git::Git;
 use crate::ops::hooks::{self, HOOK_NAMES, Install};
 use crate::ops::staged::{self, Checked, Issue};
 use crate::output::Output;
-use crate::ui::{
-    Callout, Page, Spinner, Text, Tone, dim, location, mark, marked, plural,
-};
+use crate::ui::{Callout, Page, Spinner, Text, Tone, dim, location, mark, marked, plural};
 
 /// Findings listed of each kind.
 const LISTED: usize = 20;

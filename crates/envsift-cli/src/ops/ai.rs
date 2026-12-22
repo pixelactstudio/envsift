@@ -234,13 +234,25 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
     (Tool::OpenCode, ".config/opencode", How::Config),
     (Tool::Copilot, ".copilot/mcp-config.json", How::Config),
     (Tool::Copilot, ".copilot/providers.json", How::Config),
-    (Tool::Copilot, ".copilot/permissions-config.json", How::Approval),
+    (
+        Tool::Copilot,
+        ".copilot/permissions-config.json",
+        How::Approval,
+    ),
     (Tool::Copilot, ".copilot/command-history-state", How::Typed),
     (Tool::Copilot, ".copilot/session-state", How::History),
     (Tool::Copilot, ".copilot/session-store.db", How::History),
     (Tool::Copilot, ".copilot/logs", How::History),
-    (Tool::Windsurf, ".codeium/windsurf/mcp_config.json", How::Config),
-    (Tool::Windsurf, ".codeium/windsurf/memories", How::AgentWrote),
+    (
+        Tool::Windsurf,
+        ".codeium/windsurf/mcp_config.json",
+        How::Config,
+    ),
+    (
+        Tool::Windsurf,
+        ".codeium/windsurf/memories",
+        How::AgentWrote,
+    ),
     (Tool::Windsurf, ".windsurf/transcripts", How::History),
     (Tool::Windsurf, ".config/devin", How::Config),
     (Tool::Aider, ".aider.conf.yml", How::Config),
@@ -259,8 +271,16 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
     (Tool::Zed, ".local/share/zed/threads", How::History),
     (Tool::Zed, ".local/share/zed/db", How::History),
     (Tool::Zed, ".local/share/zed/logs", How::History),
-    (Tool::Zed, "Library/Application Support/Zed/threads", How::History),
-    (Tool::Zed, "Library/Application Support/Zed/db", How::History),
+    (
+        Tool::Zed,
+        "Library/Application Support/Zed/threads",
+        How::History,
+    ),
+    (
+        Tool::Zed,
+        "Library/Application Support/Zed/db",
+        How::History,
+    ),
     (Tool::Zed, "Library/Logs/Zed", How::History),
     (Tool::Zed, "AppData/Local/Zed/threads", How::History),
     (
@@ -280,7 +300,11 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
     ),
     (Tool::ClaudeDesktop, ".config/Claude/logs", How::History),
     (Tool::ClaudeDesktop, "Library/Logs/Claude", How::History),
-    (Tool::ClaudeDesktop, "AppData/Roaming/Claude/logs", How::History),
+    (
+        Tool::ClaudeDesktop,
+        "AppData/Roaming/Claude/logs",
+        How::History,
+    ),
     (
         Tool::ClaudeDesktop,
         ".config/Claude-3p/local-agent-mode-sessions",
@@ -306,7 +330,11 @@ const PROJECT_PLACES: &[(Tool, &str, How)] = &[
     (Tool::Copilot, ".vscode/mcp.json", How::Config),
     (Tool::Copilot, ".vscode/settings.json", How::Config),
     (Tool::Copilot, ".github/mcp.json", How::Config),
-    (Tool::Copilot, ".github/copilot/settings.local.json", How::Config),
+    (
+        Tool::Copilot,
+        ".github/copilot/settings.local.json",
+        How::Config,
+    ),
     (Tool::GeminiCli, ".gemini/settings.json", How::Config),
     (Tool::GeminiCli, ".gemini/.env", How::Config),
     (Tool::OpenCode, "opencode.json", How::Config),
@@ -480,7 +508,8 @@ impl Discovery {
 
 fn file_name(path: &Path) -> String {
     let name = path.file_name().map(|name| name.to_string_lossy());
-    name.map(|name| name.to_ascii_lowercase()).unwrap_or_default()
+    name.map(|name| name.to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 fn extension(name: &str) -> &str {
@@ -760,7 +789,9 @@ impl<'a> Reader<'a> {
     fn file(&mut self, file: &AiFile) {
         self.reported.clear();
         let modified = fs::metadata(&file.path).and_then(|metadata| metadata.modified());
-        let modified = modified.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+        let modified = modified
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
         let seconds = modified.and_then(|time| i64::try_from(time.as_secs()).ok());
         let mut chat = Chat {
             file,
@@ -930,7 +961,11 @@ impl<'a> Reader<'a> {
                 }
                 ("args" | "arguments" | "input" | "params" | "rawArgs", Some(call)) => {
                     let wrote = call.how == How::AgentWrote;
-                    let how = if wrote { How::AgentWrote } else { How::AgentRan };
+                    let how = if wrote {
+                        How::AgentWrote
+                    } else {
+                        How::AgentRan
+                    };
                     Some((how, None))
                 }
                 ("output" | "result" | "results", Some(call)) => {
@@ -1070,8 +1105,8 @@ fn call_of(map: &Map<String, Value>) -> Option<Call> {
         .get("toolCall")
         .and_then(|call| call.get("function"))
         .or_else(|| map.get("function"));
-    let name = string(map, &["name", "toolName", "tool"])
-        .or_else(|| function?.get("name")?.as_str())?;
+    let name =
+        string(map, &["name", "toolName", "tool"]).or_else(|| function?.get("name")?.as_str())?;
     let input = ["args", "arguments", "input", "params", "rawArgs"]
         .iter()
         .find_map(|key| map.get(*key))
@@ -1148,9 +1183,7 @@ impl Chat<'_> {
             "timestamp",
             "ts",
         ];
-        let date = dates
-            .iter()
-            .find_map(|key| map.get(*key).and_then(date_of));
+        let date = dates.iter().find_map(|key| map.get(*key).and_then(date_of));
         if date.is_some() {
             self.date = date;
         }
@@ -1320,7 +1353,9 @@ mod tests {
     #[test]
     fn reads_codex_calls_and_databases() {
         let home = tempfile::tempdir().unwrap();
-        let rollout = home.path().join(".codex/sessions/2026/11/03/rollout-a.jsonl");
+        let rollout = home
+            .path()
+            .join(".codex/sessions/2026/11/03/rollout-a.jsonl");
         let meta = json!({"type": "session_meta", "payload": {"cwd": "/w/api"}});
         let call = json!({"timestamp": "2026-11-03T10:00:00Z", "type": "response_item",
             "payload": {"type": "function_call", "name": "exec_command", "call_id": "c1",
@@ -1363,6 +1398,9 @@ mod tests {
         assert_eq!(format("mcp.json", How::Config), Format::Text);
         assert_eq!(format("state.vscdb", How::History), Format::Binary);
         assert_eq!(format("x.sqlite-wal", How::History), Format::Binary);
-        assert_eq!(format_of(Path::new("db"), None, How::History), Format::Binary);
+        assert_eq!(
+            format_of(Path::new("db"), None, How::History),
+            Format::Binary
+        );
     }
 }

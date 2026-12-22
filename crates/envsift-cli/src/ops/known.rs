@@ -228,7 +228,15 @@ impl Searcher {
     pub fn new(known: KnownValues) -> Self {
         let keywords = rules().rules.iter().flat_map(|rule| &rule.keywords);
         let keywords = keywords.map(String::as_str).chain(["key-"]);
-        let names = ["bearer", "credential", "key", "pass", "pwd", "secret", "token"];
+        let names = [
+            "bearer",
+            "credential",
+            "key",
+            "pass",
+            "pwd",
+            "secret",
+            "token",
+        ];
         let mut any_case = AhoCorasick::builder();
         any_case.ascii_case_insensitive(true);
         Self {

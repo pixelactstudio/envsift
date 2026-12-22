@@ -32,9 +32,9 @@ const BINARY_PROBE: usize = 8000;
 
 /// Extensions of program source and prose, where only quoted values count by name.
 const SOURCE_EXTENSIONS: &[&str] = &[
-    "astro", "c", "cc", "cjs", "cpp", "cs", "cts", "dart", "ex", "exs", "go", "h", "hpp",
-    "java", "js", "jsx", "kt", "md", "mdx", "mjs", "mts", "php", "py", "rb", "rs", "scala",
-    "svelte", "swift", "ts", "tsx", "vue",
+    "astro", "c", "cc", "cjs", "cpp", "cs", "cts", "dart", "ex", "exs", "go", "h", "hpp", "java",
+    "js", "jsx", "kt", "md", "mdx", "mjs", "mts", "php", "py", "rb", "rs", "scala", "svelte",
+    "swift", "ts", "tsx", "vue",
 ];
 
 /// Lock files are full of names and versions that look like credentials.
@@ -165,7 +165,9 @@ fn searcher(git: &Git, changed: &HashSet<String>) -> Searcher {
 }
 
 fn names_for(path: &str) -> Names {
-    let extension = file_name(path).rsplit_once('.').map(|(_, extension)| extension);
+    let extension = file_name(path)
+        .rsplit_once('.')
+        .map(|(_, extension)| extension);
     let source = extension.is_some_and(|extension| {
         let extension = extension.to_ascii_lowercase();
         SOURCE_EXTENSIONS.contains(&extension.as_str())
@@ -184,8 +186,15 @@ fn is_test_path(path: &str) -> bool {
     let test_folder = folders.split('/').any(|folder| {
         matches!(
             folder.to_ascii_lowercase().as_str(),
-            "test" | "tests" | "__tests__" | "__mocks__" | "fixtures" | "__fixtures__"
-                | "testdata" | "spec" | "e2e"
+            "test"
+                | "tests"
+                | "__tests__"
+                | "__mocks__"
+                | "fixtures"
+                | "__fixtures__"
+                | "testdata"
+                | "spec"
+                | "e2e"
         )
     });
     test_folder
@@ -211,7 +220,13 @@ fn judge(found: &Found, path: &str, text: &str) -> Option<Level> {
         return None;
     }
     let tests = is_test_path(path);
-    let block_if = |sure: bool| Some(if sure && !tests { Level::Block } else { Level::Warn });
+    let block_if = |sure: bool| {
+        Some(if sure && !tests {
+            Level::Block
+        } else {
+            Level::Warn
+        })
+    };
     match detection.rule_id.as_deref() {
         Some(PRIVATE_KEY_RULE) => block_if(true),
         Some(JWT_RULE) => match detect::jwt_state(&found.value) {
@@ -523,7 +538,10 @@ mod tests {
         let text = format!("API_SECRET={secret}\n");
         assert_eq!(levels("deploy/prod.yaml", &text), block);
         assert_eq!(levels("test/prod.yaml", &text), warn);
-        assert_eq!(levels("docker-compose.yml", "password: SuperPassword1\n"), warn);
+        assert_eq!(
+            levels("docker-compose.yml", "password: SuperPassword1\n"),
+            warn
+        );
         assert_eq!(levels("src/db.ts", &format!("connect(\"{url}\")")), block);
         let local = "DATABASE_URL=postgres://postgres:postgres@localhost:5432/app\n";
         assert_eq!(levels("docker-compose.yml", local), Vec::<Level>::new());
@@ -531,18 +549,27 @@ mod tests {
         assert_eq!(levels("src/maps.ts", &text), block);
         let firebase = format!("{text}const authDomain = \"a.firebaseapp.com\";\n");
         assert_eq!(levels("src/firebase.ts", &firebase), warn);
-        assert_eq!(levels("yarn.lock", "  auth-token: ^5.1.0-canary.1\n").len(), 0);
+        assert_eq!(
+            levels("yarn.lock", "  auth-token: ^5.1.0-canary.1\n").len(),
+            0
+        );
     }
 
     #[test]
     fn reads_added_lines_from_hunk_headers() {
-        let diff = "diff --git a/x b/x\n@@ -1 +1,2 @@ fn\n+a\n+b\n@@ -9,2 +10,0 @@\n@@ -20 +21 @@\n";
+        let diff =
+            "diff --git a/x b/x\n@@ -1 +1,2 @@ fn\n+a\n+b\n@@ -9,2 +10,0 @@\n@@ -20 +21 @@\n";
         assert_eq!(added_ranges(diff), vec![1..3, 21..22]);
     }
 
     #[test]
     fn knows_test_paths() {
-        for path in ["test/a.ts", "apps/x/__tests__/a.ts", "src/a.test.ts", "a_test.go"] {
+        for path in [
+            "test/a.ts",
+            "apps/x/__tests__/a.ts",
+            "src/a.test.ts",
+            "a_test.go",
+        ] {
             assert!(is_test_path(path), "{path}");
         }
         for path in ["src/latest/a.ts", "contest.ts", "src/testimonials.tsx"] {

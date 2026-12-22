@@ -18,9 +18,7 @@ use crate::ops::exposed::{
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
 use crate::share::failed;
-use crate::ui::{
-    Callout, Page, Spinner, Text, Tone, accent, badge, dim, plural, score, strong,
-};
+use crate::ui::{Callout, Page, Spinner, Text, Tone, accent, badge, dim, plural, score, strong};
 
 /// Places shown for one secret.
 const SHOWN_PLACES: usize = 6;
@@ -140,7 +138,11 @@ pub fn new_fingerprinter() -> Result<Fingerprinter, CliError> {
 
 fn page(result: &Exposed, ai_only: bool) -> Page {
     let mut page = Page::new();
-    let seen = result.exposures.iter().filter(|item| seen_by_ai(item)).count();
+    let seen = result
+        .exposures
+        .iter()
+        .filter(|item| seen_by_ai(item))
+        .count();
     if ai_only || seen > 0 {
         page.add(verdict(result, seen));
     } else if result.exposures.is_empty() {
@@ -160,7 +162,9 @@ fn page(result: &Exposed, ai_only: bool) -> Page {
     }
     if result.fakes > 0 {
         let fakes = plural(result.fakes, "fake key");
-        page.line(dim(format!("{fakes} made by envsift left out: not a leak.")));
+        page.line(dim(format!(
+            "{fakes} made by envsift left out: not a leak."
+        )));
     }
     if let Some(first) = result.ai.unreadable.first() {
         let stores = plural(result.ai.unreadable.len(), "compressed AI store");
@@ -190,7 +194,9 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
             return callout;
         }
         let live = plural(live, "secret");
-        callout.detail(format!("Still in your env files: {live}. Rotate those first."))
+        callout.detail(format!(
+            "Still in your env files: {live}. Rotate those first."
+        ))
     } else if ai.files == 0 {
         let looked = "Looked for Claude Code, Codex, Cursor, Gemini CLI, Copilot and others.";
         Callout::new(Tone::Dim, "No AI tool files found").detail(looked)
@@ -234,7 +240,10 @@ fn add_exposure(page: &mut Page, exposure: &Exposure) {
         status += format!(" seen by {}", tools.join(", "));
     }
     page.line(status);
-    let elsewhere = exposure.locations.iter().any(|at| at.source != Source::EnvFile);
+    let elsewhere = exposure
+        .locations
+        .iter()
+        .any(|at| at.source != Source::EnvFile);
     if let Some(first) = exposure.in_use.first().filter(|_| elsewhere) {
         let mut used = strong("still in use: ") + first.as_str();
         if exposure.in_use.len() > 1 {
@@ -269,7 +278,10 @@ fn place_lines(locations: &[Location]) -> Vec<Text> {
             let project = project.and_then(|path| path.rsplit(['/', '\\']).next());
             let project = project.map_or_else(String::new, |name| format!(" in {name}"));
             let how = seen.how.phrase(seen.file.as_deref());
-            (seen.date.as_deref(), format!("{}{project}: {how}", seen.tool.name()))
+            (
+                seen.date.as_deref(),
+                format!("{}{project}: {how}", seen.tool.name()),
+            )
         });
         match how {
             Some((date, what)) if at.source == Source::AiChat => {

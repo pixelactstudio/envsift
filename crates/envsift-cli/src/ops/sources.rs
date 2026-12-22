@@ -449,7 +449,11 @@ impl Collector {
             };
             for (line, host, password) in pgpass_passwords(&text) {
                 let location = self.location(Source::DatabaseLogin, &path, Some(line));
-                self.stored(&password, &format!("PostgreSQL password for {host}"), location);
+                self.stored(
+                    &password,
+                    &format!("PostgreSQL password for {host}"),
+                    location,
+                );
             }
         }
     }
@@ -692,7 +696,9 @@ fn unescape_hex(line: &str) -> String {
     let mut parts = line.split("\\x");
     let mut text = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        let byte = part.get(..2).and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        let byte = part
+            .get(..2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
         match byte.filter(u8::is_ascii) {
             Some(byte) => {
                 text.push(char::from(byte));
@@ -875,7 +881,8 @@ mod tests {
 
     #[test]
     fn reads_pgpass_lines() {
-        let text = "# h:p:d:u:pw\ndb.acme.io:5432:app:me:a\\:b\\\\c\nlocalhost:5432:*:postgres:postgres\n";
+        let text =
+            "# h:p:d:u:pw\ndb.acme.io:5432:app:me:a\\:b\\\\c\nlocalhost:5432:*:postgres:postgres\n";
         let passwords = pgpass_passwords(text);
         let expected = vec![(2, "db.acme.io".to_owned(), "a:b\\c".to_owned())];
         assert_eq!(passwords, expected);
@@ -886,7 +893,10 @@ mod tests {
         let text = "set -gx API_NAME Acme\nSETUVAR --export KEY_A:a\\x2db\nset -e X";
         let plain = fish_text(text);
         let lines: Vec<&str> = plain.lines().collect();
-        assert_eq!(lines, ["API_NAME=Acme", "SETUVAR --export KEY_A:a-b", "set -e X"]);
+        assert_eq!(
+            lines,
+            ["API_NAME=Acme", "SETUVAR --export KEY_A:a-b", "set -e X"]
+        );
     }
 
     #[test]

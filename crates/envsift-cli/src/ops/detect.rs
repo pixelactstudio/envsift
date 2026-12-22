@@ -45,23 +45,84 @@ const AZURITE_KEY: &str = concat!("Eby8vdM02x", "NOcqFlqUwJP");
 
 /// Passwords that compose files and documentation ship as defaults.
 const DEFAULT_PASSWORDS: &[&str] = &[
-    "devpass", "docker", "guest", "mariadb", "mongodb", "mysql", "pass", "postgres",
-    "postgresql", "prisma", "rabbitmq", "redis", "root", "testpass", "user",
+    "devpass",
+    "docker",
+    "guest",
+    "mariadb",
+    "mongodb",
+    "mysql",
+    "pass",
+    "postgres",
+    "postgresql",
+    "prisma",
+    "rabbitmq",
+    "redis",
+    "root",
+    "testpass",
+    "user",
 ];
 
 /// Parts of a value that show it stands for something else.
 const PLACEHOLDERS: &[&str] = &[
-    "${", "{{", "...", "…", "xxxx", "****", "••••", "your_", "your-", "<your", "example",
-    "placeholder", "changeme", "change_me", "change-me", "replace_", "replace-", "dummy",
-    "redacted", "sample",
+    "${",
+    "{{",
+    "...",
+    "…",
+    "xxxx",
+    "****",
+    "••••",
+    "your_",
+    "your-",
+    "<your",
+    "example",
+    "placeholder",
+    "changeme",
+    "change_me",
+    "change-me",
+    "replace_",
+    "replace-",
+    "dummy",
+    "redacted",
+    "sample",
 ];
 
 /// Last words of names that describe a secret without holding it: `TOKEN_URL`, `SECRET_NAME`.
 const DESCRIBING: &[&str] = &[
-    "AGE", "AT", "DIR", "ENABLED", "ENDPOINT", "ENV", "EXPIRES", "EXPIRY", "FIELD", "FILE",
-    "HEADER", "HOST", "ID", "IDS", "IN", "LABEL", "LEN", "LENGTH", "MAX", "MIN", "NAME",
-    "PARAM", "PATH", "PATTERN", "PLACEHOLDER", "PREFIX", "REGEX", "REQUIRED", "SUFFIX", "TTL",
-    "TYPE", "URI", "URL", "VAR", "VERSION",
+    "AGE",
+    "AT",
+    "DIR",
+    "ENABLED",
+    "ENDPOINT",
+    "ENV",
+    "EXPIRES",
+    "EXPIRY",
+    "FIELD",
+    "FILE",
+    "HEADER",
+    "HOST",
+    "ID",
+    "IDS",
+    "IN",
+    "LABEL",
+    "LEN",
+    "LENGTH",
+    "MAX",
+    "MIN",
+    "NAME",
+    "PARAM",
+    "PATH",
+    "PATTERN",
+    "PLACEHOLDER",
+    "PREFIX",
+    "REGEX",
+    "REQUIRED",
+    "SUFFIX",
+    "TTL",
+    "TYPE",
+    "URI",
+    "URL",
+    "VAR",
+    "VERSION",
 ];
 
 /// `name = value`, with the name and the value quoted or not.
@@ -333,9 +394,14 @@ pub fn jwt_state(token: &str) -> Jwt {
 /// Whether the text around a Google API key says it ships to browsers: a Firebase web config or
 /// the Maps script tag.
 pub fn mentions_public_google_key(text: &str) -> bool {
-    ["authDomain", "firebaseapp.com", "firebaseConfig", "maps/api/js"]
-        .iter()
-        .any(|mark| text.contains(mark))
+    [
+        "authDomain",
+        "firebaseapp.com",
+        "firebaseConfig",
+        "maps/api/js",
+    ]
+    .iter()
+    .any(|mark| text.contains(mark))
 }
 
 /// Whether a value is not a leak: a fake made by `envsift-proxy`, or the published key of the
@@ -495,8 +561,8 @@ fn is_reference(assignment: &Assignment<'_>) -> bool {
         && ["SECRET", "TOKEN", "PASSWORD", "KEY"]
             .iter()
             .any(|word| words.contains(word));
-    let code = !assignment.quoted
-        && (assignment.rest.starts_with(['(', '[']) || is_dotted_path(value));
+    let code =
+        !assignment.quoted && (assignment.rest.starts_with(['(', '[']) || is_dotted_path(value));
     env_name || label || code
 }
 
@@ -786,7 +852,9 @@ mod tests {
         let real = random();
         let fake = envsift_proxy::fake_for(None, &real).unwrap();
         assert!(is_harmless(&fake));
-        assert!(is_harmless(&format!("postgres://app:{fake}@db.acme.io/app")));
+        assert!(is_harmless(&format!(
+            "postgres://app:{fake}@db.acme.io/app"
+        )));
         assert!(!is_harmless(&real));
     }
 
