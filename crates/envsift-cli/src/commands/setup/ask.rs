@@ -128,7 +128,7 @@ impl Prompter for Terminal {
         let count: usize = groups.iter().map(|group| group.entries.len()).sum();
         self.output.note("");
         self.output.note(&format!(
-            "{count} more are blank, and nothing says that the app needs them."
+            "{count} more are blank; nothing says that the app needs them."
         ));
         let options: Vec<String> = groups.iter().map(|group| group_line(plan, group)).collect();
         let mut prompt = MultiSelect::new("Fill in any of these now?", options)
@@ -154,7 +154,7 @@ impl Terminal {
             self.told = true;
             self.output.note("");
             self.output
-                .hint("Every answer is saved right away. Ctrl-C stops; the next run goes on.");
+                .hint("Every answer is saved right away. Ctrl-C stops.");
         }
         self.output.note("");
         if let Some(heading) = question.heading {
@@ -180,6 +180,7 @@ impl Terminal {
             rows.row("Get it", link(docs, docs));
         }
         if let Some((value, source)) = print::suggestion(entry) {
+            let source = print::phrase(source);
             rows.row("Suggested", value + dim(format!("  {source}")));
         }
         let mut page = Page::new();

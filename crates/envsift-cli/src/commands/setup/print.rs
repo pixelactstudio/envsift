@@ -11,7 +11,7 @@ use super::probe::{Check, Status};
 use super::session::{Session, groups};
 use crate::output::Output;
 use crate::ui::{
-    Column, Page, Pairs, Table, Text, Tone, dim, link, mark, next_step, plural, strong,
+    Column, Page, Table, Text, Tone, dim, link, mark, next_step, plural, strong,
 };
 
 /// Up to this many names or values are listed; more are counted by group or source.
@@ -161,16 +161,14 @@ impl SetupReport {
         if self.missing.is_empty() {
             return;
         }
-        let mut rows = Pairs::new();
-        for missing in &self.missing {
-            let mut why = Text::from(&missing.reason);
-            if let Some(docs) = &missing.docs {
-                why += dim("\nget it: ") + link(docs, docs);
-            }
-            rows.entry(strong(&missing.name), why);
-        }
         page.section("Still needed", &plural(self.missing.len(), "value"));
-        page.add(rows);
+        for missing in &self.missing {
+            page.line(strong(&missing.name) + dim(format!("  {}", missing.reason)));
+            if let Some(docs) = &missing.docs {
+                // On a line of its own, so that it can be copied on a narrow terminal too.
+                page.line(Text::from("  ") + link(docs, docs));
+            }
+        }
         page.end_section();
     }
 
@@ -235,7 +233,7 @@ impl SetupReport {
             out.note(&format!("Added {} to .gitignore", self.file));
         }
         if self.filled.iter().any(|value| value.source == "generated") {
-            out.hint("Random secrets are for this machine only; never reuse them in production.");
+            out.hint("Random secrets are for this machine, never for production.");
         }
         if session.stopped {
             out.next_step(&plan.command, "goes on where you stopped");
@@ -266,7 +264,7 @@ pub fn values(plan: &Plan, positions: &[usize]) -> Table {
     ]);
     for entry in positions.iter().map(|at| &plan.entries[*at]) {
         if let Some((value, source)) = suggestion(entry) {
-            table.row([strong(&entry.item.name), value, dim(source)]);
+            table.row([strong(&entry.item.name), value, dim(origin(source))]);
         }
     }
     table
@@ -280,7 +278,7 @@ pub fn overview(plan: &Plan, positions: &[usize]) -> Table {
     let mut sources: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for entry in positions.iter().map(|at| &plan.entries[*at]) {
         if let Some(proposal) = &entry.proposal {
-            let names = sources.entry(origin(&proposal.source)).or_default();
+            let names = sources.entry(phrase(&proposal.source)).or_default();
             names.push(entry.item.name.as_str());
         }
     }
@@ -304,24 +302,28 @@ pub fn overview(plan: &Plan, positions: &[usize]) -> Table {
 }
 
 /// A suggested value as it may be shown, and where it comes from.
-pub fn suggestion(entry: &Entry) -> Option<(Text, String)> {
+pub fn suggestion(entry: &Entry) -> Option<(Text, &Source)> {
     let source = &entry.proposal.as_ref()?.source;
-    let value = match (entry.shown(), source) {
-        (Some(value), _) => Text::from(value),
-        (None, Source::Generated) => dim("a new one"),
-        (None, _) => dim("hidden"),
-    };
-    Some((value, origin(source)))
+    let value = entry.shown().map_or_else(|| dim("hidden"), Text::from);
+    Some((value, source))
 }
 
-/// Where a value comes from, in words.
+/// Where a value comes from as a part of a sentence: `from the team`, `random`.
+pub fn phrase(source: &Source) -> String {
+    match source {
+        Source::Generated | Source::Input | Source::Current => origin(source),
+        _ => format!("from {}", origin(source)),
+    }
+}
+
+/// Where a value comes from.
 fn origin(source: &Source) -> String {
     match source {
-        Source::File(name) => format!("from {name}"),
-        Source::Team => "from the team".to_owned(),
-        Source::Compose(service) => format!("from Compose service {service}"),
+        Source::File(name) => name.clone(),
+        Source::Team => "the team".to_owned(),
+        Source::Compose(service) => format!("Compose service {service}"),
         Source::Generated => "random".to_owned(),
-        Source::Default => "from the example file".to_owned(),
+        Source::Default => "the example file".to_owned(),
         Source::Input => "typed".to_owned(),
         Source::Current => "already there".to_owned(),
     }
@@ -333,7 +335,7 @@ fn by_source<'a>(filled: impl Iterator<Item = &'a Proposal>) -> String {
     for proposal in filled {
         let source = match &proposal.source {
             Source::Compose(_) => "from Compose".to_owned(),
-            source => origin(source),
+            source => phrase(source),
         };
         *counts.entry(source).or_default() += 1;
     }
@@ -379,11 +381,11 @@ mod tests {
         let expected = "\
 Would write to .env  1 value
   Variable  Value  Source
-  PORT      3000   from the example file
+  PORT      3000   the example file
 
 Still needed  1 value
   PAY_TOKEN  .env.example says it is required
-             get it: https://pay.example/keys
+    https://pay.example/keys
 
 Left blank  13 values
   Nothing in the code or the example file says that the app

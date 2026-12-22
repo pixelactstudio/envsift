@@ -119,13 +119,18 @@ pub fn apply_with(
         }
     }
 
+    let newline = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut merged = Zeroizing::new(String::with_capacity(existing.len() + 64));
     let mut index = 0;
     while index < lines.len() {
         if let Some((next, line)) = replacements.get(&index) {
             merged.push_str(line);
             let ending = lines[next - 1].trim_start_matches(|c: char| !matches!(c, '\r' | '\n'));
-            merged.push_str(if ending.is_empty() { "\n" } else { ending });
+            merged.push_str(if ending.is_empty() { newline } else { ending });
             index = *next;
             continue;
         }
@@ -134,11 +139,11 @@ pub fn apply_with(
     }
     if !additions.is_empty() {
         if !merged.is_empty() && !merged.ends_with('\n') {
-            merged.push('\n');
+            merged.push_str(newline);
         }
         for line in additions {
             merged.push_str(&line);
-            merged.push('\n');
+            merged.push_str(newline);
         }
     }
     Ok(merged)
@@ -193,6 +198,10 @@ mod tests {
         let existing = "A=1\r\nB=\"x\r\ny\"\r\nC=3\r\n";
         let merged = apply(existing, &incoming(&[("A", "2"), ("B", "z")])).unwrap();
         assert_eq!(merged.as_str(), "A=2\r\nB=z\r\nC=3\r\n");
+        let added = apply("A=1\r\nB=2", &incoming(&[("B", "3"), ("C", "4")])).unwrap();
+        assert_eq!(added.as_str(), "A=1\r\nB=3\r\nC=4\r\n");
+        let added = apply("A=1\r\nB=2", &incoming(&[("C", "4")])).unwrap();
+        assert_eq!(added.as_str(), "A=1\r\nB=2\r\nC=4\r\n");
     }
 
     #[test]
