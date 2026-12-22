@@ -198,8 +198,12 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
     if canonical != DEFAULT_ENV && !loaded.iter().any(|file| file.environment == canonical) {
         return Err(missing_env(root, env, &candidates));
     }
-    if framework.is_some_and(|framework| framework.exclusive) {
-        loaded.truncate(1);
+    let alone = framework.and_then(|framework| {
+        let mut files = loaded.iter();
+        files.position(|file| framework.loads_alone(&file.path))
+    });
+    if let Some(last) = alone {
+        loaded.truncate(last + 1);
     }
 
     let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();

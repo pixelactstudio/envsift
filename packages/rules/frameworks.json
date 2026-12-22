@@ -529,14 +529,21 @@
       "publicPrefixes": [],
       "modeVariable": "CLOUDFLARE_ENV",
       "defaultMode": "unset",
-      "loadOrder": [".dev.vars.{mode}", ".dev.vars", ".env"],
+      "loadOrder": [
+        ".dev.vars.{mode}",
+        ".dev.vars",
+        ".env.{mode}.local",
+        ".env.{mode}",
+        ".env.local",
+        ".env"
+      ],
       "skipInTest": [],
-      "exclusive": true,
+      "exclusive": false,
       "shellWins": false,
       "restartHint": "Restart `wrangler dev` after changing .dev.vars or .env.",
       "docsUrl": "https://developers.cloudflare.com/workers/local-development/environment-variables/",
       "notes": [
-        "With a .dev.vars file, wrangler reads no .env file. Without one, it merges .env, .env.local and --env files.",
+        "With a .dev.vars file, wrangler reads no .env file. Without one, it merges every .env file listed here.",
         "Deployed Workers do not get these files: set secrets with `wrangler secret put`."
       ]
     },
