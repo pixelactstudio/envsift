@@ -669,7 +669,8 @@ fn envsifts_own_files_cannot_be_swapped() {
     let mut command = repository.command(script);
     command.env("ENVSIFT_STATE_DIR", &state);
     let (stdout, stderr) = run_expecting(&mut command, 3);
-    assert_eq!(stdout, "swapped\n", "{stderr}");
+    // Everything in the lock ends at once, often before the shell gets to its next command.
+    assert!(!stdout.contains("still here"), "{stdout}{stderr}");
     assert!(stderr.contains("moved envsift's own files"), "{stderr}");
     let mark = fs::read_to_string(state.join("mark")).unwrap();
     assert_eq!(mark, "real");

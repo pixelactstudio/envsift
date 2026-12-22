@@ -626,7 +626,11 @@ mod tests {
     #[test]
     fn fake_keys_are_found_in_the_processes_above() {
         for (arguments, value, expected) in [
-            (&["envsift", "exec", "--fake-keys", "--", "sh"][..], "", true),
+            (
+                &["envsift", "exec", "--fake-keys", "--", "sh"][..],
+                "",
+                true,
+            ),
             (&["/usr/bin/envsift", "mcp"], "", true),
             (&["sh"], FAKE_KEYS, true),
             (&["sh"], "1", false),

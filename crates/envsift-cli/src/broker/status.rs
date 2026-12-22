@@ -425,7 +425,10 @@ mod tests {
         };
         assert_eq!(
             texts(&found[0]),
-            ["does not know EnvSift's tools", "was not told to use EnvSift"]
+            [
+                "does not know EnvSift's tools",
+                "was not told to use EnvSift"
+            ]
         );
         assert_eq!(texts(&found[1]), ["was not told to use EnvSift"]);
         assert_eq!(texts(&agents(&Ok(Vec::new()))[0]), Vec::<String>::new());

@@ -172,7 +172,10 @@ fn another_envsift_is_no_way_out_of_fakes() {
         let outer = ["exec", "--fake-keys", "--", "sh", "-c", &script];
         let (code, shown) = project.in_terminal(&outer, "");
         assert_eq!(code, Some(0), "{shown}");
-        assert!(project.read("seen").contains("ACME_API_KEY=acme-"), "{shown}");
+        assert!(
+            project.read("seen").contains("ACME_API_KEY=acme-"),
+            "{shown}"
+        );
         assert_hidden(&project.read("seen"), &[&key]);
     }
 }

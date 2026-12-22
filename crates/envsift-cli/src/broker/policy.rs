@@ -709,7 +709,8 @@ mod tests {
             BTreeSet::from([list])
         };
         let first = rule(&ctx);
-        assert!(!first.real && first.hosts.is_empty());
+        assert!(!first.real);
+        assert_eq!(first.hosts, BTreeSet::new());
         assert_eq!(first.commands, only_for("npm test"));
         let after = "real value, real for a.example, only for `npm test`";
         let change = format!("KEY: only for `npm test` → {after}");

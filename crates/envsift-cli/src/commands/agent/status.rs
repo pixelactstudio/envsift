@@ -85,11 +85,17 @@ fn headline(status: &Status) -> (Tone, String) {
         return (Tone::Warn, text);
     }
     let files = match status.secret_files.len() {
-        0 => return (Tone::Good, "No env file here has a secret in it.".to_owned()),
+        0 => {
+            return (
+                Tone::Good,
+                "No env file here has a secret in it.".to_owned(),
+            );
+        }
         count => plural(count, "env file"),
     };
     if status.runs.are_locked() {
-        let text = format!("Agents here work in a lock. They cannot open the {files} with secrets.");
+        let text =
+            format!("Agents here work in a lock. They cannot open the {files} with secrets.");
         return (Tone::Good, text);
     }
     let text = format!("An agent that runs without a lock can open {files} with secrets.");
@@ -108,15 +114,21 @@ fn locked(status: &Status) -> Text {
     let runs = &status.runs;
     if let Some(why) = &status.lock.why {
         let next = status.lock.next.as_ref();
-        let next = next.map_or_else(Text::new, |next| marked(&format!(". To change that: {next}")));
+        let next = next.map_or_else(Text::new, |next| {
+            marked(&format!(". To change that: {next}"))
+        });
         return warn(why) + next;
     }
     match (runs.total, runs.locked) {
         (0, _) => dim("works here, no agent ran anything in the last 7 days"),
-        (total, locked) if total == locked => {
-            good(format!("used for {} in the last 7 days", plural(total, "run")))
-        }
-        (total, locked) => warn(format!("used for {locked} of {total} runs in the last 7 days")),
+        (total, locked) if total == locked => good(format!(
+            "used for {} in the last 7 days",
+            plural(total, "run")
+        )),
+        (total, locked) => warn(format!(
+            "used for {locked} of {} in the last 7 days",
+            plural(total, "run")
+        )),
     }
 }
 
@@ -210,7 +222,10 @@ mod tests {
             assert!(shown.contains(part), "{part}: {shown}");
         }
         assert!(!shown.contains("OpenCode"), "{shown}");
-        assert!(shown.lines().all(|line| line.chars().count() <= 80), "{shown}");
+        assert!(
+            shown.lines().all(|line| line.chars().count() <= 80),
+            "{shown}"
+        );
     }
 
     #[test]

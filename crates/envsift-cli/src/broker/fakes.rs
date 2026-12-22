@@ -439,7 +439,7 @@ mod tests {
             panic!("the rules know Stripe");
         };
         let secret = &fakes.secrets[0];
-        assert!(!known.hosts.is_empty());
+        assert_ne!(known.hosts, Vec::<String>::new());
         assert_eq!(secret.hosts[..known.hosts.len()], known.hosts);
         assert_eq!(
             secret.hosts[known.hosts.len()..],

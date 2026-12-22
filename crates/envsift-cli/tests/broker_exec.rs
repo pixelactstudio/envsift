@@ -374,7 +374,10 @@ fn status_says_what_is_open() {
     project.write("bin/codex", agent);
     let status = |project: &Project| -> serde_json::Value {
         let mut command = project.envsift();
-        command.env("PATH", format!("{}/bin:/usr/bin:/bin", project.root.display()));
+        command.env(
+            "PATH",
+            format!("{}/bin:/usr/bin:/bin", project.root.display()),
+        );
         let (json, _) = run_expecting(command.args(["agent", "status", "--json"]), 0);
         assert_hidden(&json, &[&token]);
         serde_json::from_str(&json).unwrap()
@@ -399,7 +402,10 @@ fn status_says_what_is_open() {
     run_expecting(project.agent().args(["exec", "--", "true"]), 0);
     let after = status(&project);
     assert!(!commands(&after).contains("envsift agent init"), "{after}");
-    assert_eq!(after["runs"], serde_json::json!({ "total": 1, "locked": 0 }));
+    assert_eq!(
+        after["runs"],
+        serde_json::json!({ "total": 1, "locked": 0 })
+    );
 
     let (page, _) = run_expecting(project.envsift().args(["agent", "status"]), 0);
     assert!(page.contains("1 env file with secrets"), "{page}");
