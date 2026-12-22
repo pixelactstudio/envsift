@@ -1,6 +1,6 @@
 {
   "name": "the last lines of a key without the rest",
-  "input": "A=1\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\nZm9vYmFyMTIzNDU2Nzg5MDEyMzQ1=\nMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIE=\nB=\nOAUTH2_S3_V2_K8S_BUCKET=\ndefaultUser=\nC==",
+  "input": "A=1\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\nZm9vYmFyMTIzNDU2Nzg5MDEyMzQ1=\nMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIE=\nB=\nOAUTH2_S3_V2_K8S_BUCKET=\ndefaultUser=\naB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW_x2=rest\nSerilog__WriteTo__0__Args__connectionString=x\nC==",
   "expected": {
     "entries": [
       {
@@ -24,9 +24,14 @@
         "line": 8
       },
       {
+        "key": "Serilog__WriteTo__0__Args__connectionString",
+        "value": "x",
+        "line": 10
+      },
+      {
         "key": "C",
         "value": "=",
-        "line": 9
+        "line": 11
       }
     ],
     "issues": [
@@ -60,6 +65,10 @@
         "severity": "warning",
         "line": 8,
         "key": "defaultUser"
+      },
+      {
+        "severity": "error",
+        "line": 9
       }
     ],
     "duplicateKeys": []

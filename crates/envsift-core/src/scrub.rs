@@ -646,9 +646,7 @@ mod tests {
         }
         stream.finish(&mut output);
         let output = String::from_utf8(output).unwrap();
-        let expected = format!(
-            "2\t[TLS_KEY]\n3\t[TLS_KEY]\n4\t[TLS_KEY]\n5\t{end}\n6\tB=2\n"
-        );
+        let expected = format!("2\t[TLS_KEY]\n3\t[TLS_KEY]\n4\t[TLS_KEY]\n5\t{end}\n6\tB=2\n");
         assert_eq!(output, expected);
     }
 

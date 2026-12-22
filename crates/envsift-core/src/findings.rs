@@ -579,7 +579,10 @@ mod tests {
         assert!(finding.fix.as_ref().unwrap().contains("quote"));
         assert!(broken.next().is_none());
         let shown = serde_json::to_string(&findings).unwrap();
-        assert!(!shown.contains("MIIE") && !shown.contains("dGFpbA"), "{shown}");
+        assert!(
+            !shown.contains("MIIE") && !shown.contains("dGFpbA"),
+            "{shown}"
+        );
     }
 
     #[test]

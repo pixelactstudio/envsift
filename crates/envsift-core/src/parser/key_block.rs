@@ -23,17 +23,20 @@ static HEADER: LazyLock<Regex> = LazyLock::new(|| {
 /// No name without `_`, `-` or `.` is this long, and lines of a key are longer.
 const LONGEST_WORD: usize = 40;
 
-/// Text with `_` or `-` in it is only taken for a key from this length on.
-const MIN_URL_SAFE: usize = 32;
+/// Generated text of this length is no name, whatever stands behind it.
+const MIN_GENERATED: usize = 32;
+
+/// And neither is any text that is longer than this.
+const LONGEST_NAME: usize = 100;
 
 /// `-----BEGIN RSA PRIVATE KEY-----`, or `---- BEGIN SSH2 PUBLIC KEY ----` from other SSH tools.
 /// Only what stands above keys and certificates, because people also write headings such as
 /// `-----BEGIN DATABASE KEYS-----`.
 fn marker(word: &str) -> Regex {
     constant_regex(&format!(
-        "(?:-----{word} |---- {word} SSH2 )(?:[A-Z0-9]+ )*(?:PRIVATE KEY|PUBLIC KEY|CERTIFICATE|\
-         (?:DH|DSA|EC) PARAMETERS|CRL|PKCS7|CMS|PGP MESSAGE|SIGNATURE|ENCRYPTED FILE)\
-         (?: BLOCK| REQUEST)? ?-"
+        "(?:-----{word} |---- {word} SSH2 )(?:KEY|(?:[A-Z0-9]+ )*(?:PRIVATE KEY|PUBLIC KEY|\
+         CERTIFICATE|(?:DH|DSA|EC) PARAMETERS|CRL|PKCS7|CMS|PGP MESSAGE|SIGNATURE|\
+         ENCRYPTED FILE)(?: BLOCK| REQUEST)?) ?-"
     ))
 }
 
@@ -72,18 +75,19 @@ pub(super) fn find(text: &str, start: usize, end: usize) -> Option<Block> {
     })
 }
 
-/// Whether `name=` or `name==` is a line of a key and not a variable: `value` is nothing but
-/// padding, and nobody types such a name.
+/// Whether `name=value` is a line of a key and not a variable: nobody types such a name. Shorter
+/// ones only count when the value is nothing but padding.
 pub(super) fn is_key_line(name: &str, value: &str) -> bool {
-    let value = value.trim_end();
-    if !matches!(value, "" | "=") {
-        return false;
-    }
     let has = |test: fn(&u8) -> bool| name.as_bytes().iter().any(test);
     let has_lowercase = has(u8::is_ascii_lowercase);
-    if has(u8::is_ascii_punctuation) {
-        let is_mixed = has_lowercase && has(u8::is_ascii_uppercase) && has(u8::is_ascii_digit);
-        return is_mixed && name.len() >= MIN_URL_SAFE && is_generated(name);
+    let is_mixed = has_lowercase && has(u8::is_ascii_uppercase) && has(u8::is_ascii_digit);
+    let is_long = name.len() >= MIN_GENERATED && is_mixed && is_generated(name);
+    if name.len() > LONGEST_NAME || is_long {
+        return true;
+    }
+    let value = value.trim_end();
+    if !matches!(value, "" | "=") || has(u8::is_ascii_punctuation) {
+        return false;
     }
     let is_padded = value == "=" && (name.len() + 2) % 4 == 0;
     name.len() >= LONGEST_WORD || (has_lowercase && (is_padded || is_generated(name)))
@@ -93,7 +97,12 @@ pub(super) fn is_key_line(name: &str, value: &str) -> bool {
 pub(crate) fn body(value: &str) -> Option<impl Iterator<Item = &str>> {
     let begin = BEGIN.find(value)?;
     let is_key = bare(&value[..begin.start()]).is_empty();
-    is_key.then(|| value.lines().map(bare).filter(|line| !line.starts_with("--")))
+    is_key.then(|| {
+        value
+            .lines()
+            .map(bare)
+            .filter(|line| !line.starts_with("--"))
+    })
 }
 
 /// How many of the lines below a BEGIN marker belong to its block.
