@@ -608,7 +608,7 @@ impl<'a> Repository<'a> {
             let name = if home == folder && !is_dev { own } else { ENV };
             (join(folder, name), Vec::new())
         });
-        let loader = apps.iter().find_map(|app| app.loader(&file));
+        let read_by = apps.iter().find_map(|app| app.loader(&file));
         let mut only_read = file.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
         let link = self.workspace.env_file(&file);
         let link = link.and_then(|file| file.link_to.clone());
@@ -637,7 +637,7 @@ impl<'a> Repository<'a> {
         Ok(Job {
             only_read,
             lists_code: local_name(example.file_name()).is_some(),
-            loader: loader.unwrap_or(Loader::Dotenv),
+            loader: read_by.unwrap_or(Loader::Dotenv),
             ..self.job_with(template, place, loaded, folder, apps)
         })
     }
@@ -654,7 +654,7 @@ impl<'a> Repository<'a> {
         let base = self.path(&self.here);
         let target = &template.target;
         let file = relative(&self.workspace.root, target);
-        let loader = apps.iter().find_map(|app| app.loader(&file));
+        let read_by = apps.iter().find_map(|app| app.loader(&file));
         let mut code = vec![folder];
         let used = apps.iter().flat_map(|app| &app.uses).map(String::as_str);
         let used: BTreeSet<&str> = used.collect();
@@ -698,7 +698,7 @@ impl<'a> Repository<'a> {
             code: code.into_iter().map(|folder| self.path(folder)).collect(),
             skipped,
             services,
-            loader: loader.unwrap_or(Loader::Dotenv),
+            loader: read_by.unwrap_or(Loader::Dotenv),
         }
     }
 

@@ -123,6 +123,37 @@ fn only_the_provider_sees_the_key() {
 }
 
 #[test]
+fn a_key_under_the_name_of_another_waits_for_a_person() {
+    let provider = Provider::start();
+    let (project, _) = project_with_key(&provider);
+    let script = send_to(provider.port);
+    let send = ["exec", "--", "sh", "-c", &script];
+    let question = "the real ACME_API_KEY, a key of Stripe,";
+    let put_key = |label: &str| {
+        let random = secret(label, 32).split_off(label.len() + 1);
+        let key = ["sk", "test", &random].join("_");
+        project.write(".env", &format!("ACME_API_KEY={key}\n"));
+        key
+    };
+    let stays_fake = |key: &str| {
+        let (stdout, stderr) = run_expecting(project.agent().args(send), 0);
+        let shown = format!("{}{stdout}{stderr}", provider.received());
+        assert_hidden(&shown, &[key]);
+        assert!(stderr.contains(question), "{stderr}");
+    };
+
+    let key = put_key("one");
+    stays_fake(&key);
+    let (code, shown) = project.in_terminal(&["agent", "approve"], "y\n");
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(shown.contains(question), "{shown}");
+    run_expecting(project.agent().args(send), 0);
+    assert_eq!(provider.received(), format!("Bearer {key}"));
+
+    stays_fake(&put_key("two"));
+}
+
+#[test]
 fn variables_of_the_command_do_not_hold_the_key() {
     let provider = Provider::start();
     let (project, key) = project_with_key(&provider);

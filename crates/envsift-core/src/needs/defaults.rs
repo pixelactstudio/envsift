@@ -49,7 +49,7 @@ pub(super) fn find<'a>(root: &Path, usages: impl Iterator<Item = &'a Usage>) -> 
 }
 
 /// Which of the usages in one file read a variable, and whether there is a default next to it.
-fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, bool)> {
+pub(super) fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, bool)> {
     let Some(language) = usages.first().and_then(|it| Language::detect(&it.file)) else {
         return Vec::new();
     };

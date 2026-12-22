@@ -81,7 +81,7 @@ pub struct Inventory {
     /// How many files the scanner read.
     pub files_scanned: usize,
     /// Files that can read a variable, also in a way that the scanner does not understand.
-    files: Vec<String>,
+    pub files: Vec<String>,
     /// Files and folders with code that could not be read, so names in them are missing.
     pub unreadable: Vec<Unreadable>,
     /// What `turbo.json` lists, when the workspace uses it.

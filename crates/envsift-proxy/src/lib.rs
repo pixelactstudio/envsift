@@ -125,6 +125,7 @@ use tempfile::TempDir;
 pub use crate::company::CompanyProxy;
 pub use crate::event::{Action, Event, Reason};
 pub use crate::fake::{AskedHost, FakeSecret, Plan, Unfaked, fake_for, is_fake, plan};
+pub use crate::hosts::is_host_of;
 pub use crate::keys::Places;
 
 use crate::ca::{Authority, CaError};

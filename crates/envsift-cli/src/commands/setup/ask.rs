@@ -13,7 +13,7 @@ use regex::Regex;
 use regex_syntax::hir::literal::Extractor;
 use zeroize::Zeroizing;
 
-use super::plan::{Entry, Plan, State, description_for, docs_for};
+use super::plan::{Entry, Plan, State, can_be_random, description_for, docs_for};
 use super::print;
 use super::session::{Group, Prompter, Question, ReadyChoice, Reply};
 use crate::error::CliError;
@@ -91,12 +91,13 @@ impl Prompter for Terminal {
         let (position, total) = question.position;
         let message = format!("[{position}/{total}] {}", entry.item.name);
         let hidden = entry.hides_input();
-        let help = help_text(entry, hidden);
+        let is_random = hidden && can_be_random(&entry.item);
+        let help = help_text(entry, is_random);
         let item = entry.item.clone();
         let doubted = Rc::new(RefCell::new(Zeroizing::new(String::new())));
         let validator = move |input: &str| -> Result<Validation, CustomUserError> {
             let input = clean(&item.name, input);
-            if input.is_empty() || input == BACK || (hidden && input == RANDOM) {
+            if input.is_empty() || input == BACK || (is_random && input == RANDOM) {
                 return Ok(Validation::Valid);
             }
             if let Err(message) = item.validate(input) {
@@ -136,7 +137,7 @@ impl Prompter for Terminal {
             "" if entry.proposal.is_some() => Reply::Accept,
             "" => Reply::Skip,
             BACK => Reply::Back,
-            RANDOM if hidden => Reply::Generate,
+            RANDOM if is_random => Reply::Generate,
             value => Reply::Value(Zeroizing::new(value.to_owned())),
         })
     }
@@ -225,7 +226,7 @@ fn read<T>(answer: Result<Option<T>, InquireError>) -> Result<Answer<T>, CliErro
 }
 
 /// What the value has to look like, and the keys that work.
-fn help_text(entry: &Entry, hidden: bool) -> String {
+fn help_text(entry: &Entry, is_random: bool) -> String {
     let mut parts = Vec::new();
     let item = &entry.item;
     if !item.choices.is_empty() {
@@ -239,7 +240,7 @@ fn help_text(entry: &Entry, hidden: bool) -> String {
     } else {
         parts.push("enter: skip".to_owned());
     }
-    if hidden {
+    if is_random {
         parts.push(format!("{RANDOM}: random"));
     }
     parts.push(format!("{BACK}: back"));

@@ -317,6 +317,9 @@ pub struct Machine {
     /// What the search left out. `None` in a report of an older version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<Skipped>,
+    /// Secrets left out on purpose, from the ignore list. `None` when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<usize>,
 }
 
 /// What a search could not look at, so that silence is not taken for an answer.

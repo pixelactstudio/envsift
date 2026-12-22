@@ -16,7 +16,7 @@ use crate::tui::fuzzy;
 use crate::tui::input::Input;
 use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
 use crate::tui::overlay::highlighted;
-use crate::tui::project::{Cell, Filter, Place, Project, Read, Value, Variable};
+use crate::tui::project::{Cell, Filter, Place, Project, Random, Read, Value, Variable};
 use crate::ui::{Block, Pairs, Text, Tone, accent, bad, badge, dim, good, plural, strong, warn};
 
 /// How long a value stays visible.
@@ -265,7 +265,15 @@ impl Variables {
         let app = view.app;
         match key {
             'e' => Some(Action::Set { name, app }),
-            'g' => Some(Action::Generate { name, app }),
+            'g' if variable.random != Random::Never => Some(Action::Generate { name, app }),
+            'g' => {
+                let url = variable.about.as_ref().and_then(|it| it.url.as_ref());
+                Some(Action::Notice(if url.is_some() {
+                    "A random value would not work here: d opens the page to get one, e sets it."
+                } else {
+                    "A random value would not work here: press e to type one."
+                }))
+            }
             'r' if self.revealed.is_some() => {
                 self.hide();
                 None
@@ -330,9 +338,13 @@ impl Variables {
     }
 
     /// The keys for the bottom line.
-    pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
+    pub fn keys(&self, view: &View<'_>) -> Vec<(&'static str, &'static str)> {
         if self.is_typing {
             vec![("↵", "keep"), ("esc", "clear"), ("↑↓", "move")]
+        } else if view.project.variables.is_empty() {
+            Vec::new()
+        } else if self.rows.is_empty() {
+            vec![("/", "search"), ("f", "filter"), ("esc", "show the others")]
         } else if self.places.is_some() {
             vec![
                 ("↵", "open"),
@@ -360,7 +372,11 @@ impl Variables {
             self.left = seconds_left(*until, now);
         }
         let variable = self.variable(view.project);
-        if let (Some(variable), true) = (variable, self.places.is_some()) {
+        let Some(variable) = variable else {
+            self.draw_table(canvas, area, view);
+            return;
+        };
+        if self.places.is_some() {
             self.draw_places(canvas, area, view, variable);
             return;
         }
@@ -429,6 +445,10 @@ impl Variables {
         if self.rows.is_empty() {
             let text = if view.is_reading && project.files_scanned.is_none() {
                 "  Reading the code…"
+            } else if project.variables.is_empty() {
+                "  No code mentions an env variable, and there is no env file."
+            } else if self.query.is_empty() {
+                "  None. Press esc to see the others."
             } else {
                 "  Nothing matches."
             };
@@ -454,12 +474,8 @@ impl Variables {
         canvas: &mut Canvas<'_, '_>,
         area: Rect,
         view: &View<'_>,
-        variable: Option<&Variable>,
+        variable: &Variable,
     ) {
-        let Some(variable) = variable else {
-            canvas.panel(area, &Text::from("Details"), &Text::new(), focus(false));
-            return;
-        };
         let note = self.countdown();
         let inner = canvas.panel(area, &strong(&variable.name), &note, focus(false));
         let places = if area.height > DETAILS {
@@ -846,9 +862,13 @@ impl Columns {
             line += fill(&dim("From"), self.from);
         }
         for app in &self.apps {
-            let label = dim(&view.project.apps[*app].label);
+            // The name of the only app says nothing.
+            let label = match view.project.apps.as_slice() {
+                [_] => "value",
+                apps => &apps[*app].label,
+            };
             line += "  ";
-            line += fill(&label, APP);
+            line += fill(&dim(label), APP);
         }
         line += dim("  example");
         if self.has_turbo {

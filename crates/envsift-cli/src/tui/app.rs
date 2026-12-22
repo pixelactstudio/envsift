@@ -239,12 +239,14 @@ pub struct View<'a> {
 
 struct Notice {
     text: Text,
+    /// Whether the next key takes it away. News about something that was done stays for its time.
+    is_hint: bool,
     until: Option<Instant>,
 }
 
 /// The whole app.
 pub struct App {
-    look: Look,
+    pub look: Look,
     /// Name of the repository.
     name: String,
     branch: Option<String>,
@@ -479,6 +481,7 @@ impl App {
     pub fn say(&mut self, tone: Tone, text: &str) {
         self.notice = Some(Notice {
             text: ui::mark(tone) + " " + ui::marked(text),
+            is_hint: tone == Tone::Dim,
             until: Some(self.now + NOTICE),
         });
     }
@@ -490,11 +493,15 @@ impl App {
         for part in [advice.why, advice.next].into_iter().flatten() {
             text += dim("  ") + ui::marked(&part);
         }
-        self.notice = Some(Notice { text, until: None });
+        self.notice = Some(Notice {
+            text,
+            is_hint: true,
+            until: None,
+        });
     }
 
     fn key(&mut self, key: KeyEvent) -> Option<Effect> {
-        if self.notice.as_ref().is_some_and(|it| it.until.is_none()) {
+        if self.notice.as_ref().is_some_and(|it| it.is_hint) {
             self.notice = None;
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -604,7 +611,12 @@ impl App {
                 None
             }
             Action::PickApp => {
-                self.overlay = Some(Overlay::apps(&self.project));
+                let apps = self.project.apps.iter().filter(|app| app.is_listed());
+                if apps.count() < 2 {
+                    self.say(Tone::Dim, "There is only one app here.");
+                } else {
+                    self.overlay = Some(Overlay::apps(&self.project));
+                }
                 None
             }
             Action::Set { name, app } => self.edit(name, app, false),
@@ -755,8 +767,11 @@ impl App {
         let mut canvas = Canvas::new(frame, self.look);
         if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
             let (width, height) = SMALLEST;
-            let text = format!("envsift needs a window of {width} × {height}");
-            canvas.text(area, area.height / 2, &warn(text));
+            let text = warn(format!("envsift needs a window of {width} × {height}"));
+            for (row, line) in text.wrap(usize::from(area.width)).iter().enumerate() {
+                canvas.text(area, area.height / 2 + cells(row), line);
+            }
+            canvas.finish();
             return;
         }
         let [top, body, bottom] = split_screen(area);
@@ -786,6 +801,7 @@ impl App {
         if let Some(overlay) = &mut self.overlay {
             overlay.draw(&mut canvas);
         }
+        canvas.finish();
         self.hits = canvas.hits;
     }
 
@@ -849,7 +865,16 @@ impl App {
         let width = usize::from(area.width);
         let waiting = self.agents.waiting();
         if let Some(notice) = &self.notice {
-            canvas.text(area, 0, &notice.text);
+            // A long one goes over the lines above.
+            let lines = notice.text.wrap(width);
+            let height = cells(lines.len()).min(area.bottom());
+            let area = Rect {
+                y: area.bottom() - height,
+                height,
+                ..area
+            };
+            canvas.clear(area);
+            canvas.lines(area, &lines);
         } else if waiting > 0 && self.tab != Tab::Agents {
             let who = self.agents.first_caller().unwrap_or("An agent").to_owned();
             let line = ui::badge(Tone::Warn, "waiting") + " " + strong(who) + " needs your answer";
@@ -862,9 +887,10 @@ impl App {
         } else if let Some(overlay) = &self.overlay {
             canvas.text(area, 0, &key_line(&overlay.keys(), &[], width));
         } else {
+            let view = self.view(&self.project);
             let keys = match self.tab {
-                Tab::Home => self.home.keys(),
-                Tab::Variables => self.variables.keys(),
+                Tab::Home => self.home.keys(&view),
+                Tab::Variables => self.variables.keys(&view),
                 Tab::Agents => self.agents.keys(),
                 Tab::Trace => self.trace.keys(),
                 Tab::Leaks => self.leaks.keys(),

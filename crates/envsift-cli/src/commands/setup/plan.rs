@@ -23,7 +23,9 @@ use envsift_core::needs::Need;
 use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::scan_source;
-use envsift_core::schema::{self, Certainty, Generate, GenerateError, SchemaItem, split_url};
+use envsift_core::schema::{
+    self, Certainty, Generate, GenerateError, SchemaItem, ValueType, split_url,
+};
 use regex::Regex;
 use zeroize::Zeroizing;
 
@@ -297,6 +299,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let asks_unlisted = is_from_code || !args.yes;
     let file = relative(&job.base, target);
     let known = Known {
+        is_named: !args.only.is_empty(),
         example: &example,
         file: &file,
         current: &current,
@@ -321,7 +324,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         let entry = known.entry(item)?;
         // Large repositories read hundreds of names that no example has and that nobody misses.
         let is_unlisted = unlisted.contains_key(&entry.item.name);
-        let is_shown = !args.only.is_empty() || (is_start && is_wanted(&entry.item.name));
+        let is_shown = known.is_named || (is_start && is_wanted(&entry.item.name));
         if is_shown || !is_unlisted || entry.state != State::Optional {
             entries.push(entry);
         }
@@ -347,6 +350,8 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
 
 /// Everything that decides about one variable.
 struct Known<'a> {
+    /// Whether the person named the variables with `--only`.
+    is_named: bool,
     example: &'a str,
     /// The file to write.
     file: &'a str,
@@ -379,12 +384,20 @@ impl Known<'_> {
         let example = self.example;
         let evidence = self.evidence.get(&item.name);
         let place = self.unlisted.get(&item.name);
+        let is_emptied = self.is_emptied(&item, evidence);
+        // The example has a value, and the person does not want it.
+        let is_off = is_emptied && !item.example.trim().is_empty();
         let reason = match place {
+            _ if is_off => None,
             Some(place) => unlisted_reason(place, evidence, self.ask_unlisted),
             None => needed(&item, evidence, self.ask_listed, example),
         };
         let proposal = propose(&item, reason.is_some(), &self.sources, &Generate::generate)
-            .map_err(|error| failed("generate", error.to_string()))?;
+            .map_err(|error| failed("generate", error.to_string()))?
+            .map(|it| Proposal {
+                offer: it.offer || is_off,
+                ..it
+            });
         let ready = proposal.as_ref().filter(|proposal| !proposal.offer);
         let state = match (reason, ready) {
             (Some(reason), Some(_)) => State::Ready(reason),
@@ -392,8 +405,8 @@ impl Known<'_> {
                 Some(place) => format!("{place} reads it"),
                 None => format!("{example} has a value for it"),
             }),
-            (Some(reason), None) => State::Needed(reason),
-            (None, None) => State::Optional,
+            (Some(reason), None) if !is_emptied => State::Needed(reason),
+            (_, None) => State::Optional,
         };
         let default = ready.filter(|proposal| proposal.source == Source::Default);
         Ok(Entry {
@@ -402,6 +415,20 @@ impl Known<'_> {
             state,
             proposal,
         })
+    }
+
+    /// Whether a person left the variable empty, for example to switch something off: the file has
+    /// it without a value, and nothing says that the app needs one. Whoever names it, or hands in
+    /// a value for it, wants one.
+    fn is_emptied(&self, item: &SchemaItem, evidence: Option<&Need>) -> bool {
+        let has = |values: &Values| values.iter().any(|(name, _)| *name == item.name);
+        let mut own = self.current.iter().filter(|(file, _)| file == self.file);
+        let is_given = self.sources.files.iter().any(|(_, values)| has(values))
+            || self.sources.team.is_some_and(has);
+        own.any(|(_, values)| has(values))
+            && !self.is_named
+            && !is_given
+            && needed(item, evidence, false, self.example).is_none()
     }
 }
 
@@ -799,6 +826,15 @@ pub fn random_value(item: &SchemaItem) -> Result<Zeroizing<String>, GenerateErro
     Ok(with_prefix(prefix, spec.generate()?))
 }
 
+/// Whether a random value can be the right one. Nobody can make up the key of a provider or the
+/// address of a database.
+pub fn can_be_random(item: &SchemaItem) -> bool {
+    let is_handed_out = known_var(&item.name)
+        .is_some_and(|known| known.format.is_some() && known.generate.is_none());
+    item.generate.or(item.generate_hint).is_some()
+        || (item.value_type == ValueType::String && !is_handed_out)
+}
+
 fn random_for(item: &SchemaItem) -> (Generate, &'static str) {
     let wanted = item.generate.or(item.generate_hint);
     wanted
@@ -1055,6 +1091,16 @@ mod tests {
             Generate::Base64(24)
         );
         assert_eq!(spec("Signs cookies", "APP_TOKEN"), Generate::Hex(32));
+    }
+
+    #[test]
+    fn a_random_value_is_only_offered_where_it_works() {
+        let text = "SESSION_SECRET=\nPAY_TOKEN=\n# @generate hex:8\nRESEND_API_KEY=\n\
+                    DATABASE_URL=\nSTRIPE_SECRET_KEY=\n# @type=url\nHOOK_SECRET=\n";
+        let items = schema::parse(text).items;
+        let fitting = items.iter().filter(|item| can_be_random(item));
+        let names: Vec<&str> = fitting.map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["SESSION_SECRET", "PAY_TOKEN", "RESEND_API_KEY"]);
     }
 
     #[test]

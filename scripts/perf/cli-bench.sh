@@ -93,3 +93,19 @@ hyperfine --shell=none --warmup 3 --runs 20 \
   "$binary -C $out/hook-500 guard run pre-commit"
 cat "$out/hook.md" >> "$summary"
 echo "" >> "$summary"
+
+# What agents run all day. The 30 secrets of the project have no provider, so they stay real.
+bash "$script_dir/generate-hook-fixture.sh" "$out/exec-key" 5
+printf 'STRIPE_SECRET_KEY=sk_%s_%s\n' test "$(od -An -N20 -tx1 /dev/urandom | tr -d ' \n')" >> "$out/exec-key/.env"
+echo "### exec (3000 files, 30 secrets)" >> "$summary"
+echo "" >> "$summary"
+hyperfine --shell=none --warmup 5 --runs 50 \
+  --command-name "sh -c true" \
+  --command-name "envsift exec -- true, no key to fake" \
+  --command-name "envsift exec -- true, one fake key" \
+  --export-markdown "$out/exec.md" --export-json "$out/exec.json" \
+  "sh -c true" \
+  "$binary -C $out/hook-5 exec --fake-keys -- true" \
+  "$binary -C $out/exec-key exec --fake-keys -- true"
+cat "$out/exec.md" >> "$summary"
+echo "" >> "$summary"
