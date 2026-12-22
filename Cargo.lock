@@ -1093,6 +1093,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "envsift-proxy"
+version = "0.3.1"
+dependencies = [
+ "aho-corasick",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "envsift-core",
+ "getrandom 0.3.4",
+ "httparse",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "webpki-root-certs",
+ "zeroize",
+]
+
+[[package]]
 name = "envsift-trace-preload"
 version = "0.3.1"
 dependencies = [
@@ -3386,6 +3406,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "webpki-root-certs"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]
