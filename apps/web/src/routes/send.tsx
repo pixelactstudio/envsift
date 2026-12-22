@@ -13,12 +13,13 @@ import type { RecipientEntry } from "@/components/share-ui"
 import { EnvEditor, ToolPage } from "@/components/tool-ui"
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Textarea } from "@/components/ui/textarea"
 import { SITE_CONFIG } from "@/constants/site"
 import { countBucket, useAnalytics, variableCountBucket } from "@/lib/analytics"
 import { seoHead } from "@/lib/seo"
 import { analyticsErrorCode, errorMessage, loadCrypto } from "@/lib/share"
 import { plural } from "@/lib/utils"
-import { parseEnv } from "@envsift/core"
+import { parseEnv, pickAssignments } from "@envsift/core"
 
 export const Route = createFileRoute("/send")({
   head: () =>
@@ -33,12 +34,20 @@ export const Route = createFileRoute("/send")({
 
 const OPEN_COMMAND = "envsift open '<link or file>'"
 
+const LIFETIMES = [
+  { label: "Never", seconds: 0 },
+  { label: "1 hour", seconds: 3600 },
+  { label: "1 day", seconds: 86_400 },
+  { label: "7 days", seconds: 604_800 },
+  { label: "30 days", seconds: 2_592_000 },
+]
+
 type Kind = "env" | "value"
 
 type Result = {
   link: string
   file: string
-  age: Uint8Array<ArrayBuffer>
+  age?: Uint8Array<ArrayBuffer>
 }
 
 function SendPage() {
@@ -46,15 +55,25 @@ function SendPage() {
   const [kind, setKind] = useState<Kind>("env")
   const [source, setSource] = useState("")
   const [entries, setEntries] = useState<RecipientEntry[]>([])
+  const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
+  const [lifetime, setLifetime] = useState(0)
+  const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [result, setResult] = useState<Result>()
   const resultRef = useRef<HTMLDivElement>(null)
   const recipients = recipientsOf(entries)
-  const variables = kind === "env" ? parseEnv(source).entries.length : 1
+  const names =
+    kind === "env"
+      ? [...new Set(parseEnv(source).entries.map(({ key }) => key))]
+      : []
+  const chosen = names.filter((name) => !skipped.has(name))
+  const variables = kind === "env" ? chosen.length : 1
+  const nothingChosen = names.length > 0 && chosen.length === 0
   const filename = kind === "env" ? "env" : "secret"
   let hint = `${plural(recipients.length, "key")} will be able to open it.`
   if (!recipients.length) hint = "Add at least one recipient to encrypt."
+  if (nothingChosen) hint = "Choose at least one variable."
   if (!source.trim()) hint = "Paste what you want to send."
 
   // On a phone the result appears below the fold.
@@ -73,21 +92,36 @@ function SendPage() {
     setError("")
     try {
       const crypto = await loadCrypto()
-      // `age -d` reads the .age file, so that one is not compressed.
-      const raw = await crypto.encryptText(source, recipients)
+      // The whole file goes out as it is, comments included.
+      const text =
+        chosen.length < names.length
+          ? pickAssignments(source, new Set(chosen))
+          : source
+      const terms = {
+        ...(lifetime
+          ? { expires: Math.floor(Date.now() / 1000) + lifetime }
+          : {}),
+        ...(note.trim() ? { note: note.trim() } : {}),
+      }
+      // A raw .age file has no room for a note or an end date. `age -d` reads
+      // it, so it is not compressed.
+      const raw =
+        Object.keys(terms).length === 0
+          ? await crypto.encryptText(text, recipients)
+          : undefined
       const envelope = {
         header: crypto.createHeader({
           to: usersOf(entries),
           kind,
           ...(kind === "env" ? { vars: variables } : {}),
         }),
-        age: await crypto.sealText(source, recipients),
+        age: await crypto.sealText(text, recipients, terms),
         packed: true,
       }
       setResult({
         link: crypto.envelopeLink(envelope, SITE_CONFIG.url),
         file: crypto.envelopeFile(envelope),
-        age: new Uint8Array(raw),
+        age: raw && new Uint8Array(raw),
       })
       track("payload encrypted", {
         tool: "send",
@@ -149,10 +183,107 @@ function SendPage() {
           description="Add GitHub usernames. Every ed25519 and RSA key on their account can open the result."
         />
       </div>
+      {names.length > 1 ? (
+        <fieldset className="mt-4 min-w-0 border bg-muted/30 p-3">
+          <legend className="px-1 text-xs font-medium">
+            Variables to send
+          </legend>
+          <div className="flex max-h-48 flex-wrap gap-x-4 gap-y-2 overflow-y-auto">
+            {names.map((name) => (
+              <label
+                key={name}
+                className="flex min-w-0 items-center gap-2 font-mono text-xs"
+              >
+                <input
+                  type="checkbox"
+                  checked={!skipped.has(name)}
+                  onChange={(event) =>
+                    update(() => {
+                      const next = new Set(skipped)
+                      if (event.target.checked) next.delete(name)
+                      else next.add(name)
+                      setSkipped(next)
+                    })
+                  }
+                />
+                <span className="break-all">{name}</span>
+              </label>
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => update(() => setSkipped(new Set()))}
+            >
+              All
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => update(() => setSkipped(new Set(names)))}
+            >
+              None
+            </Button>
+            <p className="text-muted-foreground" role="status">
+              {chosen.length === names.length
+                ? "The whole file goes out, comments included."
+                : `${chosen.length} of ${names.length} go out, without comments.`}
+            </p>
+          </div>
+        </fieldset>
+      ) : null}
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <div className="grid content-start gap-2">
+          <label htmlFor="send-lifetime" className="text-xs font-medium">
+            Stop showing it after
+          </label>
+          <NativeSelect
+            id="send-lifetime"
+            value={String(lifetime)}
+            aria-describedby="send-lifetime-note"
+            onChange={(event) =>
+              update(() => setLifetime(Number(event.target.value)))
+            }
+          >
+            {LIFETIMES.map(({ label, seconds }) => (
+              <NativeSelectOption key={seconds} value={String(seconds)}>
+                {label}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+          <p
+            id="send-lifetime-note"
+            className="text-xs/relaxed text-muted-foreground"
+          >
+            Nobody can delete a link. After the end date EnvSift stops showing
+            it, but whoever has the key can still decrypt it with other tools.
+          </p>
+        </div>
+        <div className="grid content-start gap-2">
+          <label htmlFor="send-note" className="text-xs font-medium">
+            Note for the recipient (optional)
+          </label>
+          <Textarea
+            id="send-note"
+            value={note}
+            maxLength={1000}
+            placeholder="What this is for"
+            onChange={(event) => update(() => setNote(event.target.value))}
+          />
+          <p className="text-xs/relaxed text-muted-foreground">
+            It is encrypted with the values.
+          </p>
+        </div>
+      </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Button
           type="button"
-          disabled={busy || !source.trim() || !recipients.length}
+          disabled={
+            busy || !source.trim() || !recipients.length || nothingChosen
+          }
           onClick={() => void encrypt()}
         >
           <LockIcon data-icon="inline-start" />
@@ -183,9 +314,11 @@ function SendPage() {
             <div className="grid gap-1 text-xs text-muted-foreground">
               <p>Recipients can also open it in a terminal:</p>
               <code className="font-mono text-foreground">{OPEN_COMMAND}</code>
-              <code className="font-mono text-foreground">
-                age -d -i ~/.ssh/id_ed25519 {filename}.age
-              </code>
+              {result.age ? (
+                <code className="font-mono text-foreground">
+                  age -d -i ~/.ssh/id_ed25519 {filename}.age
+                </code>
+              ) : null}
             </div>
           </ShareResult>
         </div>
