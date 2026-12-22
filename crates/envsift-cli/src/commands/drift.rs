@@ -242,6 +242,9 @@ pub fn collect(
             Ok(platform) => {
                 let found = compare(project, link, target, &platform, &wanted, &here);
                 report.providers.extend(found);
+                // Several platforms can run the same app.
+                let note = wanted.note.filter(|note| !report.notes.contains(note));
+                report.notes.extend(note);
                 report.notes.extend(platform.notes);
                 let errors = platform.errors.into_iter().map(problem);
                 report.errors.extend(errors);
@@ -263,6 +266,8 @@ struct Wanted {
     optional: BTreeSet<String>,
     /// Those that GitHub keeps as variables, not as secrets.
     variables: BTreeSet<String>,
+    /// What to know about where the names come from.
+    note: Option<String>,
 }
 
 impl Wanted {
@@ -280,6 +285,16 @@ impl Wanted {
             names: needed.required,
             to_start: needed.to_start,
             optional: needed.optional,
+            note: needed.is_from_example.then(|| {
+                let place = match link.label() {
+                    "." => String::new(),
+                    app => format!(" in {app}"),
+                };
+                format!(
+                    "No code that reads variables was found{place}, so the names come from the \
+                     example file"
+                )
+            }),
             ..Self::default()
         };
         for names in [&mut wanted.names, &mut wanted.optional] {

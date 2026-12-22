@@ -160,6 +160,40 @@ fn compares_the_apps_of_a_repository_with_their_projects() {
     mock.assert();
 }
 
+/// envsift does not read Dart, so only the example file says what the app needs.
+#[test]
+fn an_app_in_another_language_is_compared_with_its_example_file() {
+    let project = Project::empty();
+    let example = "DATABASE_URL=\nAPI_KEY=\n# optional\nREGION=\n";
+    project.write(".env.example", example);
+    let code = "final key = Platform.environment['API_KEY'];\n";
+    project.write("bin/server.dart", code);
+    project.write(".vercel/project.json", r#"{ "projectId": "prj_shop" }"#);
+    let mut server = Server::new();
+    let envs = json!([{ "key": "DATABASE_URL", "target": ["production"] }]);
+    let _mock = server
+        .mock("GET", "/v10/projects/prj_shop/env")
+        .match_query(Matcher::Any)
+        .with_body(json!({ "envs": envs }).to_string())
+        .create();
+    let drift = |args: &[&str]| {
+        let mut command = project.envsift();
+        command
+            .arg("drift")
+            .args(args)
+            .env("VERCEL_TOKEN", fake_token("vercel_"))
+            .env("ENVSIFT_VERCEL_API", server.url());
+        stdout(&mut command, 1)
+    };
+    let report: Value = serde_json::from_str(&drift(&["--json"])).unwrap();
+    assert_eq!(report["providers"][0]["missing"], json!(["API_KEY"]));
+    assert_eq!(report["providers"][0]["optional"], json!(["REGION"]));
+    let note = "No code that reads variables was found, so the names come from the example file";
+    let notes = report["notes"].as_array().unwrap();
+    assert!(notes.contains(&json!(note)), "{notes:?}");
+    assert!(drift(&[]).contains(note));
+}
+
 #[test]
 fn an_unknown_environment_is_an_error() {
     let project = project();

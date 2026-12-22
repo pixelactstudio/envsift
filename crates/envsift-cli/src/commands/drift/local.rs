@@ -25,6 +25,8 @@ pub struct Needed {
     pub to_start: BTreeSet<String>,
     /// Names that a template lists and that the code can do without.
     pub optional: BTreeSet<String>,
+    /// Whether no code reads a variable, so that the names are those of the example file.
+    pub is_from_example: bool,
 }
 
 impl Needed {
@@ -50,8 +52,9 @@ impl Needed {
         let mut names: BTreeSet<&str> = reads.iter().map(|it| it.variable.as_str()).collect();
         // An example file for several apps does not say which of them needs a name.
         let folder = example(inventory, app).map(|(folder, _)| folder);
+        let is_unread = names.is_empty();
         if app.is_none_or(|app| folder == Some(app.dir.as_str())) {
-            if names.is_empty() {
+            if is_unread {
                 // The code can be in a language that the scanner does not know.
                 names.extend(items.iter().map(|item| item.name.as_str()));
             } else {
@@ -64,8 +67,11 @@ impl Needed {
         names.extend(needs.keys().map(String::as_str));
         let answered = needs::answered(root, &reads);
 
-        let mut needed = Self::default();
         names.retain(|name| automatic::set_by(name).is_none());
+        let mut needed = Self {
+            is_from_example: is_unread && !names.is_empty(),
+            ..Self::default()
+        };
         for name in names {
             let item = items.iter().find(|item| item.name == name);
             let decorated = item.filter(|item| item.certainty == Certainty::Decorator);
@@ -478,8 +484,10 @@ mod tests {
         let api = needed(&inventory, Some("apps/api"));
         assert_eq!(api.required, set(&["API_KEY"]));
         assert_eq!(api.optional, set(&["REGION"]));
+        assert!(api.is_from_example);
         let web = needed(&inventory, Some("apps/web"));
         assert_eq!(web.required, set(&["WEB_KEY"]));
+        assert!(!web.is_from_example);
     }
 
     #[test]
