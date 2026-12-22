@@ -22,6 +22,7 @@ path = "src/main.rs"
 aho-corasick = { workspace = true }
 anstream = { workspace = true }
 anstyle = { workspace = true }
+base64 = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 directories = { workspace = true }
@@ -30,6 +31,8 @@ envsift-crypto = { workspace = true }
 envsift-proxy = { workspace = true }
 hmac = { workspace = true }
 inquire = { workspace = true }
+ratatui-core = { workspace = true }
+ratatui-crossterm = { workspace = true }
 regex = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }

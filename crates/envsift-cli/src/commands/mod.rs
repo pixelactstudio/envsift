@@ -6,6 +6,7 @@ use crate::cli::Command;
 use crate::config::Paths;
 use crate::error::{CliError, ExitStatus};
 use crate::output::Output;
+use crate::tui;
 
 pub mod agent;
 pub mod check;
@@ -47,6 +48,7 @@ pub struct Context {
 /// Runs one command.
 pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
     match command {
+        Command::Ui => tui::run(ctx),
         Command::Scan(args) => scan::run(ctx, args),
         Command::Why(args) => why::run(ctx, args),
         Command::Report(args) => report::run(ctx, args),

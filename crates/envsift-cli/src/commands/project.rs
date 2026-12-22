@@ -48,6 +48,14 @@ impl Project {
         Ok(Self { inventory, focus })
     }
 
+    /// A repository that was read already, with all of its apps.
+    pub fn whole(inventory: Inventory) -> Self {
+        Self {
+            inventory,
+            focus: None,
+        }
+    }
+
     /// The app to look at, or `None` for all of them.
     pub fn app(&self) -> Option<&App> {
         let apps = &self.inventory.workspace.apps;

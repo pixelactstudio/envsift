@@ -25,6 +25,7 @@ pub use self::apps::env_file_of;
 use self::apps::{Job, Picked};
 use self::ask::Terminal;
 use self::plan::State;
+pub(crate) use self::plan::random_for;
 use self::print::SetupReport;
 use self::session::Session;
 pub use self::template::{EXAMPLE_FILE, example_file, read_schema};

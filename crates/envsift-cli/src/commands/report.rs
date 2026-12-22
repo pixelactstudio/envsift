@@ -229,8 +229,8 @@ where
     CliError::io("could not start the report server", source)
 }
 
-/// Opens the URL in the default browser without blocking the server.
-fn open_browser(ctx: &Context, url: &str) {
+/// The command that opens a URL in the default browser.
+pub(crate) fn browser(url: &str) -> Command {
     let mut command = if cfg!(target_os = "macos") {
         Command::new("open")
     } else if cfg!(windows) {
@@ -245,6 +245,12 @@ fn open_browser(ctx: &Context, url: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    command
+}
+
+/// Opens the URL in the default browser without blocking the server.
+fn open_browser(ctx: &Context, url: &str) {
+    let mut command = browser(url);
     let output = ctx.output;
     let url = url.to_owned();
     thread::spawn(move || {
