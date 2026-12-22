@@ -16,6 +16,7 @@ use std::path::Path;
 use directories::BaseDirs;
 use serde_json::Value;
 
+use super::lock;
 use super::unattended::{Place, is_unattended};
 use crate::error::CliError;
 use crate::share::failed;
@@ -93,6 +94,13 @@ impl Caller {
     }
 
     fn detect_in(place: &Place) -> Self {
+        // Both sides of a lock work for the agent in it, however their processes look.
+        if let Some(agent) = lock::works_for() {
+            return Self::Agent(agent);
+        }
+        if lock::is_inside() {
+            return Self::Agent("a locked program".to_owned());
+        }
         identify(&Process::own(), &ancestors(), at_terminal(), place)
     }
 
@@ -345,13 +353,25 @@ fn identify(own: &Process, ancestors: &[Process], terminal: bool, place: &Place)
     }
 }
 
+/// Name of the agent that `program` starts, or the program's own name.
+pub fn agent_name(program: &str) -> String {
+    let process = Process {
+        arguments: vec![program.to_owned()],
+        ..Process::default()
+    };
+    let agent = process.agent_program();
+    agent.map_or_else(|| program_name(program), str::to_owned)
+}
+
 /// Whether the MCP client that started this process may answer for the person who uses it.
 ///
 /// Whatever starts `envsift mcp` can also write answers to it, so the client has to be an agent
 /// that started envsift itself and shows questions to a person. Commands that the agent runs are
 /// something else: they have a shell or a script in between, or a variable that marks them.
 pub fn client_can_answer(root: &Path) -> bool {
-    stdin_is_connected()
+    // In a lock, everything can write to the server's input.
+    lock::works_for().is_none()
+        && stdin_is_connected()
         && started_by_client(&Process::own(), &ancestors())
         && !has_answering_hook(root)
 }

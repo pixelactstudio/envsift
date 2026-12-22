@@ -421,6 +421,7 @@ model are in [agents.md](./agents.md).
 
 ```text
 envsift agent init [-y]
+envsift agent run -- <COMMAND>...
 envsift agent approve [ID]
 envsift agent grant <ENV> [--minutes <MINUTES>]
 envsift agent trust
@@ -432,6 +433,7 @@ envsift agent log [--limit <N>]
 | Subcommand   | What it does                                                                                                                                                                                            |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `init`       | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
+| `run`        | Run an agent, or any command, that cannot open your env files, see [Lock the agent in](./agents.md#lock-the-agent-in). Linux only.                                                                      |
 | `approve`    | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request.                                                                          |
 | `grant`      | Let agents use a protected environment, and live keys in it, for a limited time (default 15 minutes, at most 1440).                                                                                     |
 | `trust`      | Review rules in `.envsift/agent.toml` that give agents more access, and let them count.                                                                                                                 |
@@ -443,7 +445,8 @@ envsift agent log [--limit <N>]
 command run by envsift started them.
 
 Exit codes: 0; 2 for an invalid environment name, an unknown request, out-of-range `--minutes`, or
-a grant for an environment that the policy denies; 3 when no person is there to answer.
+a grant for an environment that the policy denies; 3 when no person is there to answer, or when the
+system has no lock. `run` exits with the code of the command.
 
 `--json`: `init` prints `{ changed }`, `approve` the waiting requests without asking (with an id,
 the answered request), `grant` the grant (`env`, `project`, `grantedAt`, `expiresAt`), `trust`

@@ -47,6 +47,11 @@ zeroize = { workspace = true }
 nix = { workspace = true }
 signal-hook = { workspace = true }
 
+# The lock (`envsift agent run`).
+[target.'cfg(target_os = "linux")'.dependencies]
+ignore = { workspace = true }
+rustix = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 ctrlc = { workspace = true }
 

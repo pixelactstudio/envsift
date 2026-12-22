@@ -142,6 +142,10 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         "agent",
         &[
             ("envsift agent init", "protect this project from agents"),
+            (
+                "envsift agent run -- claude",
+                "an agent that cannot open env files",
+            ),
             ("envsift agent log", "what agents ran"),
         ],
     ),
@@ -536,7 +540,7 @@ mod tests {
             (
                 "envsift -C scan agent grnt",
                 "`envsift agent` has no command `grnt`",
-                "did you mean `envsift agent grant`?",
+                "did you mean `envsift agent grant` or `envsift agent run`?",
             ),
             (
                 "envsift scan --detials",

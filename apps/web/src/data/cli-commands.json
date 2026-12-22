@@ -30,6 +30,13 @@
       "group": "agents"
     },
     {
+      "name": "agent run",
+      "usage": "envsift agent run -- <command>",
+      "summary": "Start an agent, or any command, that cannot open your env files. The operating system makes sure of it, also for everything the command starts. Linux only.",
+      "example": "envsift agent run -- claude",
+      "group": "agents"
+    },
+    {
       "name": "exec",
       "usage": "envsift exec [--env <name>] [--identity <file>] [--raw] -- <command>",
       "summary": "Run a command with your env values. Secrets in its output are replaced with [NAME] and every run is logged. envsift run is another name.",
