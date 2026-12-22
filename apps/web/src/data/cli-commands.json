@@ -172,7 +172,7 @@
     {
       "name": "drift",
       "usage": "envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <name>] [--app <name|dir>]",
-      "summary": "Show which variables your hosting platforms lack, per app and environment, with the command that adds them. Names only.",
+      "summary": "Show which variables your hosting platforms lack, per app and environment, with the command that adds them: first those the app does not start without. Optional names are only counted. Names only.",
       "example": "envsift drift --vercel --env production",
       "group": "understand"
     },
@@ -305,14 +305,14 @@
     {
       "name": "exposed",
       "usage": "envsift exposed [--ai] [--roots <dir>...] [--no-history] [--only <kind>...] [--since <day>] [--ignore <id>...] [--no-ignore]",
-      "summary": "Has your AI already seen your secrets? Scan AI chats, shell history, tool configs and stray .env files. Fully offline.",
+      "summary": "Has your AI already seen your secrets? Scan AI chats, shell history, tool configs and stray .env files. Fully offline. Narrow it with --only and --since, and leave a secret out from then on with --ignore.",
       "example": "envsift exposed --roots ~/code",
       "group": "protect"
     },
     {
       "name": "guard install",
       "usage": "envsift guard install",
-      "summary": "Install git hooks that block committing and pushing secrets, and announce new variables after a pull.",
+      "summary": "Install git hooks that keep secrets out of commits, commit messages and pushes, and announce new variables after a pull.",
       "example": "envsift guard install",
       "group": "protect"
     },
@@ -361,7 +361,7 @@
     {
       "name": "setup",
       "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
-      "summary": "Fill in .env from .env.example, or from the variables the code reads when there is none, for one app of a monorepo or all of them. Asks only for what the app needs, saves each answer and points out example values that are no real keys; --yes exits with 1 if something is missing.",
+      "summary": "Fill in .env from .env.example, or from the variables the code reads when there is none, for one app of a monorepo or all of them. Asks only for what the app needs, saves each answer and points out example values that are no real keys. A variable you emptied stays empty unless the app needs it. --yes exits with 1 if something is missing.",
       "example": "envsift setup",
       "group": "setup"
     },
