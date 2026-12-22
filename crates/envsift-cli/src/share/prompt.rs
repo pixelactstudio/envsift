@@ -1,9 +1,9 @@
 //! Confirmations and hidden input.
 //!
-//! Prompts read from the terminal. Without a terminal (CI, pipes) confirmations fail with a
-//! usage error that points at `--yes`, and passphrases come from `ENVSIFT_SSH_PASSPHRASE`.
+//! Without a terminal (CI, pipes) confirmations fail with a usage error that points at `--yes`,
+//! and passphrases come from `ENVSIFT_SSH_PASSPHRASE`.
 
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read};
 use std::sync::Arc;
 
 use envsift_crypto::identity::PassphrasePrompt;
@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::config::process_env;
 use crate::error::CliError;
+use crate::ui::prompt;
 
 /// Environment variable with the passphrase of an SSH key, for non-interactive use.
 pub const PASSPHRASE_ENV: &str = "ENVSIFT_SSH_PASSPHRASE";
@@ -20,29 +21,17 @@ pub fn interactive() -> bool {
     io::stdin().is_terminal()
 }
 
-/// Asks a yes/no question on stderr. `yes` answers it in advance (`--yes`).
+/// Asks a yes or no question; Enter means no. `yes` answers it in advance (`--yes`).
 pub fn confirm(question: &str, yes: bool) -> Result<bool, CliError> {
     if yes {
         return Ok(true);
     }
-    if !interactive() {
-        return Err(CliError::Usage(format!(
-            "{question} (no terminal to ask; pass --yes to confirm)"
-        )));
+    if !prompt::interactive() {
+        return Err(CliError::Usage(question.to_owned())
+            .why("there is no terminal to ask in")
+            .next_step("pass `--yes` to confirm"));
     }
-    let mut stderr = io::stderr();
-    write!(stderr, "{question} [y/N] ")
-        .and_then(|()| stderr.flush())
-        .map_err(|error| CliError::io("writing the prompt", error))?;
-    let mut answer = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .map_err(|error| CliError::io("reading the answer", error))?;
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
+    prompt::confirm(question, false)
 }
 
 /// Reads a value: a hidden prompt on a terminal, otherwise all of stdin without the final

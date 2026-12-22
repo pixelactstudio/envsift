@@ -14,10 +14,17 @@
 //! SESSION_SECRET= # @generate hex:32
 //! ```
 //!
-//! Supported decorators: `@required`, `@optional`, `@sensitive`, `@type=<type>`,
+//! Supported decorators: `@required`, `@optional`, `@sensitive`, `@public`, `@type=<type>`,
 //! `@docs <url>`, `@pattern <regex>` (takes the rest of the line), `@generate hex:N|base64:N|uuid`
-//! and `@from compose:<service>`. A comment block that ends with `# ---` before the first variable
-//! is the header; it may set `@defaultRequired` and `@defaultSensitive`.
+//! and `@from compose:<service>`. Comment blocks before the first variable form the header, which
+//! may set `@defaultRequired` and `@defaultSensitive`. The documented syntax of Varlock's
+//! `.env.schema` files is read too: `@type=string(startsWith=sk_)`, `@type=enum(a, b)`,
+//! `@docs(https://...)`, `@required=forEnv(dev)`, `@defaultRequired=infer` and values such as
+//! `exec("...")`, which are never used as a default.
+//!
+//! Most example files have no decorators, so [`parse`] also reads what people write for people:
+//! section headings, "optional", links and `openssl rand -base64 32`. [`Certainty`] says where
+//! the answer to "is it required" comes from.
 //!
 //! Everything here is pure: parsing never touches the file system, and [`Generate::generate_with`]
 //! takes its random bytes from the caller.
@@ -29,9 +36,16 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 use regex::Regex;
 use serde::Serialize;
 
+use self::comments::Notes;
+use self::decorators::{Decorators, Defaults};
+use self::sections::{Change, Heading};
 use crate::parser;
 use crate::rules::{known_var, rules};
 use crate::text::is_env_name;
+
+mod comments;
+mod decorators;
+mod sections;
 
 /// Largest number of random bytes `@generate` accepts.
 pub const MAX_GENERATE_BYTES: usize = 1024;
@@ -219,6 +233,18 @@ impl fmt::Display for Generate {
     }
 }
 
+/// Where [`SchemaItem::required`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Certainty {
+    /// The file does not say.
+    Unknown,
+    /// A comment or a section heading says so in words.
+    Comment,
+    /// A decorator says so, or the file uses decorators and this is their documented default.
+    Decorator,
+}
+
 /// One variable from the example or schema file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -233,36 +259,63 @@ pub struct SchemaItem {
     /// Comment text above the variable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Whether a value is needed.
+    /// Heading of the group the variable is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Whether a value is needed. True when the file does not say.
     pub required: bool,
+    /// Where `required` comes from.
+    pub certainty: Certainty,
     /// Whether the value is a secret (hidden input, never shown).
     pub sensitive: bool,
     /// Kind of value.
     #[serde(rename = "type")]
     pub value_type: ValueType,
-    /// Where to get a value.
+    /// The only values allowed (`@type=enum(...)`), empty when any value is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// Where to get a value: `@docs`, or a link in the comments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
     /// Regular expression the whole value must match.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
-    /// How to generate a value.
+    /// How to generate a value (`@generate`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generate: Option<Generate>,
+    /// How a comment says to generate a value, for example `openssl rand -base64 32`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generate_hint: Option<Generate>,
     /// Compose service that provides the value (`@from compose:<service>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_compose: Option<String>,
 }
 
 impl SchemaItem {
-    /// The value in the file when it is a usable default: not empty, not a secret and not a
-    /// placeholder such as `your-api-key` or `changeme`.
+    /// The value in the file when it is a usable default: not empty and not a placeholder such as
+    /// `your-api-key` or `changeme`. A secret needs a real value: `secret` is no default for a
+    /// token, and credentials for a remote server are not for everybody.
     pub fn default_value(&self) -> Option<&str> {
         let value = self.example.trim();
-        if value.is_empty() || self.sensitive || is_placeholder(value) {
+        if value.is_empty() || is_placeholder(value) {
             return None;
         }
-        Some(value)
+        let local_password = LOCAL_PASSWORD_ENDINGS
+            .iter()
+            .any(|ending| self.name.ends_with(ending));
+        let weak = self.sensitive && !local_password && rules().is_weak_value(value);
+        let remote_credentials = split_url(value)
+            .is_some_and(|url| url.password.is_some() && !is_private_host(url.host));
+        (!weak && !remote_credentials).then_some(value)
+    }
+
+    /// Whether the default is a connection URL with stand-in credentials, such as
+    /// `postgres://user:password@localhost:5432/mydb`. A better source should win.
+    pub fn default_is_template(&self) -> bool {
+        self.default_value().and_then(split_url).is_some_and(|url| {
+            let stand_in = |part: Option<&str>| part.is_some_and(|part| STAND_INS.contains(&part));
+            stand_in(url.user) || stand_in(url.password)
+        })
     }
 
     /// Checks a value against `@required`, `@type` and `@pattern`. Errors never contain the
@@ -276,6 +329,9 @@ impl SchemaItem {
             };
         }
         self.value_type.check(value)?;
+        if !self.choices.is_empty() && !self.choices.iter().any(|choice| choice == value) {
+            return Err(format!("expected one of {}", self.choices.join(", ")));
+        }
         if let Some(pattern) = &self.pattern {
             if let Some(regex) = full_match_regex(pattern) {
                 if !regex.is_match(value) {
@@ -317,7 +373,8 @@ impl Schema {
     }
 
     /// Adds `other` (for example `.env.schema`) on top of this schema. Its items replace items
-    /// with the same name, keeping this file's example value when `other` has none.
+    /// with the same name, keeping what only this file says: the example value, the section, the
+    /// description and where to get a value.
     pub fn merge(&mut self, other: Schema) {
         for mut item in other.items {
             match self.items.iter_mut().find(|known| known.name == item.name) {
@@ -325,6 +382,10 @@ impl Schema {
                     if item.example.is_empty() {
                         item.example = std::mem::take(&mut known.example);
                     }
+                    item.section = item.section.or_else(|| known.section.take());
+                    item.description = item.description.or_else(|| known.description.take());
+                    item.docs = item.docs.or_else(|| known.docs.take());
+                    item.generate_hint = item.generate_hint.or(known.generate_hint);
                     *known = item;
                 }
                 None => self.items.push(item),
@@ -334,131 +395,290 @@ impl Schema {
     }
 }
 
-/// Decorators collected for one variable.
-#[derive(Debug, Default)]
-struct Decorators {
-    required: Option<bool>,
-    sensitive: Option<bool>,
-    value_type: Option<ValueType>,
-    docs: Option<String>,
-    pattern: Option<String>,
-    generate: Option<Generate>,
-    from_compose: Option<String>,
-}
-
-/// File-wide defaults from the header.
+/// One comment line without its `#`.
 #[derive(Debug, Clone, Copy)]
-struct Defaults {
-    required: bool,
-    sensitive: Option<bool>,
+struct Comment<'a> {
+    /// 1-based line.
+    line: usize,
+    text: &'a str,
 }
 
-impl Default for Defaults {
-    fn default() -> Self {
-        Self {
-            required: true,
-            sensitive: None,
-        }
-    }
+/// A variable before the whole file is known.
+struct Draft<'a> {
+    name: &'a str,
+    line: usize,
+    example: String,
+    decorators: Decorators,
+    notes: Notes,
+    heading: Option<Heading>,
+    run: usize,
 }
 
-/// Parses an example or schema file.
+/// Variables without a blank line between them, and the short title above the first one.
+#[derive(Debug, Default)]
+struct Run {
+    title: Option<Heading>,
+    members: usize,
+}
+
+/// Parses an example file.
 pub fn parse(text: &str) -> Schema {
-    let document = parser::parse(text);
-    let mut schema = Schema::default();
+    parse_file(text, false)
+}
+
+/// Parses an env-spec file (`.env.schema`), where every variable is required unless the file
+/// says otherwise.
+pub fn parse_env_schema(text: &str) -> Schema {
+    parse_file(text, true)
+}
+
+fn parse_file(text: &str, env_spec: bool) -> Schema {
+    let mut warnings = Vec::new();
     let mut defaults = Defaults::default();
-    let mut comments: Vec<(usize, String)> = Vec::new();
-    let mut seen_item = false;
+    let (drafts, runs) = read_drafts(text, &mut defaults, &mut warnings);
+    let decorated =
+        env_spec || defaults.is_set() || drafts.iter().any(|draft| draft.decorators.used);
+    let mut items: Vec<SchemaItem> = Vec::new();
+    for draft in drafts {
+        // A title above a single variable describes that variable, not a group.
+        let title = runs
+            .get(draft.run)
+            .filter(|run| run.members > 1)
+            .and_then(|run| run.title.clone());
+        let item = build_item(draft, title, &defaults, decorated, env_spec);
+        items.retain(|known| known.name != item.name);
+        items.push(item);
+    }
+    Schema { items, warnings }
+}
+
+fn read_drafts<'a>(
+    text: &'a str,
+    defaults: &mut Defaults,
+    warnings: &mut Vec<SchemaWarning>,
+) -> (Vec<Draft<'a>>, Vec<Run>) {
+    let document = parser::parse(text);
+    let mut drafts: Vec<Draft<'a>> = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut block: Vec<Comment<'a>> = Vec::new();
+    let mut heading: Option<Heading> = None;
+    let mut run_open = false;
 
     for (index, raw) in text.lines().enumerate() {
         let line_number = index + 1;
         let line = raw.trim();
-        if line.is_empty() {
-            comments.clear();
+        // A line inside a quoted value is neither a comment nor a variable.
+        let mut entries = document.entries.iter();
+        if entries.any(|entry| entry.line < line_number && line_number <= entry.last_line) {
             continue;
         }
         if let Some(comment) = line.strip_prefix('#') {
-            let comment = comment.trim();
-            if comment.starts_with("---") && !seen_item {
-                defaults = header_defaults(&comments, &mut schema.warnings);
-                comments.clear();
-            } else {
-                comments.push((line_number, comment.to_owned()));
-            }
+            block.push(Comment {
+                line: line_number,
+                text: comment.trim(),
+            });
             continue;
         }
-        let Some(name) = assignment_name(line) else {
-            comments.clear();
+        let name = assignment_name(line);
+        let (change, rest) = sections::split(&block, name.is_none());
+        if drafts.is_empty() {
+            let header_len = if name.is_some() { rest } else { block.len() };
+            defaults.read(&block[..header_len], warnings);
+        }
+        let new_section = matches!(change, Change::Open(_));
+        match change {
+            Change::Keep => {}
+            Change::Close => heading = None,
+            Change::Open(opened) => heading = Some(opened),
+        }
+        let Some(name) = name else {
+            block.clear();
+            run_open = false;
             continue;
         };
-        seen_item = true;
-        let example = document
+
+        let comments = &block[rest..];
+        let same_service = comments.is_empty()
+            && drafts
+                .last()
+                .is_some_and(|last| service_word(last.name) == service_word(name));
+        if new_section || runs.is_empty() || !(run_open || same_service) {
+            runs.push(Run {
+                title: comments
+                    .first()
+                    .and_then(|first| sections::title(first.text)),
+                members: 0,
+            });
+        }
+        if let Some(run) = runs.last_mut() {
+            run.members += 1;
+        }
+        run_open = true;
+
+        let inline = inline_comment(line);
+        let mut decorators = Decorators::default();
+        for comment in comments {
+            if comment.text.starts_with('@') {
+                decorators.read(*comment, warnings);
+            }
+        }
+        if let Some(text) = inline.filter(|text| text.starts_with('@')) {
+            decorators.read(
+                Comment {
+                    line: line_number,
+                    text,
+                },
+                warnings,
+            );
+        }
+        let entry = document
             .entries
             .iter()
-            .find(|entry| entry.line == line_number && entry.key == name)
-            .map_or_else(String::new, |entry| entry.value.as_str().to_owned());
-        let mut decorators = Decorators::default();
-        let mut description: Vec<&str> = Vec::new();
-        for (comment_line, comment) in &comments {
-            if comment.starts_with('@') {
-                read_decorators(
-                    comment,
-                    *comment_line,
-                    &mut decorators,
-                    &mut schema.warnings,
-                );
-            } else if !comment.is_empty() {
-                description.push(comment);
-            }
-        }
-        if let Some(inline) = inline_comment(line) {
-            if inline.starts_with('@') {
-                read_decorators(inline, line_number, &mut decorators, &mut schema.warnings);
-            }
-        }
-        let item = build_item(
+            .find(|entry| entry.line == line_number && entry.key == name);
+        drafts.push(Draft {
             name,
-            line_number,
-            example,
-            &description,
+            line: line_number,
+            example: entry.map_or_else(String::new, |entry| entry.value.as_str().to_owned()),
             decorators,
-            defaults,
-        );
-        schema.items.retain(|known| known.name != item.name);
-        schema.items.push(item);
-        comments.clear();
+            notes: comments::read(name, comments, inline),
+            heading: heading.clone(),
+            run: runs.len() - 1,
+        });
+        block.clear();
     }
-    schema
+    (drafts, runs)
 }
 
 fn build_item(
-    name: &str,
-    line: usize,
-    example: String,
-    description: &[&str],
-    decorators: Decorators,
-    defaults: Defaults,
+    draft: Draft<'_>,
+    title: Option<Heading>,
+    defaults: &Defaults,
+    decorated: bool,
+    env_spec: bool,
 ) -> SchemaItem {
-    let known = known_var(name);
+    let Draft {
+        name,
+        line,
+        mut example,
+        decorators,
+        notes,
+        heading,
+        ..
+    } = draft;
+    let mut generate = decorators.generate;
+    // Varlock works these values out when the app starts, so nobody has to fill them in.
+    let mut computed = env_spec && example.contains('$');
+    if let Some((function, arguments)) = value_function(&example) {
+        generate = generate.or_else(|| random_function(function, arguments));
+        computed = generate.is_none();
+    }
+    if computed || value_function(&example).is_some() {
+        example = String::new();
+    }
+
+    let in_words = notes
+        .required
+        .or(title.as_ref().and_then(|title| title.required))
+        .or(heading.as_ref().and_then(|heading| heading.required))
+        .filter(|_| !env_spec);
+    let (required, certainty) = if computed {
+        (false, Certainty::Decorator)
+    } else if let Some(required) = decorators.required.or_else(|| defaults.required(&example)) {
+        (required, Certainty::Decorator)
+    } else if let Some(required) = in_words {
+        (required, Certainty::Comment)
+    } else if decorated {
+        (true, Certainty::Decorator)
+    } else {
+        (true, Certainty::Unknown)
+    };
+    let generate_hint = notes.generate.filter(|_| is_generated_name(name));
     let sensitive = decorators
         .sensitive
-        .or(defaults.sensitive)
-        .unwrap_or_else(|| {
-            known.is_some_and(|known| known.sensitive) || rules().is_secret_name(name)
-        });
-    let description = (!description.is_empty()).then(|| description.join(" "));
+        .or_else(|| defaults.sensitive(name))
+        .unwrap_or_else(|| generate.is_some() || generate_hint.is_some() || looks_secret(name));
     SchemaItem {
         name: name.to_owned(),
         line,
         example,
-        description,
-        required: decorators.required.unwrap_or(defaults.required),
+        description: notes.description,
+        section: title.or(heading).map(|heading| heading.title),
+        required,
+        certainty,
         sensitive,
         value_type: decorators.value_type.unwrap_or_default(),
-        docs: decorators.docs,
+        choices: decorators.choices,
+        docs: decorators.docs.or(notes.link),
         pattern: decorators.pattern,
-        generate: decorators.generate,
+        generate,
+        generate_hint,
         from_compose: decorators.from_compose,
+    }
+}
+
+/// First word of a name without a public prefix: `STRIPE` for `NEXT_PUBLIC_STRIPE_KEY`.
+pub fn service_word(name: &str) -> &str {
+    let name = rules()
+        .public_prefix(name)
+        .and_then(|public| name.strip_prefix(public.prefix.as_str()))
+        .unwrap_or(name);
+    name.split('_')
+        .find(|word| !word.is_empty())
+        .unwrap_or(name)
+}
+
+/// Whether a value for this name can be made up: keys and secrets, not URLs or host names.
+fn is_generated_name(name: &str) -> bool {
+    looks_secret(name)
+        || GENERATED_ENDINGS
+            .iter()
+            .any(|ending| name.ends_with(ending))
+}
+
+/// Whether input for this name should be hidden.
+fn looks_secret(name: &str) -> bool {
+    if let Some(known) = known_var(name) {
+        return known.sensitive;
+    }
+    let measure = name
+        .rsplit('_')
+        .next()
+        .is_some_and(|last| MEASURES.contains(&last));
+    if measure || rules().public_prefix(name).is_some() {
+        return false;
+    }
+    let public_key = ["PUBLIC", "PUBLISHABLE", "SITE"]
+        .iter()
+        .any(|word| name.split('_').any(|part| part == *word));
+    rules().is_secret_name(name)
+        || SECRET_ENDINGS.iter().any(|ending| name.ends_with(ending))
+        || (name.ends_with("_KEY") && !public_key)
+}
+
+/// `name(arguments)`, an env-spec value that is computed when the app starts.
+fn value_function(value: &str) -> Option<(&str, &str)> {
+    let (name, arguments) = value.trim().strip_suffix(')')?.split_once('(')?;
+    let is_name =
+        name == "$" || (name.starts_with(|c: char| c.is_ascii_alphabetic()) && is_env_name(name));
+    is_name.then_some((name, arguments))
+}
+
+/// `randomHex(32)` (characters) and `randomUuid()` as generators.
+fn random_function(name: &str, arguments: &str) -> Option<Generate> {
+    match name {
+        "randomUuid" => Some(Generate::Uuid),
+        "randomHex" => {
+            let mut arguments = arguments.split(',').map(str::trim);
+            let length = arguments.next().filter(|length| !length.is_empty());
+            let length: usize = length.unwrap_or("32").parse().ok()?;
+            let bytes = if arguments.any(|argument| argument == "bytes=true") {
+                length
+            } else {
+                length.div_ceil(2)
+            };
+            Generate::parse(&format!("hex:{bytes}"))
+        }
+        _ => None,
     }
 }
 
@@ -496,186 +716,145 @@ fn inline_comment(line: &str) -> Option<&str> {
     Some(line[start..].trim())
 }
 
-fn header_defaults(comments: &[(usize, String)], warnings: &mut Vec<SchemaWarning>) -> Defaults {
-    let mut defaults = Defaults::default();
-    for (line, comment) in comments {
-        for (name, argument) in split_decorators(comment) {
-            match name {
-                "defaultRequired" => match parse_flag(argument) {
-                    Some(flag) => defaults.required = flag,
-                    None => warn(warnings, *line, "@defaultRequired expects true or false"),
-                },
-                "defaultSensitive" => match parse_flag(argument) {
-                    Some(flag) => defaults.sensitive = Some(flag),
-                    None => warn(warnings, *line, "@defaultSensitive expects true or false"),
-                },
-                _ => {}
-            }
-        }
-    }
-    defaults
-}
-
-fn read_decorators(
-    comment: &str,
-    line: usize,
-    decorators: &mut Decorators,
-    warnings: &mut Vec<SchemaWarning>,
-) {
-    for (name, argument) in split_decorators(comment) {
-        match name {
-            "required" => match parse_flag(argument) {
-                Some(flag) => decorators.required = Some(flag),
-                None => warn(warnings, line, "@required expects true or false"),
-            },
-            "optional" => match parse_flag(argument) {
-                Some(flag) => decorators.required = Some(!flag),
-                None => warn(warnings, line, "@optional expects true or false"),
-            },
-            "sensitive" => match parse_flag(argument) {
-                Some(flag) => decorators.sensitive = Some(flag),
-                None => warn(warnings, line, "@sensitive expects true or false"),
-            },
-            "type" => match argument.and_then(ValueType::from_name) {
-                Some(value_type) => decorators.value_type = Some(value_type),
-                None => warn(
-                    warnings,
-                    line,
-                    &format!("unknown @type `{}`", argument.unwrap_or_default()),
-                ),
-            },
-            "docs" => match argument.filter(|url| !url.is_empty()) {
-                Some(url) => decorators.docs = Some(url.to_owned()),
-                None => warn(warnings, line, "@docs needs a URL"),
-            },
-            "pattern" => match argument.map(strip_slashes) {
-                Some(pattern) if full_match_regex(pattern).is_some() => {
-                    decorators.pattern = Some(pattern.to_owned());
-                }
-                _ => warn(warnings, line, "@pattern needs a valid regular expression"),
-            },
-            "generate" => match argument.and_then(Generate::parse) {
-                Some(generate) => decorators.generate = Some(generate),
-                None => warn(
-                    warnings,
-                    line,
-                    "@generate expects hex:N, base64:N or uuid (N from 1 to 1024)",
-                ),
-            },
-            "from" => match argument.and_then(|source| source.strip_prefix("compose:")) {
-                Some(service) if !service.trim().is_empty() => {
-                    decorators.from_compose = Some(service.trim().to_owned());
-                }
-                _ => warn(warnings, line, "@from expects compose:<service>"),
-            },
-            other => warn(warnings, line, &format!("unknown decorator @{other}")),
-        }
-    }
-}
-
-fn warn(warnings: &mut Vec<SchemaWarning>, line: usize, message: &str) {
-    warnings.push(SchemaWarning {
-        line,
-        message: message.to_owned(),
-    });
-}
-
-/// Decorators that take a value after a space (`@docs https://...`).
-const SPACED_ARGUMENTS: &[&str] = &["type", "docs", "pattern", "generate", "from"];
-
-/// Splits a comment into `(name, argument)` pairs. Arguments use `=value`, `(value)` or, for
-/// decorators in [`SPACED_ARGUMENTS`], ` value`. `@pattern` takes the rest of the line.
-fn split_decorators(comment: &str) -> Vec<(&str, Option<&str>)> {
-    let mut found = Vec::new();
-    let mut rest = comment.trim();
-    while let Some(at) = rest.find('@') {
-        let before_ok = at == 0 || rest[..at].ends_with([' ', '\t']);
-        let after = &rest[at + 1..];
-        if !before_ok {
-            rest = after;
-            continue;
-        }
-        let name_len = after
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .unwrap_or(after.len());
-        let name = &after[..name_len];
-        let tail = &after[name_len..];
-        if name.is_empty() {
-            rest = tail;
-            continue;
-        }
-        let (argument, next) = decorator_argument(name, tail);
-        found.push((name, argument));
-        rest = next;
-    }
-    found
-}
-
-/// The argument of decorator `name` at the start of `tail`, and the text after it.
-fn decorator_argument<'a>(name: &str, tail: &'a str) -> (Option<&'a str>, &'a str) {
-    if name == "pattern" {
-        let argument = tail.strip_prefix('=').unwrap_or(tail).trim();
-        return ((!argument.is_empty()).then_some(argument), "");
-    }
-    if let Some(value) = tail.strip_prefix('=') {
-        let end = value.find([' ', '\t']).unwrap_or(value.len());
-        return (Some(value[..end].trim()), &value[end..]);
-    }
-    if let Some(value) = tail.strip_prefix('(') {
-        if let Some(close) = value.find(')') {
-            return (Some(value[..close].trim()), &value[close + 1..]);
-        }
-    }
-    let starts_with_space = tail.starts_with([' ', '\t']);
-    let trimmed = tail.trim_start();
-    if starts_with_space && SPACED_ARGUMENTS.contains(&name) && !trimmed.starts_with('@') {
-        let end = trimmed.find([' ', '\t']).unwrap_or(trimmed.len());
-        if end > 0 {
-            return (Some(&trimmed[..end]), &trimmed[end..]);
-        }
-    }
-    (None, tail)
-}
-
-/// `None` (bare decorator) means true.
-fn parse_flag(argument: Option<&str>) -> Option<bool> {
-    match argument.map(str::to_ascii_lowercase).as_deref() {
-        None | Some("" | "true" | "yes" | "1") => Some(true),
-        Some("false" | "no" | "0") => Some(false),
-        Some(_) => None,
-    }
-}
-
-fn strip_slashes(pattern: &str) -> &str {
-    pattern
-        .strip_prefix('/')
-        .and_then(|inner| inner.strip_suffix('/'))
-        .filter(|inner| !inner.is_empty())
-        .unwrap_or(pattern)
-}
-
 fn full_match_regex(pattern: &str) -> Option<Regex> {
     Regex::new(&format!("^(?:{pattern})$")).ok()
 }
 
-/// Words that mark a value in an example file as a placeholder.
+/// Compiles a pattern written in this crate. Tests run every one of them.
+#[allow(clippy::expect_used)]
+pub(crate) fn constant_regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("built-in patterns are valid")
+}
+
+/// Words that mark a value in an example file as a placeholder, at the start of a word.
 const PLACEHOLDER_WORDS: &[&str] = &[
-    "your",
-    "change",
-    "replace",
-    "xxx",
-    "todo",
-    "fixme",
+    "changeit",
+    "changeme",
+    "changethis",
     "example",
+    "fixme",
     "placeholder",
-    "<",
-    "...",
+    "replace",
+    "your",
 ];
+
+/// First words of a placeholder such as `change-me` or `insert key here`.
+const PLACEHOLDER_VERBS: &[&str] = &["change", "insert"];
+
+/// Text that marks a placeholder anywhere.
+const PLACEHOLDER_PARTS: &[&str] = &["xxx", "<", "..."];
+
+/// Users and passwords that stand for "put yours here" in connection URLs.
+const STAND_INS: &[&str] = &[
+    "johndoe",
+    "mypassword",
+    "myuser",
+    "pass",
+    "password",
+    "randompassword",
+    "user",
+    "username",
+];
+
+/// Names of passwords for services that developers run themselves, where `password` works.
+const LOCAL_PASSWORD_ENDINGS: &[&str] = &["PASSWORD", "_PASS", "_PWD"];
+
+/// Name endings of secrets, besides the names in the shared rules.
+const SECRET_ENDINGS: &[&str] = &["_PASS", "_PEPPER", "_PWD", "_SALT"];
+
+/// Last words of names that hold a number, such as `ACCESS_TOKEN_EXPIRE_MINUTES`.
+const MEASURES: &[&str] = &[
+    "COUNT", "DAYS", "HOURS", "LENGTH", "LIMIT", "MINUTES", "MS", "SECONDS", "SIZE", "TIMEOUT",
+    "TTL",
+];
+
+/// Name endings of values that are random text, besides secrets.
+const GENERATED_ENDINGS: &[&str] = &["KEY", "PEPPER", "SALT", "SECRET", "TOKEN"];
 
 /// Whether a value from an example file is a placeholder rather than a usable default.
 pub fn is_placeholder(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    PLACEHOLDER_WORDS.iter().any(|word| lower.contains(word)) || rules().is_weak_value(value)
+    let lower = value.trim().to_ascii_lowercase();
+    let mut words = lower.split(|c: char| !c.is_ascii_alphanumeric());
+    let first = words.next().unwrap_or_default();
+    let starts = |word: &str| {
+        PLACEHOLDER_WORDS
+            .iter()
+            .any(|start| word.starts_with(start))
+    };
+    lower == "todo"
+        || PLACEHOLDER_PARTS.iter().any(|part| lower.contains(part))
+        || (PLACEHOLDER_VERBS.contains(&first) && first != lower)
+        || starts(first)
+        || words.any(starts)
+}
+
+/// The parts of a URL such as `postgres://user:password@localhost:5432/app`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UrlParts<'a> {
+    /// `postgres`.
+    pub scheme: &'a str,
+    /// User name, when there is one.
+    pub user: Option<&'a str>,
+    /// Password, when there is one that is not empty.
+    pub password: Option<&'a str>,
+    /// Host without the port. The first one when there are several.
+    pub host: &'a str,
+    /// Port, when the URL has one.
+    pub port: Option<u16>,
+    /// Everything after the host and port.
+    pub path: &'a str,
+}
+
+/// Splits a URL into its parts. Never fails on odd credentials; they are only kept as text.
+pub fn split_url(value: &str) -> Option<UrlParts<'_>> {
+    let value = value.trim();
+    if !is_url(value) {
+        return None;
+    }
+    let (scheme, rest) = value.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let (credentials, hosts) = match authority.rsplit_once('@') {
+        Some((credentials, hosts)) => (Some(credentials), hosts),
+        None => (None, authority),
+    };
+    let (user, password) = credentials
+        .map(|text| text.split_once(':').unwrap_or((text, "")))
+        .unzip();
+    let first = hosts.split(',').next().unwrap_or_default();
+    let ipv6 = first
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'));
+    let (host, port) = if let Some((host, after)) = ipv6 {
+        (host, after.strip_prefix(':'))
+    } else {
+        first
+            .split_once(':')
+            .map_or((first, None), |(host, port)| (host, Some(port)))
+    };
+    Some(UrlParts {
+        scheme,
+        user: user.filter(|user| !user.is_empty()),
+        password: password.filter(|password| !password.is_empty()),
+        host,
+        port: port.and_then(|port| port.parse().ok()),
+        path,
+    })
+}
+
+/// Whether a host is this machine.
+pub fn is_loopback(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "::1"
+        || host == "0.0.0.0"
+        || (host.starts_with("127.") && host.parse::<std::net::Ipv4Addr>().is_ok())
+}
+
+/// Whether a host only works on this machine or in a Docker network (`db`, `redis`).
+pub fn is_private_host(host: &str) -> bool {
+    is_loopback(host) || host == "host.docker.internal" || !host.contains(['.', ':'])
 }
 
 fn is_url(value: &str) -> bool {
@@ -857,11 +1036,14 @@ ADMIN_EMAIL=admin@example.com
         assert_eq!(a.generate, Some(Generate::Base64(16)));
         assert_eq!(item(&schema, "B").pattern.as_deref(), Some("^[a-z]+$"));
         assert!(!item(&schema, "API_TOKEN").sensitive);
+        let measured = parse("ACCESS_TOKEN_EXPIRE_MINUTES=60\nACCESS_TOKEN=\n");
+        assert!(!item(&measured, "ACCESS_TOKEN_EXPIRE_MINUTES").sensitive);
+        assert!(item(&measured, "ACCESS_TOKEN").sensitive);
     }
 
     #[test]
     fn warns_about_bad_decorators() {
-        let text = "# @type=colour @generate hex:0 @from docker:db @frobnicate\nA=\n";
+        let text = "# @type=colour @generate hex:0 @from docker:db @requird\nA=\n";
         let schema = parse(text);
         let messages: Vec<&str> = schema
             .warnings
@@ -874,10 +1056,216 @@ ADMIN_EMAIL=admin@example.com
                 "unknown @type `colour`",
                 "@generate expects hex:N, base64:N or uuid (N from 1 to 1024)",
                 "@from expects compose:<service>",
-                "unknown decorator @frobnicate",
+                "unknown decorator @requird; did you mean @required?",
             ]
         );
         assert!(schema.warnings.iter().all(|warning| warning.line == 1));
+    }
+
+    #[test]
+    fn tags_that_are_not_decorators_are_fine() {
+        let text = "# @see https://example.com/keys\n# @octocat owns this key\n\
+                    # @internal @icon=mdi:key @deprecated\nAPI_KEY=\n";
+        let schema = parse(text);
+        assert_eq!(schema.warnings, []);
+        let key = item(&schema, "API_KEY");
+        assert_eq!(key.docs.as_deref(), Some("https://example.com/keys"));
+        assert_eq!(key.description, None);
+        assert_eq!(key.certainty, Certainty::Unknown);
+    }
+
+    #[test]
+    fn reads_files_written_for_people() {
+        let text = "\
+# - DATABASE *********************************
+DATABASE_URL=\"postgresql://postgres:@localhost:5450/calendso\"
+# **********************************************
+
+#   - NEXTAUTH
+# @see: https://next-auth.example/configuration
+# You can use: `openssl rand -base64 32` to generate one
+NEXTAUTH_SECRET=
+
+# Stripe – used for subscriptions
+NEXT_PUBLIC_STRIPE_KEY=
+STRIPE_PRIVATE_KEY=            # sk_test_...
+
+STRIPE_WEBHOOK_SECRET=
+
+# **********************************************
+
+# Optional: get a token at https://sentry.example/tokens
+SENTRY_AUTH_TOKEN=
+";
+        let schema = parse(text);
+        assert_eq!(schema.warnings, []);
+        let sections: Vec<Option<&str>> = schema
+            .items
+            .iter()
+            .map(|item| item.section.as_deref())
+            .collect();
+        let stripe = Some("Stripe");
+        assert_eq!(
+            sections,
+            [
+                Some("DATABASE"),
+                Some("NEXTAUTH"),
+                stripe,
+                stripe,
+                stripe,
+                None
+            ]
+        );
+
+        let database = item(&schema, "DATABASE_URL");
+        assert!(database.sensitive);
+        assert!(
+            database.default_value().is_some(),
+            "a local URL is a default"
+        );
+        assert_eq!(database.certainty, Certainty::Unknown);
+
+        let secret = item(&schema, "NEXTAUTH_SECRET");
+        assert_eq!(secret.generate, None);
+        assert_eq!(secret.generate_hint, Some(Generate::Base64(32)));
+        let docs = "https://next-auth.example/configuration";
+        assert_eq!(secret.docs.as_deref(), Some(docs));
+
+        assert!(!item(&schema, "NEXT_PUBLIC_STRIPE_KEY").sensitive);
+        let private = item(&schema, "STRIPE_PRIVATE_KEY");
+        assert!(private.sensitive);
+        assert_eq!(private.example, "");
+        assert_eq!(private.description.as_deref(), Some("sk_test_..."));
+
+        let sentry = item(&schema, "SENTRY_AUTH_TOKEN");
+        assert!(!sentry.required);
+        assert_eq!(sentry.certainty, Certainty::Comment);
+    }
+
+    #[test]
+    fn headings_say_what_is_required() {
+        let text = "####\n### REQUIRED ###\n####\n\nA_KEY=\n# (optional)\nB_KEY=\n\n\
+                    ####\n### OPTIONAL ###\n####\n\nC_KEY=\n";
+        let schema = parse(text);
+        let required: Vec<bool> = schema.items.iter().map(|item| item.required).collect();
+        assert_eq!(required, [true, false, false]);
+        assert!(
+            schema
+                .items
+                .iter()
+                .all(|item| item.certainty == Certainty::Comment)
+        );
+    }
+
+    #[test]
+    fn reads_env_spec_files() {
+        let text = "\
+# @defaultSensitive=inferFromPrefix(PUBLIC_)
+# @currentEnv=$APP_ENV
+# ---
+
+# @type=enum(development, staging, production)
+APP_ENV=development
+
+# @type=string(startsWith=sk_, minLength=10) # the server key
+# @docs(\"Stripe keys\", https://stripe.example/keys)
+STRIPE_KEY=
+
+# @type=url(prependHttps=true) @required=forEnv(production)
+PUBLIC_SITE=
+# @required=forEnv(dev)
+QUEUE=
+TOKEN=exec('op read \"op://dev/token\"')
+FULL_URL=https://$PUBLIC_SITE/api
+# @sensitive={preventLeaks=false}
+SESSION=randomHex(32)
+";
+        let schema = parse_env_schema(text);
+        assert_eq!(schema.warnings, []);
+        let app = item(&schema, "APP_ENV");
+        assert_eq!(app.choices, ["development", "staging", "production"]);
+        assert!(app.validate("test").is_err());
+        assert_eq!(app.default_value(), Some("development"));
+
+        let stripe = item(&schema, "STRIPE_KEY");
+        assert!(stripe.required && stripe.sensitive);
+        assert_eq!(stripe.docs.as_deref(), Some("https://stripe.example/keys"));
+        assert!(stripe.validate("pk_1").is_err());
+        assert_eq!(stripe.validate("sk_1"), Ok(()));
+
+        let site = item(&schema, "PUBLIC_SITE");
+        assert!(!site.required && !site.sensitive);
+        assert_eq!(site.validate("example.com"), Ok(()));
+        assert!(item(&schema, "QUEUE").required);
+        for computed in ["TOKEN", "FULL_URL"] {
+            let computed = item(&schema, computed);
+            assert!(!computed.required && computed.default_value().is_none());
+        }
+        let session = item(&schema, "SESSION");
+        assert_eq!(session.generate, Some(Generate::Hex(16)));
+        assert_eq!(session.default_value(), None);
+    }
+
+    #[test]
+    fn infers_required_from_values() {
+        let schema = parse("# @defaultRequired=infer\n\nA=1\nB=\n");
+        assert!(item(&schema, "A").required);
+        assert!(!item(&schema, "B").required);
+    }
+
+    #[test]
+    fn picks_usable_defaults() {
+        let usable = [
+            ("DB_USERNAME", "admin"),
+            ("DB_NAME", "todo-app"),
+            ("DB_PASSWORD", "password"),
+            ("NODE_ENV", "test"),
+            ("CRON_API_KEY", "0cc0e6c35519bba6"),
+            ("RATES_API", "https://api.exchangerates.test"),
+            ("REDIS_URL", "redis://:secret@cache:6379"),
+        ];
+        for (name, value) in usable {
+            let schema = parse(&format!("{name}={value}\n"));
+            assert_eq!(item(&schema, name).default_value(), Some(value), "{name}");
+        }
+        let unusable = [
+            ("AUTH_SECRET", "secret"),
+            ("API_TOKEN", "change-me"),
+            ("DATABASE_URL", "postgres://app:hunter2@db.acme.test/app"),
+            ("SITE_URL", "https://example.com"),
+        ];
+        for (name, value) in unusable {
+            let schema = parse(&format!("{name}={value}\n"));
+            assert_eq!(item(&schema, name).default_value(), None, "{name}");
+        }
+        let template = "DATABASE_URL=postgres://johndoe:randompassword@localhost:5432/mydb\n";
+        assert!(item(&parse(template), "DATABASE_URL").default_is_template());
+    }
+
+    #[test]
+    fn splits_urls() {
+        let url = split_url("postgres://app:p@ss@localhost:5433/shop?ssl=1").unwrap();
+        assert_eq!((url.scheme, url.user), ("postgres", Some("app")));
+        assert_eq!((url.password, url.host), (Some("p@ss"), "localhost"));
+        assert_eq!((url.port, url.path), (Some(5433), "/shop?ssl=1"));
+        let blank = split_url("postgres://postgres:@localhost/app").unwrap();
+        assert_eq!((blank.password, blank.port), (None, None));
+        let ipv6 = split_url("redis://[::1]:6379").unwrap();
+        assert_eq!((ipv6.host, ipv6.port), ("::1", Some(6379)));
+        assert_eq!(split_url("not a url"), None);
+        assert!(is_loopback("127.0.0.1") && is_loopback("LOCALHOST"));
+        assert!(!is_loopback("127.example.com") && !is_loopback("db"));
+        assert!(is_private_host("db") && !is_private_host("db.example.com"));
+    }
+
+    #[test]
+    fn values_over_several_lines_hold_no_variables() {
+        let text = "KEY=\"-----BEGIN\nMIIEabc=\n# no comment\n-----END\"\n\
+                    FLAG=\"a\" # set to \"b\"\nNEXT=1\n";
+        let schema = parse(text);
+        assert_eq!(schema.names(), ["KEY", "FLAG", "NEXT"]);
+        assert_eq!(item(&schema, "FLAG").example, "a");
+        assert_eq!(item(&schema, "NEXT").description, None);
     }
 
     #[test]

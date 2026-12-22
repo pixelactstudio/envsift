@@ -21,6 +21,8 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
+use crate::broker::gate::refuse_plain_copy;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, write_private};
@@ -265,7 +267,7 @@ fn init(ctx: &Context, identity: Option<&Path>, env: &str, user: Option<&str>) -
             return Err(failed(
                 "no_keys",
                 "none of your keys has a known public key; pass --user <GitHub username> \
-                 or use an envsift identity (`envsift init`)",
+                 or use an envsift identity (`envsift key`)",
             ));
         }
         let name = local_member_name();
@@ -920,6 +922,7 @@ struct PullReport {
 
 fn pull(ctx: &Context, identity: Option<&Path>, env: Option<&str>, yes: bool) -> CommandResult {
     let TeamValues { env, values } = team_env::decrypt(ctx, env, identity)?;
+    refuse_plain_copy(ctx, &env)?;
     let name = local_file_name(&env);
     let path = ctx.root.join(&name);
 
@@ -1023,6 +1026,7 @@ fn unset(ctx: &Context, variable: &str, env: Option<&str>) -> CommandResult {
 }
 
 fn edit(ctx: &Context, identity: Option<&Path>, env: Option<&str>) -> CommandResult {
+    refuse_agents("open an editor with decrypted values")?;
     let team = Team::load(&ctx.root)?;
     let env = resolve_env(&team, env)?;
     let file = team.read_env(&env)?;

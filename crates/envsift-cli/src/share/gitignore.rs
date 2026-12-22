@@ -1,10 +1,9 @@
 //! Keeping decrypted env files out of git.
 
-use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::files::read_optional;
+use super::files::{read_optional, write_public};
 use crate::error::CliError;
 
 /// Makes sure `name` (a file in `root`) is ignored by git. Returns whether `.gitignore` changed.
@@ -31,8 +30,21 @@ pub fn ensure_ignored(root: &Path, name: &str) -> Result<bool, CliError> {
     text.push_str("# Decrypted env values (envsift)\n/");
     text.push_str(name);
     text.push('\n');
-    fs::write(&path, text).map_err(|error| CliError::io("writing .gitignore", error))?;
+    write_public(&path, text.as_bytes())?;
     Ok(true)
+}
+
+/// Whether git tracks `name`, which no ignore rule changes.
+pub fn is_tracked(root: &Path, name: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "--error-unmatch", "--", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or
@@ -56,6 +68,8 @@ fn git_ignores(root: &Path, name: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

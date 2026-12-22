@@ -1,0 +1,294 @@
+//! The questions of `envsift setup` in a terminal. Everything goes to stderr, so `--json` output
+//! on stdout stays clean.
+
+use envsift_core::schema::ValueType;
+use inquire::ui::RenderConfig;
+use inquire::validator::Validation;
+use inquire::{CustomUserError, InquireError, MultiSelect, Password, PasswordDisplayMode, Select};
+use zeroize::Zeroizing;
+
+use super::plan::{Entry, Plan, State, description_for, docs_for};
+use super::print;
+use super::session::{Group, Prompter, Question, ReadyChoice, Reply};
+use crate::error::CliError;
+use crate::output::Output;
+use crate::ui::{Page, Pairs, accent, dim, link, plural, prompt};
+
+/// Typed instead of a value to go back one question.
+const BACK: &str = "<";
+
+/// Typed instead of a secret to get a random one.
+const RANDOM: &str = "gen";
+
+/// Longest part of a description shown above a question, in characters.
+const MAX_DESCRIPTION: usize = 240;
+
+/// Groups shown at once.
+const GROUP_ROWS: usize = 12;
+
+/// Longest list of names next to a group, in characters.
+const MAX_GROUP_NAMES: usize = 48;
+
+const WRITE: &str = "Write them";
+const REVIEW: &str = "Go through them one by one";
+const STOP: &str = "Stop and write nothing";
+
+/// Asks with `inquire` prompts.
+pub struct Terminal {
+    output: Output,
+    /// Whether the person knows that they can stop at any time.
+    told: bool,
+}
+
+impl Terminal {
+    /// `output` gets the text around the prompts.
+    pub fn new(output: Output) -> Self {
+        Self {
+            output,
+            told: false,
+        }
+    }
+}
+
+/// What a prompt returned.
+enum Answer<T> {
+    Given(T),
+    /// Esc.
+    Skipped,
+    /// Ctrl-C.
+    Stopped,
+}
+
+impl Prompter for Terminal {
+    fn ready(&mut self, plan: &Plan, ready: &[usize]) -> Result<ReadyChoice, CliError> {
+        let mut page = Page::new();
+        let title = format!("Ready to write to {}", plan.file);
+        page.section(&title, &plural(ready.len(), "value"));
+        page.add(print::overview(plan, ready));
+        self.output.aside(&page);
+        self.output.note("");
+        let question = format!("Write these to {}?", plan.file);
+        let answer = Select::new(&question, vec![WRITE, REVIEW, STOP])
+            .without_filtering()
+            .prompt_skippable();
+        Ok(match read(answer)? {
+            Answer::Given(WRITE) => ReadyChoice::Write,
+            Answer::Given(REVIEW) => ReadyChoice::Review,
+            _ => ReadyChoice::Stop,
+        })
+    }
+
+    fn question(&mut self, question: &Question<'_>) -> Result<Reply, CliError> {
+        self.introduce(question);
+        let entry = question.entry;
+        let (position, total) = question.position;
+        let message = format!("[{position}/{total}] {}", entry.item.name);
+        let hidden = entry.hides_input();
+        let help = help_text(entry, hidden);
+        let item = entry.item.clone();
+        let validator = move |input: &str| -> Result<Validation, CustomUserError> {
+            let input = clean(&item.name, input);
+            let command = input.is_empty() || input == BACK || (hidden && input == RANDOM);
+            Ok(match item.validate(input) {
+                Err(message) if !command => Validation::Invalid(message.into()),
+                _ => Validation::Valid,
+            })
+        };
+
+        let answer = if hidden {
+            let mut prompt = Password::new(&message)
+                .without_confirmation()
+                .with_display_mode(PasswordDisplayMode::Masked)
+                .with_validator(validator)
+                .with_help_message(&help);
+            call_it_skipped(&mut prompt.render_config);
+            prompt.prompt_skippable()
+        } else {
+            let mut prompt = inquire::Text::new(&message)
+                .with_validator(validator)
+                .with_help_message(&help);
+            call_it_skipped(&mut prompt.render_config);
+            prompt.prompt_skippable()
+        };
+        let answer = match read(answer)? {
+            Answer::Given(answer) => Zeroizing::new(answer),
+            Answer::Skipped => return Ok(Reply::Skip),
+            Answer::Stopped => return Ok(Reply::Stop),
+        };
+        Ok(match clean(&entry.item.name, &answer) {
+            "" if entry.proposal.is_some() => Reply::Accept,
+            "" => Reply::Skip,
+            BACK => Reply::Back,
+            RANDOM if hidden => Reply::Generate,
+            value => Reply::Value(Zeroizing::new(value.to_owned())),
+        })
+    }
+
+    fn groups(&mut self, plan: &Plan, groups: &[Group]) -> Result<Vec<usize>, CliError> {
+        let count: usize = groups.iter().map(|group| group.entries.len()).sum();
+        self.output.note("");
+        self.output.note(&format!(
+            "{count} more are blank; nothing says that the app needs them."
+        ));
+        let options: Vec<String> = groups.iter().map(|group| group_line(plan, group)).collect();
+        let mut prompt = MultiSelect::new("Fill in any of these now?", options)
+            .with_page_size(GROUP_ROWS)
+            .with_help_message("space: pick · enter: go on · type to search");
+        call_it_skipped(&mut prompt.render_config);
+        let answer = prompt
+            .with_formatter(&|picked| format!("{} picked", picked.len()))
+            .raw_prompt_skippable();
+        Ok(match read(answer)? {
+            Answer::Given(picked) => picked.into_iter().map(|option| option.index).collect(),
+            Answer::Skipped | Answer::Stopped => Vec::new(),
+        })
+    }
+}
+
+impl Terminal {
+    /// What to know before answering: the group, what the variable is for, why the app needs it,
+    /// where to get a value and which one is suggested.
+    fn introduce(&mut self, question: &Question<'_>) {
+        let entry = question.entry;
+        if !self.told {
+            self.told = true;
+            self.output.note("");
+            self.output
+                .hint("Every answer is saved right away. Ctrl-C stops.");
+        }
+        self.output.note("");
+        if let Some(heading) = question.heading {
+            let mut page = Page::new();
+            page.line(accent(heading));
+            self.output.aside(&page);
+        }
+        let mut rows = Pairs::new();
+        let heading = entry.item.section.as_deref();
+        let description = description_for(&entry.item);
+        if let Some(description) = description.filter(|text| Some(*text) != heading) {
+            rows.row("About", shorten(description, MAX_DESCRIPTION));
+        }
+        match &entry.state {
+            State::Needed(reason) => rows.row("Needed", reason),
+            // The file itself offers its value as the suggestion.
+            State::Set(file) if entry.proposal.is_none() => {
+                rows.row("Set in", format!("{file}, which is loaded over this file"));
+            }
+            _ => {}
+        }
+        if let Some(docs) = docs_for(&entry.item) {
+            rows.row("Get it", link(docs, docs));
+        }
+        if let Some((value, source)) = print::suggestion(entry) {
+            let source = print::phrase(source);
+            rows.row("Suggested", value + dim(format!("  {source}")));
+        }
+        let mut page = Page::new();
+        page.add(rows);
+        self.output.aside(&page);
+    }
+}
+
+/// Esc leaves one question out here, which is not the same as cancelling.
+fn call_it_skipped(look: &mut RenderConfig<'_>) {
+    look.canceled_prompt_indicator.content = "skipped";
+}
+
+fn read<T>(answer: Result<Option<T>, InquireError>) -> Result<Answer<T>, CliError> {
+    match answer {
+        Err(InquireError::OperationInterrupted) => Ok(Answer::Stopped),
+        answer => Ok(match prompt::answer(answer)? {
+            Some(answer) => Answer::Given(answer),
+            None => Answer::Skipped,
+        }),
+    }
+}
+
+/// What the value has to look like, and the keys that work.
+fn help_text(entry: &Entry, hidden: bool) -> String {
+    let mut parts = Vec::new();
+    let item = &entry.item;
+    if !item.choices.is_empty() {
+        parts.push(format!("one of {}", item.choices.join(", ")));
+    } else if item.value_type != ValueType::String {
+        parts.push(item.value_type.to_string());
+    }
+    if entry.proposal.is_some() {
+        parts.push("enter: use".to_owned());
+        parts.push("esc: skip".to_owned());
+    } else {
+        parts.push("enter: skip".to_owned());
+    }
+    if hidden {
+        parts.push(format!("{RANDOM}: random"));
+    }
+    parts.push(format!("{BACK}: back"));
+    parts.push("ctrl-c: stop".to_owned());
+    parts.join(" · ")
+}
+
+/// The value in what was typed or pasted: without spaces around it, without `NAME=` in front of
+/// it and without quotes around it.
+fn clean<'a>(name: &str, input: &'a str) -> &'a str {
+    let input = input.trim();
+    let value = input
+        .strip_prefix(name)
+        .and_then(|rest| rest.trim_start().strip_prefix('='))
+        .map_or(input, str::trim);
+    ['"', '\'']
+        .iter()
+        .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
+        .unwrap_or(value)
+}
+
+/// `Stripe (12)  STRIPE_CLIENT_ID, STRIPE_PRIVATE_KEY, ...`.
+fn group_line(plan: &Plan, group: &Group) -> String {
+    let names: Vec<&str> = group
+        .entries
+        .iter()
+        .map(|at| plan.entries[*at].item.name.as_str())
+        .collect();
+    format!(
+        "{} ({})  {}",
+        group.title,
+        names.len(),
+        shorten(&names.join(", "), MAX_GROUP_NAMES)
+    )
+}
+
+/// The start of a long text, cut after a whole word.
+fn shorten(text: &str, max: usize) -> String {
+    let Some((end, _)) = text.char_indices().nth(max) else {
+        return text.to_owned();
+    };
+    let cut = text[..end].rfind(' ').unwrap_or(end);
+    format!("{} …", text[..cut].trim_end_matches([' ', ',']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_pasted_values() {
+        let cases = [
+            ("  abc \n", "abc"),
+            ("API_KEY=abc", "abc"),
+            ("API_KEY = \"a b\"", "a b"),
+            ("'abc'", "abc"),
+            ("API_KEY_ABC", "API_KEY_ABC"),
+            ("a=b", "a=b"),
+            ("\"", "\""),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(clean("API_KEY", input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn shortens_long_text() {
+        assert_eq!(shorten("short", 10), "short");
+        assert_eq!(shorten("one, two, three", 10), "one, two …");
+        assert_eq!(shorten("ünbrokenword", 4), "ünbr …");
+    }
+}

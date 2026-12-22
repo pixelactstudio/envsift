@@ -64,6 +64,11 @@ impl Output {
         self.quiet
     }
 
+    /// Whether the user asked for details.
+    pub fn is_verbose(self) -> bool {
+        self.verbose
+    }
+
     /// Prints the result of a command to stdout.
     pub fn page(self, page: &Page) {
         if !self.quiet {
@@ -87,13 +92,18 @@ impl Output {
         }
     }
 
-    /// Prints a command to run next, and what it does, to stderr.
-    pub fn next_step(self, command: &str, what: &str) {
+    /// Prints a page to stderr: what people read before they answer a question.
+    pub fn aside(self, page: &Page) {
         if !self.quiet {
-            let mut page = Page::new();
-            page.line(ui::next_step(command, what));
             write_stderr(&page.render(Theme::stderr(), ui::stderr_width()));
         }
+    }
+
+    /// Prints a command to run next, and what it does, to stderr.
+    pub fn next_step(self, command: &str, what: &str) {
+        let mut page = Page::new();
+        page.line(ui::next_step(command, what));
+        self.aside(&page);
     }
 
     /// Prints a line of progress or context to stderr without layout.

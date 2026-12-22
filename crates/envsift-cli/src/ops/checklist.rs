@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::history::CommittedFile;
 use crate::error::CliError;
+use crate::share::files::{read_optional, write_public};
 
 /// Path of the state file, relative to the repository root.
 pub const STATE_PATH: &str = ".envsift/panic-state.json";
@@ -129,7 +130,7 @@ fn ensure_ignored(root: &Path) -> Result<(), CliError> {
         return Ok(());
     }
     let path = root.join(".gitignore");
-    let mut text = fs::read_to_string(&path).unwrap_or_default();
+    let mut text = read_optional(&path)?.unwrap_or_default();
     if text.lines().any(lists_state) {
         return Ok(());
     }
@@ -139,7 +140,7 @@ fn ensure_ignored(root: &Path) -> Result<(), CliError> {
     text.push_str("# envsift panic checklist\n/");
     text.push_str(STATE_PATH);
     text.push('\n');
-    fs::write(&path, text).map_err(|error| CliError::io("could not update .gitignore", error))
+    write_public(&path, text.as_bytes())
 }
 
 fn lists_state(line: &str) -> bool {

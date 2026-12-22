@@ -15,13 +15,12 @@ pub mod drift;
 pub mod exec;
 pub mod exposed;
 pub mod guard;
-pub mod init;
+pub mod key;
 pub mod mask;
 pub mod mcp;
 pub mod open;
 pub mod panic;
 pub mod report;
-pub mod run;
 pub mod scan;
 pub mod send;
 pub mod setup;
@@ -52,9 +51,9 @@ pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
         Command::Report(args) => report::run(ctx, args),
         Command::Send(args) => send::run(ctx, args),
         Command::Open(args) => open::run(ctx, args),
-        Command::Init(args) => init::run(ctx, args),
+        Command::Key(args) => key::run(ctx, args),
+        Command::Init(args) => key::run_init(ctx, args),
         Command::Team(args) => team::run(ctx, args),
-        Command::Run(args) => run::run(ctx, args),
         Command::Agent(args) => agent::run(ctx, args),
         Command::Exec(args) => exec::run(ctx, args),
         Command::Mcp(args) => mcp::run(ctx, args),
