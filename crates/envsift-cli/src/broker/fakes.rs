@@ -17,6 +17,7 @@ use envsift_proxy::{
 };
 use serde::Serialize;
 
+use super::GUIDE;
 use super::agreed::{Destination, contains};
 use super::audit::KeyUse;
 use super::caller::{BROKER_ENV, FAKE_KEYS};
@@ -303,9 +304,10 @@ fn report(seen: &[Seen], mut open: Vec<Destination>, is_refused: bool) -> Report
         ));
     }
     if is_refused && seen.is_empty() {
-        let note = "If a fake key was refused, the program went around EnvSift's proxy: see \"Fake \
-                    keys\" in `docs/agents.md`.";
-        notes.push(note.to_owned());
+        notes.push(format!(
+            "If a fake key was refused, the program went around EnvSift's proxy: \
+             {GUIDE}#fake-keys"
+        ));
     }
     Report {
         uses: seen.iter().map(Seen::for_log).collect(),

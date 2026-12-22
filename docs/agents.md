@@ -95,8 +95,9 @@ When the agent ends, everything it left running ends too.
 - Env files outside your home folder that no link in the project leads to are not hidden, for
   example in `/srv`.
 - It hides files. It does not stop the agent from changing files that you or your tools run later:
-  scripts in `package.json`, Git hooks, `~/.bashrc`, editor extensions. Look at the changes as you
-  would without a lock.
+  scripts in `package.json`, Git hooks, `~/.bashrc`, editor extensions. That includes the small file
+  that EnvSift loads into Node.js programs with [fake keys](#fake-keys), in its cache folder. Look at
+  the changes as you would without a lock.
 - Programs that run outside and answer anybody on this machine are not part of it, for example a
   database or a dev server you started. A command that gets values can also still write them
   somewhere.

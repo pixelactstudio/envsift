@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use zeroize::Zeroizing;
 
 use super::Launch;
+use crate::broker::GUIDE;
 use crate::commands::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::share::failed;
@@ -23,10 +24,10 @@ pub fn check() -> Result<(), CliError> {
         "lock_unavailable",
         "envsift cannot lock programs in on this system yet",
     )
-    .next_step(
-        "run the agent in a Linux container or virtual machine, or see `docs/agents.md` for \
-             what protects your values without the lock",
-    ))
+    .next_step(format!(
+        "run the agent in a Linux container or virtual machine; {GUIDE} says what protects your \
+         values without the lock"
+    )))
 }
 
 /// There are no helper processes without a lock.

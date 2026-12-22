@@ -47,6 +47,9 @@ use std::path::{Path, PathBuf};
 use directories::BaseDirs;
 use sha2::{Digest, Sha256};
 
+/// The guide for people, for messages: they do not have this repository.
+pub const GUIDE: &str = "https://github.com/pixelactstudio/envsift/blob/main/docs/agents.md";
+
 /// The folder that approvals and the scrubber work on: the outermost git repository around
 /// `root`, or `root` itself outside one. The home folder does not count, because some people keep
 /// their dotfiles in a repository.

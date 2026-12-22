@@ -8,6 +8,7 @@ use std::process::Command;
 
 use super::folder::Folder;
 use super::{HELPER, Launch, Spec, own_program};
+use crate::broker::GUIDE;
 use crate::error::CliError;
 use crate::share::failed;
 
@@ -151,7 +152,7 @@ pub fn explain(stderr: &str) -> CliError {
         "this system does not let envsift lock programs in",
     )
     .why(line.to_owned())
-    .next_step("see \"When the lock cannot start\" in `docs/agents.md`")
+    .next_step(format!("see {GUIDE}#when-the-lock-cannot-start"))
 }
 
 #[cfg(test)]
@@ -176,7 +177,7 @@ mod tests {
             assert_eq!(error.kind(), "lock_unavailable");
             let advice = error.advice();
             assert_eq!(advice.why.as_deref(), Some(why));
-            assert!(advice.next.unwrap_or_default().contains("docs/agents.md"));
+            assert!(advice.next.unwrap_or_default().contains(GUIDE));
         }
     }
 }
