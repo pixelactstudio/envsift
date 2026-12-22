@@ -92,7 +92,7 @@ impl SetupReport {
             let would_fill = entry
                 .proposal
                 .as_ref()
-                .filter(|_| dry_run && entry.state == State::Ready);
+                .filter(|_| dry_run && entry.is_ready());
             if let Some(proposal) = session.filled.get(&at).or(would_fill) {
                 let source = proposal.source.label();
                 report.filled.push(Filled { name, source });
@@ -104,13 +104,13 @@ impl SetupReport {
             }
             match &entry.state {
                 State::Set(_) => report.kept.push(name),
-                State::Needed(reason) => report.missing.push(Missing {
+                State::Needed(reason) | State::Ready(reason) => report.missing.push(Missing {
                     name,
                     reason: reason.clone(),
                     section: entry.item.section.clone(),
                     docs: docs_for(&entry.item).map(str::to_owned),
                 }),
-                State::Ready | State::Optional => report.skipped.push(name),
+                State::Optional => report.skipped.push(name),
             }
         }
         report
@@ -127,7 +127,7 @@ impl SetupReport {
     pub fn print(&self, ctx: &Context, plan: &Plan, session: &Session<'_>) {
         let out = ctx.output;
         if self.dry_run {
-            let ready = plan.positions(|entry| entry.state == State::Ready);
+            let ready = plan.positions(Entry::is_ready);
             if ready.is_empty() {
                 out.line(&format!("Nothing to write to {}.", self.file));
             } else {
@@ -136,6 +136,11 @@ impl SetupReport {
             for line in ready_lines(plan, &ready, true) {
                 out.line(&line);
             }
+        } else if session.stopped && !self.written {
+            out.line(&format!("Nothing written to {}.", self.file));
+            self.print_checks(ctx);
+            self.print_notes(ctx, plan, session);
+            return;
         } else if self.written {
             out.success(&format!(
                 "Wrote {} to {} ({})",
@@ -189,9 +194,8 @@ impl SetupReport {
             out.line(&format!("Left blank: {}", self.skipped.join(", ")));
             return;
         }
-        let blank = |at: &&usize| {
-            !session.filled.contains_key(*at) && !session.found.contains_key(*at)
-        };
+        let blank =
+            |at: &&usize| !session.filled.contains_key(*at) && !session.found.contains_key(*at);
         let groups = groups(plan);
         let titles: Vec<String> = groups
             .iter()
@@ -206,10 +210,7 @@ impl SetupReport {
         for line in wrap(&titles, 76) {
             out.line(&format!("  {line}"));
         }
-        let first = groups
-            .iter()
-            .flat_map(|group| &group.entries)
-            .find(blank);
+        let first = groups.iter().flat_map(|group| &group.entries).find(blank);
         if let Some(first) = first {
             let word = service_word(&plan.entries[*first].item.name);
             let command = format!("{} --only \"*{word}*\"", plan.command);
@@ -276,7 +277,7 @@ impl SetupReport {
             let command = &plan.command;
             hint(
                 out,
-                &format!("Stopped. Every answer so far is saved; run `{command}` to go on."),
+                &format!("Stopped. What you answered is saved; run `{command}` to go on."),
             );
         }
     }

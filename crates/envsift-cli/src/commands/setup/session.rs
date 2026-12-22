@@ -109,7 +109,7 @@ impl<'a> Session<'a> {
     pub fn write_ready(&mut self) -> Result<(), CliError> {
         let plan = self.plan;
         let values = plan
-            .positions(|entry| entry.state == State::Ready)
+            .positions(Entry::is_ready)
             .into_iter()
             .filter_map(|at| Some((at, plan.entries[at].proposal.clone()?)))
             .collect();
@@ -132,7 +132,7 @@ impl<'a> Session<'a> {
             return self.ask(prompter, &queue);
         }
 
-        let ready = self.plan.positions(|entry| entry.state == State::Ready);
+        let ready = self.plan.positions(Entry::is_ready);
         let mut queue = needed;
         if !ready.is_empty() {
             match prompter.ready(self.plan, &ready)? {

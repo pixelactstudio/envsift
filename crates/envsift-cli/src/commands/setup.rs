@@ -71,7 +71,7 @@ pub struct SetupArgs {
 /// Runs `envsift setup`.
 pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
     let plan = plan::collect(ctx, args)?;
-    let to_do = plan.positions(|entry| matches!(entry.state, State::Ready | State::Needed(_)));
+    let to_do = plan.positions(|entry| matches!(entry.state, State::Ready(_) | State::Needed(_)));
     let interactive = !args.yes && !args.dry_run && prompt::interactive();
     if !args.yes && !args.dry_run && !interactive && !to_do.is_empty() {
         return Err(CliError::Usage(

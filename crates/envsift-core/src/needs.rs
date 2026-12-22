@@ -345,8 +345,9 @@ fn entry_text(text: &str) -> &str {
     text
 }
 
-static PYDANTIC_FIELD: LazyLock<Regex> =
-    LazyLock::new(|| constant_regex(r"(?m)^(?:\t| {2,4})([A-Za-z_]\w*)[ \t]*:[ \t]*([^=\n#]+)(=.*)?$"));
+static PYDANTIC_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(r"(?m)^(?:\t| {2,4})([A-Za-z_]\w*)[ \t]*:[ \t]*([^=\n#]+)(=.*)?$")
+});
 
 /// Classes with typed fields that are not read from the environment.
 const NOT_SETTINGS: &[&str] = &["BaseModel", "Enum", "NamedTuple", "Protocol", "TypedDict"];

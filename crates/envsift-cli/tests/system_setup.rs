@@ -70,6 +70,13 @@ fn answers_are_saved_and_the_next_run_goes_on() {
         "PORT=3000\n\n# Get it at https://pay.example/keys\nPAY_TOKEN=\nMAIL_TOKEN=\n",
     );
 
+    // Stopping at the first question writes nothing, and says so.
+    let stopped = in_terminal(&project, "setup", &[("Write these to .env?", "\u{3}")]);
+    let screen = String::from_utf8_lossy(&stopped.stdout);
+    assert_eq!(stopped.status.code(), Some(1), "{}", describe(&stopped));
+    assert!(screen.contains("Nothing written to .env."), "{screen}");
+    assert!(!project.root.join(".env").exists());
+
     let first = in_terminal(
         &project,
         "setup",

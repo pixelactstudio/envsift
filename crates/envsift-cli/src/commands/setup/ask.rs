@@ -141,7 +141,9 @@ impl Terminal {
         if let Some(heading) = question.heading {
             note(self.output, &heading.bold().to_string());
         }
-        if let Some(description) = description_for(&entry.item) {
+        let heading = entry.item.section.as_deref();
+        let description = description_for(&entry.item);
+        if let Some(description) = description.filter(|text| Some(*text) != heading) {
             let text = shorten(description, MAX_DESCRIPTION);
             note(self.output, &text.dimmed().to_string());
         }

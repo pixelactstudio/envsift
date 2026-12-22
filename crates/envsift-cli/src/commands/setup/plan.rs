@@ -89,8 +89,9 @@ pub struct Proposal {
 pub enum State {
     /// This file has a value already.
     Set(String),
-    /// The proposal can be written without asking.
-    Ready,
+    /// The proposal can be written without asking. With the reason to write it, for when that
+    /// does not happen.
+    Ready(String),
     /// The app needs a value that only a person can give, and why.
     Needed(String),
     /// Blank, and nothing says that the app needs it.
@@ -108,6 +109,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether the proposal can be written without asking.
+    pub fn is_ready(&self) -> bool {
+        matches!(self.state, State::Ready(_))
+    }
+
     /// Whether typing a value for this variable has to be hidden: its name says so, or the value
     /// that is suggested does.
     pub fn hides_input(&self) -> bool {
@@ -256,7 +262,8 @@ pub fn collect(ctx: &Context, args: &SetupArgs) -> Result<Plan, CliError> {
             .map_err(|error| failed("generate", error.to_string()))?;
         let ready = proposal.as_ref().is_some_and(|proposal| !proposal.offer);
         let state = match reason {
-            _ if ready => State::Ready,
+            Some(reason) if ready => State::Ready(reason),
+            None if ready => State::Ready(format!("{example} has a value for it")),
             Some(reason) => State::Needed(reason),
             None => State::Optional,
         };
@@ -502,14 +509,15 @@ fn propose(
         .default_value()
         .filter(|value| item.validate(value).is_ok())
         .map(|value| found(Zeroizing::new(value.to_owned()), Source::Default));
-    // Where the example has a value, also `changeme`, the app gets one. Otherwise a random value
-    // could switch something on.
-    let filled = item.required && !item.example.trim().is_empty();
+    // Where the example has a value, also `changeme`, the app gets one. A guess for a blank
+    // variable could switch something on.
+    let placeholder = item.required && !item.example.trim().is_empty();
+    let offer = !required && !placeholder && default.is_none();
     // A secret from the example is the same for everybody who can read the repository.
     if let Some(spec) = item.generate_hint {
         let value = Zeroizing::new(generate(spec)?);
         return Ok(Some(Proposal {
-            offer: !required && !filled && default.is_none(),
+            offer,
             ..found(value, Source::Generated)
         }));
     }
@@ -517,10 +525,7 @@ fn propose(
         return Ok(default);
     }
     if let Some(guess) = from_compose(item, sources) {
-        return Ok(Some(Proposal {
-            offer: !required && default.is_none(),
-            ..guess
-        }));
+        return Ok(Some(Proposal { offer, ..guess }));
     }
     if default.is_some() {
         return Ok(default);
@@ -530,7 +535,7 @@ fn propose(
     };
     let value = Zeroizing::new(format!("{prefix}{}", generate(spec)?));
     Ok(Some(Proposal {
-        offer: !required && !filled,
+        offer,
         ..found(value, Source::Generated)
     }))
 }
@@ -712,6 +717,10 @@ mod tests {
             optional("# Optional. openssl rand -hex 2\nSYNC_SECRET=changeme\n"),
             ["SYNC_SECRET=0101 (generated?)"]
         );
+        assert_eq!(
+            optional("POSTGRES_PASSWORD=changeme-now\n"),
+            ["POSTGRES_PASSWORD=app (compose:db)"]
+        );
     }
 
     #[test]
@@ -757,7 +766,7 @@ mod tests {
         let item = schema::parse(example).items.remove(0);
         Entry {
             item,
-            state: State::Ready,
+            state: State::Ready(String::new()),
             proposal: Some(Proposal {
                 value: Zeroizing::new(value.to_owned()),
                 source,

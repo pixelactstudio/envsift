@@ -87,7 +87,7 @@ fn rename_over(
         builder.permissions(fs::Permissions::from_mode(0o666));
     }
     let mut file = builder.tempfile_in(folder)?;
-    file.write_all(bytes)?;
+    file.as_file_mut().write_all(bytes)?;
     if let Some(existing) = existing {
         if !can_stand_in(file.as_file(), existing) {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -140,7 +140,7 @@ fn overwrite(target: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     let mut copy = tempfile::Builder::new()
         .prefix("envsift-backup-")
         .tempfile()?;
-    copy.write_all(&old)?;
+    copy.as_file_mut().write_all(&old)?;
     copy.as_file().sync_all()?;
     #[cfg(unix)]
     if private {

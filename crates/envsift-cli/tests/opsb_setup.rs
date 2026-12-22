@@ -344,7 +344,10 @@ fn a_failed_write_leaves_the_old_file() {
 
     let project = Project::empty();
     let app = project.root.join("app");
-    project.write("app/.env.example", &format!("LONG={}\n", "word-".repeat(800)));
+    project.write(
+        "app/.env.example",
+        &format!("LONG={}\n", "word-".repeat(800)),
+    );
     project.write("app/.gitignore", ".env\n");
     project.write("app/.env", "KEEP=1\n");
     // The second time nothing can be created next to the file, so it is written in place.
