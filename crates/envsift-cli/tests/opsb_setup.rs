@@ -197,6 +197,91 @@ fn large_examples_only_need_what_the_code_needs() {
 }
 
 #[test]
+fn starts_from_the_code_without_an_example_file() {
+    let project = Project::empty();
+    project.write(
+        "src/server.js",
+        "if (!process.env.DATABASE_URL) throw new Error('Set DATABASE_URL');\n\
+         start(process.env.PORT || 3000, process.env.MAIL_KEY, process.env.NODE_ENV);\n",
+    );
+    project.write("src/server.test.js", "start(process.env.TEST_KEY);\n");
+    let missing = report(&project, &["--dry-run"], 0);
+    assert_eq!(missing["example"], Value::Null);
+    assert_eq!(missing["file"], json!(".env"));
+    assert_eq!(names(&missing["missing"]), ["DATABASE_URL", "MAIL_KEY"]);
+    let reason = |at: usize| missing["missing"][at]["reason"].as_str().unwrap();
+    assert_eq!(reason(0), "src/server.js:1 stops without it");
+    assert_eq!(reason(1), "src/server.js:2 reads it");
+    assert_eq!(missing["skipped"], json!(["PORT"]), "it has a default");
+    assert_eq!(missing["unlisted"], json!(["DATABASE_URL", "MAIL_KEY"]));
+
+    // The next person gets the names from an example file.
+    let run = output(project.envsift().args(["setup", "--yes"]), 1);
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert!(stderr.contains("There is no example file"), "{stderr}");
+    assert!(stderr.contains("envsift fix --only example"), "{stderr}");
+    output(
+        project
+            .envsift()
+            .args(["fix", "--only", "example", "--yes"]),
+        0,
+    );
+    assert!(project.read(".env.example").contains("\nMAIL_KEY=\n"));
+    let listed = report(&project, &["--dry-run"], 0);
+    assert_eq!(listed["example"], json!(".env.example"));
+    assert_eq!(listed["unlisted"], json!([]));
+
+    let nothing = Project::empty();
+    let run = output(nothing.envsift().args(["setup", "--yes"]), 2);
+    let printed = describe(&run);
+    assert!(printed.contains("reads no variables"), "{printed}");
+}
+
+#[test]
+fn asks_for_what_the_example_forgot() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\n");
+    project.write("mail.js", "send(process.env.MAIL_KEY, process.env.PORT);\n");
+    let small = report(&project, &["--dry-run"], 0);
+    assert_eq!(names(&small["missing"]), ["MAIL_KEY"]);
+    assert_eq!(small["missing"][0]["reason"], json!("mail.js:1 reads it"));
+
+    // Of many names it only asks for the ones that the app needs.
+    let project = large_project();
+    project.write("mail.js", "send(process.env.MAIL_NAME);\n");
+    let check = "if (!process.env.MAIL_HOOK) throw new Error('MAIL_HOOK');\n";
+    project.write("apps/web/config.js", check);
+    let large = report(&project, &["--dry-run"], 0);
+    assert_eq!(names(&large["missing"]), ["MAIL_KEY", "MAIL_HOOK"]);
+    assert_eq!(large["unlisted"], json!(["MAIL_HOOK", "MAIL_NAME"]));
+    assert!(!names(&large["skipped"]).contains(&"MAIL_NAME"));
+    // Whoever names it gets asked.
+    let named = report(&project, &["--dry-run", "--only", "MAIL_NAME"], 0);
+    assert_eq!(names(&named["skipped"]), ["MAIL_NAME"]);
+}
+
+#[test]
+fn lists_values_that_only_stand_in_for_a_key() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\nRESEND_API_KEY=resend-api-key\n");
+    let run = output(project.envsift().args(["setup", "--yes"]), 0);
+    let printed = describe(&run);
+    assert!(printed.contains("Stand-ins  1 value"), "{printed}");
+    assert!(printed.contains("asks for your own keys"), "{printed}");
+    assert_eq!(
+        project.read(".env"),
+        "PORT=3000\nRESEND_API_KEY=resend-api-key\n"
+    );
+
+    let later = report(&project, &["--yes"], 0);
+    assert_eq!(later["standIns"], json!(["RESEND_API_KEY"]));
+    assert_eq!(later["kept"], json!(["PORT", "RESEND_API_KEY"]));
+    project.write(".env", "PORT=3000\nRESEND_API_KEY=mine\n");
+    let later = report(&project, &["--yes"], 0);
+    assert_eq!(later["standIns"], json!([]));
+}
+
+#[test]
 fn a_dry_run_shows_the_plan_and_writes_nothing() {
     let project = large_project();
     let run = output(project.envsift().args(["setup", "--dry-run"]), 0);
@@ -242,6 +327,24 @@ fn does_not_write_through_a_link_that_came_with_the_repository() {
     );
     let text = std::fs::read_to_string(&elsewhere).unwrap();
     assert_eq!(text, "A=1\nPORT=3000\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_project_behind_a_link_is_the_same_project() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\n");
+    let linked = project.outside("linked");
+    std::os::unix::fs::symlink(&project.root, &linked).unwrap();
+    let out = linked.join(".env.new");
+    let written = report(&project, &["--yes", "--out", out.to_str().unwrap()], 0);
+    assert_eq!(written["file"], json!(".env.new"));
+    assert_eq!(project.read(".env.new"), "PORT=3000\n");
+    assert!(project.read(".gitignore").contains("/.env.new\n"));
+
+    let there = report(&project, &["--yes", "-C", linked.to_str().unwrap()], 0);
+    assert_eq!(there["file"], json!(".env"));
+    assert!(project.read(".gitignore").contains("/.env\n"));
 }
 
 #[test]
@@ -400,15 +503,67 @@ fn a_failed_write_leaves_the_old_file() {
     }
 }
 
-#[test]
-fn warns_when_git_tracks_the_file() {
+/// A project with a `.env` in git, which has only one of the values.
+fn with_env_in_git(package: &str) -> Project {
     let project = Project::empty();
-    project.write(".env.example", "PORT=3000\n");
-    project.write(".env", "OTHER=1\n");
+    project.write("package.json", package);
+    project.write(".env", "PORT=4000\n");
+    project.write(".env.example", "PORT=3000\nREGION=eu\n");
     project.init_git();
+    project
+}
+
+#[test]
+fn a_private_file_gets_the_values_when_git_has_the_other_one() {
+    let project = with_env_in_git(r#"{ "dependencies": { "next": "16" } }"#);
     let run = output(project.envsift().args(["setup", "--yes"]), 0);
     let stderr = String::from_utf8_lossy(&run.stderr);
+    let why = "New values go to .env.local, because .env is in git.";
+    assert!(stderr.contains(why), "{stderr}");
+    assert_eq!(project.read(".env"), "PORT=4000\n");
+    assert_eq!(project.read(".env.local"), "REGION=eu\n");
+    assert!(project.read(".gitignore").contains("/.env.local\n"));
+
+    let again = report(&project, &["--yes"], 0);
+    assert_eq!(again["file"], json!(".env.local"));
+    assert_eq!(again["kept"], json!(["PORT", "REGION"]));
+    // Git still has a file that is only gone here.
+    std::fs::remove_file(project.root.join(".env.local")).unwrap();
+    std::fs::remove_file(project.root.join(".env")).unwrap();
+    output(project.envsift().args(["setup", "--yes"]), 1);
+    assert!(!project.root.join(".env").exists());
+}
+
+#[test]
+fn a_file_in_git_gets_no_values() {
+    let project = with_env_in_git("{}");
+    let run = output(project.envsift().args(["setup", "--yes"]), 1);
+    let printed = describe(&run);
+    let what = ".env is in git, so nothing was written";
+    assert!(printed.contains(what), "{printed}");
+    assert!(printed.contains("`--out`"), "{printed}");
+    assert!(!printed.contains("envsift setup"), "one step: {printed}");
+    assert_eq!(project.read(".env"), "PORT=4000\n");
+    assert!(!project.root.join(".gitignore").exists());
+
+    let refused = report(&project, &["--yes"], 1);
+    assert_eq!(refused["error"]["kind"], json!("in_git"));
+    assert_eq!(refused["written"], json!(false));
+    assert_eq!(names(&refused["missing"]), ["REGION"]);
+    let dry = output(project.envsift().args(["setup", "--dry-run"]), 0);
+    let printed = describe(&dry);
+    assert!(printed.contains(".env is in git"), "{printed}");
+
+    // Whoever names the file means it.
+    let run = output(
+        project.envsift().args(["setup", "--yes", "--out", ".env"]),
+        0,
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains(".env is tracked by git"), "{stderr}");
+    assert_eq!(project.read(".env"), "PORT=4000\nREGION=eu\n");
+    // With nothing to write there is nothing to refuse.
+    report(&project, &["--yes"], 0);
 }
 
 #[test]

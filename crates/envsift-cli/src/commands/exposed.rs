@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use envsift_core::fingerprint::Fingerprinter;
-use envsift_core::report::Skipped;
 use envsift_core::rules::Severity;
 use serde::Serialize;
 
@@ -17,7 +16,7 @@ use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ops::ai::{Overrides, Tool};
 use crate::ops::exposed::{
-    self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Source, places,
+    self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Skipped, Source, places,
 };
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
@@ -284,7 +283,7 @@ fn nothing_found(skipped: Skipped, unreadable_stores: usize) -> Callout {
 }
 
 /// What the search had to leave out, in one line.
-pub(super) fn not_checked(skipped: Skipped) -> Option<String> {
+pub fn not_checked(skipped: Skipped) -> Option<String> {
     let mut left = Vec::new();
     if skipped.too_large > 0 {
         let files = plural(skipped.too_large, "file");
@@ -300,7 +299,8 @@ pub(super) fn not_checked(skipped: Skipped) -> Option<String> {
     (!left.is_empty()).then(|| format!("Not checked: {}.", left.join(", ")))
 }
 
-fn seen_by_ai(exposure: &Exposure) -> bool {
+/// Whether the chat of an AI tool has it, so that its provider got it.
+pub fn seen_by_ai(exposure: &Exposure) -> bool {
     !exposure.seen_by().is_empty()
 }
 
@@ -417,7 +417,7 @@ fn add_exposure(page: &mut Page, exposure: &Exposure) {
 
 /// One line per place. The chats of one project that got the secret the same way share a line,
 /// newest first, before the files.
-fn place_lines(locations: &[Location]) -> Vec<Text> {
+pub fn place_lines(locations: &[Location]) -> Vec<Text> {
     let mut chats: Vec<(String, Option<&str>, usize)> = Vec::new();
     let mut files = Vec::new();
     for at in locations {

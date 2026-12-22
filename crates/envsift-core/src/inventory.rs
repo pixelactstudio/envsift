@@ -16,7 +16,7 @@ use aho_corasick::AhoCorasick;
 use ignore::{WalkBuilder, WalkState};
 use serde::{Deserialize, Serialize};
 
-pub use self::status::{AppSource, Misspelled, Status, Unread};
+pub use self::status::{AppSource, CONFIG_LANGUAGES, Misspelled, Status, Unread};
 use crate::automatic;
 use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::needs::{self, Need};

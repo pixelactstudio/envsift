@@ -24,6 +24,7 @@ use serde_json::json;
 
 pub use self::edit::Change;
 use self::edit::Edit;
+pub use self::page::page;
 use super::check::git;
 use super::project::{AppArg, Project};
 use super::scan::matches;
@@ -112,7 +113,7 @@ impl Filter {
 }
 
 /// One change that a person can say yes to. It has no values in it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fix {
     /// What kind of change it is.

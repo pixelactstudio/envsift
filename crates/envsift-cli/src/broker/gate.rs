@@ -219,6 +219,7 @@ pub fn release(
         env: request.env.to_owned(),
         command: shorten(&command_line(request.argv, &scrubber), MAX_SHOWN),
         variables: loaded.variables.len(),
+        names: entry.variables.clone(),
         live_keys: needs.live_keys,
         grants: needs.grants,
         fake: Vec::new(),

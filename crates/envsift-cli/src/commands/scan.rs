@@ -369,7 +369,7 @@ fn unused(project: &Project, args: &ScanArgs) -> Vec<ScannedVariable> {
 
 /// Whether `name` has the pattern in it, or matches all of it when there is a `*`. Upper and
 /// lower case are the same.
-pub(super) fn matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn matches(pattern: &str, name: &str) -> bool {
     let pattern = pattern.to_ascii_uppercase();
     let name = name.to_ascii_uppercase();
     let Some((start, rest)) = pattern.split_once('*') else {

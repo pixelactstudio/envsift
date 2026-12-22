@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use envsift_core::findings::{Finding, FindingKind};
 use envsift_core::fingerprint::Fingerprinter;
 use envsift_core::redact::{MASK, mask};
-use envsift_core::report::{Machine, MachineFinding, Score, Skipped};
+use envsift_core::report::{Machine, MachineFinding, Score};
 use envsift_core::rules::Severity;
 use serde::Serialize;
 
@@ -20,6 +20,8 @@ use super::ai::{self, AiHit, Discovery, How, Overrides, Seen, Tool};
 use super::detect::{self, Detection, EnvUse};
 use super::known::{KnownValues, Searcher};
 use super::sources::Collector;
+
+pub use envsift_core::report::Skipped;
 
 /// Code folders under the home directory searched for `.env` files when they exist.
 pub const CODE_DIRS: &[&str] = &["code", "projects", "dev", "src", "Developer", "work"];

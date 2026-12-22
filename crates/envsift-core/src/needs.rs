@@ -169,7 +169,8 @@ fn settings_files(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn runs_at_start(path: &str) -> bool {
+/// Whether the code in a file runs when the app starts. Tests, scripts and examples do not.
+pub fn runs_at_start(path: &str) -> bool {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
     !folders
         .split('/')

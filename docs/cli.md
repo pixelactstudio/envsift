@@ -23,11 +23,13 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 `envsift` without a command opens the terminal app; `envsift ui` does the same. Without a terminal,
 for example in a script, `envsift` prints its help.
 
-| Screen    | What it shows                                                                        |
-| --------- | ------------------------------------------------------------------------------------ |
-| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing. |
+| Screen    | What it shows                                                                         |
+| --------- | ------------------------------------------------------------------------------------- |
+| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing.  |
 | Variables | Every name, where each app gets its value from, who reads it and which files list it. |
 | Agents    | What AI agents run, live, and the commands that wait for you to allow them.           |
+| Trace     | Runs a command and shows live who reads which variable, and what packages can see.    |
+| Leaks     | Secrets that lie around on this machine, and which of them AI tools have seen.        |
 
 Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
 works too; hold Shift to select text. Env files are read again when they change; press `R` after
@@ -36,11 +38,24 @@ changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 co
 The app shows names, files and what values look like. `r` shows the value of the selected variable
 for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
 New values are written like `envsift setup` writes them: only your user can read the file, and git
-ignores it.
+ignores it. The app does not write through a link that leads out of the repository.
+
+For a name that an example file or `turbo.json` lacks, an env file that git does not ignore, and a
+misspelled name, Enter on Home first shows the lines that `envsift fix` would change. A second Enter
+adds names; a rename needs `y`.
 
 Only a person can open the app. For an AI agent, or a command that an agent runs, it does not start.
 An answer to an agent counts like one in `envsift agent approve`, and only when the whole question
-was on the screen for a moment.
+was on the screen for a moment. Agents also shows what `envsift agent status` prints, next to the log
+or with Tab. `p` pauses every agent at once; pressing it twice lets them work again.
+
+A traced command gets no input. `s` stops it, and it also ends when you quit the app. Afterwards `w`
+saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`. A run with code
+that could not be seen, such as Bun code, is not saved and gets no check mark.
+
+Leaks looks through your home folder only after you press Enter. Secrets are always masked there, and
+the ones that an AI got and that your env files still have come first. When the search left files out,
+for example because they are too large, it gets no check mark and `n` names them.
 
 `o` opens a file with `$VISUAL` or `$EDITOR`.
 
@@ -350,7 +365,8 @@ envsift fix --only example,turbo --yes
 
 ```text
 envsift send [FILE|-] --to <USER>... [--only <NAME>...] [--except <NAME>...] [--expires <TIME>]
-             [--note <TEXT>] [--sign] [-i <FILE>] [--out <FILE>] [--print-link] [--from <USER>] [-y]
+             [--note <TEXT>] [--sign | --no-sign] [-i <FILE>] [--out <FILE>] [--print-link]
+             [--from <USER>] [-y]
 ```
 
 Encrypts an env file (default `.env`, or stdin with `-`) to GitHub users. Recipient keys are
@@ -363,22 +379,31 @@ Before it encrypts, envsift shows the names of the variables that go out and the
 every key that can open them. It warns about keys that work on live data and about secrets in
 comments. In a terminal it asks whether to send all variables, some of them, or nothing.
 
+**Recipients see who sent it.** envsift signs with your SSH key when that asks you nothing: the key
+has no passphrase or is in the ssh agent, and it is on your GitHub profile, where recipients check
+the signature. The link also holds your GitHub name, the names of the recipients, the time and the
+number of variables, which whoever has the link can read.
+
+A link with more than 2,000 characters does not fit into one message of some chats. In a terminal
+envsift offers to write `env.envsift` instead, a file to attach.
+
 This command talks to the GitHub API to fetch public keys. The plaintext never leaves your
 machine.
 
-| Flag                      | Effect                                                                                                                      |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients, or separate them with commas.                      |
-| `--only <NAME>`           | Send only these variables, without the comments around them. `*` matches any text (`STRIPE_*`).                             |
-| `--except <NAME>`         | Send all variables but these, without the comments around them.                                                             |
-| `--expires <TIME>`        | Stop showing the values after this time: `30m`, `12h`, `7d` or `2w`.                                                        |
-| `--note <TEXT>`           | A message for the recipients, encrypted like the values.                                                                    |
-| `--sign`                  | Sign the payload with your SSH key so recipients can check it came from you.                                                |
-| `-i`, `--identity <FILE>` | SSH key used for `--sign`. Default: `~/.ssh/id_ed25519`.                                                                    |
-| `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                     |
-| `--print-link`            | Print the link even when writing a file.                                                                                    |
-| `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER` or `git config github.user`. Needed for `--sign`. |
-| `-y`, `--yes`             | Send every variable without asking.                                                                                         |
+| Flag                      | Effect                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients, or separate them with commas.                                |
+| `--only <NAME>`           | Send only these variables, without the comments around them. `*` matches any text (`STRIPE_*`).                                       |
+| `--except <NAME>`         | Send all variables but these, without the comments around them.                                                                       |
+| `--expires <TIME>`        | Stop showing the values after this time: `30m`, `12h`, `7d` or `2w`.                                                                  |
+| `--note <TEXT>`           | A message for the recipients, encrypted like the values.                                                                              |
+| `--sign`                  | Sign, also when the SSH key needs its passphrase.                                                                                     |
+| `--no-sign`               | Do not sign.                                                                                                                          |
+| `-i`, `--identity <FILE>` | SSH key to sign with. Default: the one in `~/.ssh` or in the ssh agent that is on your GitHub profile.                                |
+| `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                               |
+| `--print-link`            | Print the link even when writing a file.                                                                                              |
+| `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER`, `git config --global github.user`, or the account of `gh`. |
+| `-y`, `--yes`             | Send every variable without asking.                                                                                                   |
 
 There is no server that could delete a link, so `--expires` is a request and not a lock: from that
 time on, `envsift open` and the website refuse to show the values, but whoever has a key and kept
@@ -391,7 +416,7 @@ those versions made still open.
 Exit codes: 0, 2 for bad input (such as `--sign` without a username), 3 for lookup or
 encryption errors.
 
-`--json`: `{ to, recipients, kind, vars, names, signed, expiresAt, link, out }`.
+`--json`: `{ to, recipients, kind, vars, names, from, signed, expiresAt, link, out }`.
 
 ```sh
 envsift send .env.staging --to octocat,hubot --only 'STRIPE_*' --expires 7d
@@ -400,13 +425,19 @@ envsift send .env.staging --to octocat,hubot --only 'STRIPE_*' --expires 7d
 ### `envsift open`
 
 ```text
-envsift open <LINK|FILE> [-i <FILE>] [--print | --write <FILE> | --merge [FILE] | --app <NAME>]
+envsift open [LINK|FILE|-] [-i <FILE>] [--print | --write <FILE> | --merge [FILE] | --app <NAME>]
              [--only <NAME>...] [--except <NAME>...] [-y]
 ```
 
 Decrypts a link, a `.envsift` file or a raw `.age` file. Signed payloads are checked against the
 sender's GitHub keys before anything is decrypted. In a terminal envsift asks what to do with
 variables; otherwise the text is printed to stdout.
+
+Run `envsift open` alone to paste the link. Then it is not in the history of your shell, and it can
+have any length. Without a terminal the link or file comes from stdin.
+
+envsift says when nobody signed a link. Before `--merge` replaces a value that you have with one
+from such a link, it asks once more.
 
 `--merge` puts every variable into the env file that your app takes it from: the file that wins in
 the load order, which `envsift why` shows, and `.env` or the file you set up for new ones. It shows,
@@ -464,14 +495,14 @@ Your envsift key opens what people send you. You need one when your SSH key cann
 files (hardware keys, ECDSA keys), when you have no SSH key on GitHub, or when you want a separate
 key for secrets.
 
-| Command       | What it does                                                                                                                                                     |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have and the other keys on this machine that open what people send you.             |
-| `key show`    | Print only the public key.                                                                                                                                       |
-| `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips). |
-| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own, and which of them are on this machine.                                |
-| `key backup`  | Write a copy of the private key that only a passphrase opens. Asks for the passphrase, or makes one.                                                             |
-| `key restore` | Put the key from a backup, or from a copy of `identity.txt`, in its place.                                                                                       |
+| Command       | What it does                                                                                                                                                                                               |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have and the other keys on this machine that open what people send you. Asks first when your SSH key can already do the same. |
+| `key show`    | Print only the public key.                                                                                                                                                                                 |
+| `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips).                                           |
+| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own, and which of them are on this machine.                                                                          |
+| `key backup`  | Write a copy of the private key that only a passphrase opens. Asks for the passphrase, or makes one.                                                                                                       |
+| `key restore` | Put the key from a backup, or from a copy of `identity.txt`, in its place.                                                                                                                                 |
 
 `--force` makes a new key. The old one is kept next to it as `identity.old-1.txt`, and `envsift
 open` still uses it for what was sent to it. `key restore` keeps a key that it replaces in the same
@@ -527,7 +558,7 @@ stay readable in diffs; values are encrypted (XChaCha20-Poly1305).
 | `rotate-key [--env <NAME>]`                                           | New data key and re-encryption for one environment, or all of them.                                               |
 
 `--env` defaults to `development`, or to the only environment there is. `--user` defaults to
-`ENVSIFT_GITHUB_USER` or `git config github.user`; without one, your local public keys are used.
+`ENVSIFT_GITHUB_USER` or `git config --global github.user`; without one, your local public keys are used.
 
 Exit codes: 0; `team status` exits 1 when a pinned key changed or a member has no key for an
 environment; 2 for bad input; 3 for decryption and I/O errors.
@@ -580,11 +611,12 @@ Exit codes: 0; 2 for an invalid environment name, an unknown request, out-of-ran
 a grant for an environment that the policy denies; 3 when no person is there to answer, or when the
 system has no lock. `run` exits with the code of the command.
 
-`--json`: `status` prints `{ project, paused, insideLock, lock, secretFiles, agents, environments,
-fake, real, hosts, runs, waiting, gaps }`, `init` prints `{ changed }`, `approve` the waiting
-requests without asking (with an id, the answered request), `grant` the grant (`env`, `project`,
-`grantedAt`, `expiresAt`), `trust` `{ trusted }`, `revoke` `{ revoked, hosts }`, `pause` and `resume`
-`{ paused }` (since when, or `null`), `unattended` `{ unattended }`, `log` the list of entries.
+`--json`: `status` prints `{ project, paused, insideLock, outsideProject, lock, secretFiles, agents,
+environments, fake, real, hosts, runs, waiting, gaps }`, `init` prints `{ changed }`, `approve` the
+waiting requests without asking (with an id, the answered request), `grant` the grant (`env`,
+`project`, `grantedAt`, `expiresAt`), `trust` `{ trusted }`, `revoke` `{ revoked, hosts }`, `pause`
+and `resume` `{ paused }` (since when, or `null`), `unattended` `{ unattended }`, `log` the list of
+entries.
 
 ```sh
 envsift agent approve
@@ -964,6 +996,12 @@ Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what 
 2. It asks for the values the app needs to start, with a link to get each one.
 3. It offers the other blank variables by group. Skip them if you like.
 
+**Without an example file** it starts from the variables that the code reads. At the end it offers
+to write `.env.example` with their names and no values, so that the next person gets them from
+there. An example file that is not complete works the same way: `setup` also asks for a name that
+only the code has when the app stops without it, or when there are only a few of them, and offers to
+add it to the example file. `envsift fix --only example` adds all of them.
+
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
 random secret, as long as the comment above the variable asks for (`must be 32 characters`).
@@ -973,6 +1011,10 @@ well known variable gets something that does not look like its usual value, such
 key for `STRIPE_SECRET_KEY`, or a key that works on live data, `setup` says so; Enter again uses the
 value anyway. At the end it offers to check that the local databases and services answer.
 
+**Stand-ins** are example values that are no real keys, such as `RESEND_API_KEY=resend-api-key`. The
+app starts with them, so they are written like other values, and `setup` lists them: replace them
+when you use what they are for. The next `envsift setup` asks for them; Enter keeps them.
+
 Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
 value in the file while `setup` asks for it, that value stays and the question comes again. The file
 is replaced in one step, so a full disk or a crash leaves the old one. `.env` is kept out of git,
@@ -980,10 +1022,15 @@ and values in `.env.local`, `.env.development` and `.env.development.local` coun
 file is a link that leads out of the project, `setup` asks before it writes there; with `--yes` it
 stops, unless `--out` names the file. Passwords and other secrets are never printed.
 
+**A file that is in git gets no values**, the same as with `envsift open --merge`. Many projects
+have a `.env` with harmless values in git on purpose. When your framework loads a private file over
+it, such as `.env.local`, the values go there, and `setup` says so. Otherwise it asks first; with
+`--yes` it writes nothing and exits with 1, unless `--out` names the file.
+
 **In a repository with several apps**, `envsift setup` fills in the example file of the folder you
 are in. At the root of a repository where each app has its own, it asks which ones to set up.
 `--app web` picks one from anywhere, by name or folder, and `--all` takes every folder with an
-example file, except tests and examples.
+example file, except tests and examples, or every app when there is no example file at all.
 
 - The file to write is the one the app really loads: its own `.env`, or the one at the root when the
   app reads that with `dotenv`, `--env-file`, a script or Nx. Apps that share a file are set up
@@ -997,9 +1044,8 @@ example file, except tests and examples.
 **What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
 check at the top of a file that stops the app, zod, valibot, envalid, yup, Joi and pydantic
 schemas, `ENV.fetch`, `${NAME:?}` in a Compose file, or a default next to every read, which makes a
-variable optional); and the words in the example file ("optional",
-a heading such as "REQUIRED"). If nothing says so and only a few variables are blank, it asks for
-all of them.
+variable optional); and the words in the example file ("optional", a heading such as "REQUIRED"). If
+nothing says so and only a few variables are blank, it asks for all of them.
 
 **Where values come from**, in order: `--from` files, team mode, `@from compose:<service>`,
 `@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
@@ -1046,13 +1092,16 @@ SESSION_SECRET= # @generate hex:32
 | `--env <NAME>`            | Team environment to take values from. Default: `development`.                                              |
 | `-i`, `--identity <FILE>` | SSH key or envsift identity that opens team values.                                                        |
 
-Exit codes: 0; 1 when a value the app needs is still missing or `--check` finds a service that does
-not answer; 2 for bad input; 3 for errors.
+Exit codes: 0; 1 when a value the app needs is still missing, when the file is in git and nobody can
+be asked, or when `--check` finds a service that does not answer; 2 for bad input; 3 for errors.
 
 `--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
-reason, section, docs }], skipped, gitignoreUpdated, checks }`. `source` is `file:<path>`, `team`,
-`compose:<service>`, `generated`, `default` or `input`. With `--all` or several `--app`, there is one
-such object per env file in `{ files: [...] }`.
+reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks }`. `source` is
+`file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`. `example` is `null`
+without an example file, `standIns` are values that are no real keys, and `unlisted` are names that
+the code needs and no example file has. When the file is in git and nothing was written, `error` has
+`{ kind: "in_git", message, why, next }`. With `--all` or several `--app`, there is one such object
+per env file in `{ files: [...] }`.
 
 ```sh
 envsift setup --app web

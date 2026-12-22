@@ -167,9 +167,10 @@ fn agents_see_neither_names_nor_text_of_a_key() {
     for key in keys {
         assert_hidden(&transcript, &key.secrets());
     }
-    let variables = &results[0]["structuredContent"]["variables"];
-    let names = variables.as_array().unwrap().iter();
-    let names: Vec<&str> = names.map(|it| it["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["A", "B", "JSON", "TLS_KEY"]);
+    let described = results[0]["content"][0]["text"].as_str().unwrap();
+    for name in ["A", "B", "JSON", "TLS_KEY"] {
+        assert!(described.contains(&format!("\n  {name}: ")), "{described}");
+    }
+    assert!(described.contains(" 4 variables "), "{described}");
     assert_eq!(results[1]["structuredContent"]["stdout"], shown);
 }

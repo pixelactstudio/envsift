@@ -96,6 +96,9 @@ pub enum ListId {
     Variables,
     Places,
     Activity,
+    /// Who read what in a traced command.
+    Reads,
+    Leaks,
     Picker,
 }
 
@@ -392,6 +395,18 @@ pub enum Step {
     Last,
 }
 
+impl Step {
+    /// The first visible line of a text after this step. Who draws the text knows where it ends.
+    pub fn scroll(self, top: usize) -> usize {
+        match self {
+            Self::Up => top.saturating_sub(1),
+            Self::Down => top.saturating_add(1),
+            Self::PageUp | Self::First => 0,
+            Self::PageDown | Self::Last => usize::MAX,
+        }
+    }
+}
+
 /// The tone of a box: the one that takes the keys is set off.
 pub fn focus(is_hot: bool) -> Tone {
     if is_hot { Tone::Accent } else { Tone::Dim }
@@ -416,6 +431,16 @@ pub fn ends(left: &Text, right: Text, width: usize) -> Text {
     }
     let room = width.saturating_sub(right.width() + 1);
     fill(left, room) + " " + right
+}
+
+/// `text` in lines of `width` columns behind a mark.
+pub fn behind(mark: &Text, text: &Text, width: usize) -> Vec<Text> {
+    let space = Text::from(" ".repeat(mark.width()));
+    let lines = text.wrap(width.saturating_sub(mark.width())).into_iter();
+    let lines = lines.enumerate();
+    lines
+        .map(|(row, line)| if row == 0 { mark } else { &space }.clone() + line)
+        .collect()
 }
 
 /// Breaks text anywhere into lines of `width` columns, for text that has to be seen completely.

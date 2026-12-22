@@ -165,3 +165,43 @@ fn offers_to_check_local_services() {
     let silent = format!("nothing answers on {address}");
     assert!(screen.contains(&silent), "{screen}");
 }
+
+#[test]
+fn offers_to_write_the_example_file() {
+    let project = Project::empty();
+    project.write("mail.js", "send(process.env.MAIL_KEY);\n");
+    let answer = |example: &str| {
+        let steps = [
+            ("[1/1] MAIL_KEY", "typed-by-hand\r"),
+            ("Create .env.example with 1 name?", example),
+        ];
+        let run = in_terminal(&project, "setup", &steps);
+        assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+        let screen = String::from_utf8_lossy(&run.stdout).into_owned();
+        assert!(screen.contains("mail.js:1 reads it"), "{screen}");
+        assert_eq!(project.read(".env"), "MAIL_KEY=typed-by-hand\n");
+        std::fs::remove_file(project.root.join(".env")).unwrap();
+    };
+    answer("n\r");
+    assert!(!project.root.join(".env.example").exists());
+    answer("\r");
+    assert_eq!(project.read(".env.example"), "MAIL_KEY=\n");
+}
+
+#[test]
+fn asks_before_it_writes_into_a_file_in_git() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\n");
+    project.write(".env", "OTHER=1\n");
+    project.init_git();
+    let question = ".env is in git, so new values would be committed.";
+    let run = in_terminal(&project, "setup", &[(question, "\r")]);
+    assert_eq!(run.status.code(), Some(3), "{}", describe(&run));
+    assert_eq!(project.read(".env"), "OTHER=1\n");
+
+    let steps = [(question, "y\r"), ("Write these to .env?", "\r")];
+    let run = in_terminal(&project, "setup", &steps);
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert_eq!(project.read(".env"), "OTHER=1\nPORT=3000\n");
+    assert!(!project.root.join(".gitignore").exists());
+}
