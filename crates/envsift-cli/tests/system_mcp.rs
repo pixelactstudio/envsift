@@ -323,7 +323,7 @@ fn a_folder_behind_a_link_is_no_app() {
         ("env_describe", json!({ "app": "other" })),
         ("env_missing", json!({ "app": "apps/other" })),
         ("run_with_env", json!({ "app": "other", "command": "pwd" })),
-        ("request_value", json!({ "app": "other", "name": "NEW_KEY" })),
+        ("request_value", json!({ "app": "other", "name": "NEW" })),
     ];
     let (results, transcript) = project.mcp(&calls);
     assert_hidden(&transcript, &[&token]);
@@ -349,13 +349,12 @@ fn project_with_two_apps() -> Project {
 /// Calls the tools that use the values of `env` for `app`. Returns whether the policy denies all
 /// of them. When it denies only some, this fails.
 fn is_denied(project: &Project, app: &str, env: &str) -> bool {
+    let ask = json!({ "app": app, "env": env });
+    let run = json!({ "app": app, "env": env, "command": "true" });
     let calls = [
-        ("env_describe", json!({ "app": app, "env": env })),
-        ("env_missing", json!({ "app": app, "env": env })),
-        (
-            "run_with_env",
-            json!({ "app": app, "env": env, "command": "true" }),
-        ),
+        ("env_describe", ask.clone()),
+        ("env_missing", ask),
+        ("run_with_env", run),
     ];
     let (results, _) = project.mcp(&calls);
     let denied = |result: &Value| text(result).contains("the policy does not allow");
