@@ -13,6 +13,7 @@ use super::shell::{dockerfile, shell};
 use super::{Usage, UsageContext};
 use crate::comments::{Syntax, blank_comments};
 use crate::frameworks::frameworks;
+use crate::schema::constant_regex;
 use crate::text::{LineIndex, indent, is_env_name, lines_with_offsets};
 
 use UsageContext::{Build, Client, Config, Server, Unknown};
@@ -819,6 +820,48 @@ pub(super) fn names(group: Group, text: &str) -> Vec<String> {
     hits.into_iter().map(|hit| hit.name).collect()
 }
 
+/// `from "name"`, `import "name"`, `import("name")` and `require("name")`. The words come first,
+/// so the search is fast: it runs over every file.
+static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"\b(?:(?P<from>from)\s*|import\s*(?:\(\s*)?|require\s*\(\s*)"#,
+        r#"["'](?P<name>[^"'\s]+)["']"#,
+    ))
+});
+
+/// What a file imports: names of packages, and paths that start with a dot. Not the imports of
+/// types, which are gone when the code runs.
+pub(super) fn imports(language: Language, text: &str) -> Vec<String> {
+    if !language.is_javascript_like() {
+        return Vec::new();
+    }
+    let found = IMPORT.captures_iter(text).filter_map(|found| {
+        let before = &text[..found.get(0)?.start()];
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        let is_import = found.name("from").is_none() || imports_code(before);
+        let name = found.name("name")?.as_str();
+        (is_import && !line.contains("//")).then(|| name.to_owned())
+    });
+    found.collect()
+}
+
+/// Whether the text before `from` starts an import or export of more than types: `import { a }`.
+fn imports_code(before: &str) -> bool {
+    let is_in_clause = |c: char| c.is_alphanumeric() || "_$*{}, \t\r\n".contains(c);
+    let start = before.trim_end_matches(is_in_clause).len();
+    let mut lines = before[start..].lines().rev().map(str::trim_start);
+    let what = lines.find_map(|line| {
+        let what = line.strip_prefix("import");
+        let what = what.or_else(|| line.strip_prefix("export"))?;
+        what.starts_with([' ', '{', '*']).then_some(what)
+    });
+    // `import type from "a"` has a default import with this name.
+    what.is_some_and(|what| {
+        let types = what.trim_start().strip_prefix("type ");
+        types.is_none_or(|types| types.trim().is_empty())
+    })
+}
+
 /// Context that every mention in a file shares, when the file decides it.
 fn file_context(language: Language, path: &str, text: &str) -> Option<UsageContext> {
     let lower = path.to_ascii_lowercase();
@@ -1133,6 +1176,27 @@ mod tests {
             .into_iter()
             .map(|(name, ..)| name)
             .collect()
+    }
+
+    #[test]
+    fn finds_what_a_file_imports() {
+        let text = "\
+import a, { b } from \"@acme/a\";
+import {
+  c,
+} from './c'
+import type { T } from \"@acme/types\";
+export type Foo = { a: string }
+export * from \"../d\";
+import \"@acme/e/setup\"
+// import f from \"@acme/f\";
+const g = require('@acme/g'); // require('@acme/h')
+const i = lazy(() => import(\"./i\"));
+const text = \"from 'nowhere'\";
+";
+        let expected = ["@acme/a", "./c", "../d", "@acme/e/setup", "@acme/g", "./i"];
+        assert_eq!(imports(Language::TypeScript, text), expected);
+        assert_eq!(imports(Language::Python, "import a\n"), [""; 0]);
     }
 
     #[test]

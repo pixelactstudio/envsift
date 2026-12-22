@@ -48,15 +48,7 @@ impl<'a> Facts<'a> {
         in_shell: &dyn Fn(&str) -> bool,
     ) -> Self {
         let unread = inventory.unread();
-        let is_here = |file: &&EnvFile| app.is_none_or(|app| inventory.concerns(app, &file.path));
-        let files = inventory.workspace.env_files.iter().filter(is_here);
-        let mut all: BTreeSet<&str> = files.flat_map(|file| file.document.keys()).collect();
-        all.extend(inventory.names().filter(|name| {
-            let mut mentions = inventory.mentions(name);
-            // Without the names that only code of other apps mentions.
-            app.is_none_or(|app| mentions.any(|it| inventory.runs(app, it.package)))
-        }));
-        let names = all.into_iter().map(|name| {
+        let names = inventory.variables(app).into_iter().map(|name| {
             let readers = inventory.readers_in(app, name);
             let in_shell = in_shell(name);
             let status = if unread.contains_key(name) {
@@ -190,10 +182,10 @@ impl<'a> Facts<'a> {
         findings
     }
 
-    /// Whether it is about code in `package`.
-    pub fn runs(&self, package: &App) -> bool {
+    /// Whether it is about the code in `file`.
+    pub fn runs(&self, file: &str) -> bool {
         let app = self.app;
-        app.is_none_or(|app| self.inventory.runs(app, package))
+        app.is_none_or(|app| self.inventory.runs_file(app, file))
     }
 
     fn is_here(&self, path: &str) -> bool {
@@ -461,10 +453,17 @@ impl<'a> Facts<'a> {
                 if !is_template && std::mem::replace(&mut is_reported, true) {
                     continue;
                 }
+                let place = |finding: Finding| finding.variable(name).file(path).line(place.line);
+                if let Some(package) = self.inventory.may_be_read_by(name) {
+                    let title = format!("{name} in {path} is not read by code here");
+                    let detail = format!("The package `{package}` may read it by itself.");
+                    findings.push(place(Finding::new(kind, Severity::Info, title, detail)));
+                    continue;
+                }
                 let title = format!("{name} in {path} is never read");
                 let detail = "No code or config in the project mentions it.";
                 let finding = Finding::new(kind, severity, title, detail.into());
-                let finding = finding.variable(name).file(path).line(place.line).fix(fix);
+                let finding = place(finding).fix(fix);
                 findings.push(if is_template {
                     finding.command("envsift fix --only stale")
                 } else {
@@ -485,23 +484,13 @@ impl<'a> Facts<'a> {
             return;
         }
         for (name, need) in self.inventory.needs(&open) {
-            let fact = self.names.get(name.as_str()).filter(|_| need.required);
-            let (Some(fact), Some(package)) =
-                (fact, self.inventory.workspace.app_for_path(&need.file))
-            else {
+            let Some(fact) = self.names.get(name.as_str()) else {
                 continue;
             };
-            // An app may never run the code of a shared package that another app needs.
-            let is_direct = fact.readers.iter().any(|reader| reader.direct);
-            let readers = fact.readers.iter();
-            let readers = readers.filter(|reader| reader.direct || !is_direct);
-            let lacking: Vec<&App> = readers
-                .map(|reader| reader.app)
-                .filter(|app| {
-                    self.inventory.runs(app, package)
-                        && self.inventory.source(app, &name).is_none()
-                        && !self.is_not_set_up(app)
-                })
+            let lacking = self.inventory.missing_in(&name, &fact.readers, Some(&need));
+            let lacking: Vec<&App> = lacking
+                .into_iter()
+                .filter(|app| !self.is_not_set_up(app))
                 .collect();
             if lacking.is_empty() {
                 continue;
@@ -788,6 +777,58 @@ mod tests {
         let facts = Facts::new(&inventory, None, &|_| false);
         let expected = Totals { read: 2, listed: 2 };
         assert_eq!(facts.totals(None), expected);
+    }
+
+    #[test]
+    fn a_name_that_a_package_may_read_is_not_to_be_removed() {
+        let (_dir, inventory) = inventory_of(&[
+            ("package.json", r#"{"dependencies": {"stripe": "20"}}"#),
+            (".env.example", "A=\nSTRIPE_OLD_PRICE=\nOLD=\n"),
+            ("src/app.ts", "process.env.A;\n"),
+        ]);
+        let found = findings(&inventory, None);
+        let expected = [
+            "unused:.env.example:OLD:3",
+            "unused:.env.example:STRIPE_OLD_PRICE:2",
+        ];
+        assert_eq!(ids(&found), expected);
+        let maybe = &found[1];
+        assert_eq!((maybe.severity, &maybe.command), (Severity::Info, &None));
+        assert!(maybe.detail.contains("`stripe` may read it"), "{maybe:?}");
+    }
+
+    #[test]
+    fn a_template_only_asks_for_what_people_have_to_set() {
+        let app = r#"{"name": "web", "scripts": {"start": "node ."}}"#;
+        let (_dir, mut inventory) = inventory_of(&[
+            (
+                "package.json",
+                r#"{"name": "acme", "workspaces": ["apps/*", "packages/*"]}"#,
+            ),
+            (".env.example", "A=\n"),
+            ("apps/web/package.json", app),
+            ("apps/web/.env", "SHARED=1\n"),
+            (
+                "apps/web/index.js",
+                "process.env.A;\nprocess.env.SHARED;\nprocess.env.NEEDED;\n",
+            ),
+            ("apps/web/public/vendor.js", "process.env.VENDOR;\n"),
+            ("apps/web/scripts/seed.js", "process.env.SEED;\n"),
+            ("scripts/ci/gate.mjs", "process.env.IS_FORK;\n"),
+            // Nobody here runs it.
+            ("packages/bench/package.json", r#"{"name": "bench"}"#),
+            ("packages/bench/index.js", "process.env.BENCH;\n"),
+        ]);
+        let missing = |inventory: &Inventory| -> Vec<String> {
+            let found = findings(inventory, None).into_iter();
+            let found = found.filter(|it| it.kind == FindingKind::MissingInExample);
+            found.filter_map(|it| it.variable).collect()
+        };
+        assert_eq!(missing(&inventory), ["NEEDED", "SHARED"]);
+        // Whoever clones the repository gets the value with it.
+        inventory.workspace.env_files[1].tracked = true;
+        assert_eq!(inventory.workspace.env_files[1].path, "apps/web/.env");
+        assert_eq!(missing(&inventory), ["NEEDED"]);
     }
 
     #[test]

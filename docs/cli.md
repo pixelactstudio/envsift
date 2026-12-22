@@ -178,26 +178,42 @@ Dart, when code in it uses the env.
 Each variable is shown with the file that sets it, where it runs (client, server, build, config),
 where it is first read and how often. In a repository with several apps there is one table per app,
 one for variables that several apps read, and one for libraries that no app uses. Code in a shared
-package counts for every app that depends on the package. Names that only tests or CI use are
-counted, not listed.
+package counts for every app whose manifest leads to the package. Other files count for the apps that
+import them. Names that only tests, CI or scripts use (code in a folder called `scripts`) are counted,
+not listed.
+
+With more than 40 variables you get a summary: each app with its numbers, and at most ten names of
+each group that needs attention, with the command that lists the others. `--all`, `--details`, a
+`NAME` and the other filters always list everything.
+
+Three words say how a variable without a value is doing, here, in `report` and in the terminal app:
+
+- **missing**: the app does not start without it. The code checks it or a schema asks for it.
+- **not set**: code reads it, and nothing says whether it is needed.
+- **optional**: the code can do without it.
 
 `NAME` keeps the names with this text in them. Upper and lower case are the same, and `*` stands for
 anything: `envsift scan 'STRIPE_*'`.
 
 | Flag                | Effect                                                                      |
 | ------------------- | --------------------------------------------------------------------------- |
-| `--missing`         | Only what code reads and needs, but nothing sets. Counts the optional ones. |
+| `--missing`         | Only what an app does not start without and nothing sets. Counts the rest.  |
 | `--unused`          | Only what env files and example files list but nothing reads.               |
 | `--undocumented`    | Only what no example file or team file lists for the apps that read it.     |
 | `--client`          | Only what code in the browser reads.                                        |
-| `--all`             | Also names that only tests or CI workflows use.                             |
+| `--all`             | Every variable, also those that only tests, scripts or CI workflows use.    |
 | `--details`         | List every usage under its variable instead of the table.                   |
 | `--app <NAME\|DIR>` | Only one app, by package name or folder. Inside an app this is the default. |
 
 Variables that the system, a platform or a tool sets, such as `NODE_ENV` or `VERCEL_URL`, are never
 missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, that
 appears anywhere in the code, or whose env file only goes to containers (`env_file` in a Compose
-file) is never unused.
+file) is never unused. Neither is one that a package of the project is known to read, such as
+`AI_GATEWAY_API_KEY` with `ai` 5 or later. A name that is only called like a package is listed with
+"maybe read by stripe", and `fix` leaves it alone.
+
+An example file only has to list what people have to set for an app: not what a library reads that
+no app here uses, not what a file in git sets already, and not what only scripts, tests or CI read.
 
 A name is optional, and so neither missing nor undocumented, when a schema calls it optional or has a
 default for it, or when every read of it in the app has a default next to it, such as
@@ -212,10 +228,13 @@ Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
 `--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
 status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, optional,
-neededBy, scope, contexts, usages }], hidden: { tests, ci, optional }, unreadable: [{ file, reason
-}] }`. `status` is `set`, `partly` (not every app that reads it gets a value), `missing`,
-`automatic`, `unset` (only config, scripts, tests or CI mention it) or `unused`. It is about the
-value only, so an `optional` name can be `missing`. `documented` is false when an example file
+neededBy, missingIn, maybeReadBy, scope, contexts, usages }], total, hidden: { scripts, tests, ci,
+optional, unclear }, unreadable: [{ file, reason }] }`. `status` is `set`, `partly` (not every app
+that reads it gets a value), `missing`, `automatic`, `unset` (only config, scripts, tests or CI
+mention it) or `unused`. It is about the value only, so an `optional` name can have the status
+`missing`; the apps that do not start without it are in `missingIn`. `total` counts every variable,
+also those that only env files have. `hidden.optional` and `hidden.unclear` (nothing says whether
+the code needs it) count what `--missing` leaves out. `documented` is false when an example file
 should list the name and none does. `app` is a folder, `.` for the root. `source`, `setIn`,
 `documentedIn` and `neededBy` hold `{ file, line }`.
 
@@ -243,7 +262,12 @@ Symfony, Rails, Django, Flask, FastAPI and more), files that code or config name
   value cut at `#`, `$NAME` that is not filled in, browser code that cannot see the variable, a
   secret with a prefix that sends it to the browser, a variable that Turborepo does not pass on,
 - where code reads it, where the app stops without it or has a default, and similar names for a
-  typing mistake.
+  typing mistake,
+- the file to add it to when it is not set, the same one that `envsift setup` writes. A library gets
+  no env file: the answer names the apps that use it.
+
+A new name with the prefix that sends it to the browser is only advised when code in the browser
+reads the variable and no code on the server does.
 
 Values are never shown, also not in part. You see what they look like, for example
 `Stripe key [test]` or `Postgres URL on localhost`.
@@ -283,7 +307,7 @@ like and salted fingerprints, never values or parts of them.
 
 In a repository with several apps each app has a score of its own. Inside an app, or with `--app`,
 the report is only about that app. Files that could not be read are named, because their variables
-are missing.
+are missing. Variables and apps are counted as in [`scan`](#envsift-scan).
 
 A repository without env files, such as a fresh clone, is "not set up yet". The score is then about
 what is in the repository, and the next step is `envsift setup`.
@@ -345,7 +369,7 @@ you saw the plan, nothing is written.
 
 | Kind        | What it does                                                                         | `--yes` |
 | ----------- | ------------------------------------------------------------------------------------ | ------- |
-| `example`   | Adds names that the code reads to the example file of the app, or makes one.         | yes     |
+| `example`   | Adds names that the code reads to the example file of the app, or makes one.         | few     |
 | `gitignore` | Adds env files that git could pick up to `.gitignore`.                               | yes     |
 | `turbo`     | Adds names to the list in `turbo.json` that the project already uses. Comments stay. | yes     |
 | `git`       | Takes env files with secrets out of git, keeps them here and ignores them.           | asks    |
@@ -354,11 +378,15 @@ you saw the plan, nothing is written.
 
 `NAME` keeps the changes about these variables; `*` stands for anything, as in `scan`.
 
+`--yes` adds at most ten names to an example file, and only names that an app reads in its own code
+or does not start without. With more names, or when only a shared package reads one, a person has to
+look first. `stale` never offers a name that a package of the project may read by itself.
+
 | Flag                | Effect                                                      |
 | ------------------- | ----------------------------------------------------------- |
 | `--only <KIND>`     | Only these kinds of changes. Repeat it, or use commas.      |
 | `--dry-run`         | Show every change and make none.                            |
-| `--yes`             | Make the changes that only add names. The others still ask. |
+| `--yes`             | Make the safe changes without asking. The others still ask. |
 | `--app <NAME\|DIR>` | Look at one app of the repository, by name or folder.       |
 
 A file such as `.env.development` can be in git on purpose. When it holds the key of a provider and
@@ -366,7 +394,7 @@ git does not ignore it, `gitignore` asks about that file by itself, also with `-
 where the key belongs. When git already has the file, `report` says what to do and `fix` leaves it
 alone.
 
-AI agents can run `envsift fix --yes`: it only adds names. Everything else is refused for them, and
+AI agents can run `envsift fix --yes`: it only adds a few names. The rest is refused for them, and
 without a terminal it is left for later.
 
 A file that a link leads out of the repository is never changed.

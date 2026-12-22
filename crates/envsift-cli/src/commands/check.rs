@@ -287,7 +287,7 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
                 && (usage.language != "compose" || is_interpolated(inventory, &usage.file, name))
                 && project
                     .app()
-                    .is_none_or(|app| inventory.runs(app, mention.package))
+                    .is_none_or(|app| inventory.runs_mention(app, mention))
         });
         let Some(first) = first else {
             continue;
@@ -343,6 +343,9 @@ fn stale_names(project: &Project, before: &Before) -> Vec<StaleName> {
     };
     let mut stale = Vec::new();
     for (name, places) in inventory.unread() {
+        if inventory.may_be_read_by(name).is_some() {
+            continue;
+        }
         let lost_its_reader = before.mentioned.contains(name);
         for place in places.into_iter().filter(belongs_here) {
             let is_changed = before.changed.contains(&place.file);

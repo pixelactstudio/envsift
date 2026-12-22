@@ -53,7 +53,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         "scan",
         &[
             ("envsift scan", "every variable the project reads"),
-            ("envsift scan --missing", "what is read but not set"),
+            ("envsift scan --missing", "what is needed but not set"),
             ("envsift scan stripe --details", "every place that reads it"),
         ],
     ),

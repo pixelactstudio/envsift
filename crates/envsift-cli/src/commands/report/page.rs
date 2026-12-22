@@ -42,7 +42,16 @@ pub fn page(report: &Report) -> Page {
     }
     add_manual_work(report, &mut page);
     if report.apps.len() > 1 {
-        page.section("Apps", &plural(report.apps.len(), "app"));
+        let count = report.apps.iter().filter(|app| app.is_app).count();
+        let note = match report.apps.len() - count {
+            0 => plural(count, "app"),
+            others => format!(
+                "{}, {}",
+                plural(count, "app"),
+                plural(others, "other package")
+            ),
+        };
+        page.section("Apps", &note);
         page.add(apps(&report.apps));
         page.end_section();
     }

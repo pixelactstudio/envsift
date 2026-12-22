@@ -131,6 +131,7 @@ fn defaults<'t>(
         Language::Spring => &[&SPRING],
         Language::Ruby => &[&OPERATOR, &ARGUMENT, &RUBY_BLOCK],
         Language::Rust => &[&RUST, &ARGUMENT],
+        Language::Python => &[&OPERATOR, &ARGUMENT, &PYTHON_FALLBACK],
         _ => &[&OPERATOR, &ARGUMENT],
     };
     let mut found = BTreeSet::new();
@@ -182,6 +183,14 @@ static ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
         r"|(?:\w*(?P<not>[Rr]equire|[Aa]ssert|[Mm]ust|[Ee]nsure))?\w*[Ee]nv\w*(?:\.\w+)?)",
         r#"\s*(?:<[^()]*?>)?\s*\(?\s*["'`](?P<name>[A-Za-z_][A-Za-z0-9_]*)["'`]\s*,\s*"#,
         r"(?:[^()]*?\bdefault\s*=\s*)?",
+    ))
+});
+
+/// `os.environ.get("NAME", base_url)`: another value of the code takes its place.
+static PYTHON_FALLBACK: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"\b(?:environ\.get|getenv)\(\s*["'](?P<name>[A-Za-z_]\w*)["']\s*,\s*"#,
+        r"(?P<tag>[a-z_]\w*)(?:\.\w+)*\s*,?\s*\)",
     ))
 });
 
@@ -375,6 +384,11 @@ mod tests {
             ("a.py", "os.environ['A'] = '1'", "A"),
             ("a.py", "os.getenv('A', '')", "A!"),
             ("a.py", "os.getenv('A', None)", "A!"),
+            ("a.py", "os.environ.get('A', base_url)", "A"),
+            ("a.py", "os.getenv('A', self.region)", "A"),
+            ("a.py", "os.getenv('A', read())", "A!"),
+            // The name itself only marks what is missing.
+            ("a.py", "os.environ.get('A', 'A')", "A!"),
             ("a.py", "os.getenv('A')", "A!"),
             ("a.py", "os.environ['A'] == '1'", "A!"),
             ("a.rb", "ENV.fetch('A', 'x')", "A"),

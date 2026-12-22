@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{Inventory, Place, Reader};
 use crate::automatic;
 use crate::envfiles::EnvFile;
+use crate::needs::{Need, runs_at_start};
 use crate::rules::known_var;
-use crate::scanner::Scope;
+use crate::scanner::{Scope, Usage};
 use crate::suggest::is_misspelling;
 use crate::workspace::{App, Workspace};
 
@@ -42,7 +43,8 @@ pub enum Status {
 }
 
 impl Status {
-    /// Whether an app that reads the variable goes without a value.
+    /// Whether an app that reads the variable goes without a value. That alone is no problem: the
+    /// code may do without it. See [`Inventory::missing_in`].
     pub fn lacks_a_value(self) -> bool {
         matches!(self, Self::Missing | Self::Partly)
     }
@@ -116,7 +118,7 @@ impl Inventory {
     pub fn status(&self, name: &str, readers: &[Reader<'_>], in_shell: bool) -> Status {
         let has_source = |reader: &Reader<'_>| self.source(reader.app, name).is_some();
         let has_value = if readers.is_empty() {
-            // Only tests or CI mention it, and nobody knows which files they load.
+            // Only scripts, tests or CI mention it, and nobody knows which files they load.
             !self.set_in(name).is_empty()
         } else {
             readers.iter().any(has_source)
@@ -139,25 +141,84 @@ impl Inventory {
         }
     }
 
+    /// The apps among `readers` where `name` is missing: they do not start without it, as `need`
+    /// says, and get no value. This is what "missing" means everywhere. A name without a value
+    /// that no code asks for in this way is only "not set".
+    ///
+    /// An app may never run the code of a shared package that another app needs, so apps that only
+    /// depend on the package count when no app reads the name in its own code.
+    pub fn missing_in<'a>(
+        &self,
+        name: &str,
+        readers: &[Reader<'a>],
+        need: Option<&Need>,
+    ) -> Vec<&'a App> {
+        let need = need.filter(|need| need.required && automatic::set_by(name).is_none());
+        let Some(file) = need.map(|need| need.file.as_str()) else {
+            return Vec::new();
+        };
+        let Some(package) = self.workspace.app_for_path(file) else {
+            return Vec::new();
+        };
+        let is_direct = readers.iter().any(|reader| reader.direct);
+        let readers = readers.iter().filter(|it| it.direct == is_direct);
+        let lacks_it =
+            |app: &&'a App| self.runs_code(app, package, file) && self.source(app, name).is_none();
+        let apps = readers.map(|reader| reader.app);
+        apps.filter(lacks_it).collect()
+    }
+
+    /// Whether the app of `reader` goes without a value, for a name that the code does not call
+    /// optional. This is what counts as "not set" for an app.
+    pub fn is_not_set(&self, name: &str, reader: Reader<'_>, in_shell: bool) -> bool {
+        self.status(name, &[reader], in_shell).lacks_a_value() && !self.is_optional(name)
+    }
+
     /// Whether code that one of `readers` runs reads `name`. Files that configure or start things
     /// do not count.
     pub fn is_read(&self, name: &str, readers: &[Reader<'_>]) -> bool {
+        self.is_read_in(name, readers, |_| true)
+    }
+
+    fn is_read_in(
+        &self,
+        name: &str,
+        readers: &[Reader<'_>],
+        is_wanted: impl Fn(&Usage) -> bool,
+    ) -> bool {
         self.mentions(name).any(|mention| {
             let language = mention.usage.language.as_str();
             let mut readers = readers.iter();
             mention.scope == Scope::App
                 && !CONFIG_LANGUAGES.contains(&language)
-                && readers.any(|reader| self.runs(reader.app, mention.package))
+                && is_wanted(mention.usage)
+                && readers.any(|reader| self.runs_mention(reader.app, &mention))
         })
     }
 
-    /// Whether `name` belongs in a template: people have to set it, for code that cannot do
-    /// without or for a config file.
+    /// Whether `name` belongs in a template: people have to set it, for code of an app that cannot
+    /// do without, or for a config file. What a file in git sets already is nothing to ask for.
     pub fn belongs_in_template(&self, name: &str, readers: &[Reader<'_>]) -> bool {
-        automatic::set_by(name).is_none()
-            && !readers.is_empty()
-            && (self.is_read(name, readers) || !self.set_in(name).is_empty())
-            && !self.is_optional(name)
+        let is_in_git = |place: &Place| {
+            let file = self.workspace.env_file(&place.file);
+            file.is_some_and(|file| file.tracked)
+        };
+        // Nobody sets up a library that no app here uses.
+        let readers = readers.iter().copied();
+        let readers: Vec<Reader<'_>> = readers
+            .filter(|reader| reader.app.is_app || reader.app.dir.is_empty())
+            .collect();
+        if readers.is_empty() || automatic::set_by(name).is_some() {
+            return false;
+        }
+        let is_wanted = if self.is_read_in(name, &readers, |usage| runs_at_start(&usage.file)) {
+            let mut sources = readers.iter().map(|reader| self.source(reader.app, name));
+            !sources.all(|source| source.is_some_and(is_in_git))
+        } else {
+            let set_in = self.set_in(name);
+            !set_in.is_empty() && !set_in.iter().any(is_in_git)
+        };
+        is_wanted && !self.is_optional(name)
     }
 
     /// Whether `name` belongs in a template and is in none.

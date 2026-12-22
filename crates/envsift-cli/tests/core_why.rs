@@ -175,7 +175,7 @@ fn explains_several_variables() {
     assert_no_values(&text);
     assert!(text.contains("✓ DATABASE_URL comes from .env:2"), "{text}");
     assert!(text.contains("✗ BUILD_ID is not set"), "{text}");
-    assert!(text.contains("Add `BUILD_ID=` to `.env.local`"), "{text}");
+    assert!(text.contains("Add `BUILD_ID=` to `.env`"), "{text}");
 }
 
 #[test]
@@ -260,10 +260,45 @@ fn names_the_file_to_make_when_there_is_none() {
     let mut command = envsift(&project);
     command.env_remove("API_ORIGIN").args(["why", "API_ORIGIN"]);
     let text = stdout(&mut command, 1);
-    let step = "Add `API_ORIGIN=` to `.env.local`";
+    // The same file as `envsift setup`.
+    let step = "Add `API_ORIGIN=` to `.env`";
     assert!(text.contains(step), "{text}");
     let line = "None of the env files that this app loads exists yet.";
     assert!(text.contains(line), "{text}");
+}
+
+#[test]
+fn a_rename_is_only_advised_when_it_helps() {
+    let answer = |name: &str, files: &[(&str, &str)]| {
+        let package = r#"{ "scripts": { "dev": "vite" }, "devDependencies": { "vite": "7" } }"#;
+        let mut all = vec![
+            ("package.json", package),
+            ("index.html", ""),
+            ("vite.config.ts", ""),
+        ];
+        all.extend(files);
+        let project = project(&all);
+        let mut command = envsift(&project);
+        stdout(command.env_remove(name).args(["why", name]), 1)
+    };
+    let read = "const url = import.meta.env.API_ORIGIN;\n";
+    let text = answer("API_ORIGIN", &[("src/main.ts", read)]);
+    assert!(text.contains("Rename it to VITE_API_ORIGIN."), "{text}");
+
+    // The server needs the name as it is.
+    let server = ("server/index.ts", "const url = process.env.API_ORIGIN;\n");
+    let text = answer("API_ORIGIN", &[("src/main.ts", read), server]);
+    assert!(!text.contains("Rename"), "{text}");
+    assert!(text.contains("unless the server passes it on"), "{text}");
+
+    // The scanner only thinks of the browser because of the name.
+    let env = "export const url = isServer ? process.env.NEXT_PUBLIC_URL : fromPage('url');\n";
+    let text = answer("NEXT_PUBLIC_URL", &[("env.ts", env)]);
+    assert!(!text.contains("Rename"), "{text}");
+    assert!(
+        text.contains("only when the project passes it on"),
+        "{text}"
+    );
 }
 
 #[test]

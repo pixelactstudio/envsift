@@ -654,6 +654,7 @@ fn places(view: &View<'_>, variable: &Variable) -> Vec<Line> {
         place: usage.place.clone(),
         note: match usage.scope {
             Scope::App => dim(format!("read, {}", usage.context.as_str())),
+            Scope::Script => dim("read by a script"),
             Scope::Test => dim("read by a test"),
             Scope::Ci => dim("read by CI"),
         },

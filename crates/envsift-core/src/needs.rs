@@ -184,9 +184,11 @@ fn is_settings_file(path: &str) -> bool {
 /// Whether the code in a file runs when the app starts. Tests, scripts and examples do not.
 pub fn runs_at_start(path: &str) -> bool {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
-    !folders
-        .split('/')
-        .any(|folder| SKIPPED_FOLDERS.contains(&folder))
+    let is_in = |wanted: &str| folders.split('/').any(|folder| folder == wanted);
+    // The browser gets these as they are.
+    let is_static = is_in("public") && [".js", ".mjs"].iter().any(|end| name.ends_with(end));
+    !SKIPPED_FOLDERS.iter().any(|folder| is_in(folder))
+        && !is_static
         && !SKIPPED_NAMES.iter().any(|part| name.contains(part))
         // The unit tests of a Rust module or a Django app.
         && !name.starts_with("tests.")
@@ -567,10 +569,16 @@ mod tests {
 
     #[test]
     fn tests_do_not_run_when_the_app_starts() {
-        for path in ["src/http/tests.rs", "shop/tests.py", "src/a.test.ts"] {
+        for path in [
+            "src/http/tests.rs",
+            "shop/tests.py",
+            "src/a.test.ts",
+            "web/public/vs/worker.js",
+        ] {
             assert!(!runs_at_start(path), "{path}");
         }
         assert!(runs_at_start("src/contests.ts"));
+        assert!(runs_at_start("src/public/route.ts"));
     }
 
     fn names(names: &[&str]) -> BTreeSet<String> {

@@ -67,8 +67,11 @@ const TEST_DIRS: &[&str] = &[
 /// First words of the config and setup files of test runners.
 const TEST_RUNNERS: &[&str] = &["cypress", "jest", "karma", "playwright", "vitest"];
 
-/// Folders with the config of a CI service.
-const CI_DIRS: &[&str] = &[".buildkite", ".circleci", ".github", ".gitlab"];
+/// Folders with the config of a CI service, or with what it runs.
+const CI_DIRS: &[&str] = &[".buildkite", ".circleci", ".github", ".gitlab", "ci"];
+
+/// Folders with code that people and tools start by hand. The app runs without it.
+const SCRIPT_DIRS: &[&str] = &[".agents", ".claude", ".cursor", ".devcontainer", "scripts"];
 
 /// Where a usage runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -105,6 +108,8 @@ impl UsageContext {
 pub enum Scope {
     /// The app: its code, build and deployment.
     App,
+    /// Scripts that people start by hand, and the setup of their tools.
+    Script,
     /// Tests and their setup.
     Test,
     /// CI workflows.
@@ -128,8 +133,8 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// What the file is for. Someone who runs the app does not need a variable whose usages are
-    /// all [`Scope::Test`] or [`Scope::Ci`], so the smallest scope of a name tells.
+    /// What the file is for. Someone who runs the app does not need a variable without a usage in
+    /// [`Scope::App`], so the smallest scope of a name tells.
     pub fn scope(&self) -> Scope {
         Scope::of(&self.file)
     }
@@ -159,7 +164,13 @@ impl Scope {
             || name.starts_with("test_")
             || matches!(name, "tests.rs" | "tests.py")
             || word == "conftest";
-        if is_test { Self::Test } else { Self::App }
+        if is_test {
+            Self::Test
+        } else if is_in(SCRIPT_DIRS) {
+            Self::Script
+        } else {
+            Self::App
+        }
     }
 }
 
@@ -206,6 +217,8 @@ pub struct ScanResult {
     pub files: Vec<String>,
     /// Files and folders that should have been read but were not, sorted.
     pub unreadable: Vec<Unreadable>,
+    /// What the code of apps and packages imports: the file, and the name or path in the import.
+    pub imports: Vec<(String, String)>,
 }
 
 impl ScanResult {
@@ -258,8 +271,9 @@ pub(crate) fn read_code(root: &Path, code: Code, options: &ScanOptions) -> ScanR
     let mut clues = Clues::default();
     for file in found {
         match file {
-            Found::Source(source) => {
+            Found::Source(source, imports) => {
                 result.files_scanned += 1;
+                result.imports.extend(imports);
                 clues.add(source);
             }
             Found::Foreign(language, file) => clues.add_foreign(language, &file),
@@ -276,7 +290,8 @@ pub(crate) fn read_code(root: &Path, code: Code, options: &ScanOptions) -> ScanR
 
 /// What the scanner makes of one file.
 enum Found {
-    Source(Source),
+    /// The mentions in it, and its imports.
+    Source(Source, Vec<(String, String)>),
     /// It reads the env in this language, which the scanner cannot read.
     Foreign(&'static str, String),
     Unreadable(Unreadable),
@@ -295,7 +310,12 @@ fn read_file(root: &Path, path: &str, max_bytes: u64) -> Option<Found> {
     };
     let text = String::from_utf8_lossy(&bytes);
     if let Some(language) = language {
-        return Some(Found::Source(extract::extract(language, path, &text)));
+        let is_app = Scope::of(path) == Scope::App;
+        let names = is_app.then(|| extract::imports(language, &text));
+        let names = names.unwrap_or_default().into_iter();
+        let imports = names.map(|name| (path.to_owned(), name)).collect();
+        let source = extract::extract(language, path, &text);
+        return Some(Found::Source(source, imports));
     }
     let foreign = foreign.filter(|language| clues::mentions_env(language, &text))?;
     Some(Found::Foreign(foreign, file))
@@ -475,7 +495,11 @@ mod tests {
             ("src/app.ts", Scope::App),
             ("src/latest.ts", Scope::App),
             ("Dockerfile", Scope::App),
-            ("scripts/test.sh", Scope::App),
+            ("scripts/test.sh", Scope::Script),
+            ("web/scripts/seed.ts", Scope::Script),
+            (".devcontainer/Dockerfile", Scope::Script),
+            ("scripts/ci/merge-gate.mjs", Scope::Ci),
+            ("scripts/seed.test.ts", Scope::Test),
             ("src/a.test.ts", Scope::Test),
             ("tests/run.py", Scope::Test),
             ("__checks__/home.ts", Scope::Test),
@@ -502,7 +526,8 @@ mod tests {
             };
             assert_eq!(usage.scope(), scope, "{path}");
         }
-        assert!(Scope::App < Scope::Test && Scope::Test < Scope::Ci);
+        assert!(Scope::App < Scope::Script && Scope::Script < Scope::Test);
+        assert!(Scope::Test < Scope::Ci);
     }
 
     #[test]

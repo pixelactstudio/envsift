@@ -2,7 +2,8 @@
 //!
 //! [`plan`] reads the project and says which lines would change; it changes nothing. [`apply`]
 //! makes one of these changes. Values are never changed or shown. Changes that only add names are
-//! safe: `--yes` and AI agents may make them. For everything else a person is asked.
+//! safe, as long as they are few and no guess: `--yes` and AI agents may make them. For everything
+//! else a person is asked.
 
 mod edit;
 mod lists;
@@ -38,6 +39,9 @@ use crate::ui::{Callout, Page, Tone, plural, prompt};
 
 const GITIGNORE: &str = ".gitignore";
 
+/// More names than this are not added to an example file without a person who looks at them.
+const FEW: usize = 10;
+
 /// Arguments for `envsift fix`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct FixArgs {
@@ -53,7 +57,7 @@ pub struct FixArgs {
     #[arg(long)]
     pub dry_run: bool,
 
-    /// Make the changes that only add names without asking. Others still ask.
+    /// Make the changes that only add a few names without asking. Others still ask.
     #[arg(short, long, conflicts_with = "dry_run")]
     pub yes: bool,
 
@@ -124,7 +128,8 @@ pub struct Fix {
     pub file: String,
     /// The variables it is about.
     pub names: Vec<String>,
-    /// Whether it only adds names. Then `--yes` and AI agents may do it.
+    /// Whether it only adds names, and few that the app surely reads. Then `--yes` and AI agents
+    /// may do it.
     pub is_safe: bool,
     /// What to know before saying yes.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -320,6 +325,7 @@ pub fn plan(project: &Project, filter: &Filter) -> Result<Vec<Fix>, CliError> {
 pub fn apply(root: &Path, fix: &Fix) -> Result<(), CliError> {
     if !fix.is_safe {
         refuse_agents(match fix.kind {
+            FixKind::Example => "add names to an example file that a person has to look at",
             FixKind::Git => "take files out of git",
             FixKind::Gitignore => "ignore files that a team can share",
             FixKind::Rename => "rename variables",
@@ -419,10 +425,44 @@ impl Planner<'_> {
                     "Git ignores {file}, so nobody else gets it. Add `!{name}` to .gitignore."
                 ));
             }
+            if let Some(warning) = self.doubt(&names) {
+                fix.is_safe = false;
+                fix.warning.get_or_insert(warning);
+            }
             fix.names = names.into_iter().collect();
             fixes.push(fix);
         }
         Ok(())
+    }
+
+    /// Why a person has to look before `names` go into a template. `None` for a few names that an
+    /// app reads in its own code or does not start without.
+    fn doubt(&self, names: &BTreeSet<String>) -> Option<String> {
+        if names.len() > FEW {
+            let text = "The code reads all of them, but maybe nobody has to set them. To add only \
+                        some, name them, as in `envsift fix 'STRIPE_*'`.";
+            return Some(text.to_owned());
+        }
+        let needs = self.project.inventory.needs(names);
+        let is_certain = |name: &&String| {
+            let fact = self.facts.names().get(name.as_str());
+            fact.is_some_and(|fact| fact.readers.iter().any(|it| it.direct))
+                || needs.get(*name).is_some_and(|need| need.required)
+        };
+        let shared: Vec<&str> = names
+            .iter()
+            .filter(|name| !is_certain(name))
+            .map(String::as_str)
+            .collect();
+        let is_one = shared.len() == 1;
+        (!shared.is_empty()).then(|| {
+            format!(
+                "Only a shared package reads {}, and an app may never run that code. Is {} \
+                 needed here?",
+                shared.join(", "),
+                if is_one { "it" } else { "one of them" }
+            )
+        })
     }
 
     /// The template to make for a name: in the app whose code reads it, else at the root.

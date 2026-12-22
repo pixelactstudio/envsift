@@ -1,6 +1,8 @@
 //! Variables the code of a project does not explain by itself: the ones a system, a platform or a
 //! tool sets, and the ones a library reads on its own.
 
+use crate::rules::rules;
+
 /// Who sets a variable, with its exact names.
 const NAMES: &[(&str, &[&str])] = &[
     (
@@ -265,6 +267,25 @@ const LIBRARY_PREFIXES: &[&str] = &[
     "WATCHPACK_",
 ];
 
+/// Names that a package reads by itself: the package, the first major version that does, and the
+/// names. `*` at the end stands for anything.
+const PACKAGE_NAMES: &[(&str, u32, &[&str])] = &[
+    ("@ai-sdk/cohere", 0, &["COHERE_API_KEY"]),
+    ("@ai-sdk/deepseek", 0, &["DEEPSEEK_API_KEY"]),
+    ("@ai-sdk/fireworks", 0, &["FIREWORKS_API_KEY"]),
+    ("@ai-sdk/gateway", 0, &["AI_GATEWAY_API_KEY"]),
+    ("@ai-sdk/perplexity", 0, &["PERPLEXITY_API_KEY"]),
+    ("@ai-sdk/xai", 0, &["XAI_API_KEY"]),
+    ("@openrouter/ai-sdk-provider", 0, &["OPENROUTER_API_KEY"]),
+    ("@pinecone-database/pinecone", 0, &["PINECONE_API_KEY"]),
+    ("@upstash/qstash", 0, &["QSTASH_*"]),
+    // For a model that is only a text, such as "openai/gpt-5".
+    ("ai", 5, &["AI_GATEWAY_API_KEY"]),
+    ("logfire", 0, &["LOGFIRE_*"]),
+    ("replicate", 0, &["REPLICATE_API_TOKEN"]),
+    ("resend", 0, &["RESEND_API_KEY"]),
+];
+
 /// Who sets this variable, when that is not the project: `the system`, `Vercel`, `GitHub
 /// Actions`. Such a variable is not missing when no env file has it.
 pub fn set_by(name: &str) -> Option<&'static str> {
@@ -285,6 +306,52 @@ pub fn is_read_by_libraries(name: &str) -> bool {
         || LIBRARY_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether `package` is known to read this variable by itself. `version` is what the manifest asks
+/// for. One without a number, such as `catalog:`, can be any.
+pub fn is_read_by(package: &str, version: &str, name: &str) -> bool {
+    let is_it = |known: &str| match known.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => name == known,
+    };
+    let number = version.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let major: Option<u32> = number.split('.').next().and_then(|it| it.parse().ok());
+    PACKAGE_NAMES.iter().any(|(known, since, names)| {
+        *known == package
+            && major.is_none_or(|major| major >= *since)
+            && names.iter().any(|known| is_it(known))
+    })
+}
+
+/// Words that many packages and variables start with, so they connect none of them.
+const COMMON_WORDS: &[&str] = &[
+    "api", "app", "auth", "cache", "client", "code", "cookie", "data", "database", "date", "db",
+    "email", "env", "file", "form", "http", "image", "log", "mail", "max", "node", "queue",
+    "server", "session", "test", "url", "user", "web",
+];
+
+/// Whether the variable is called like `package`, as `STRIPE_API_KEY` is like `stripe` and
+/// `OCI_CONFIG_FILE` like `oci-common`. Then the package may read it by itself, but nobody knows.
+pub fn is_named_like(package: &str, name: &str) -> bool {
+    let name = rules().public_prefix(name).map_or(name, |prefix| {
+        name.strip_prefix(prefix.prefix.as_str()).unwrap_or(name)
+    });
+    let word = name.split('_').next().unwrap_or(name).to_ascii_lowercase();
+    let package = package.trim_start_matches('@').to_ascii_lowercase();
+    let (owner, own) = package.split_once('/').unwrap_or(("", package.as_str()));
+    // `is-hotkey` says nothing about `IS_PREMIUM`.
+    let is_telling = word.len() > 2 && !COMMON_WORDS.contains(&word.as_str());
+    let starts = |text: &str| {
+        let mut words = text.split(|c: char| !c.is_ascii_alphanumeric());
+        words.next() == Some(word.as_str())
+    };
+    // `@lexical/code` is not about `CODE_LIMIT`, `@tryvital/vital-node` is about `VITAL_KEY`.
+    let is_own = owner.is_empty() || owner.contains(&word);
+    let is_same = word == owner || (owner.is_empty() && word == own);
+    !word.is_empty()
+        && owner != "types"
+        && (is_same || (is_telling && (starts(owner) || (is_own && starts(own)))))
 }
 
 #[cfg(test)]
@@ -319,6 +386,33 @@ mod tests {
         ] {
             assert_eq!(set_by(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn knows_what_a_package_reads() {
+        let gateway = "AI_GATEWAY_API_KEY";
+        for version in ["^7.0.107", "5.0.0", "catalog:", "latest"] {
+            assert!(is_read_by("ai", version, gateway), "{version}");
+        }
+        assert!(!is_read_by("ai", "^4.3.1", gateway));
+        assert!(!is_read_by("ai", "^7.0.0", "AI_MODEL"));
+        assert!(is_read_by("logfire", ">=4", "LOGFIRE_CONSOLE"));
+    }
+
+    #[test]
+    fn a_name_can_belong_to_a_package() {
+        assert!(is_named_like("stripe", "STRIPE_ORG_PRODUCT_ID"));
+        assert!(is_named_like("@stripe/stripe-js", "NEXT_PUBLIC_STRIPE_KEY"));
+        assert!(is_named_like("oci-common", "OCI_CONFIG_FILE"));
+        assert!(is_named_like("ai", "AI_MODEL"));
+        assert!(is_named_like("@daily-co/daily-js", "DAILY_SECRET"));
+        assert!(is_named_like("@tryvital/vital-node", "VITAL_KEY"));
+        assert!(!is_named_like("@lexical/code-core", "CODE_LIMIT"));
+        assert!(!is_named_like("@react-email/render", "RENDER_URL"));
+        assert!(!is_named_like("email-validator", "EMAIL_FROM_OLD"));
+        assert!(!is_named_like("is-hotkey", "NEXT_PUBLIC_IS_PREMIUM"));
+        assert!(!is_named_like("next", "NEXT_PUBLIC_STRIPE_KEY"));
+        assert!(!is_named_like("stripe", "ORG_CREDITS"));
     }
 
     #[test]

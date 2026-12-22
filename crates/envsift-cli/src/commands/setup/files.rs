@@ -14,8 +14,10 @@ use envsift_core::workspace::{App, Workspace, has_project};
 use super::SetupArgs;
 use super::apps::{ENV, Repository, join};
 use crate::commands::Context;
+use crate::config::Paths;
 use crate::error::CliError;
-use crate::share::files::{resolve, shown};
+use crate::output::Output;
+use crate::share::files::{relative, resolve, shown};
 use crate::share::gitignore::is_tracked;
 use crate::ui::{Spinner, prompt};
 
@@ -187,6 +189,24 @@ impl AppFiles {
         }
         found
     }
+}
+
+/// The file that `envsift setup` writes for a variable of `app` that no file has, relative to the
+/// root, and whether everybody can read it. Every command that names a file for a new value asks
+/// here.
+pub fn file_of_new(workspace: &Workspace, app: &App) -> (String, bool) {
+    let ctx = Context {
+        output: Output::plain().silent(),
+        paths: Paths {
+            config: PathBuf::new(),
+            state: PathBuf::new(),
+        },
+        root: workspace.root.clone(),
+    };
+    let args = SetupArgs::default();
+    let repository = Repository::of(&ctx, &args, workspace.clone());
+    let place = AppFiles::in_folder(&repository, &app.dir).new_place();
+    (relative(&workspace.root, &place.file), place.is_public)
 }
 
 /// Whether everybody can read the env file at `path`, because it is in git or an example. Git also

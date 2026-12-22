@@ -83,6 +83,8 @@ pub struct AppInfo {
     /// Display name of the framework.
     pub framework: Option<String>,
     pub is_app: bool,
+    /// Whether it neither reads variables nor loads env files.
+    pub is_idle: bool,
     /// Files with values it loads, highest precedence first.
     pub files: Vec<AppFile>,
     /// The template that documents its variables.
@@ -92,7 +94,7 @@ pub struct AppInfo {
 impl AppInfo {
     /// Whether it stands in lists of apps, which leave out the libraries.
     pub fn is_listed(&self) -> bool {
-        self.is_app || !self.files.is_empty()
+        !self.is_idle && (self.is_app || !self.files.is_empty())
     }
 
     fn loads(&self, path: &str) -> bool {
@@ -186,6 +188,8 @@ pub struct Use {
 pub struct InApp {
     /// Who reads it.
     pub read: Read,
+    /// Whether it does not start without a value and has none.
+    pub is_missing: bool,
     /// The value it gets.
     pub value: Option<Value>,
     /// Whether turbo.json lists it. `None` when turbo does not run the app.
@@ -243,7 +247,7 @@ impl Variable {
             Some(value) => Cell::Set(value),
             None if self.elsewhere.is_some() => Cell::Elsewhere,
             None if self.is_optional => Cell::Optional,
-            None if in_app.read == Read::Own && self.needed_by.is_some() => Cell::Missing,
+            None if in_app.is_missing && self.needed_by.is_some() => Cell::Missing,
             None => Cell::Unset,
         }
     }
@@ -451,17 +455,23 @@ fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Pr
     if let Some(code) = code {
         variables.add_code(inventory, code);
         variables.add_turbo(inventory);
-        // Names that only tests or CI mention are not about the apps.
-        variables.0.retain(|_, variable| {
-            let is_in_file = !variable.set_in.is_empty() || !variable.documented_in.is_empty();
-            is_in_file || variable.scope == Some(Scope::App)
-        });
+        let counted = inventory.variables(None);
+        variables
+            .0
+            .retain(|name, _| counted.contains(name.as_str()));
     }
 
     variables.add_random(workspace);
 
     let apps = workspace.apps.iter().map(|app| describe(workspace, app));
     let mut apps: Vec<AppInfo> = apps.collect();
+    if let Some(code) = code {
+        for (info, app) in apps.iter_mut().zip(&workspace.apps) {
+            let mut readers = code.scan.apps.iter();
+            let is_reader = readers.any(|it| it.app == project::label(app));
+            info.is_idle = !is_reader && info.files.is_empty();
+        }
+    }
     shorten_labels(&mut apps);
     let real_files = workspace.env_files.iter();
     let real_files = real_files.filter(|file| !file.is_example() && !file.is_link());
@@ -501,6 +511,7 @@ fn describe(workspace: &Workspace, app: &App) -> AppInfo {
         dir: app.dir.clone(),
         framework: app.framework.map(|framework| framework.name.clone()),
         is_app: app.is_app,
+        is_idle: false,
         files: files.collect(),
         example: app.example.clone(),
     }
@@ -620,7 +631,9 @@ impl Variables {
             }
             for reader in &found.apps {
                 if let Some(&app) = positions.get(reader.app.as_str()) {
-                    variable.apps.entry(app).or_default().read = if reader.direct {
+                    let in_app = variable.apps.entry(app).or_default();
+                    in_app.is_missing = found.missing_in.contains(&reader.app);
+                    in_app.read = if reader.direct {
                         Read::Own
                     } else {
                         Read::Shared
@@ -1421,6 +1434,45 @@ pub mod tests {
             ("apps/api/.env", "THREE=3\n"),
         ]);
         assert_eq!(why(&files), "web does not start without it");
+    }
+
+    #[test]
+    fn counts_like_the_commands() {
+        let mut files = WEB.to_vec();
+        files.extend([
+            ("apps/web/.env", "TWO=2\nOLD=1\n"),
+            (
+                "apps/docs/package.json",
+                r#"{"name":"docs","scripts":{"start":"serve"}}"#,
+            ),
+            ("scripts/seed.ts", "use(process.env.SEED)\n"),
+            (
+                ".github/workflows/ci.yml",
+                "env:\n  TOKEN: ${{ secrets.TOKEN }}\n",
+            ),
+        ]);
+        let (dir, project) = read_files(&files);
+        let names: Vec<&str> = project
+            .variables
+            .iter()
+            .map(|it| it.name.as_str())
+            .collect();
+        assert_eq!(names, ["OLD", "ONE", "TWO"]);
+        let missing = project.variables.iter().filter(|it| it.is_missing());
+        assert_eq!(missing.count(), 1);
+        // One that has nothing to do with variables is no news.
+        let listed = project.apps.iter().filter(|app| app.is_listed());
+        let listed: Vec<&str> = listed.map(|app| app.dir.as_str()).collect();
+        assert_eq!(listed, ["apps/web"]);
+
+        let inventory = Inventory::read(dir.path()).unwrap();
+        let repository = project::Project::whole(inventory);
+        let scan = collect(&repository, &ScanArgs::default(), &|_| false);
+        assert_eq!(scan.total, names.len());
+        let missing = scan.variables.iter().filter(|it| !it.missing_in.is_empty());
+        assert_eq!(missing.count(), 1);
+        let facts = Facts::new(&repository.inventory, None, &|_| false);
+        assert_eq!(facts.names().len(), names.len());
     }
 
     #[test]

@@ -136,7 +136,9 @@ impl Home {
         let choices = choices(view.project);
         self.apps.at = position(&choices, view.app);
         let note = if choices.len() > 1 {
-            dim((choices.len() - 1).to_string())
+            // The list also has libraries with an env file.
+            let count = apps(view.project).filter(|app| view.project.apps[*app].is_app);
+            dim(count.count().to_string())
         } else {
             Text::new()
         };
