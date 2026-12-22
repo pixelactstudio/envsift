@@ -18,7 +18,7 @@ use super::project::{Fix, Project};
 use super::screens::agents::{Agents, News};
 use super::screens::home::Home;
 use super::screens::variables::{Revealed, Variables};
-use crate::broker::approvals::Decision;
+use crate::broker::approvals::{Decision, Request};
 use crate::error::CliError;
 use crate::ui::{self, Text, Tone, accent, bad, dim, strong, warn};
 
@@ -120,9 +120,9 @@ pub enum Effect {
         words: Vec<String>,
         folder: String,
     },
-    /// Answer a command that waits.
+    /// Answer the question that was on the screen.
     Answer {
-        id: String,
+        request: Box<Request>,
         decision: Decision,
     },
     /// Take back every grant of this project.

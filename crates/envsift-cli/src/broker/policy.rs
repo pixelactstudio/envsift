@@ -12,6 +12,15 @@
 //!
 //! [environments.staging]
 //! allow = "deny"   # never
+//!
+//! # Commands of agents get fake keys where that works, see [`super::fakes`].
+//! [variables.ACME_API_KEY]
+//! hosts = ["api.acme.example"]      # where the real key may go
+//! sent_in = ["header:x-api-key"]    # instead of the `Authorization` header
+//!
+//! [variables."SMTP_*"]
+//! fake = false                      # the real value, always
+//! commands = ["npm test", "npm run mail:*"]   # nothing else gets it
 //! ```
 //!
 //! Without a file (or for environments it does not list), development is `auto` and every other
@@ -85,6 +94,8 @@ struct PolicyFile {
     live_keys: Option<Allow>,
     #[serde(default)]
     environments: BTreeMap<String, EnvPolicy>,
+    #[serde(default)]
+    variables: BTreeMap<String, VariablePolicy>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,12 +104,166 @@ struct EnvPolicy {
     allow: Allow,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariablePolicy {
+    #[serde(default = "yes")]
+    fake: bool,
+    #[serde(default)]
+    hosts: BTreeSet<String>,
+    #[serde(default)]
+    sent_in: BTreeSet<String>,
+    commands: Option<Patterns>,
+}
+
+/// Texts with `*` for any text.
+type Patterns = BTreeSet<String>;
+
+fn yes() -> bool {
+    true
+}
+
+impl VariablePolicy {
+    /// What is wrong with it.
+    fn mistake(&self) -> Option<String> {
+        let is_place = |place: &&String| {
+            let named = ["header:", "query:", "message:"];
+            let is_named = named.iter().any(|kind| {
+                let name = place.strip_prefix(kind);
+                name.is_some_and(|name| !name.is_empty())
+            });
+            is_named || matches!(place.as_str(), "path" | "body")
+        };
+        if let Some(place) = self.sent_in.iter().find(|place| !is_place(place)) {
+            return Some(format!(
+                "`{place}` is not `header:<name>`, `query:<name>`, `message:<field>`, `path` or \
+                 `body`"
+            ));
+        }
+        let is_host = |host: &&String| !host.is_empty() && !host.contains(char::is_whitespace);
+        let wrong = self.hosts.iter().find(|host| !is_host(host));
+        wrong.map(|host| format!("`{host}` is not a host"))
+    }
+}
+
+/// What the policy says about a variable. The default says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    /// Whether a command gets the real value where a fake one would do.
+    pub real: bool,
+    /// Hosts that the real key may go to, besides the ones that envsift knows.
+    pub hosts: BTreeSet<String>,
+    /// Where it may be in a request, when that is not what envsift knows.
+    pub sent_in: BTreeSet<String>,
+    /// Lists of command lines, with `*` for any text. Only a command that is on every list gets
+    /// the variable.
+    pub commands: BTreeSet<Patterns>,
+}
+
+impl Rule {
+    /// Whether a command gets the variable at all.
+    pub fn allows_command(&self, argv: &[String]) -> bool {
+        let line = argv.join(" ");
+        let mut lists = self.commands.iter();
+        lists.all(|list| list.iter().any(|command| matches(command, &line)))
+    }
+
+    /// Only what both rules allow.
+    fn stricter(&self, other: &Self) -> Self {
+        let both = |ours: &BTreeSet<String>, theirs: &BTreeSet<String>| -> BTreeSet<String> {
+            ours.intersection(theirs).cloned().collect()
+        };
+        let mut sent_in = both(&self.sent_in, &other.sent_in);
+        if sent_in.is_empty() {
+            // Without any place the usual header would count, which nobody has asked for.
+            sent_in.clone_from(&other.sent_in);
+        }
+        Self {
+            real: self.real && other.real,
+            hosts: both(&self.hosts, &other.hosts),
+            sent_in,
+            commands: on_every_list(&self.commands, &other.commands),
+        }
+    }
+
+    /// Adds a rule with another pattern for the same variable.
+    fn add(&mut self, other: &Self) {
+        self.real |= other.real;
+        self.hosts.extend(other.hosts.iter().cloned());
+        self.sent_in.extend(other.sent_in.iter().cloned());
+        self.commands = on_every_list(&self.commands, &other.commands);
+    }
+
+    fn text(&self) -> String {
+        let list = |items: &BTreeSet<String>| {
+            let items: Vec<&str> = items.iter().map(String::as_str).collect();
+            items.join(", ")
+        };
+        let mut parts = Vec::new();
+        if self.real {
+            parts.push("real value".to_owned());
+        }
+        if !self.hosts.is_empty() {
+            parts.push(format!("real for {}", list(&self.hosts)));
+        }
+        if !self.sent_in.is_empty() {
+            parts.push(format!("sent in {}", list(&self.sent_in)));
+        }
+        for commands in &self.commands {
+            parts.push(format!("only for `{}`", list(commands)));
+        }
+        if parts.is_empty() {
+            parts.push("default".to_owned());
+        }
+        parts.join(", ")
+    }
+}
+
+/// The lists of both, without those that say nothing more than another one.
+fn on_every_list(ours: &BTreeSet<Patterns>, theirs: &BTreeSet<Patterns>) -> BTreeSet<Patterns> {
+    // A pattern that fits another pattern fits everything that one does.
+    let includes = |wide: &Patterns, narrow: &Patterns| {
+        let mut narrow = narrow.iter();
+        narrow.all(|narrow| wide.iter().any(|wide| matches(wide, narrow)))
+    };
+    let all: BTreeSet<&Patterns> = ours.union(theirs).collect();
+    let is_pointless = |list: &Patterns| {
+        all.iter().copied().any(|other| {
+            other != list && includes(list, other) && (!includes(other, list) || other < list)
+        })
+    };
+    let needed = all.iter().copied().filter(|list| !is_pointless(list));
+    needed.cloned().collect()
+}
+
+/// Whether `text` fits a pattern where `*` stands for any text.
+fn matches(pattern: &str, text: &str) -> bool {
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    let Some(mut text) = text.strip_prefix(start) else {
+        return false;
+    };
+    let (middle, end) = rest.rsplit_once('*').unwrap_or(("", rest));
+    for part in middle.split('*') {
+        let Some(at) = text.find(part) else {
+            return false;
+        };
+        text = &text[at + part.len()..];
+    }
+    text.ends_with(end)
+}
+
 /// The agent policy of a project.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Policy {
     environments: BTreeMap<String, Allow>,
     live_keys: Option<Allow>,
+    /// By name, with `*` for any text.
+    #[serde(default)]
+    variables: BTreeMap<String, Rule>,
 }
 
 impl Policy {
@@ -110,6 +275,21 @@ impl Policy {
     /// Parses the policy file. Unknown keys are errors: a typo must not switch a rule off.
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         let file: PolicyFile = toml::from_str(text)?;
+        for (name, policy) in &file.variables {
+            if let Some(mistake) = policy.mistake() {
+                let message = format!("[variables.{name}]: {mistake}");
+                return Err(serde::de::Error::custom(message));
+            }
+        }
+        let variables = file.variables.into_iter().map(|(name, policy)| {
+            let rule = Rule {
+                real: !policy.fake,
+                hosts: policy.hosts,
+                sent_in: policy.sent_in,
+                commands: policy.commands.into_iter().collect(),
+            };
+            (name, rule)
+        });
         let environments = file
             .environments
             .into_iter()
@@ -118,6 +298,7 @@ impl Policy {
         Ok(Self {
             environments,
             live_keys: file.live_keys,
+            variables: variables.collect(),
         })
     }
 
@@ -137,6 +318,22 @@ impl Policy {
         self.live_keys.unwrap_or(Allow::Grant)
     }
 
+    /// What the policy says about the variable `name`, from every pattern that fits.
+    pub fn rule(&self, name: &str) -> Rule {
+        let mut rule = Rule::default();
+        for (pattern, found) in &self.variables {
+            if matches(pattern, name) {
+                rule.add(found);
+            }
+        }
+        rule
+    }
+
+    /// The rule that is written for exactly this pattern.
+    fn written(&self, pattern: &str) -> Rule {
+        self.variables.get(pattern).cloned().unwrap_or_default()
+    }
+
     /// The stricter rule of both policies, for everything one of them mentions.
     fn stricter(&self, other: &Self) -> Self {
         let names: BTreeSet<&String> = self
@@ -144,7 +341,17 @@ impl Policy {
             .keys()
             .chain(other.environments.keys())
             .collect();
+        let patterns: BTreeSet<&String> = self
+            .variables
+            .keys()
+            .chain(other.variables.keys())
+            .collect();
+        let rules = patterns.into_iter().map(|pattern| {
+            let rule = self.written(pattern).stricter(&other.written(pattern));
+            (pattern.clone(), rule)
+        });
         Self {
+            variables: rules.filter(|(_, rule)| *rule != Rule::default()).collect(),
             environments: names
                 .into_iter()
                 .map(|name| (name.clone(), self.allow(name).max(other.allow(name))))
@@ -158,10 +365,9 @@ impl Policy {
 
     /// Rules where `self` allows more than `other`.
     fn looser_than(&self, other: &Self) -> Vec<Change> {
-        self.changes_from(other)
-            .into_iter()
-            .filter(|change| change.to < change.from)
-            .collect()
+        let mut changes = self.changes_from(other);
+        changes.retain(|change| change.is_looser);
+        changes
     }
 
     /// Rules that differ between `before` and `self`.
@@ -175,32 +381,49 @@ impl Policy {
             .into_iter()
             .map(|name| (name.clone(), before.allow(name), self.allow(name)));
         let live_keys = ("live keys".to_owned(), before.live_keys(), self.live_keys());
-        environments
+        let allowed = environments
             .chain([live_keys])
-            .filter(|(_, from, to)| from != to)
-            .map(|(what, from, to)| Change { what, from, to })
-            .collect()
+            .map(|(what, from, to)| Change {
+                what,
+                from: from.as_str().to_owned(),
+                to: to.as_str().to_owned(),
+                is_looser: to < from,
+            });
+        let patterns: BTreeSet<&String> = self
+            .variables
+            .keys()
+            .chain(before.variables.keys())
+            .collect();
+        let rules = patterns.into_iter().map(|pattern| {
+            let (from, to) = (before.written(pattern), self.written(pattern));
+            Change {
+                what: pattern.clone(),
+                from: from.text(),
+                to: to.text(),
+                is_looser: to.stricter(&from) != to,
+            }
+        });
+        let changes = allowed.chain(rules);
+        changes.filter(|change| change.from != change.to).collect()
     }
 }
 
 /// One rule that changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Change {
-    /// Environment name, or `live keys`.
+    /// Environment, `live keys`, or variable.
     pub what: String,
-    pub from: Allow,
-    pub to: Allow,
+    pub from: String,
+    pub to: String,
+    /// Whether it gives agents more.
+    #[serde(skip)]
+    is_looser: bool,
 }
 
 impl Change {
     /// `production: deny → auto`.
     pub fn text(&self) -> String {
-        format!(
-            "{}: {} → {}",
-            self.what,
-            self.from.as_str(),
-            self.to.as_str()
-        )
+        format!("{}: {} → {}", self.what, self.from, self.to)
     }
 }
 
@@ -228,6 +451,26 @@ impl FolderPolicy {
     /// Looser rules in the file that nobody trusted yet.
     pub fn untrusted(&self) -> Vec<Change> {
         self.file.looser_than(&self.in_force)
+    }
+
+    /// What counts in a folder with all of these policies. The strictest rule wins.
+    pub fn combine(folders: Vec<Self>) -> Policy {
+        let mut policy = Policy::default();
+        for folder in folders {
+            for (env, allow) in folder.in_force.environments {
+                let rule = policy.environments.entry(env).or_insert(allow);
+                *rule = allow.max(*rule);
+            }
+            for (pattern, rule) in folder.in_force.variables {
+                let rule = match policy.variables.get(&pattern) {
+                    Some(known) => known.stricter(&rule),
+                    None => rule,
+                };
+                policy.variables.insert(pattern, rule);
+            }
+            policy.live_keys = policy.live_keys.max(folder.in_force.live_keys);
+        }
+        policy
     }
 
     fn record(state: &Path, folder: &Path) -> PathBuf {
@@ -304,8 +547,8 @@ pub fn folders(state: &Path, root: &Path) -> Result<Vec<FolderPolicy>, CliError>
 /// The policy that counts for `root`. When several folders mention an environment, the strictest
 /// rule wins. Warns about looser rules that nobody trusted yet.
 pub fn in_force(ctx: &Context) -> Result<Policy, CliError> {
-    let mut policy = Policy::default();
-    for folder in folders(&ctx.paths.state, &ctx.root)? {
+    let folders = folders(&ctx.paths.state, &ctx.root)?;
+    for folder in &folders {
         let untrusted = folder.untrusted();
         if !untrusted.is_empty() {
             let changes: Vec<String> = untrusted.iter().map(Change::text).collect();
@@ -316,13 +559,8 @@ pub fn in_force(ctx: &Context) -> Result<Policy, CliError> {
                 changes.join(", ")
             ));
         }
-        for (env, allow) in folder.in_force.environments {
-            let rule = policy.environments.entry(env).or_insert(allow);
-            *rule = allow.max(*rule);
-        }
-        policy.live_keys = policy.live_keys.max(folder.in_force.live_keys);
     }
-    Ok(policy)
+    Ok(FolderPolicy::combine(folders))
 }
 
 #[cfg(test)]
@@ -420,6 +658,118 @@ mod tests {
         assert_eq!(in_force(&ctx).unwrap().live_keys(), Allow::Auto);
         let trusted = &folders(&ctx.paths.state, &ctx.root).unwrap()[0];
         assert_eq!(trusted.untrusted(), Vec::<Change>::new());
+    }
+
+    #[test]
+    fn rules_for_variables_match_names_and_commands() {
+        let text = "[variables.ACME_API_KEY]\nhosts = [\"api.acme.example\"]\n\
+                    [variables.\"SMTP_*\"]\nfake = false\n\
+                    commands = [\"npm test\", \"npm run mail:*\"]\n";
+        let policy = Policy::parse(text).unwrap();
+        assert_eq!(policy.rule("PORT"), Rule::default());
+        assert!(
+            policy
+                .rule("ACME_API_KEY")
+                .hosts
+                .contains("api.acme.example")
+        );
+        let smtp = policy.rule("SMTP_PASSWORD");
+        assert!(smtp.real);
+        let allows = |line: &str| {
+            let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            smtp.allows_command(&argv)
+        };
+        assert!(allows("npm test") && allows("npm run mail:send --all"));
+        assert!(!allows("npm test --all") && !allows("env") && !allows("xnpm test"));
+        for broken in [
+            "[variables.A]\nhosts = [\"a b\"]\n",
+            "[variables.A]\nsent_in = [\"header\"]\n",
+            "[variables.A]\nfakes = false\n",
+        ] {
+            assert!(Policy::parse(broken).is_err(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn looser_rules_for_variables_wait_for_a_person_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context(dir.path());
+        let rule = |ctx: &Context| in_force(ctx).unwrap().rule("KEY");
+        let untrusted = |ctx: &Context| -> Vec<String> {
+            let folders = folders(&ctx.paths.state, &ctx.root).unwrap();
+            folders[0].untrusted().iter().map(Change::text).collect()
+        };
+        write_policy(
+            &ctx.root,
+            "[variables.KEY]\nfake = false\nhosts = [\"a.example\"]\ncommands = [\"npm test\"]\n",
+        );
+        // The list of commands takes something away, so it counts at once.
+        let only_for = |command: &str| {
+            let list = BTreeSet::from([command.to_owned()]);
+            BTreeSet::from([list])
+        };
+        let first = rule(&ctx);
+        assert!(!first.real);
+        assert_eq!(first.hosts, BTreeSet::new());
+        assert_eq!(first.commands, only_for("npm test"));
+        let after = "real value, real for a.example, only for `npm test`";
+        let change = format!("KEY: only for `npm test` → {after}");
+        assert_eq!(untrusted(&ctx), [change]);
+
+        trust(&ctx);
+        assert!(rule(&ctx).real);
+        assert_eq!(untrusted(&ctx), Vec::<String>::new());
+        write_policy(
+            &ctx.root,
+            "[variables.KEY]\nhosts = [\"a.example\", \"evil.example\"]\n",
+        );
+        let changed = rule(&ctx);
+        assert_eq!(changed.hosts, BTreeSet::from(["a.example".to_owned()]));
+        assert_eq!(changed.commands, only_for("npm test"));
+        // What is stricter stays, also when the file is changed back.
+        assert!(!changed.real);
+        write_policy(&ctx.root, "[variables.KEY]\nfake = false\n");
+        assert!(!rule(&ctx).real);
+    }
+
+    #[test]
+    fn a_command_has_to_be_on_every_list() {
+        let text = "[variables.\"API_*\"]\ncommands = [\"npm *\"]\n\
+                    [variables.API_TOKEN]\ncommands = [\"npm test\", \"make\"]\n";
+        let both = Policy::parse(text).unwrap().rule("API_TOKEN");
+        let allows = |rule: &Rule, line: &str| {
+            let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            rule.allows_command(&argv)
+        };
+        assert!(allows(&both, "npm test"));
+        assert!(!allows(&both, "make") && !allows(&both, "npm start"));
+
+        // A list that is narrower in every way is enough.
+        let list = |command: &str| BTreeSet::from([BTreeSet::from([command.to_owned()])]);
+        let (wide, narrow) = (list("npm *"), list("npm run mail:*"));
+        assert_eq!(on_every_list(&wide, &narrow), narrow);
+        assert_eq!(on_every_list(&narrow, &wide), narrow);
+        assert_eq!(on_every_list(&wide, &wide), wide);
+        assert_eq!(on_every_list(&wide, &BTreeSet::new()), wide);
+        // Both fit the same commands. One of them stays.
+        let same = on_every_list(&list("npm **"), &wide);
+        assert_eq!(same.len(), 1);
+    }
+
+    #[test]
+    fn a_place_that_nobody_trusted_does_not_lead_to_the_usual_one() {
+        let rule = |sent_in: &[&str]| Rule {
+            sent_in: sent_in.iter().map(|place| (*place).to_owned()).collect(),
+            ..Rule::default()
+        };
+        let trusted = rule(&["header:x-a"]);
+        for file in [rule(&["query:b"]), rule(&[])] {
+            assert_eq!(file.stricter(&trusted), trusted);
+        }
+        // Without a trusted place it is the usual one.
+        assert_eq!(rule(&["body"]).stricter(&rule(&[])), rule(&[]));
+        let two = rule(&["header:x-a", "query:b"]);
+        assert_eq!(trusted.stricter(&two), trusted);
     }
 
     #[test]

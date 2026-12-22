@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,8 @@ use zeroize::Zeroizing;
 
 use super::broker::Broker;
 use super::find::{
-    EnvFiles, container_sockets, editor_copies, hard_links, mounts, other_paths, socket_folders,
+    EnvFiles, Identity, container_sockets, editor_copies, hard_links, identity, mounts,
+    other_paths, socket_folders,
 };
 use super::folder::Folder;
 use super::hidden::Hidden;
@@ -37,7 +39,7 @@ use crate::commands::{CommandResult, Context};
 use crate::config::{Paths, process_env};
 use crate::error::{CliError, ExitStatus};
 use crate::ops::staged::is_blocked_env_path;
-use crate::share::files::write_private;
+use crate::share::files::{read_optional, write_private};
 use crate::share::identities::{IDENTITY_ENV, default_ssh_keys, explicit_identity};
 use crate::share::prompt::PASSPHRASE_ENV;
 use crate::share::{child, failed};
@@ -146,7 +148,14 @@ pub fn run(ctx: &Context, command: &[String]) -> CommandResult {
         let mut child = child::spawn(&mut launch.command, program)?;
         child::wait_for(&mut child, program, true)?
     };
-    drop(broker);
+    if broker.stop() {
+        return Err(failed(
+            "lock_broken",
+            "a program in the lock moved envsift's own files",
+        )
+        .why("envsift stopped everything in the lock and put its files back")
+        .next_step("find out which program did this before you start it again"));
+    }
     Ok(ExitStatus::Code(code))
 }
 
@@ -208,7 +217,10 @@ fn prepare_in(folder: Folder, ctx: &Context, program: &str) -> Result<Prepared, 
     let mut files: BTreeSet<PathBuf> = here.files.union(&elsewhere.files).cloned().collect();
     let links = hard_links(&files, &project, home);
     files.extend(links.found);
-    let hidden = Hidden::new(&project, folder.copies(), policy::in_force(ctx)?);
+    // The person has made these links. The ones that a program inside makes do not count.
+    let is_elsewhere = |file: &&PathBuf| !file.starts_with(&project);
+    let linked = here.files.iter().filter(is_elsewhere).cloned().collect();
+    let hidden = Hidden::new(&project, linked, folder.copies(), policy::in_force(ctx)?);
     for file in &files {
         if spec.emptied.iter().any(|folder| file.starts_with(folder)) {
             continue;
@@ -223,7 +235,8 @@ fn prepare_in(folder: Folder, ctx: &Context, program: &str) -> Result<Prepared, 
         .flat_map(|file| secrets_in(file))
         .collect();
     let watched = here.folders.into_iter().chain(elsewhere.folders);
-    let broker = Broker::start(folder.clone(), spec.clone(), hidden, watched).map_err(making)?;
+    let broker = Broker::start(folder.clone(), spec.clone(), &ctx.paths, hidden, watched);
+    let broker = broker.map_err(making)?;
     let unknown = |file: &PathBuf| {
         let name = file.strip_prefix(&project).unwrap_or(file).display();
         let text = format!("another name (hard link) of {name}, in a place nobody searched");
@@ -465,45 +478,89 @@ pub fn locked(
     Ok(Some(launch))
 }
 
-/// Writes an env file that has a new value in it. For a locked agent the file is hidden first
-/// and then written in place: a new file in its place would be readable for a moment.
-pub fn write_env_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+/// Changes the text of an env file, or makes one. For a locked agent the file is hidden first and
+/// then written in place: a new file in its place would be readable for a moment.
+pub fn change_env_file(
+    path: &Path,
+    change: impl FnOnce(&str) -> Result<Zeroizing<String>, CliError>,
+) -> Result<(), CliError> {
     let Some((folder, _)) = work()? else {
-        return write_private(path, bytes);
+        let text = read_optional(path)?.unwrap_or_default();
+        return write_private(path, change(&text)?.as_bytes());
     };
     let writing = |error: io::Error| CliError::io(format!("writing {}", path.display()), error);
-    let created = OpenOptions::new()
+    let mut file = OpenOptions::new()
+        .read(true)
         .write(true)
-        .create_new(true)
+        .create(true)
+        .truncate(false)
         .mode(0o600)
-        .open(path);
-    if let Err(error) = created {
-        if error.kind() != ErrorKind::AlreadyExists {
-            return Err(writing(error));
-        }
-    }
-    let path = fs::canonicalize(path).map_err(writing)?;
-    let mut stream = UnixStream::connect(folder.socket()).map_err(writing)?;
-    send(&mut stream, &Request::Hide { path: path.clone() }, &[]).map_err(writing)?;
-    match read_reply(&stream, || Ok(())).map_err(writing)? {
-        Reply::Done => {}
-        Reply::Refused { reason } => return Err(failed("lock_refused", reason)),
-        _ => return Err(writing(ErrorKind::InvalidData.into())),
-    }
+        .open(path)
+        .map_err(writing)?;
+    // From here on only this open file counts. The agent can put another one at the path.
+    let (path, identity) = opened(&file).map_err(writing)?;
+    ask_broker(&folder, &Request::Hide { path, identity })?;
 
-    let before = fs::read(&path).map(Zeroizing::new).map_err(writing)?;
-    replace_content(&path, bytes).map_err(|error| {
+    let mut before = Zeroizing::new(String::new());
+    file.read_to_string(&mut before).map_err(writing)?;
+    let after = change(&before)?;
+    replace_content(&mut file, &after).map_err(|error| {
         // A full disk must not cost the values that were there.
-        let _restored = replace_content(&path, &before);
+        let _restored = replace_content(&mut file, &before);
         writing(error)
     })
 }
 
-fn replace_content(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).open(path)?;
-    file.write_all(bytes)?;
-    file.set_len(bytes.len() as u64)?;
+fn replace_content(file: &mut File, text: &str) -> io::Result<()> {
+    file.rewind()?;
+    file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)?;
     file.sync_all()
+}
+
+/// Reads an env file whose values a locked agent wants to use, and says where it really is.
+/// `None` without a lock.
+///
+/// The agent can put a link to any file where envsift looks for env files, also while it looks.
+/// So the file is opened once, and what was opened has to belong to the project.
+pub fn read_env_file(path: &Path) -> Result<Option<(PathBuf, Zeroizing<String>)>, CliError> {
+    let Some((folder, _)) = work()? else {
+        return Ok(None);
+    };
+    let reading = |error: io::Error| CliError::io(format!("reading {}", path.display()), error);
+    let mut file = File::open(path).map_err(reading)?;
+    let (path, identity) = opened(&file).map_err(reading)?;
+    let request = Request::Use {
+        path: path.clone(),
+        identity,
+    };
+    ask_broker(&folder, &request)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.read_to_end(&mut bytes).map_err(reading)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(Some((path, Zeroizing::new(text))))
+}
+
+/// The real path of an open file, and which file it is.
+fn opened(file: &File) -> io::Result<(PathBuf, Identity)> {
+    let found = file.metadata()?;
+    if !found.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    let path = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    Ok((path, identity(&found)))
+}
+
+/// Asks the part of envsift that started the lock for something that is only done or refused.
+fn ask_broker(folder: &Folder, request: &Request) -> Result<(), CliError> {
+    let asking = |error: io::Error| CliError::io("asking the lock", error);
+    let mut stream = UnixStream::connect(folder.socket()).map_err(asking)?;
+    send(&mut stream, request, &[]).map_err(asking)?;
+    match read_reply(&stream, || Ok(())).map_err(asking)? {
+        Reply::Done => Ok(()),
+        Reply::Refused { reason } => Err(failed("lock_refused", reason)),
+        Reply::Hidden { .. } | Reply::Exit { .. } => Err(asking(ErrorKind::InvalidData.into())),
+    }
 }
 
 // --------------------------------------------------------------------------------------------

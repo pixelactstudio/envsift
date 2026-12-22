@@ -9,6 +9,8 @@ use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
 
 /// Shown for a secret that was typed into the command.
 const HIDDEN: &str = "[hidden]";
+/// Names of variables in one line.
+const MAX_NAMES: usize = 8;
 
 /// The whole command line, quoted like in a shell.
 pub fn command_line(argv: &[String], scrubber: &Scrubber) -> String {
@@ -37,6 +39,16 @@ pub fn shorten(text: &str, limit: usize) -> String {
     }
     let kept: String = text.chars().take(limit).collect();
     format!("{kept}… (+{} characters)", length - limit)
+}
+
+/// `A, B and 3 more`.
+pub fn names(names: &[String]) -> String {
+    let shown: Vec<&str> = names.iter().take(MAX_NAMES).map(String::as_str).collect();
+    let shown = shown.join(", ");
+    match names.len().saturating_sub(MAX_NAMES) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// Replaces control characters and invisible or direction-changing characters with their code.

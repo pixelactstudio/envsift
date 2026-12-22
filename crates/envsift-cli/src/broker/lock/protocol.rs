@@ -27,8 +27,11 @@ const MAX_REQUEST: u64 = 8 * 1024 * 1024;
 pub enum Request {
     /// The first program of a new lock is there. Hide the files from it.
     Enter,
-    /// Hide this env file before a value goes into it. Only envsift itself asks this.
-    Hide { path: PathBuf },
+    /// Hide this env file before a value goes into it. Only envsift itself asks this, for a file
+    /// that it has open.
+    Hide { path: PathBuf, identity: Identity },
+    /// Whether a command of this lock may have the values of an env file that envsift has open.
+    Use { path: PathBuf, identity: Identity },
     /// Run envsift outside.
     Run(Run),
 }
