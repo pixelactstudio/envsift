@@ -579,11 +579,12 @@ Exit codes: 0; 2 for an invalid environment name, an unknown request, out-of-ran
 a grant for an environment that the policy denies; 3 when no person is there to answer, or when the
 system has no lock. `run` exits with the code of the command.
 
-`--json`: `status` prints `{ project, paused, insideLock, lock, secretFiles, agents, environments,
-fake, real, hosts, runs, waiting, gaps }`, `init` prints `{ changed }`, `approve` the waiting
-requests without asking (with an id, the answered request), `grant` the grant (`env`, `project`,
-`grantedAt`, `expiresAt`), `trust` `{ trusted }`, `revoke` `{ revoked, hosts }`, `pause` and `resume`
-`{ paused }` (since when, or `null`), `unattended` `{ unattended }`, `log` the list of entries.
+`--json`: `status` prints `{ project, paused, insideLock, outsideProject, lock, secretFiles, agents,
+environments, fake, real, hosts, runs, waiting, gaps }`, `init` prints `{ changed }`, `approve` the
+waiting requests without asking (with an id, the answered request), `grant` the grant (`env`,
+`project`, `grantedAt`, `expiresAt`), `trust` `{ trusted }`, `revoke` `{ revoked, hosts }`, `pause`
+and `resume` `{ paused }` (since when, or `null`), `unattended` `{ unattended }`, `log` the list of
+entries.
 
 ```sh
 envsift agent approve
