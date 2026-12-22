@@ -21,7 +21,7 @@ use super::screens::variables::Revealed;
 use crate::broker::approvals::{Approvals, Decision};
 use crate::broker::caller::Person;
 use crate::broker::grants::Grants;
-use crate::broker::policy;
+use crate::broker::policy::{self, FolderPolicy};
 use crate::broker::setup;
 use crate::commands::Context;
 use crate::commands::report::browser;
@@ -114,7 +114,10 @@ impl Work {
                 self.send(move || {
                     let revoked = grants.revoke(None);
                     Msg::Done(revoked.map(|envs| {
-                        (format!("Agents have to ask again for {}", envs.join(", ")), false)
+                        (
+                            format!("Agents have to ask again for {}", envs.join(", ")),
+                            false,
+                        )
                     }))
                 });
                 self.look_at_grants();
@@ -199,9 +202,9 @@ fn read_value(root: &Path, file: &str, name: &str) -> Result<Zeroizing<String>, 
     let text = Zeroizing::new(read_optional(&root.join(file))?.unwrap_or_default());
     let document = parse(&text);
     let entry = document.get(name);
-    entry.map(|entry| entry.value.clone()).ok_or_else(|| {
-        CliError::failed("gone", format!("`{name}` is not in {file} any more"))
-    })
+    entry
+        .map(|entry| entry.value.clone())
+        .ok_or_else(|| CliError::failed("gone", format!("`{name}` is not in {file} any more")))
 }
 
 /// A random value that fits the variable, as its template describes it.
@@ -213,9 +216,8 @@ fn propose(root: &Path, name: &str, example: Option<&str>) -> Result<Zeroizing<S
     let described = schema::parse(&text);
     let blank = schema::parse(&format!("{name}=\n"));
     let item = described.get(name).or_else(|| blank.get(name));
-    let item = item.ok_or_else(|| {
-        CliError::Usage(format!("`{name}` cannot be written to an env file"))
-    })?;
+    let item =
+        item.ok_or_else(|| CliError::Usage(format!("`{name}` cannot be written to an env file")))?;
     let value = random_for(item).generate();
     let value = value.map_err(|error| CliError::failed("generate", error.to_string()))?;
     Ok(Zeroizing::new(value))
@@ -264,7 +266,7 @@ fn answer(queue: &Approvals, person: &Person, id: &str, decision: Decision) -> R
 fn look_at_setup(state: &Path, root: &Path) -> Result<Setup, CliError> {
     let changes = setup::plan(root)?;
     let folders = policy::folders(state, root)?;
-    let loose = folders.iter().flat_map(|folder| folder.untrusted());
+    let loose = folders.iter().flat_map(FolderPolicy::untrusted);
     Ok(Setup {
         open_files: changes.iter().map(|change| change.path).collect(),
         loose_rules: loose.map(|change| change.text()).collect(),
@@ -337,7 +339,7 @@ mod tests {
         assert_eq!(text, "Saved `A` in apps/web/.env");
         assert!(changed);
         let saved = read(&dir, "apps/web/.env");
-        assert_eq!(saved, "# main\nA=\"x y\" # first\nB=2\n");
+        assert_eq!(saved, "# main\nA='x y' # first\nB=2\n");
         assert!(!root.join(".gitignore").exists());
         save(root, ".env", "NEW".into(), value("1")).unwrap();
         assert_eq!(read(&dir, ".env"), "NEW=1\n");

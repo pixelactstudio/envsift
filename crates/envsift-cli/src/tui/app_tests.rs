@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use envsift_core::time::{iso_from_unix, now_unix};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{
+use ratatui_core::backend::TestBackend;
+use ratatui_core::buffer::Cell;
+use ratatui_core::terminal::Terminal;
+use ratatui_crossterm::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use serde_json::json;
@@ -87,7 +88,7 @@ impl Driver {
         let buffer = terminal.backend().buffer();
         let width = usize::from(self.size.0);
         let rows = buffer.content().chunks(width).map(|row| {
-            let row: String = row.iter().map(|cell| cell.symbol()).collect();
+            let row: String = row.iter().map(Cell::symbol).collect();
             row.trim_end().to_owned()
         });
         rows.collect::<Vec<String>>().join("\n")
@@ -203,16 +204,30 @@ fn every_picture(project: &Arc<Project>, theme: Theme, check: &mut dyn FnMut(&st
     check("agents", &mut driver);
 }
 
+/// Every screen and overlay, one below the other.
+fn pictures(size: (u16, u16)) -> String {
+    let mut pictures = Vec::new();
+    every_picture(&shop(), Theme::plain(), &mut |name, driver| {
+        driver.size = size;
+        pictures.push(format!("## {name}\n{}", driver.screen()));
+    });
+    pictures.join("\n\n")
+}
+
 #[test]
-fn pictures() {
-    let project = shop();
-    for size in [(80, 24), (120, 40)] {
-        every_picture(&project, Theme::plain(), &mut |name, driver| {
-            driver.size = size;
-            let picture = driver.screen();
-            insta::assert_snapshot!(format!("{name}_{}", size.0), picture);
-        });
-    }
+fn pictures_at_80_columns() {
+    insta::assert_snapshot!(pictures((80, 24)));
+}
+
+#[test]
+fn pictures_at_120_columns() {
+    insta::assert_snapshot!(pictures((120, 40)));
+}
+
+#[test]
+fn reasons_fit_at_80_columns() {
+    let screen = driver().screen();
+    assert!(!screen.contains('…'), "{screen}");
 }
 
 #[test]
@@ -266,9 +281,9 @@ fn says_when_the_window_is_too_small() {
 fn letters_are_text_while_searching() {
     let mut driver = driver();
     driver.keys("/");
-    assert!(driver.app.tab == Tab::Variables);
+    assert_eq!(driver.app.tab, Tab::Variables);
     assert_eq!(driver.keys("quiet3"), None);
-    assert!(driver.app.tab == Tab::Variables);
+    assert_eq!(driver.app.tab, Tab::Variables);
     assert!(driver.screen().contains("Nothing matches"));
     driver.press(KeyCode::Esc);
     assert!(matches!(driver.keys("q"), Some(Effect::Quit)));
@@ -283,7 +298,13 @@ fn enter_fixes_the_worst_problem() {
     let effect = driver.press(KeyCode::Enter);
     let example = Some("apps/web/.env.example".to_owned());
     let name = "SESSION_SECRET".to_owned();
-    assert!(effect == Some(Effect::Propose { name: name.clone(), example }));
+    assert_eq!(
+        effect,
+        Some(Effect::Propose {
+            name: name.clone(),
+            example
+        })
+    );
     let value = Zeroizing::new("0123456789abcdef".to_owned());
     driver.receive(Msg::Proposed {
         name: name.clone(),
@@ -296,10 +317,17 @@ fn enter_fixes_the_worst_problem() {
     assert!(driver.screen().contains("0123456789abcdef"));
     let file = "apps/web/.env.local".to_owned();
     let saved = driver.press(KeyCode::Enter);
-    assert!(saved == Some(Effect::Save { file, name, value: Secret(value) }));
+    assert_eq!(
+        saved,
+        Some(Effect::Save {
+            file,
+            name,
+            value: Secret(value)
+        })
+    );
     // What was written is read again.
     let done = Msg::Done(Ok(("Saved".to_owned(), true)));
-    assert!(driver.receive(done) == Some(Effect::Refresh));
+    assert_eq!(driver.receive(done), Some(Effect::Refresh));
     assert!(driver.screen().contains("✓ Saved"));
 }
 
@@ -311,16 +339,32 @@ fn edits_a_value_that_is_no_secret_in_place() {
     let file = "apps/web/.env".to_owned();
     let name = "OLD_FLAG".to_owned();
     let effect = driver.keys("e");
-    assert!(effect == Some(Effect::Load { file: file.clone(), name: name.clone() }));
+    assert_eq!(
+        effect,
+        Some(Effect::Load {
+            file: file.clone(),
+            name: name.clone()
+        })
+    );
     let value = Zeroizing::new("1".to_owned());
-    driver.receive(Msg::Loaded { name: name.clone(), value });
+    driver.receive(Msg::Loaded {
+        name: name.clone(),
+        value,
+    });
     driver.press(KeyCode::Backspace);
     assert_eq!(driver.press(KeyCode::Enter), None);
     assert!(driver.screen().contains("type or paste a value first"));
     driver.event(Event::Paste("two\n".to_owned()));
     let value = Zeroizing::new("two".to_owned());
     let saved = driver.press(KeyCode::Enter);
-    assert!(saved == Some(Effect::Save { file, name, value: Secret(value) }));
+    assert_eq!(
+        saved,
+        Some(Effect::Save {
+            file,
+            name,
+            value: Secret(value)
+        })
+    );
 }
 
 fn reveal(driver: &mut Driver) {
@@ -333,7 +377,7 @@ fn reveal(driver: &mut Driver) {
         file,
         name: name.clone(),
     };
-    assert!(effect == Some(wanted));
+    assert_eq!(effect, Some(wanted));
     assert!(!driver.screen().contains("top secret"));
     let value = Zeroizing::new("top secret \u{1b}[31m".to_owned());
     driver.receive(Msg::Revealed(Revealed { name, value }));
@@ -417,7 +461,7 @@ fn a_person_answers_a_question() {
         driver.wait(Duration::from_secs(1));
         let effect = driver.keys(&key.to_string());
         let id = "k3f9a".to_owned();
-        assert!(effect == Some(Effect::Answer { id, decision }), "{key}");
+        assert_eq!(effect, Some(Effect::Answer { id, decision }), "{key}");
         assert!(!driver.screen().contains("refund.js"));
     }
 }
@@ -481,16 +525,22 @@ fn the_mouse_selects_and_opens() {
         driver.screen();
         effect
     };
-    let at = driver.screen().lines().next().unwrap().find("Agents").unwrap();
+    let at = driver
+        .screen()
+        .lines()
+        .next()
+        .unwrap()
+        .find("Agents")
+        .unwrap();
     click(&mut driver, u16::try_from(at).unwrap(), 0);
-    assert!(driver.app.tab == Tab::Agents);
+    assert_eq!(driver.app.tab, Tab::Agents);
     driver.keys("1");
     driver.screen();
     // The second problem, then again.
     assert_eq!(click(&mut driver, 40, 4), None);
-    assert!(driver.app.tab == Tab::Home);
+    assert_eq!(driver.app.tab, Tab::Home);
     click(&mut driver, 40, 4);
-    assert!(driver.app.tab == Tab::Variables);
+    assert_eq!(driver.app.tab, Tab::Variables);
 }
 
 #[test]
@@ -499,14 +549,14 @@ fn the_palette_finds_variables_and_commands() {
     driver.keys(":dburl");
     assert!(driver.screen().contains("DATABASE_URL"));
     driver.press(KeyCode::Enter);
-    assert!(driver.app.tab == Tab::Variables);
+    assert_eq!(driver.app.tab, Tab::Variables);
     assert!(driver.screen().contains("› DATABASE_URL"));
     driver.control('k');
     driver.keys("guard");
     let effect = driver.press(KeyCode::Enter);
     let words = ["guard", "install"].map(str::to_owned).to_vec();
     let folder = String::new();
-    assert!(effect == Some(Effect::Run { words, folder }));
+    assert_eq!(effect, Some(Effect::Run { words, folder }));
 }
 
 #[test]

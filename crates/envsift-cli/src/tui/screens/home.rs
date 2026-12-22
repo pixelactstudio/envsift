@@ -1,13 +1,13 @@
 //! Home: the apps of the repository, how they are doing, and what needs attention.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::Rect;
+use ratatui_core::layout::Rect;
+use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 
 use super::step_for;
 use crate::tui::app::{Action, View};
 use crate::tui::look::{Canvas, List, ListId, Rows, ends};
 use crate::tui::project::{Cell, Filter, Fix, Problem, Project};
-use crate::ui::{Text, Tone, accent, bad, dim, good, info, mark, plural, strong};
+use crate::ui::{Text, Tone, accent, bad, dim, good, info, mark, plural, strong, warn};
 
 /// Columns of the list of apps.
 const APPS: u16 = 28;
@@ -197,10 +197,14 @@ impl Home {
                 dim(label)
             };
             let what = mark(problem.tone()) + " " + strong(&problem.what);
-            vec![
-                ends(&what, label, width),
-                dim(format!("  {}", problem.why)).shorten(width),
-            ]
+            let why = dim(format!("  {}", problem.why));
+            // A long path keeps its file name.
+            let why = if problem.why.contains('/') {
+                why.shorten_path(width)
+            } else {
+                why.shorten(width)
+            };
+            vec![ends(&what, label, width), why]
         };
         let rows = Rows {
             count: problems.len(),
@@ -225,7 +229,7 @@ fn health(view: &View<'_>, agents: &Text) -> Vec<Text> {
     let (mut total, mut missing, mut set) = (0, 0, 0);
     for variable in variables {
         total += 1;
-        let apps = variable.apps.keys().filter(|app| is_here(*app));
+        let apps = variable.apps.keys().filter(|app| is_here(app));
         let cells: Vec<Cell<'_>> = apps.map(|app| variable.cell(*app)).collect();
         if cells.contains(&Cell::Missing) {
             missing += 1;
@@ -237,7 +241,13 @@ fn health(view: &View<'_>, agents: &Text) -> Vec<Text> {
         Some(app) => app.files.len(),
         None => project.env_files,
     };
-    let state = if missing > 0 {
+    let is_new = match view.app {
+        Some(app) => project.is_app_new(app),
+        None => project.is_new,
+    };
+    let state = if is_new {
+        warn("not set up yet")
+    } else if missing > 0 {
         bad(format!("{missing} missing"))
     } else if project.files_scanned.is_none() {
         dim("checking the code")
@@ -249,7 +259,10 @@ fn health(view: &View<'_>, agents: &Text) -> Vec<Text> {
     let row = |label: &str, value: Text| dim(format!("{label:<8}")) + value;
     vec![
         Text::new(),
-        row("Names", strong(total.to_string()) + dim(format!("  {set} set"))),
+        row(
+            "Names",
+            strong(total.to_string()) + dim(format!("  {set} set")),
+        ),
         row("State", state),
         row("Files", Text::from(plural(files, "env file"))),
         row("Agents", agents.clone()),

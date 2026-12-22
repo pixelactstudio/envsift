@@ -35,8 +35,9 @@ nix = { version = "0.30", default-features = false, features = [
   "process",
   "signal",
 ] }
-ratatui = { version = "0.30", default-features = false, features = [
-  "crossterm",
+ratatui-core = { version = "0.1", features = ["std"] }
+ratatui-crossterm = { version = "0.1", default-features = false, features = [
+  "crossterm_0_29",
 ] }
 regex = "1.10"
 serde = { version = "1", features = ["derive"] }

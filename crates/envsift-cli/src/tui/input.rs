@@ -1,7 +1,7 @@
 //! One line of typed text. What is typed can be a secret, so it is wiped from memory and can be
 //! shown as dots.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::Zeroizing;
 
 use crate::ui::{Text, strong};
@@ -49,7 +49,10 @@ impl Input {
     pub fn insert(&mut self, text: &str) {
         let text = text.trim_end_matches(['\r', '\n']);
         let room = MAX_CHARS.saturating_sub(self.text.chars().count());
-        let end = text.char_indices().nth(room).map_or(text.len(), |(at, _)| at);
+        let end = text
+            .char_indices()
+            .nth(room)
+            .map_or(text.len(), |(at, _)| at);
         // Terminals send a carriage return for a pasted line break.
         let text = Zeroizing::new(text[..end].replace("\r\n", "\n").replace('\r', "\n"));
         let at = self.byte(self.cursor);
@@ -198,7 +201,10 @@ mod tests {
         let mut input = input("");
         input.insert("-----BEGIN-----\r\nabc\r-----END-----\r\n");
         assert_eq!(input.text(), "-----BEGIN-----\nabc\n-----END-----");
-        assert_eq!(shown(&input, 80, false).0, "-----BEGIN-----⏎abc⏎-----END-----");
+        assert_eq!(
+            shown(&input, 80, false).0,
+            "-----BEGIN-----⏎abc⏎-----END-----"
+        );
     }
 
     #[test]

@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Rect;
+use ratatui_core::layout::Rect;
+use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use zeroize::Zeroizing;
 
 use super::app::{Action, Effect, Secret, Tab};
@@ -50,7 +50,11 @@ impl Overlay {
 
     /// Every command and every variable.
     pub fn palette(project: &Arc<Project>) -> Self {
-        Self::Picker(Picker::new("Do or find", commands(), Some(Arc::clone(project))))
+        Self::Picker(Picker::new(
+            "Do or find",
+            commands(),
+            Some(Arc::clone(project)),
+        ))
     }
 
     /// Which app to look at.
@@ -137,9 +141,7 @@ fn popup_width(canvas: &Canvas<'_, '_>) -> (u16, usize) {
 }
 
 fn keys(keys: &[(&str, &str)]) -> Text {
-    let parts = keys
-        .iter()
-        .map(|(key, what)| strong(key) + " " + dim(what));
+    let parts = keys.iter().map(|(key, what)| strong(key) + " " + dim(what));
     Text::join(parts, "   ")
 }
 
@@ -199,7 +201,11 @@ impl Edit {
         targets.sort_by_key(|target| (Some(&target.file) != source.as_ref(), target.tracked));
         if targets.iter().all(|target| target.tracked) {
             let dir = info.map(|app| app.dir.as_str()).unwrap_or_default();
-            let file = if targets.is_empty() { ".env" } else { ".env.local" };
+            let file = if targets.is_empty() {
+                ".env"
+            } else {
+                ".env.local"
+            };
             targets.push(Target {
                 file: if dir.is_empty() {
                     file.to_owned()
@@ -368,7 +374,11 @@ impl Document {
         let title = Text::from("Add ") + strong(plural(self.names.len(), "name"));
         let note = dim(&self.file);
         let area = canvas.popup(width, shown + 6, &title, &note);
-        canvas.text(area, 0, &dim("Names only. Fill in a safe example or a comment later."));
+        canvas.text(
+            area,
+            0,
+            &dim("Names only. Fill in a safe example or a comment later."),
+        );
         let list = Rect {
             y: area.y + 2,
             height: shown,
@@ -417,7 +427,11 @@ impl SendTo {
         let (width, _) = popup_width(canvas);
         let title = Text::from("Send ") + strong(&self.file);
         let area = canvas.popup(width, 8, &title, &Text::new());
-        canvas.text(area, 0, &dim("It is encrypted to the SSH keys on their GitHub profile."));
+        canvas.text(
+            area,
+            0,
+            &dim("It is encrypted to the SSH keys on their GitHub profile."),
+        );
         let mut field = area;
         field.y += 2;
         field.height = 1;
@@ -594,24 +608,52 @@ fn commands() -> Vec<Item> {
         Item::new("Agents", "3", Action::Open(Tab::Agents)),
         Item::new("Look at one app", "a", Action::PickApp),
         Item::new("Show missing variables", "", list(Filter::Missing)),
-        Item::new("Show variables not in the example", "", list(Filter::Undocumented)),
+        Item::new(
+            "Show variables not in the example",
+            "",
+            list(Filter::Undocumented),
+        ),
         Item::new("Show variables nothing reads", "", list(Filter::Unused)),
         Item::new("Show secrets", "", list(Filter::Secrets)),
-        Item::new("Read the project again", "R", Action::Effect(Effect::Refresh)),
+        Item::new(
+            "Read the project again",
+            "R",
+            Action::Effect(Effect::Refresh),
+        ),
         Item::new("Set up the env file", "envsift setup", run(&["setup"])),
-        Item::new("Set up AI agents", "envsift agent init", run(&["agent", "init"])),
-        Item::new("Review the agent policy", "envsift agent trust", run(&["agent", "trust"])),
+        Item::new(
+            "Set up AI agents",
+            "envsift agent init",
+            run(&["agent", "init"]),
+        ),
+        Item::new(
+            "Review the agent policy",
+            "envsift agent trust",
+            run(&["agent", "trust"]),
+        ),
         Item::new(
             "Take back what agents may use",
             "envsift agent revoke",
             Action::Effect(Effect::Revoke),
         ),
         Item::new("Check this branch", "envsift check", run(&["check"])),
-        Item::new("Compare with hosting platforms", "envsift drift", run(&["drift"])),
+        Item::new(
+            "Compare with hosting platforms",
+            "envsift drift",
+            run(&["drift"]),
+        ),
         Item::new("Open the report", "envsift report", run(&["report"])),
         Item::new("Find leaked secrets", "envsift exposed", run(&["exposed"])),
-        Item::new("Block secrets in commits", "envsift guard", run(&["guard", "install"])),
-        Item::new("Recover from a committed file", "envsift panic", run(&["panic"])),
+        Item::new(
+            "Block secrets in commits",
+            "envsift guard",
+            run(&["guard", "install"]),
+        ),
+        Item::new(
+            "Recover from a committed file",
+            "envsift panic",
+            run(&["panic"]),
+        ),
         Item::new("Show my key", "envsift key", run(&["key"])),
         Item::new("Quit", "q", Action::Effect(Effect::Quit)),
     ]

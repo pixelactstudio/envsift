@@ -159,7 +159,10 @@ fn project() -> (Project, String) {
     let token = secret("token", 32);
     project.write(".env", &format!("API_TOKEN={token}\nPORT=3000\n"));
     project.write(".env.example", "API_TOKEN=\n");
-    project.write("src/app.js", "start(process.env.API_TOKEN, process.env.PORT)\n");
+    project.write(
+        "src/app.js",
+        "start(process.env.API_TOKEN, process.env.PORT)\n",
+    );
     (project, token)
 }
 

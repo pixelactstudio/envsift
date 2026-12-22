@@ -5,7 +5,7 @@ pub mod agents;
 pub mod home;
 pub mod variables;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::look::Step;
 

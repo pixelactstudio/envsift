@@ -33,7 +33,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use envsift_core::envfiles::is_env_file_name;
-use ratatui::crossterm::event;
+use ratatui_crossterm::crossterm::event;
 
 pub use self::terminal::is_usable;
 
@@ -90,7 +90,10 @@ fn name_of(root: &Path) -> String {
     // The repository, when envsift was started in a folder of it.
     let repository = root.ancestors().find(|folder| folder.join(".git").exists());
     let folder = repository.unwrap_or(&root).file_name();
-    folder.unwrap_or(root.as_os_str()).to_string_lossy().into_owned()
+    folder
+        .unwrap_or(root.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// One run of the app.
@@ -242,7 +245,9 @@ type Stamp = (PathBuf, Option<SystemTime>, u64);
 
 /// The env files in these folders as they are now.
 fn stamps(folders: &BTreeSet<PathBuf>) -> Vec<Stamp> {
-    let files = folders.iter().filter_map(|folder| fs::read_dir(folder).ok());
+    let files = folders
+        .iter()
+        .filter_map(|folder| fs::read_dir(folder).ok());
     let files = files.flatten().filter_map(Result::ok);
     let files = files.filter(|file| {
         let name = file.file_name();

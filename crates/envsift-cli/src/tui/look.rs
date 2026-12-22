@@ -1,11 +1,10 @@
 //! The look of the app: [`ui`](crate::ui) text on a ratatui screen, panels and lists.
 
 use anstyle::{AnsiColor, Color as Shade, Effects};
-use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear};
+use ratatui_core::layout::{Margin, Position, Rect};
+use ratatui_core::style::{Color, Modifier, Style};
+use ratatui_core::terminal::Frame;
+use ratatui_core::text::{Line, Span};
 
 use crate::ui::{self, Text, Theme, Tone};
 
@@ -184,11 +183,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
         let mut border = self.look.style(border);
         // Bold lines look broken in many fonts.
         border = border.remove_modifier(Modifier::BOLD);
-        let block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(border);
-        let inner = block.inner(area);
-        self.frame.render_widget(block, area);
+        self.border(area, border);
         let room = usize::from(area.width).saturating_sub(6);
         if area.height > 0 && room > 0 {
             let top = Rect {
@@ -206,11 +201,23 @@ impl<'a, 'b> Canvas<'a, 'b> {
                 self.text_right(top, 0, &(Text::from(" ") + note.clone() + " "));
             }
         }
-        Rect {
-            x: inner.x + 1,
-            width: inner.width.saturating_sub(2),
-            ..inner
+        area.inner(Margin::new(2, 1))
+    }
+
+    /// Lines with round corners along the edge of `area`.
+    fn border(&mut self, area: Rect, style: Style) {
+        if area.width < 2 || area.height < 2 {
+            return;
         }
+        let line = "─".repeat(usize::from(area.width - 2));
+        let (right, bottom) = (area.right() - 1, area.bottom() - 1);
+        let buffer = self.frame.buffer_mut();
+        buffer.set_string(area.x, area.y, format!("╭{line}╮"), style);
+        for row in area.y + 1..bottom {
+            buffer.set_string(area.x, row, "│", style);
+            buffer.set_string(right, row, "│", style);
+        }
+        buffer.set_string(area.x, bottom, format!("╰{line}╯"), style);
     }
 
     /// A box on top of everything else, in the middle of the screen.
@@ -224,7 +231,12 @@ impl<'a, 'b> Canvas<'a, 'b> {
             width,
             height,
         };
-        self.frame.render_widget(Clear, area);
+        let buffer = self.frame.buffer_mut();
+        for position in area.positions() {
+            if let Some(cell) = buffer.cell_mut(position) {
+                cell.reset();
+            }
+        }
         self.panel(area, title, note, true)
     }
 
@@ -240,8 +252,8 @@ impl<'a, 'b> Canvas<'a, 'b> {
         list.fit(area.height, rows);
         let height = usize::from(rows.height.max(1));
         let shown = usize::from(area.height) / height;
-        let last = (list.top + shown).min(rows.count);
-        for (place, row) in (list.top..last).enumerate() {
+        let end = (list.top + shown).min(rows.count);
+        for (place, row) in (list.top..end).enumerate() {
             let y = cells(place * height);
             let lines = (rows.draw)(row, usize::from(area.width).saturating_sub(2));
             for (line, text) in lines.iter().take(height).enumerate() {

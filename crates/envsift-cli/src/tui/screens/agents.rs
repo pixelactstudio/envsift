@@ -9,8 +9,8 @@
 use std::time::{Duration, Instant};
 
 use envsift_core::time::now_unix;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::Rect;
+use ratatui_core::layout::Rect;
+use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 
 use super::step_for;
 use crate::broker::approvals::{Decision, Event, Request};
@@ -319,7 +319,10 @@ impl Agents {
         self.is_read |= self.top + shown >= lines.len();
         canvas.lines(body, &lines[self.top..]);
         canvas.scrollbar(body, self.top, shown, lines.len());
-        let grants = self.waiting.first().map(|it| it.question.grants.join(" and "));
+        let grants = self
+            .waiting
+            .first()
+            .map(|it| it.question.grants.join(" and "));
         let hints = if !is_focused {
             dim("Click into this window to answer.")
         } else if self.is_read {
@@ -455,7 +458,10 @@ fn details(entry: &Entry, width: usize) -> Vec<Text> {
     pairs.row("By", Text::from(who) + dim(format!("  {why}")));
     let count = plural(entry.variables.len(), "variable");
     let names = entry.variables.join(" ");
-    pairs.row("Gave", strong(&entry.env) + dim(format!("  {count}: {names}")));
+    pairs.row(
+        "Gave",
+        strong(&entry.env) + dim(format!("  {count}: {names}")),
+    );
     pairs.row("In", dim(&entry.project));
     pairs.lines(width)
 }

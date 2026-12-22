@@ -5,15 +5,15 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ratatui::Frame;
-use ratatui::crossterm::event::{
+use ratatui_core::layout::{Position, Rect};
+use ratatui_core::terminal::Frame;
+use ratatui_crossterm::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::{Position, Rect};
 use zeroize::Zeroizing;
 
 use super::look::{Canvas, Hit, ListId, Look, cells, ends};
-use super::overlay::{Edit, Overlay, Outcome};
+use super::overlay::{Edit, Outcome, Overlay};
 use super::project::{Fix, Project};
 use super::screens::agents::{Agents, News};
 use super::screens::home::Home;
@@ -76,11 +76,20 @@ pub enum Effect {
     /// Read the repository again.
     Refresh,
     /// Read a value from a file, to show it for a moment.
-    Reveal { file: String, name: String },
+    Reveal {
+        file: String,
+        name: String,
+    },
     /// Read a value from a file, to edit it.
-    Load { file: String, name: String },
+    Load {
+        file: String,
+        name: String,
+    },
     /// Make a random value.
-    Propose { name: String, example: Option<String> },
+    Propose {
+        name: String,
+        example: Option<String>,
+    },
     /// Write a value to a file.
     Save {
         file: String,
@@ -88,20 +97,34 @@ pub enum Effect {
         value: Secret,
     },
     /// Add names without a value to a template.
-    Document { file: String, names: Vec<String> },
+    Document {
+        file: String,
+        names: Vec<String>,
+    },
     /// Add a file to `.gitignore`.
-    Ignore { file: String },
+    Ignore {
+        file: String,
+    },
     /// Open a file in the editor.
-    Edit { file: String, line: usize },
+    Edit {
+        file: String,
+        line: usize,
+    },
     /// Put text on the clipboard.
     Copy(String),
     /// Open a web page.
     Browse(String),
     /// Run an envsift command in the terminal, outside of the app. The folder is relative to the
     /// root.
-    Run { words: Vec<String>, folder: String },
+    Run {
+        words: Vec<String>,
+        folder: String,
+    },
     /// Answer a command that waits.
-    Answer { id: String, decision: Decision },
+    Answer {
+        id: String,
+        decision: Decision,
+    },
     /// Take back every grant of this project.
     Revoke,
     /// Go into the background, like Ctrl-Z.
@@ -121,11 +144,19 @@ pub enum Action {
     /// Ask which app to look at.
     PickApp,
     /// Ask for a value.
-    Set { name: String, app: Option<usize> },
+    Set {
+        name: String,
+        app: Option<usize>,
+    },
     /// Ask to save a random value.
-    Generate { name: String, app: Option<usize> },
+    Generate {
+        name: String,
+        app: Option<usize>,
+    },
     /// Ask who gets an env file.
-    Send { file: String },
+    Send {
+        file: String,
+    },
     /// Run an envsift command.
     Run(&'static [&'static str]),
     /// Say something at the bottom.
@@ -144,9 +175,15 @@ pub enum Msg {
     Reading,
     Revealed(Revealed),
     /// The value to start editing with.
-    Loaded { name: String, value: Zeroizing<String> },
+    Loaded {
+        name: String,
+        value: Zeroizing<String>,
+    },
     /// A random value.
-    Proposed { name: String, value: Zeroizing<String> },
+    Proposed {
+        name: String,
+        value: Zeroizing<String>,
+    },
     /// An effect ended. The message is for the bottom line, and `true` reads the files again.
     Done(Result<(String, bool), CliError>),
     /// From the agents' queue and log.
@@ -159,7 +196,6 @@ pub struct View<'a> {
     pub project: &'a Project,
     /// The app to look at. `None` means all of them.
     pub app: Option<usize>,
-    pub now: Instant,
     /// Whether the code is still being read.
     pub is_reading: bool,
 }
@@ -179,7 +215,8 @@ pub struct App {
     project: Arc<Project>,
     /// Whether anything was read yet.
     has_project: bool,
-    app: Option<usize>,
+    /// The app to look at. `None` means all of them.
+    focus: Option<usize>,
     is_reading: bool,
     home: Home,
     pub variables: Variables,
@@ -203,7 +240,7 @@ impl App {
             tab: Tab::Home,
             project: Arc::default(),
             has_project: false,
-            app: None,
+            focus: None,
             is_reading: true,
             home: Home::default(),
             variables: Variables::default(),
@@ -336,8 +373,8 @@ impl App {
 
     fn take_project(&mut self, project: Arc<Project>) {
         // Positions change when an app comes or goes, folders do not.
-        self.app = if self.has_project {
-            self.app.and_then(|app| {
+        self.focus = if self.has_project {
+            self.focus.and_then(|app| {
                 let dir = &self.project.apps[app].dir;
                 project.apps.iter().position(|it| it.dir == *dir)
             })
@@ -354,8 +391,7 @@ impl App {
     fn view<'a>(&self, project: &'a Project) -> View<'a> {
         View {
             project,
-            app: self.app,
-            now: self.now,
+            app: self.focus,
             is_reading: self.is_reading,
         }
     }
@@ -485,7 +521,7 @@ impl App {
             }
             Action::Fix(fix) => self.fix(fix),
             Action::Choose(app) => {
-                self.app = app;
+                self.focus = app;
                 self.refresh_list();
                 None
             }
@@ -533,12 +569,19 @@ impl App {
             }
             Fix::Ignore { file } => Some(Effect::Ignore { file }),
             Fix::Run(words) => Some(self.run(words)),
+            Fix::SetUp { app } => {
+                let app = app.and_then(|app| self.project.apps.get(app));
+                Some(Effect::Run {
+                    words: vec!["setup".to_owned()],
+                    folder: app.map(|app| app.dir.clone()).unwrap_or_default(),
+                })
+            }
         }
     }
 
     /// `setup` is about one app; the other commands look at the whole repository.
     fn run(&self, words: &[&str]) -> Effect {
-        let app = self.app.filter(|_| words.first() == Some(&"setup"));
+        let app = self.focus.filter(|_| words.first() == Some(&"setup"));
         let app = app.and_then(|app| self.project.apps.get(app));
         Effect::Run {
             words: words.iter().map(|word| (*word).to_owned()).collect(),
@@ -548,7 +591,7 @@ impl App {
 
     /// Opens the editor for one value: the current one, an empty line or a random value.
     fn edit(&mut self, name: String, app: Option<usize>, random: bool) -> Option<Effect> {
-        let edit = Edit::new(&self.project, name, app.or(self.app));
+        let edit = Edit::new(&self.project, name, app.or(self.focus));
         let effect = if random {
             edit.wants_random()
         } else {
@@ -628,7 +671,9 @@ impl App {
         match self.tab {
             Tab::Home => self.home.draw(&mut canvas, body, &view, &agents),
             Tab::Variables => self.variables.draw(&mut canvas, body, &view),
-            Tab::Agents => self.agents.draw(&mut canvas, body, self.now, self.is_focused),
+            Tab::Agents => self
+                .agents
+                .draw(&mut canvas, body, self.now, self.is_focused),
         }
         self.draw_bottom(&mut canvas, bottom);
         if let Some(overlay) = &mut self.overlay {

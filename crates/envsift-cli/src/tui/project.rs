@@ -9,45 +9,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, in_git_repo};
-use envsift_core::findings::{self, Finding, FindingInput, FindingKind, is_builtin, is_secret_like};
-use envsift_core::needs::{self, Need};
+use envsift_core::findings::{self, Finding, FindingInput, FindingKind, is_secret_like};
+use envsift_core::inventory::Inventory;
+pub use envsift_core::inventory::Place;
 use envsift_core::rules::{Severity, known_var, rules};
-use envsift_core::scanner::{ScanOptions, ScanResult, Scope, Usage, UsageContext, scan};
+use envsift_core::scanner::{ScanOptions, ScanResult, Scope, UsageContext, scan};
 use envsift_core::shape::{Shape, shape};
 use envsift_core::time::now_unix;
-use envsift_core::turbo::Turbo;
 use envsift_core::workspace::{App, Workspace};
 
+use crate::commands::project::{self, inventory_error};
+use crate::commands::scan::{Scan, ScanArgs, Status, collect};
+use crate::config::process_env;
 use crate::error::CliError;
 use crate::ui::{Tone, plural};
-
-/// Languages whose files configure or start things. A name in them does not have to be set.
-const CONFIG_LANGUAGES: &[&str] = &[
-    "compose",
-    "dockerfile",
-    "kubernetes",
-    "shell",
-    "toml",
-    "vercel",
-];
-
-/// A place in a file of the repository.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Place {
-    /// Path relative to the root.
-    pub file: String,
-    /// 1-based line.
-    pub line: usize,
-}
-
-impl Place {
-    fn new(file: &str, line: usize) -> Self {
-        Self {
-            file: file.to_owned(),
-            line,
-        }
-    }
-}
 
 /// A repository as the screens show it.
 #[derive(Debug, Clone, Default)]
@@ -65,12 +40,33 @@ pub struct Project {
     pub env_files: usize,
     /// Files with code, `None` while they are not read yet.
     pub files_scanned: Option<usize>,
-    /// Files that could not be read.
-    pub unreadable: usize,
+    /// Whether nothing has a value yet although the code reads variables, as in a fresh clone.
+    pub is_new: bool,
     /// Whether turbo runs the packages.
     pub has_turbo: bool,
     /// Folders where an env file can appear, change or go away.
     pub folders: BTreeSet<PathBuf>,
+}
+
+impl Project {
+    /// Whether an app has no env file although it needs values.
+    pub fn is_app_new(&self, app: usize) -> bool {
+        let Some(info) = self.apps.get(app) else {
+            return false;
+        };
+        let has_example = || {
+            let example = info.example.as_ref();
+            example.is_some_and(|it| it.rsplit_once('/').map_or("", |(dir, _)| dir) == info.dir)
+        };
+        let mut variables = self.variables.iter();
+        info.is_app
+            && info.files.is_empty()
+            && if has_example() {
+                variables.any(|it| it.is_open(app))
+            } else {
+                variables.any(|it| it.cell(app) == Cell::Missing)
+            }
+    }
 }
 
 /// One app.
@@ -121,6 +117,12 @@ pub struct Variable {
     pub documented_in: Vec<Place>,
     /// Where the code stops without it.
     pub needed_by: Option<Place>,
+    /// Who sets it when no env file does: the system, a platform or the shell.
+    pub elsewhere: Option<&'static str>,
+    /// Whether the templates list it for the apps that read it, or do not have to.
+    pub is_documented: bool,
+    /// Whether an env file or a template has it, but nothing in the repository reads it.
+    pub is_unused: bool,
     pub about: Option<About>,
 }
 
@@ -178,6 +180,8 @@ pub enum Cell<'a> {
     Set(&'a Value),
     /// It has an empty value.
     Empty,
+    /// No env file sets it, but something else does.
+    Elsewhere,
     /// Code reads it, nothing sets it, and nothing says that this is a problem.
     Unset,
     /// The app does not start without it.
@@ -193,9 +197,16 @@ impl Variable {
         match &in_app.value {
             Some(value) if value.shape.length == 0 => Cell::Empty,
             Some(value) => Cell::Set(value),
+            None if self.elsewhere.is_some() => Cell::Elsewhere,
             None if in_app.read == Read::Own && self.needed_by.is_some() => Cell::Missing,
             None => Cell::Unset,
         }
+    }
+
+    /// Whether the app's own code reads it and nothing sets it.
+    fn is_open(&self, app: usize) -> bool {
+        let reads = self.apps.get(&app).is_some_and(|it| it.read == Read::Own);
+        reads && matches!(self.cell(app), Cell::Unset | Cell::Missing)
     }
 
     /// Whether an app does not start without it.
@@ -203,15 +214,6 @@ impl Variable {
         self.apps.keys().any(|app| self.cell(*app) == Cell::Missing)
     }
 
-    /// Whether a value is set that no code reads.
-    pub fn is_unused(&self) -> bool {
-        self.scope.is_none() && !self.set_in.is_empty() && !is_builtin(&self.name)
-    }
-
-    /// Whether code reads it that no template lists it for.
-    pub fn is_undocumented(&self) -> bool {
-        self.scope == Some(Scope::App) && self.documented_in.is_empty() && !is_builtin(&self.name)
-    }
 }
 
 /// Something that needs attention.
@@ -251,6 +253,8 @@ pub enum Fix {
     List(Filter),
     /// Open a file in the editor.
     Edit(Place),
+    /// Set up the env file of an app, or of the apps that the person picks.
+    SetUp { app: Option<usize> },
     /// Add names to a template.
     Document { file: String, names: Vec<String> },
     /// Add a file to `.gitignore`.
@@ -268,6 +272,7 @@ impl Fix {
             Self::Look { .. } => "look",
             Self::List(_) => "list",
             Self::Edit(_) => "open",
+            Self::SetUp { .. } => "set up",
             Self::Document { .. } => "add",
             Self::Ignore { .. } => "ignore",
             Self::Run(_) => "run",
@@ -282,7 +287,7 @@ pub enum Filter {
     All,
     /// An app does not start without it.
     Missing,
-    /// Set, but nothing reads it.
+    /// Nothing reads it.
     Unused,
     /// No template lists it.
     Undocumented,
@@ -315,8 +320,8 @@ impl Filter {
         match self {
             Self::All => true,
             Self::Missing => variable.is_missing(),
-            Self::Unused => variable.is_unused(),
-            Self::Undocumented => variable.is_undocumented(),
+            Self::Unused => variable.is_unused,
+            Self::Undocumented => !variable.is_documented,
             Self::Secrets => variable.secret,
         }
     }
@@ -325,52 +330,47 @@ impl Filter {
 /// Reads the repository around `start`. `report` gets a project after each step that finds
 /// something new, and stops the work by returning `false`.
 pub fn read(start: &Path, report: &dyn Fn(Project) -> bool) -> Result<(), CliError> {
-    let workspace =
-        Workspace::discover(start).map_err(|error| CliError::Usage(error.to_string()))?;
-    if !report(build(&workspace, start, None, &BTreeMap::new())) {
+    let workspace = Workspace::discover(start).map_err(|error| inventory_error(error.into()))?;
+    let files = Inventory::new(workspace, ScanResult::default());
+    let files = project::Project::whole(files);
+    if !report(build(&files, start, None)) {
         return Ok(());
     }
-    let scanned = scan(&workspace.root, &ScanOptions::default())
-        .map_err(|error| CliError::Usage(error.to_string()))?;
-    let code = Code {
-        turbo: Turbo::read(&workspace),
-        scanned,
+
+    let workspace = files.inventory.workspace;
+    let scanned = scan(&workspace.root, &ScanOptions::default());
+    let scanned = scanned.map_err(|error| inventory_error(error.into()))?;
+    let repository = project::Project::whole(Inventory::new(workspace, scanned));
+    let args = ScanArgs {
+        all: true,
+        ..ScanArgs::default()
     };
-    let project = build(&workspace, start, Some(&code), &BTreeMap::new());
-    let open = without_value(&project);
-    if !report(project) || open.is_empty() {
+    let mut code = Code {
+        scan: collect(&repository, &args, &|name| process_env(name).is_some()),
+        unread: BTreeSet::new(),
+    };
+    if !report(build(&repository, start, Some(&code))) {
         return Ok(());
     }
-    let mut needs = needs::find(&workspace.root, &code.scanned.usages, &open, &[]);
-    needs.retain(|_, need| need.required);
-    if !needs.is_empty() {
-        report(build(&workspace, start, Some(&code), &needs));
+
+    let unread = repository.inventory.unread();
+    code.unread = unread.into_keys().map(str::to_owned).collect();
+    if !code.unread.is_empty() {
+        report(build(&repository, start, Some(&code)));
     }
     Ok(())
 }
 
 /// What the code says.
 struct Code {
-    scanned: ScanResult,
-    turbo: Option<Turbo>,
+    scan: Scan,
+    /// Names that nothing in the repository reads.
+    unread: BTreeSet<String>,
 }
 
-/// Names that an app's own code reads and that have no value there.
-fn without_value(project: &Project) -> BTreeSet<String> {
-    let variables = project.variables.iter();
-    let open = variables.filter(|variable| {
-        let mut apps = variable.apps.values();
-        apps.any(|app| app.read == Read::Own && app.value.is_none())
-    });
-    open.map(|variable| variable.name.clone()).collect()
-}
-
-fn build(
-    workspace: &Workspace,
-    start: &Path,
-    code: Option<&Code>,
-    needs: &BTreeMap<String, Need>,
-) -> Project {
+fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Project {
+    let inventory = &repository.inventory;
+    let workspace = &inventory.workspace;
     let mut variables = Variables::default();
     for file in workspace.env_files.iter().filter(|file| !file.is_link()) {
         variables.add_file(file);
@@ -379,15 +379,8 @@ fn build(
         variables.add_values(workspace, position, app);
     }
     if let Some(code) = code {
-        variables.add_uses(workspace, &code.scanned.usages);
-        if let Some(turbo) = &code.turbo {
-            variables.add_turbo(workspace, turbo);
-        }
-    }
-    for (name, need) in needs {
-        if let Some(variable) = variables.0.get_mut(name) {
-            variable.needed_by = Some(Place::new(&need.file, need.line));
-        }
+        variables.add_code(workspace, code);
+        variables.add_turbo(inventory);
     }
 
     let apps = workspace.apps.iter().map(|app| describe(workspace, app));
@@ -404,13 +397,14 @@ fn build(
         variables: variables.0.into_values().collect(),
         problems: Vec::new(),
         env_files: real_files.count(),
-        files_scanned: code.map(|code| code.scanned.files_scanned),
-        unreadable: code.map_or(0, |code| code.scanned.unreadable.len()),
-        has_turbo: code.is_some_and(|code| code.turbo.is_some()),
+        files_scanned: code.map(|_| inventory.files_scanned),
+        is_new: false,
+        has_turbo: code.is_some() && inventory.turbo.is_some(),
         folders: folders(workspace),
     };
-    let usages = code.map(|code| code.scanned.usages.as_slice());
-    project.problems = problems(workspace, &project, usages.unwrap_or_default());
+    let is_open = |app| project.variables.iter().any(|it| it.is_open(app));
+    project.is_new = project.env_files == 0 && (0..project.apps.len()).any(is_open);
+    project.problems = problems(inventory, &project);
     project
 }
 
@@ -471,6 +465,9 @@ impl Variables {
             set_in: Vec::new(),
             documented_in: Vec::new(),
             needed_by: None,
+            elsewhere: None,
+            is_documented: true,
+            is_unused: false,
             about: known_var(name).map(|known| About {
                 description: known.description.clone(),
                 url: known.docs_url.clone(),
@@ -480,7 +477,7 @@ impl Variables {
 
     fn add_file(&mut self, file: &EnvFile) {
         for entry in file.document.unique_entries() {
-            let place = Place::new(&file.path, entry.line);
+            let place = place(&file.path, entry.line);
             let variable = self.get(&entry.key);
             if file.is_example() {
                 variable.documented_in.push(place);
@@ -498,7 +495,7 @@ impl Variables {
             let in_app = self.get(&entry.key).apps.entry(position).or_default();
             in_app.value = Some(Value {
                 shape: shape(&entry.key, &entry.value),
-                place: Place::new(
+                place: place(
                     found.file.link_to.as_ref().unwrap_or(&found.file.path),
                     entry.line,
                 ),
@@ -507,98 +504,138 @@ impl Variables {
         }
     }
 
-    fn add_uses(&mut self, workspace: &Workspace, usages: &[Usage]) {
-        let runs_in = runs_in(workspace);
-        for usage in usages {
-            let variable = self.get(&usage.variable);
-            let scope = usage.scope();
-            variable.scope = Some(variable.scope.map_or(scope, |known| known.min(scope)));
-            variable.uses.push(Use {
-                place: Place::new(&usage.file, usage.line),
-                scope,
+    fn add_code(&mut self, workspace: &Workspace, code: &Code) {
+        let positions = workspace.apps.iter().enumerate();
+        let positions: BTreeMap<&str, usize> = positions
+            .map(|(position, app)| (project::label(app), position))
+            .collect();
+        for found in &code.scan.variables {
+            let variable = self.get(&found.name);
+            variable.scope = found.scope;
+            let uses = found.usages.iter().map(|usage| Use {
+                place: place(&usage.file, usage.line),
+                scope: usage.scope(),
                 context: usage.context,
             });
-            let is_config = CONFIG_LANGUAGES.contains(&usage.language.as_str());
-            if scope != Scope::App || is_config {
+            variable.uses = uses.collect();
+            variable.needed_by.clone_from(&found.needed_by);
+            let shell = found.in_shell.then_some("your shell");
+            variable.elsewhere = found.set_by.or(shell);
+            variable.is_documented = found.documented || found.scope != Some(Scope::App);
+            // Only configuration files have it, and a name in them does not have to be set.
+            if found.status == Status::Unset {
                 continue;
             }
-            let Some(package) = workspace.app_for_path(&usage.file) else {
-                continue;
-            };
-            for &app in runs_in.get(package.dir.as_str()).into_iter().flatten() {
-                let read = if workspace.apps[app].dir == package.dir {
-                    Read::Own
-                } else {
-                    Read::Shared
-                };
-                let known = &mut variable.apps.entry(app).or_default().read;
-                *known = read.max(*known);
+            for reader in &found.apps {
+                if let Some(&app) = positions.get(reader.app.as_str()) {
+                    variable.apps.entry(app).or_default().read = if reader.direct {
+                        Read::Own
+                    } else {
+                        Read::Shared
+                    };
+                }
             }
         }
-        for variable in self.0.values_mut() {
-            variable.uses.sort_by_key(|usage| usage.scope);
+        for name in &code.unread {
+            if let Some(variable) = self.0.get_mut(name) {
+                variable.is_unused = true;
+            }
         }
     }
 
-    fn add_turbo(&mut self, workspace: &Workspace, turbo: &Turbo) {
-        for (position, app) in workspace.apps.iter().enumerate() {
+    fn add_turbo(&mut self, inventory: &Inventory) {
+        let Some(turbo) = &inventory.turbo else {
+            return;
+        };
+        for (position, app) in inventory.workspace.apps.iter().enumerate() {
             if !turbo.runs(&app.dir) || turbo.is_loose(&app.dir) {
                 continue;
             }
             for variable in self.0.values_mut() {
                 if let Some(in_app) = variable.apps.get_mut(&position) {
-                    in_app.in_turbo = Some(turbo.lists(&app.dir, &variable.name).is_some());
+                    let is_missing = inventory.is_missing_in_turbo(app, &variable.name);
+                    in_app.in_turbo = Some(!is_missing);
                 }
             }
         }
     }
 }
 
-/// For the folder of each package the apps that run its code. A library that no app uses runs
-/// by itself.
-fn runs_in(workspace: &Workspace) -> BTreeMap<&str, Vec<usize>> {
-    let mut found: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (position, app) in workspace.apps.iter().enumerate() {
-        if app.is_app {
-            let used = app.uses.iter().map(String::as_str);
-            for dir in used.chain([app.dir.as_str()]) {
-                found.entry(dir).or_default().push(position);
-            }
-        }
+fn place(file: &str, line: usize) -> Place {
+    Place {
+        file: file.to_owned(),
+        line,
     }
-    for (position, app) in workspace.apps.iter().enumerate() {
-        found.entry(&app.dir).or_insert_with(|| vec![position]);
-    }
-    found
 }
 
-fn problems(workspace: &Workspace, project: &Project, usages: &[Usage]) -> Vec<Problem> {
-    let mut problems = Vec::new();
-    for variable in &project.variables {
-        problems.extend(missing(variable));
+fn problems(inventory: &Inventory, project: &Project) -> Vec<Problem> {
+    let mut problems = not_set_up(project);
+    if !project.is_new {
+        for variable in &project.variables {
+            problems.extend(missing(project, variable));
+        }
+        problems.extend(not_in_turbo(project));
     }
-    problems.extend(not_in_turbo(project));
     let input = FindingInput {
-        env_files: &workspace.env_files,
-        usages,
-        in_git_repo: in_git_repo(&workspace.root),
+        env_files: &inventory.workspace.env_files,
+        usages: &inventory.usages,
+        in_git_repo: in_git_repo(&inventory.workspace.root),
         now: now_unix(),
     };
     let findings = findings::compute(&input);
     for finding in &findings {
         problems.extend(from_finding(finding, project));
     }
-    problems.extend(undocumented(project));
+    problems.extend(undocumented(inventory, project));
     problems.extend(unused(project));
+    problems.extend(not_read(inventory));
     problems.sort_by_key(|problem| problem.severity);
     problems
 }
 
+/// One line for everything that has no value yet, instead of one per variable.
+fn not_set_up(project: &Project) -> Vec<Problem> {
+    if project.is_new {
+        return vec![Problem {
+            severity: Severity::Critical,
+            what: "This project is not set up yet".to_owned(),
+            why: "setup finds out what it needs and asks you".to_owned(),
+            fix: Fix::SetUp { app: None },
+            apps: BTreeSet::new(),
+        }];
+    }
+    let apps = project.apps.iter().enumerate();
+    let apps = apps.filter(|(position, _)| project.is_app_new(*position));
+    apps.map(|(position, app)| Problem {
+        severity: Severity::High,
+        what: format!("{} is not set up yet", app.label),
+        why: "it has no env file, setup makes one".to_owned(),
+        fix: Fix::SetUp {
+            app: Some(position),
+        },
+        apps: BTreeSet::from([position]),
+    })
+    .collect()
+}
+
+/// Code that could not be read, so its variables are missing here.
+fn not_read(inventory: &Inventory) -> Option<Problem> {
+    let first = inventory.unreadable.first()?;
+    let count = plural(inventory.unreadable.len(), "file");
+    Some(Problem {
+        severity: Severity::Low,
+        what: format!("{count} not read"),
+        why: format!("{} is {}", first.file, first.reason),
+        fix: Fix::Run(&["scan"]),
+        apps: BTreeSet::new(),
+    })
+}
+
 /// A variable that an app does not start without.
-fn missing(variable: &Variable) -> Option<Problem> {
+fn missing(project: &Project, variable: &Variable) -> Option<Problem> {
     let apps = variable.apps.keys().copied();
     let apps: BTreeSet<usize> = apps
-        .filter(|app| variable.cell(*app) == Cell::Missing)
+        .filter(|app| variable.cell(*app) == Cell::Missing && !project.is_app_new(*app))
         .collect();
     let app = apps.first().copied();
     app?;
@@ -636,8 +673,8 @@ fn not_in_turbo(project: &Project) -> Vec<Problem> {
         problems.push(Problem {
             severity: Severity::Medium,
             what: title(&names),
-            why: format!("not listed in turbo.json, so {} may not get it", app.label),
-            fix: Fix::Edit(Place::new(config.next().unwrap_or("turbo.json"), 1)),
+            why: format!("turbo.json hides {} from {}", them(&names), app.label),
+            fix: Fix::Edit(place(config.next().unwrap_or("turbo.json"), 1)),
             apps: BTreeSet::from([position]),
         });
     }
@@ -652,10 +689,14 @@ fn title(names: &[&str]) -> String {
     }
 }
 
+fn them(names: &[&str]) -> &'static str {
+    if names.len() == 1 { "it" } else { "them" }
+}
+
 fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
     let name = finding.variable.clone().unwrap_or_default();
     let file = finding.file.clone().unwrap_or_default();
-    let place = Place::new(&file, finding.line.unwrap_or(1));
+    let place = place(&file, finding.line.unwrap_or(1));
     let app = project
         .apps
         .iter()
@@ -663,7 +704,7 @@ fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
     let (what, why, fix) = match finding.kind {
         FindingKind::PublicSecret => (
             name.clone(),
-            format!("a secret that everybody can read in the browser, in {file}"),
+            "a secret that goes to every browser".to_owned(),
             Fix::Look { name },
         ),
         FindingKind::LiveKeyInDev => (
@@ -673,12 +714,12 @@ fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
         ),
         FindingKind::SameSecretAcrossEnvs => (
             name.clone(),
-            "the same secret in development and production".to_owned(),
+            "the same secret as in production".to_owned(),
             Fix::Look { name },
         ),
         FindingKind::WeakValue => (
             name.clone(),
-            format!("a placeholder instead of a secret, in {file}"),
+            format!("a placeholder in {file}"),
             Fix::Generate { name, app },
         ),
         FindingKind::Expiring => (
@@ -703,7 +744,7 @@ fn from_finding(finding: &Finding, project: &Project) -> Option<Problem> {
         ),
         FindingKind::CommittedEnvFile => (
             file.clone(),
-            "committed to git, everybody with access can read it".to_owned(),
+            "in git, so everybody with access has it".to_owned(),
             Fix::Run(&["panic"]),
         ),
         // Counted together, see `undocumented` and `unused`; the others belong to reports.
@@ -730,21 +771,14 @@ fn lower_first(text: &str) -> String {
 }
 
 /// Names that code reads and that belong in a template, one problem per template.
-fn undocumented(project: &Project) -> Vec<Problem> {
+fn undocumented(inventory: &Inventory, project: &Project) -> Vec<Problem> {
     // Template -> names and the apps that read them.
     let mut found: BTreeMap<&str, (Vec<&str>, BTreeSet<usize>)> = BTreeMap::new();
-    for variable in project.variables.iter().filter(|it| it.is_undocumented()) {
-        let readers = variable.apps.iter();
-        let own = readers.filter(|(_, in_app)| in_app.read == Read::Own);
-        let own: Vec<usize> = own.map(|(app, _)| *app).collect();
-        let examples = own.iter().filter_map(|app| {
-            let example = project.apps[*app].example.as_deref()?;
-            Some((example.matches('/').count(), example))
-        });
-        if let Some((_, example)) = examples.min() {
-            let (names, apps) = found.entry(example).or_default();
+    for variable in project.variables.iter().filter(|it| !it.is_documented) {
+        if let Some(template) = inventory.template_for(&variable.name) {
+            let (names, apps) = found.entry(template).or_default();
             names.push(&variable.name);
-            apps.extend(own);
+            apps.extend(variable.apps.keys());
         }
     }
     let found = found.into_iter();
@@ -752,7 +786,7 @@ fn undocumented(project: &Project) -> Vec<Problem> {
         .map(|(file, (names, apps))| Problem {
             severity: Severity::Low,
             what: title(&names),
-            why: format!("not in {file}, so nobody new will know"),
+            why: format!("not in {file}"),
             fix: Fix::Document {
                 file: file.to_owned(),
                 names: names.into_iter().map(str::to_owned).collect(),
@@ -762,20 +796,17 @@ fn undocumented(project: &Project) -> Vec<Problem> {
         .collect()
 }
 
+/// Names in env files and templates that nothing reads.
 fn unused(project: &Project) -> Option<Problem> {
-    project.files_scanned?;
-    let variables = project.variables.iter();
-    let names: Vec<&str> = variables
-        .filter(|variable| variable.is_unused())
-        .map(|variable| variable.name.as_str())
-        .collect();
+    let variables = project.variables.iter().filter(|it| it.is_unused);
+    let names: Vec<&str> = variables.map(|it| it.name.as_str()).collect();
     if names.is_empty() {
         return None;
     }
     Some(Problem {
         severity: Severity::Info,
         what: title(&names),
-        why: "set, but no code reads it".to_owned(),
+        why: format!("no code reads {}", them(&names)),
         fix: Fix::List(Filter::Unused),
         apps: BTreeSet::new(),
     })
@@ -793,7 +824,10 @@ pub fn branch(root: &Path) -> Option<String> {
     let head = head.trim();
     let name = head.strip_prefix("ref: refs/heads/");
     // A commit without a branch.
-    Some(name.unwrap_or_else(|| head.get(..8).unwrap_or(head)).to_owned())
+    Some(
+        name.unwrap_or_else(|| head.get(..8).unwrap_or(head))
+            .to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -802,13 +836,32 @@ pub mod tests {
 
     use super::*;
 
+    /// Reads a repository with these files.
+    pub fn read_files(files: &[(&str, &str)]) -> (tempfile::TempDir, Project) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let last = RefCell::new(Project::default());
+        read(dir.path(), &|project| {
+            last.replace(project);
+            true
+        })
+        .unwrap();
+        (dir, last.into_inner())
+    }
+
     /// A repository with two apps and a few problems.
     pub fn sample() -> (tempfile::TempDir, Project) {
-        let dir = tempfile::tempdir().unwrap();
         let live = format!("sk_{}_{}", "live", "FAKE0000000000000000");
-        for (path, text) in [
+        read_files(&[
             ("package.json", r#"{"name":"shop","workspaces":["apps/*"]}"#),
-            ("turbo.json", r#"{"tasks":{"build":{"env":["DATABASE_URL"]}}}"#),
+            (
+                "turbo.json",
+                r#"{"tasks":{"build":{"env":["DATABASE_URL"]}}}"#,
+            ),
             (".gitignore", ".env*\n!.env.example\n"),
             (
                 "apps/web/package.json",
@@ -822,7 +875,10 @@ pub mod tests {
                 "apps/web/.env.local",
                 &format!("STRIPE_SECRET_KEY={live}\nNEXT_PUBLIC_API_URL=http://localhost:3000\n"),
             ),
-            ("apps/web/.env.example", "DATABASE_URL=\nSTRIPE_SECRET_KEY=\n"),
+            (
+                "apps/web/.env.example",
+                "DATABASE_URL=\nSTRIPE_SECRET_KEY=\n",
+            ),
             (
                 "apps/web/src/env.ts",
                 "if (!process.env.SESSION_SECRET) throw new Error('no SESSION_SECRET')\n\
@@ -839,18 +895,7 @@ pub mod tests {
                 "apps/api/index.js",
                 "connect(process.env.DATABASE_URL)\nlisten(process.env.PORT)\n",
             ),
-        ] {
-            let path = dir.path().join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, text).unwrap();
-        }
-        let last = RefCell::new(Project::default());
-        read(dir.path(), &|project| {
-            last.replace(project);
-            true
-        })
-        .unwrap();
-        (dir, last.into_inner())
+        ])
     }
 
     fn app(project: &Project, label: &str) -> usize {
@@ -870,7 +915,7 @@ pub mod tests {
         assert_eq!(labels, ["root", "api", "web"]);
         let (web, api) = (app(&project, "web"), app(&project, "api"));
         let key = variable(&project, "STRIPE_SECRET_KEY");
-        assert!(matches!(key.cell(web), Cell::Set(value) if value.place.file.ends_with(".local")));
+        assert!(matches!(key.cell(web), Cell::Set(value) if value.place.file == "apps/web/.env.local"));
         assert_eq!(key.cell(api), Cell::None);
         assert!(key.secret);
         let url = variable(&project, "DATABASE_URL");
@@ -878,7 +923,7 @@ pub mod tests {
         assert_eq!(url.apps[&web].in_turbo, Some(true));
         assert_eq!(key.apps[&web].in_turbo, Some(false));
         assert_eq!(variable(&project, "PORT").cell(api), Cell::Unset);
-        assert!(variable(&project, "OLD_FLAG").is_unused());
+        assert!(variable(&project, "OLD_FLAG").is_unused);
     }
 
     #[test]
@@ -908,6 +953,59 @@ pub mod tests {
             matches!(fix, Fix::Document { names: found, .. } if *found == names)
         });
         is_there("OLD_FLAG", &|fix| *fix == Fix::List(Filter::Unused));
+    }
+
+    const WEB: &[(&str, &str)] = &[
+        ("package.json", r#"{"name":"shop","workspaces":["apps/*"]}"#),
+        (
+            "apps/web/package.json",
+            r#"{"name":"web","dependencies":{"next":"15"},"scripts":{"dev":"next dev"}}"#,
+        ),
+        ("apps/web/.env.example", "ONE=\nTWO=\n"),
+        (
+            "apps/web/env.ts",
+            "if (!process.env.ONE) throw new Error('no ONE')\nuse(process.env.TWO)\n",
+        ),
+    ];
+
+    #[test]
+    fn a_fresh_clone_has_one_problem() {
+        let (_dir, project) = read_files(WEB);
+        assert!(project.is_new);
+        let fixes: Vec<&Fix> = project.problems.iter().map(|it| &it.fix).collect();
+        assert_eq!(fixes, [&Fix::SetUp { app: None }]);
+    }
+
+    #[test]
+    fn an_app_without_an_env_file_has_one_problem() {
+        let mut files = WEB.to_vec();
+        files.extend([
+            (
+                "apps/api/package.json",
+                r#"{"name":"api","scripts":{"start":"node index.js"}}"#,
+            ),
+            ("apps/api/index.js", "use(process.env.THREE)\n"),
+            ("apps/api/.env", "THREE=3\n"),
+        ]);
+        let (_dir, project) = read_files(&files);
+        assert!(!project.is_new);
+        let web = app(&project, "web");
+        assert_eq!(project.problems[0].what, "web is not set up yet");
+        assert_eq!(project.problems[0].fix, Fix::SetUp { app: Some(web) });
+        let mut problems = project.problems.iter();
+        assert!(problems.all(|it| it.what != "ONE"), "{:?}", project.problems);
+    }
+
+    #[test]
+    fn what_something_else_sets_is_not_missing() {
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"scripts":{"dev":"next dev"},"dependencies":{"next":"15"}}"#),
+            ("env.ts", "use(process.env.NODE_ENV, process.env.OTHER)\n"),
+        ]);
+        let node = variable(&project, "NODE_ENV");
+        assert_eq!(node.cell(0), Cell::Elsewhere);
+        assert_eq!(node.elsewhere, Some("Node tools"));
+        assert_eq!(variable(&project, "OTHER").cell(0), Cell::Unset);
     }
 
     #[test]

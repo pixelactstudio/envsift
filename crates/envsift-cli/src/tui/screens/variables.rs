@@ -1,12 +1,13 @@
 //! Variables: every name in one table, with where its value comes from and who reads it.
 
+use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 
 use envsift_core::rules::rules;
 use envsift_core::scanner::Scope;
 use envsift_core::shape::{KeyMode, Shape, ShapeKind};
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::Rect;
+use ratatui_core::layout::Rect;
+use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 use zeroize::Zeroizing;
 
 use super::step_for;
@@ -145,7 +146,11 @@ impl Variables {
         let wanted = self.selected.as_ref();
         let at = self.rows.iter().position(|row| Some(name(row)) == wanted);
         let last = self.rows.len().saturating_sub(1);
-        self.list.at = at.unwrap_or(if wanted.is_none() { 0 } else { self.list.at.min(last) });
+        self.list.at = at.unwrap_or(if wanted.is_none() {
+            0
+        } else {
+            self.list.at.min(last)
+        });
         self.select(view.project);
     }
 
@@ -269,10 +274,12 @@ impl Variables {
             }),
             'o' => self.open(view),
             'c' => Some(Action::Effect(Effect::Copy(name))),
-            'd' => Some(match variable.about.as_ref().and_then(|it| it.url.clone()) {
-                Some(url) => Action::Effect(Effect::Browse(url)),
-                None => Action::Notice("No web page is known for it."),
-            }),
+            'd' => Some(
+                match variable.about.as_ref().and_then(|it| it.url.clone()) {
+                    Some(url) => Action::Effect(Effect::Browse(url)),
+                    None => Action::Notice("No web page is known for it."),
+                },
+            ),
             's' => Some(match source {
                 Some(Value { place, .. }) => Action::Send { file: place.file },
                 None => Action::Notice("No env file sets it, so there is nothing to send."),
@@ -322,7 +329,12 @@ impl Variables {
         if self.is_typing {
             vec![("↵", "keep"), ("esc", "clear"), ("↑↓", "move")]
         } else if self.places.is_some() {
-            vec![("↵", "open"), ("esc", "back"), ("r", "reveal"), ("e", "edit")]
+            vec![
+                ("↵", "open"),
+                ("esc", "back"),
+                ("r", "reveal"),
+                ("e", "edit"),
+            ]
         } else {
             vec![
                 ("/", "search"),
@@ -453,7 +465,11 @@ impl Variables {
         };
         let note = self.countdown();
         let inner = canvas.panel(area, &strong(&variable.name), &note, false);
-        let places = if area.height > DETAILS { PLACES.0 } else { PLACES.1 };
+        let places = if area.height > DETAILS {
+            PLACES.0
+        } else {
+            PLACES.1
+        };
         let width = usize::from(inner.width);
         canvas.lines(inner, &self.details(view, variable, places, width));
     }
@@ -485,7 +501,10 @@ impl Variables {
                 lines.push(dim(format!("{label:<LABEL$}")) + strong(line));
             }
         } else {
-            pairs.row("Value", value.map_or_else(|| missing(view, variable), describe));
+            pairs.row(
+                "Value",
+                value.map_or_else(|| missing(view, variable), describe),
+            );
         }
         if let Some(value) = value {
             let mut from = Text::from(place(&value.place));
@@ -667,6 +686,9 @@ fn missing(view: &View<'_>, variable: &Variable) -> Text {
     if let Some(needed) = &variable.needed_by {
         return bad("missing") + dim(format!("  {} stops without it", place(needed)));
     }
+    if let Some(who) = variable.elsewhere {
+        return Text::from("set by ") + who;
+    }
     match view.app {
         Some(_) => dim("not set for this app"),
         None => dim("not set"),
@@ -682,6 +704,7 @@ fn apps(project: &Project, variable: &Variable) -> Vec<Text> {
             Cell::Set(_) => label,
             Cell::Empty => label + warn(" empty"),
             Cell::Missing => label + bad(" missing"),
+            Cell::Elsewhere => label,
             Cell::Unset | Cell::None => label + dim(" not set"),
         }
     })
@@ -718,9 +741,8 @@ fn listed(view: &View<'_>, variable: &Variable) -> Text {
     let apps = variable.apps.iter();
     let mut apps = apps.filter(|(app, _)| view.app.is_none_or(|chosen| chosen == **app));
     if view.project.has_turbo {
-        let is_hidden = |(_, app): (&usize, &InApp)| {
-            app.in_turbo == Some(false) && app.read == Read::Own
-        };
+        let is_hidden =
+            |(_, app): (&usize, &InApp)| app.in_turbo == Some(false) && app.read == Read::Own;
         text += if apps.any(is_hidden) {
             dim("  ") + warn("! not in turbo.json")
         } else {
@@ -849,7 +871,7 @@ fn busiest(project: &Project, count: usize) -> Vec<usize> {
         })
         .filter(|(variables, _)| *variables > 0)
         .collect();
-    apps.sort_by(|left, right| right.0.cmp(&left.0));
+    apps.sort_by_key(|(variables, _)| Reverse(*variables));
     apps.truncate(count);
     let mut apps: Vec<usize> = apps.into_iter().map(|(_, position)| position).collect();
     apps.sort_unstable();
@@ -882,6 +904,7 @@ fn state(cell: Cell<'_>) -> Text {
         Cell::Empty => warn("empty"),
         Cell::Unset => dim("not set"),
         Cell::Missing => bad("missing"),
+        Cell::Elsewhere => dim("auto"),
     }
 }
 
