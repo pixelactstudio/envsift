@@ -284,6 +284,31 @@ fn starts_no_program_that_the_repository_names() {
     }
 }
 
+/// Without the old files every name would look new.
+#[cfg(unix)]
+#[test]
+fn a_partial_clone_is_an_error() {
+    let project = repository();
+    project.git(&["config", "uploadpack.allowFilter", "true"]);
+    let clone = project.outside("clone");
+    let (from, to) = (project.root.display(), clone.to_str().unwrap());
+    let from = format!("file://{from}");
+    project.git(&["clone", "--quiet", "--filter=blob:none", &from, to]);
+    let check = |code| {
+        let mut command = project.envsift();
+        command.args(["check", "--base", "origin/main", "--json"]);
+        stdout(command.current_dir(&clone), code)
+    };
+    let answer: Value = serde_json::from_str(&check(3)).unwrap();
+    let next = answer["error"]["next"].as_str().unwrap();
+    assert!(next.contains("--refetch --no-filter"), "{next}");
+
+    project.git(&["-C", to, "fetch", "--quiet", "--refetch", "--no-filter"]);
+    let report: Value = serde_json::from_str(&check(1)).unwrap();
+    let expected = ["PAYMENTS_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
+    assert_eq!(names(&report), expected);
+}
+
 #[test]
 fn ignores_variables_the_base_already_read() {
     let project = Project::empty();

@@ -30,7 +30,8 @@ jobs:
 
 `fetch-depth: 0` lets the check find the merge base with the target branch. With a shallow
 clone the action fetches the base branch and compares with its tip instead, which can list
-variables that the base branch added in the meantime.
+variables that the base branch added in the meantime. Do not set `filter` there: the check reads the
+old files, and does not let git load them later.
 
 ## Inputs
 

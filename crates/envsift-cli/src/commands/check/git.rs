@@ -17,12 +17,14 @@ use crate::error::CliError;
 use crate::share::failed;
 
 /// git in `root`. A repository can come from somebody else, so git starts neither the file monitor
-/// nor the hooks that it brings along.
+/// nor the hooks that it brings along, and loads nothing from its remotes.
 fn command(root: &Path) -> Command {
     let mut git = Command::new("git");
     git.args(["-c", "core.fsmonitor=false"])
         .args(["-c", "core.hooksPath=/dev/null", "-C"])
         .arg(root)
+        // A list of protocols. There is none with this name.
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     git
@@ -186,12 +188,15 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
             "--relative",
             "--name-only",
             "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
             // git would look into them with their own settings.
             "--ignore-submodules",
             "-z",
             base,
         ],
-    )?;
+    )
+    .map_err(|error| explain(root, error))?;
     let untracked =
         git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     let mut files: Vec<String> = diff
@@ -203,6 +208,20 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+/// Says what to do when git failed because the clone has only a part of the history.
+fn explain(root: &Path, error: CliError) -> CliError {
+    let partial = ["config", "--get-regexp", r"^remote\..*\.promisor$"];
+    if git(root, &partial).is_none() {
+        return error;
+    }
+    failed("git", "this clone lacks files of the base commit")
+        .why("it is a partial clone, and envsift does not let git load the rest")
+        .next_step(
+            "run `git fetch --refetch --no-filter`; in GitHub Actions, remove `filter` from \
+             actions/checkout",
+        )
 }
 
 /// The text of `files` at `base`, for code and env files that existed then.
@@ -241,8 +260,12 @@ pub fn contents(
         });
         stdout.map_or(Ok(0), |mut stdout| stdout.read_to_end(&mut output))
     });
-    let _status = child.wait();
+    let status = child.wait();
     read.map_err(|error| CliError::io("could not read from git", error))?;
+    if !status.is_ok_and(|status| status.success()) {
+        let error = failed("git", format!("git could not read the files of {base}"));
+        return Err(explain(root, error));
+    }
     Ok(answers(&files, &output))
 }
 
