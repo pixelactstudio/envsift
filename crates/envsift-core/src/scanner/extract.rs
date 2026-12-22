@@ -5,9 +5,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::javascript::{javascript, object_names};
+use super::python::python;
+use super::shell::{dockerfile, shell};
 use super::{Usage, UsageContext};
-use crate::comments::slash_comment_end;
-use crate::text::{LineIndex, indent, is_env_name};
+use crate::comments::{Syntax, blank_comments};
+use crate::frameworks::frameworks;
+use crate::text::{LineIndex, indent, is_env_name, lines_with_offsets};
 
 use UsageContext::{Build, Client, Config, Server, Unknown};
 
@@ -23,48 +27,9 @@ const SERVER_STEMS: &[&str] = &[
     "_middleware",
     "instrumentation",
     "middleware",
+    "proxy",
     "route",
     "server",
-];
-
-/// Variables Vite always defines; they are not read from env files.
-const VITE_BUILTINS: &[&str] = &["BASE_URL", "DEV", "MODE", "PROD", "SSR"];
-
-/// Shell variables that the shell or the OS sets.
-const SHELL_BUILTINS: &[&str] = &[
-    "BASHPID",
-    "BASH_SOURCE",
-    "BASH_VERSION",
-    "DISPLAY",
-    "EDITOR",
-    "EUID",
-    "FUNCNAME",
-    "HOME",
-    "HOSTNAME",
-    "IFS",
-    "LANG",
-    "LC_ALL",
-    "LINENO",
-    "OLDPWD",
-    "OPTARG",
-    "OPTIND",
-    "OSTYPE",
-    "PAGER",
-    "PATH",
-    "PIPESTATUS",
-    "PPID",
-    "PS1",
-    "PS2",
-    "PS4",
-    "PWD",
-    "RANDOM",
-    "REPLY",
-    "SECONDS",
-    "SHELL",
-    "TERM",
-    "TMPDIR",
-    "UID",
-    "USER",
 ];
 
 /// A file kind the scanner reads.
@@ -91,6 +56,7 @@ pub enum Language {
     Kubernetes,
     Toml,
     Vercel,
+    Wrangler,
     Prisma,
 }
 
@@ -109,12 +75,16 @@ impl Language {
         if yaml && (name.starts_with("docker-compose") || name.starts_with("compose.")) {
             return Some(Self::Compose);
         }
-        if yaml && path.contains(".github/workflows/") {
+        let is_actions = path.contains(".github/workflows/")
+            || path.contains(".github/actions/")
+            || name.starts_with("action.");
+        if yaml && is_actions {
             return Some(Self::GithubActions);
         }
         let language = match name.as_str() {
             "wrangler.toml" | "fly.toml" | "netlify.toml" => Self::Toml,
             "vercel.json" => Self::Vercel,
+            "wrangler.json" | "wrangler.jsonc" => Self::Wrangler,
             _ => match extension {
                 "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
                 "ts" | "tsx" | "mts" | "cts" => Self::TypeScript,
@@ -163,6 +133,7 @@ impl Language {
             Self::Kubernetes => "kubernetes",
             Self::Toml => "toml",
             Self::Vercel => "vercel",
+            Self::Wrangler => "wrangler",
             Self::Prisma => "prisma",
         }
     }
@@ -173,22 +144,63 @@ impl Language {
             Self::JavaScript | Self::TypeScript | Self::Vue | Self::Svelte | Self::Astro
         )
     }
+
+    /// Whether files are config, which can hold variables without the word "env".
+    fn is_config(self) -> bool {
+        matches!(
+            self,
+            Self::Shell
+                | Self::Dockerfile
+                | Self::Compose
+                | Self::GithubActions
+                | Self::Kubernetes
+                | Self::Toml
+                | Self::Vercel
+                | Self::Wrangler
+        )
+    }
+
+    fn syntax(self) -> Syntax {
+        match self {
+            Self::Python => Syntax::Hash,
+            Self::Ruby
+            | Self::Elixir
+            | Self::Shell
+            | Self::Dockerfile
+            | Self::Compose
+            | Self::GithubActions
+            | Self::Kubernetes
+            | Self::Toml => Syntax::Words,
+            _ => Syntax::Slashes,
+        }
+    }
 }
 
 /// Which extractor a pattern belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Group {
-    JsServer,
-    ImportMeta,
-    Destructure,
+pub(super) enum Group {
+    Marker,
+    JsObject,
+    JsIn,
+    JsAlias,
+    JsPattern,
+    JsCast,
+    JsType,
+    JsImport,
+    JsSchema,
+    JsCall,
     SvelteStatic,
     SvelteDynamic,
     CreateEnv,
     Python,
+    PythonAlias,
+    PythonRead,
+    Decouple,
     PydanticClass,
     PydanticField,
     EnvPrefix,
     Alias,
+    Quoted,
     Go,
     Rust,
     Ruby,
@@ -199,47 +211,85 @@ enum Group {
     Prisma,
     ShellRef,
     ShellAssign,
+    ShellNames,
     DockerArg,
     DockerEnv,
     DockerEnvPair,
-    DollarRef,
+    YamlScalar,
     ComposeRef,
+    ComposeInline,
+    ActionsExpression,
     ActionsRef,
+    ActionsInline,
     KubernetesName,
     TomlKey,
     TomlInline,
+    WranglerVars,
 }
 
 /// `(group, pattern, context)`. `{name}` is replaced by [`NAME_GROUP`]. The first group that
 /// matched is the variable name, except for the groups that extractors handle by hand.
 const PATTERNS: &[(Group, &str, UsageContext)] = &[
-    (Group::JsServer, r"\bprocess\.env\.{name}", Server),
+    // What a source file with env reads has somewhere.
     (
-        Group::JsServer,
-        r#"\bprocess\.env\[\s*["'`]{name}["'`]\s*\]"#,
-        Server,
-    ),
-    (Group::JsServer, r"\bBun\.env\.{name}", Server),
-    (
-        Group::JsServer,
-        r#"\bBun\.env\[\s*["'`]{name}["'`]\s*\]"#,
-        Server,
-    ),
-    (
-        Group::JsServer,
-        r#"\bDeno\.env\.get\(\s*["'`]{name}["'`]"#,
-        Server,
-    ),
-    (Group::ImportMeta, r"\bimport\.meta\.env\.{name}", Client),
-    (
-        Group::ImportMeta,
-        r#"\bimport\.meta\.env\[\s*["'`]{name}["'`]\s*\]"#,
-        Client,
-    ),
-    (
-        Group::Destructure,
-        r"\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(process\.env|import\.meta\.env|Bun\.env)\b",
+        Group::Marker,
+        "env|Env|ENV|onfigService|validationSchema|BaseSettings|decouple",
         Unknown,
+    ),
+    (Group::JsObject, r"\bprocess\s*(?:\?\s*)?\.\s*env\b", Server),
+    (Group::JsObject, r"\bBun\.env\b", Server),
+    (Group::JsObject, r"\bimport\.meta\.env\b", Client),
+    // `"NAME" in process.env`
+    (Group::JsIn, r#"["'`]{name}["'`]\s+in\s+$"#, Unknown),
+    // `const env = process.env`, also as a parameter's default and behind `other ??`
+    (
+        Group::JsAlias,
+        concat!(
+            r"(?:\b(?:const|let|var)\s+|[({,]\s*){name}\s*(?::[^=;(){}]*)?",
+            r"=\s*(?:[\w$.?]+\s*(?:\?\?|\|\|)\s*)?$"
+        ),
+        Unknown,
+    ),
+    // `const { NAME }: Env = process.env`
+    (Group::JsPattern, r"\}\s*(?::[^=;{}]*)?=\s*$", Unknown),
+    (Group::JsCast, r"^\s+as\s+[^()]{1,100}?\)", Unknown),
+    (
+        Group::JsType,
+        concat!(
+            r"\b{name}\??\s*:\s*(?:Readonly<\s*)?",
+            r"(?:typeof\s+process\.env|(?:NodeJS\.)?ProcessEnv)\b"
+        ),
+        Unknown,
+    ),
+    (
+        Group::JsImport,
+        concat!(
+            r#"\{([^{}]*)\}\s*(?:from\s*["'](?:node:)?process["']"#,
+            r#"|=\s*(?:globalThis\.)?process\s*(?:;|\n|$))"#
+        ),
+        Unknown,
+    ),
+    // Object schemas of zod, valibot, yup, Joi, TypeBox, Effect, envalid and znv.
+    (
+        Group::JsSchema,
+        concat!(
+            r"\b(?:object|strictObject|looseObject|Object|Struct|type|shape|extend|safeExtend",
+            r"|merge|cleanEnv|parseEnv)\s*\(\s*(?:[\w$.]+\s*,\s*)?\{"
+        ),
+        Unknown,
+    ),
+    (
+        Group::JsCall,
+        r#"\bDeno\.env\.(?:get|has)\(\s*["'`]{name}["'`]"#,
+        Server,
+    ),
+    (
+        Group::JsCall,
+        concat!(
+            r#"\b[cC]onfigService\s*(?:\?\s*)?\.\s*(?:get|getOrThrow)\s*(?:<[^()]*?>)?"#,
+            r#"\(\s*["'`]([A-Z][A-Z0-9_]+)["'`]"#
+        ),
+        Server,
     ),
     (
         Group::SvelteStatic,
@@ -260,17 +310,46 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
     ),
     (
         Group::Python,
-        r#"\b(?:os\.)?getenv\(\s*["']{name}["']"#,
+        r#"["']{name}["']\s+(?:not\s+)?in\s+(?:os\.)?environ\b"#,
         Server,
     ),
     (
         Group::Python,
-        r#"\benv(?:\.[a-z_]+)?\(\s*["']{name}["']"#,
+        r#"\b(?:os\.)?getenv\(\s*["']{name}["']"#,
+        Server,
+    ),
+    // django-environ and environs. `env.get` is any dictionary.
+    (
+        Group::Python,
+        concat!(
+            r#"\benv(?:\.(?:str|bool|int|float|json|list|tuple|dict|url|path|enum|uuid|decimal"#,
+            r#"|date|datetime|timedelta|log_level|db|db_url|cache|cache_url|email|email_url"#,
+            r#"|search_url|channels|channels_url))?\(\s*["']{name}["']"#
+        ),
         Server,
     ),
     (
+        Group::PythonAlias,
+        concat!(
+            r"(?m)^[ \t]*{name}(?:[ \t]*:[^=\n]*)?[ \t]+=[ \t]+",
+            r"(?:\w+[ \t]+or[ \t]+)?(?:os\.)?environ[ \t]*$"
+        ),
+        Unknown,
+    ),
+    (
+        Group::PythonAlias,
+        r"\b{name}\s*:\s*[\w.]+(?:\[[^\]\n]*\])?\s*=\s*(?:os\.)?environ\s*[,)]",
+        Unknown,
+    ),
+    (
+        Group::PythonRead,
+        r#"^(?:\[|\.(?:get|setdefault|pop)\()\s*["']{name}["']"#,
+        Unknown,
+    ),
+    (Group::Decouple, r#"\bconfig\(\s*["']{name}["']"#, Server),
+    (
         Group::PydanticClass,
-        r"^class\s+\w+\s*\([^)]*\bBaseSettings\b[^)]*\)\s*:",
+        r"^\s*class\s+{name}\s*\(([^)]*)\)\s*:",
         Unknown,
     ),
     (Group::PydanticField, r"^{name}\s*:", Unknown),
@@ -281,9 +360,10 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
     ),
     (
         Group::Alias,
-        r#"\b(?:validation_)?alias\s*=\s*["']{name}["']"#,
-        Server,
+        r#"\b(?:validation_)?alias\s*=\s*(AliasChoices\([^)]*\)|["'][^"']*["'])"#,
+        Unknown,
     ),
+    (Group::Quoted, r#"["']{name}["']"#, Server),
     (
         Group::Go,
         r#"\bos\.(?:Getenv|LookupEnv)\(\s*"{name}""#,
@@ -311,25 +391,60 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         Server,
     ),
     (Group::Prisma, r#"\benv\(\s*"{name}"\s*\)"#, Config),
-    (Group::ShellRef, r"\$\{?{name}", Unknown),
+    (Group::ShellRef, r"\$(?:\{[#!]?)?{name}", Unknown),
     (
         Group::ShellAssign,
-        r"(?m)^\s*(?:export\s+|local\s+|readonly\s+|declare\s+(?:-\w+\s+)?)?{name}=",
+        r"(?m)(?:^|[\s;&|({]){name}(?:\[[^\]\n]*\])?\+?=",
         Unknown,
     ),
+    (Group::ShellAssign, r"\b(?:for|select)\s+{name}", Unknown),
+    (Group::ShellAssign, r"\bprintf\s+-v\s+{name}", Unknown),
+    (Group::ShellAssign, r"\bgetopts\s+\S+\s+{name}", Unknown),
     (
         Group::ShellAssign,
-        r"\b(?:for|read(?:\s+-\w+)*)\s+{name}",
+        r"\b(?:mapfile|readarray)(?:\s+-d\s+\S+|\s+-\w+)*\s+{name}",
+        Unknown,
+    ),
+    // Commands that take the names of the variables they set.
+    (Group::ShellNames, r"\bread\b([^\n;|&<]*)", Unknown),
+    (
+        Group::ShellNames,
+        r"\b(?:local|declare|typeset)\b([^\n;|&<]*)",
         Unknown,
     ),
     (Group::DockerArg, r"(?im)^\s*ARG\s+{name}", Build),
-    (Group::DockerEnv, r"(?im)^\s*ENV\s+(.*)$", Config),
+    (
+        Group::DockerEnv,
+        r"(?im)^[ \t]*ENV[ \t]+((?:[^\\\n]|\\[ \t]*\r?\n(?:[ \t]*\n)*|\\)*)",
+        Config,
+    ),
     (Group::DockerEnvPair, r"(?:^|\s){name}=", Config),
-    (Group::DollarRef, r"\$\{?{name}", Build),
+    // `key: |` and `- >-`
+    (
+        Group::YamlScalar,
+        r"^(\s*(?:-\s+)*)([^\s|>].*:\s+)?[|>][-+0-9]{0,2}\s*$",
+        Unknown,
+    ),
     (Group::ComposeRef, r"\$\$|\$\{{name}|\${name}", Config),
     (
+        Group::ComposeInline,
+        r"(?m)^[ \t]*environment:[ \t]*\{",
+        Config,
+    ),
+    (Group::ActionsExpression, r"\$\{\{(.*?)\}\}", Unknown),
+    (
+        Group::ActionsExpression,
+        r"(?m)^[ \t]*(?:-[ \t]+)?if:(.*)$",
+        Unknown,
+    ),
+    (
         Group::ActionsRef,
-        r"\$\{\{\s*(?:secrets|vars|env)\.{name}",
+        r"(?:^|[^\w.-])(?:secrets|vars|env)(?:\.|\[\s*'){name}",
+        Build,
+    ),
+    (
+        Group::ActionsInline,
+        r"(?m)^[ \t]*(?:-[ \t]+)?env:[ \t]*\{",
         Build,
     ),
     (
@@ -343,12 +458,13 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         r"^\s*(?:vars|env|environment)\s*=\s*\{(.*)\}",
         Config,
     ),
+    (Group::WranglerVars, r#""vars"\s*:\s*\{"#, Config),
 ];
 
-struct Compiled {
+pub(super) struct Compiled {
     group: Group,
-    regex: Regex,
-    context: UsageContext,
+    pub(super) regex: Regex,
+    pub(super) context: UsageContext,
 }
 
 static COMPILED: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
@@ -369,7 +485,7 @@ fn compile(pattern: &str) -> Regex {
     Regex::new(&pattern).expect("scanner patterns are valid")
 }
 
-fn patterns(group: Group) -> impl Iterator<Item = &'static Compiled> {
+pub(super) fn patterns(group: Group) -> impl Iterator<Item = &'static Compiled> {
     COMPILED
         .iter()
         .filter(move |compiled| compiled.group == group)
@@ -377,14 +493,14 @@ fn patterns(group: Group) -> impl Iterator<Item = &'static Compiled> {
 
 /// A mention before it gets a line number.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Hit {
-    name: String,
-    offset: usize,
-    context: UsageContext,
+pub(super) struct Hit {
+    pub(super) name: String,
+    pub(super) offset: usize,
+    pub(super) context: UsageContext,
 }
 
 impl Hit {
-    fn new(name: &str, offset: usize, context: UsageContext) -> Self {
+    pub(super) fn new(name: &str, offset: usize, context: UsageContext) -> Self {
         Self {
             name: name.to_owned(),
             offset,
@@ -395,6 +511,11 @@ impl Hit {
 
 /// Every variable mentioned in `text`.
 pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> {
+    // Most files do not mention the env at all.
+    if !language.is_config() && !group_matches(Group::Marker, text) {
+        return Vec::new();
+    }
+    let text = &*blank_comments(text, language.syntax());
     let mut hits = Vec::new();
     match language {
         Language::JavaScript
@@ -402,10 +523,7 @@ pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> 
         | Language::Vue
         | Language::Svelte
         | Language::Astro => javascript(text, &mut hits),
-        Language::Python => {
-            apply(Group::Python, text, &mut hits);
-            pydantic(text, &mut hits);
-        }
+        Language::Python => python(text, &mut hits),
         Language::Go => apply(Group::Go, text, &mut hits),
         Language::Rust => apply(Group::Rust, text, &mut hits),
         Language::Ruby => apply(Group::Ruby, text, &mut hits),
@@ -421,10 +539,17 @@ pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> 
         Language::Kubernetes => kubernetes(text, &mut hits),
         Language::Toml => toml(text, &mut hits),
         Language::Vercel => vercel(text, &mut hits),
+        Language::Wrangler => objects(Group::WranglerVars, language, text, &mut hits),
     }
-    if let Some(context) = file_context(language, path, text) {
-        for hit in &mut hits {
-            hit.context = context;
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let context = file_context(language, path, text);
+    for hit in &mut hits {
+        hit.context = context.unwrap_or(hit.context);
+        // Bundlers copy these into the code of the browser, whatever file reads them.
+        if language.is_javascript_like() && has_public_prefix(&hit.name) {
+            hit.context = Client;
         }
     }
     finish(language, path, text, hits)
@@ -451,7 +576,7 @@ fn finish(language: Language, path: &str, text: &str, mut hits: Vec<Hit>) -> Vec
 }
 
 /// Runs every pattern of a group; the first group that matched is the name.
-fn apply(group: Group, text: &str, hits: &mut Vec<Hit>) {
+pub(super) fn apply(group: Group, text: &str, hits: &mut Vec<Hit>) {
     for compiled in patterns(group) {
         for captures in compiled.regex.captures_iter(text) {
             if let Some(name) = captures.iter().skip(1).flatten().next() {
@@ -475,18 +600,24 @@ fn file_context(language: Language, path: &str, text: &str) -> Option<UsageConte
 fn javascript_context(language: Language, path: &str, text: &str) -> Option<UsageContext> {
     let (directories, file_name) = path.rsplit_once('/').unwrap_or(("", path));
     let stem = file_name.split('.').next().unwrap_or_default();
-    if file_name.contains(".config.") {
+    // `sentry.server.config.ts` runs with the app.
+    if file_name.contains(".config.") && stem != "sentry" {
         return Some(Build);
     }
-    if has_use_client(text) {
+    if has_directive(text, "use client") {
         return Some(Client);
     }
     let server_directory = directories
         .split('/')
         .any(|directory| SERVER_DIRECTORIES.contains(&directory));
-    let server_file = file_name.contains(".server.") || SERVER_STEMS.contains(&stem);
-    if server_directory || server_file {
+    let server_file = file_name.contains(".server.")
+        || file_name.starts_with("sentry.edge.")
+        || SERVER_STEMS.contains(&stem);
+    if server_directory || server_file || has_directive(text, "use server") {
         return Some(Server);
+    }
+    if file_name.contains(".client.") || stem == "instrumentation-client" {
+        return Some(Client);
     }
     match language {
         Language::Vue | Language::Svelte => Some(Client),
@@ -495,265 +626,17 @@ fn javascript_context(language: Language, path: &str, text: &str) -> Option<Usag
     }
 }
 
-/// Whether the first statement of a file is the `"use client"` directive.
-fn has_use_client(text: &str) -> bool {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with(['/', '*']))
-        .is_some_and(|line| {
-            let directive = line.trim_end_matches(';').trim_end();
-            directive == "\"use client\"" || directive == "'use client'"
-        })
+/// Whether a file starts with a directive such as `"use client"`.
+fn has_directive(text: &str, directive: &str) -> bool {
+    let text = text.trim_start().strip_prefix(['"', '\'']);
+    let rest = text.and_then(|text| text.strip_prefix(directive));
+    rest.is_some_and(|rest| rest.starts_with(['"', '\'']))
 }
 
-fn javascript(text: &str, hits: &mut Vec<Hit>) {
-    apply(Group::JsServer, text, hits);
-    let mut meta = Vec::new();
-    apply(Group::ImportMeta, text, &mut meta);
-    meta.retain(|hit| !VITE_BUILTINS.contains(&hit.name.as_str()));
-    hits.extend(meta);
-
-    for compiled in patterns(Group::Destructure) {
-        for captures in compiled.regex.captures_iter(text) {
-            let (Some(body), Some(source)) = (captures.get(1), captures.get(2)) else {
-                continue;
-            };
-            let meta = source.as_str().starts_with("import");
-            let context = if meta { Client } else { Server };
-            for (name, offset) in list_items(body.as_str(), body.start()) {
-                if !(meta && VITE_BUILTINS.contains(&name)) {
-                    hits.push(Hit::new(name, offset, context));
-                }
-            }
-        }
-    }
-
-    sveltekit(text, hits);
-
-    let mut t3 = Vec::new();
-    let runtime_blocks = t3_env(text, &mut t3);
-    hits.retain(|hit| {
-        !runtime_blocks
-            .iter()
-            .any(|&(open, close)| open < hit.offset && hit.offset < close)
-    });
-    hits.extend(t3);
-}
-
-/// Names in `{ A, B: alias, C = "default", ...rest }` or `{ A as a, B }`.
-fn list_items(body: &str, body_start: usize) -> Vec<(&str, usize)> {
-    let mut items = Vec::new();
-    let mut offset = body_start;
-    for item in body.split(',') {
-        let key = item.split([':', '=']).next().unwrap_or_default();
-        let key = key.split(" as ").next().unwrap_or_default();
-        let leading = key.len() - key.trim_start().len();
-        let name = key.trim().trim_matches(['"', '\'']);
-        if !name.is_empty() && !name.starts_with("...") {
-            items.push((name, offset + leading));
-        }
-        offset += item.len() + 1;
-    }
-    items
-}
-
-/// SvelteKit `$env/static/*` imports and `$env/dynamic/*` reads.
-fn sveltekit(text: &str, hits: &mut Vec<Hit>) {
-    for compiled in patterns(Group::SvelteStatic) {
-        for captures in compiled.regex.captures_iter(text) {
-            let (Some(body), Some(kind)) = (captures.get(1), captures.get(2)) else {
-                continue;
-            };
-            let context = if kind.as_str() == "private" {
-                Server
-            } else {
-                Client
-            };
-            for (name, offset) in list_items(body.as_str(), body.start()) {
-                hits.push(Hit::new(name, offset, context));
-            }
-        }
-    }
-    let context = if text.contains("$env/dynamic/private") {
-        Server
-    } else if text.contains("$env/dynamic/public") {
-        Client
-    } else {
-        return;
-    };
-    let mut dynamic = Vec::new();
-    apply(Group::SvelteDynamic, text, &mut dynamic);
-    hits.extend(dynamic.into_iter().map(|hit| Hit { context, ..hit }));
-}
-
-/// Keys of t3-env `createEnv({ server, client, shared })`. Returns the `runtimeEnv` blocks,
-/// whose `process.env` reads only repeat those keys.
-fn t3_env(text: &str, hits: &mut Vec<Hit>) -> Vec<(usize, usize)> {
-    let mut runtime_blocks = Vec::new();
-    for compiled in patterns(Group::CreateEnv) {
-        for call in compiled.regex.find_iter(text) {
-            let Some(at) = text[call.end()..].find('{') else {
-                continue;
-            };
-            let open = call.end() + at;
-            let Some(close) = matching_close(text, open) else {
-                continue;
-            };
-            for (section, offset) in top_level_keys(text, open, close) {
-                let after_key = offset + section.len();
-                let Some(at) = text[after_key..close].find('{') else {
-                    continue;
-                };
-                let block_open = after_key + at;
-                if text[after_key..block_open].trim() != ":" {
-                    continue;
-                }
-                let Some(block_close) = matching_close(text, block_open) else {
-                    continue;
-                };
-                let context = match section.as_str() {
-                    "server" => Server,
-                    "client" | "shared" => Client,
-                    "runtimeEnv" | "experimental__runtimeEnv" => {
-                        runtime_blocks.push((block_open, block_close));
-                        continue;
-                    }
-                    _ => continue,
-                };
-                for (name, key_offset) in top_level_keys(text, block_open, block_close) {
-                    hits.push(Hit::new(&name, key_offset, context));
-                }
-            }
-        }
-    }
-    runtime_blocks
-}
-
-/// End of the string literal that starts at `open` (exclusive).
-fn string_end(bytes: &[u8], open: usize) -> usize {
-    let quote = bytes[open];
-    let mut index = open + 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => index += 2,
-            byte if byte == quote => return index + 1,
-            _ => index += 1,
-        }
-    }
-    bytes.len()
-}
-
-/// Index of the bracket that closes the one at `open`.
-fn matching_close(text: &str, open: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 0_usize;
-    let mut index = open;
-    while index < bytes.len() {
-        if let Some(end) = slash_comment_end(text, index) {
-            index = end;
-            continue;
-        }
-        match bytes[index] {
-            b'"' | b'\'' | b'`' => {
-                index = string_end(bytes, index);
-                continue;
-            }
-            b'{' | b'(' | b'[' => depth += 1,
-            b'}' | b')' | b']' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-/// Keys of the object literal between `open` and `close`, with the offset of each name.
-fn top_level_keys(text: &str, open: usize, close: usize) -> Vec<(String, usize)> {
-    let bytes = text.as_bytes();
-    let mut keys = Vec::new();
-    let mut depth = 0_usize;
-    let mut expect_key = true;
-    let mut index = open + 1;
-    while index < close {
-        let byte = bytes[index];
-        if byte.is_ascii_whitespace() {
-            index += 1;
-            continue;
-        }
-        if let Some(end) = slash_comment_end(text, index) {
-            index = end;
-            continue;
-        }
-        if depth == 0 && expect_key {
-            expect_key = false;
-            if let Some((name, start, end)) = object_key(text, index) {
-                keys.push((name, start));
-                index = end;
-                continue;
-            }
-        }
-        match byte {
-            b'"' | b'\'' | b'`' => {
-                index = string_end(bytes, index);
-                continue;
-            }
-            b'{' | b'(' | b'[' => depth += 1,
-            b'}' | b')' | b']' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => expect_key = true,
-            _ => {}
-        }
-        index += 1;
-    }
-    keys
-}
-
-/// The object key at `start`: `(name, name offset, end of the key)`.
-fn object_key(text: &str, start: usize) -> Option<(String, usize, usize)> {
-    let bytes = text.as_bytes();
-    let (name_start, name_end, end) = if let quote @ (b'"' | b'\'') = bytes[start] {
-        let close = start + 1 + text[start + 1..].find(char::from(quote))?;
-        (start + 1, close, close + 1)
-    } else {
-        let length = text[start..]
-            .bytes()
-            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            .count();
-        (start, start + length, start + length)
-    };
-    let name = &text[name_start..name_end];
-    let rest = text[end..].trim_start();
-    let follows = rest.starts_with([':', ',', '}']) || rest.is_empty();
-    if !(is_env_name(name) && follows) {
-        return None;
-    }
-    Some((name.to_owned(), name_start, end))
-}
-
-/// Lines with the byte offset where each starts, without line endings.
-fn lines_with_offsets(text: &str) -> Vec<(usize, &str)> {
-    let mut offset = 0;
-    text.split_inclusive('\n')
-        .map(|line| {
-            let start = offset;
-            offset += line.len();
-            (start, line.trim_end_matches(['\n', '\r']))
-        })
-        .collect()
-}
-
-/// Index of the first line after the block that `lines[start]` opens.
-fn block_end(lines: &[(usize, &str)], start: usize, base_indent: usize) -> usize {
-    for (index, (_, line)) in lines.iter().enumerate().skip(start + 1) {
-        if !line.trim().is_empty() && indent(line) <= base_indent {
-            return index;
-        }
-    }
-    lines.len()
+/// Whether a framework gives variables with this name to the browser.
+fn has_public_prefix(name: &str) -> bool {
+    let mut prefixes = frameworks().iter().flat_map(|each| &each.public_prefixes);
+    prefixes.any(|prefix| !prefix.is_empty() && name.starts_with(prefix.as_str()))
 }
 
 /// Whether any pattern of a group matches.
@@ -761,107 +644,40 @@ fn group_matches(group: Group, text: &str) -> bool {
     patterns(group).any(|compiled| compiled.regex.is_match(text))
 }
 
-/// Fields of pydantic `BaseSettings` classes, upper-cased with `env_prefix`, or their alias.
-fn pydantic(text: &str, hits: &mut Vec<Hit>) {
-    let lines = lines_with_offsets(text);
-    let mut index = 0;
-    while index < lines.len() {
-        let (_, line) = lines[index];
-        if !group_matches(Group::PydanticClass, line) {
-            index += 1;
-            continue;
-        }
-        let end = block_end(&lines, index, indent(line));
-        let body = &lines[index + 1..end];
-        settings_fields(body, hits);
-        index = end;
-    }
-}
-
-fn settings_fields(body: &[(usize, &str)], hits: &mut Vec<Hit>) {
-    let prefix = body
-        .iter()
-        .find_map(|(_, line)| first_capture(Group::EnvPrefix, line))
-        .map_or("", |prefix| prefix.0);
-    let field_indent = body
-        .iter()
-        .find(|(_, line)| !line.trim().is_empty())
-        .map_or(0, |(_, line)| indent(line));
-    for &(offset, line) in body {
-        if indent(line) != field_indent {
-            continue;
-        }
-        let trimmed = line.trim_start();
-        let Some((field, _)) = first_capture(Group::PydanticField, trimmed) else {
-            continue;
-        };
-        if field.starts_with('_') || field.starts_with("model_") {
-            continue;
-        }
-        if let Some((alias, at)) = first_capture(Group::Alias, line) {
-            hits.push(Hit::new(alias, offset + at, Server));
-        } else {
-            let name = format!("{prefix}{field}").to_ascii_uppercase();
-            hits.push(Hit::new(&name, offset + field_indent, Server));
-        }
-    }
-}
-
 /// The first capture of the first pattern in a group that matches: `(text, offset)`.
-fn first_capture(group: Group, text: &str) -> Option<(&str, usize)> {
+pub(super) fn first_capture(group: Group, text: &str) -> Option<(&str, usize)> {
     patterns(group).find_map(|compiled| {
         let found = compiled.regex.captures(text)?.get(1)?;
         Some((found.as_str(), found.start()))
     })
 }
 
-fn is_upper_name(name: &str) -> bool {
+pub(super) fn is_upper_name(name: &str) -> bool {
     name.bytes()
         .all(|byte| matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_'))
 }
 
-/// Upper-case `$VAR` reads that the script does not assign itself.
-fn shell(text: &str, hits: &mut Vec<Hit>) {
-    let mut assigned = Vec::new();
-    apply(Group::ShellAssign, text, &mut assigned);
-    let assigned: HashSet<String> = assigned.into_iter().map(|hit| hit.name).collect();
-    let mut references = Vec::new();
-    apply(Group::ShellRef, text, &mut references);
-    hits.extend(references.into_iter().filter(|hit| {
-        is_upper_name(&hit.name)
-            && !assigned.contains(&hit.name)
-            && !SHELL_BUILTINS.contains(&hit.name.as_str())
-    }));
-}
-
-/// `ARG` (build), `ENV` keys (config) and references to anything not declared in the file.
-fn dockerfile(text: &str, hits: &mut Vec<Hit>) {
-    let mut declared = Vec::new();
-    apply(Group::DockerArg, text, &mut declared);
-    for compiled in patterns(Group::DockerEnv) {
-        for captures in compiled.regex.captures_iter(text) {
-            let Some(body) = captures.get(1) else {
-                continue;
-            };
-            let mut pairs = Vec::new();
-            apply(Group::DockerEnvPair, body.as_str(), &mut pairs);
-            let legacy = body.as_str().split_whitespace().next().unwrap_or_default();
-            if pairs.is_empty() && !legacy.contains('=') {
-                pairs.push(Hit::new(legacy, 0, Config));
-            }
-            for pair in pairs {
-                let offset = body.start() + pair.offset;
-                declared.push(Hit { offset, ..pair });
-            }
+/// Lines of a YAML file without empty ones and without the text of block scalars (`run: |`),
+/// which is another language.
+fn yaml_lines(text: &str) -> Vec<(usize, &str)> {
+    let mut scalar: Option<usize> = None;
+    let mut lines = lines_with_offsets(text);
+    lines.retain(|(_, line)| {
+        if line.trim().is_empty() || scalar.is_some_and(|level| indent(line) > level) {
+            return false;
         }
-    }
-    let names: HashSet<String> = declared.iter().map(|hit| hit.name.clone()).collect();
-    let mut references = Vec::new();
-    apply(Group::DollarRef, text, &mut references);
-    let undeclared = |name: &str| is_upper_name(name) && !names.contains(name);
-    references.retain(|hit| undeclared(&hit.name));
-    hits.extend(declared);
-    hits.extend(references);
+        let mut found = patterns(Group::YamlScalar);
+        let found = found.find_map(|compiled| compiled.regex.captures(line));
+        scalar = found.map(|found| {
+            let start = found.get(1).map_or("", |start| start.as_str());
+            // The text is indented more than the key, or than the `-` without one.
+            let has_key = found.get(2).is_some();
+            let dash = start.rfind('-').filter(|_| !has_key);
+            dash.unwrap_or(start.len())
+        });
+        true
+    });
+    lines
 }
 
 /// Top-level lines of every YAML block opened by `key:`, including list items written at
@@ -870,20 +686,18 @@ fn yaml_block_lines<'a>(lines: &[(usize, &'a str)], key: &str) -> Vec<(usize, &'
     let header = format!("{key}:");
     let mut found = Vec::new();
     for (index, (_, line)) in lines.iter().enumerate() {
-        let content = line.split(" #").next().unwrap_or_default().trim();
+        let content = line.trim();
         let content = content.strip_prefix("- ").unwrap_or(content);
-        if content != header {
+        let rest = content.strip_prefix(&header).map(str::trim);
+        // `env: &shared` opens a block too.
+        if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('&')) {
             continue;
         }
         let base = indent(line);
         let mut item_indent = None;
         for &(offset, body_line) in &lines[index + 1..] {
-            let trimmed = body_line.trim_start();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
             let body_indent = indent(body_line);
-            let list_item = body_indent == base && trimmed.starts_with("- ");
+            let list_item = body_indent == base && body_line.trim_start().starts_with("- ");
             if body_indent <= base && !list_item {
                 break;
             }
@@ -898,7 +712,8 @@ fn yaml_block_lines<'a>(lines: &[(usize, &'a str)], key: &str) -> Vec<(usize, &'
 /// The variable in `- NAME=value`, `- NAME` or `NAME: value`, with its offset in the line.
 fn yaml_item_name(line: &str) -> Option<(&str, usize)> {
     let trimmed = line.trim_start();
-    let item = trimmed.strip_prefix("- ").map_or(trimmed, str::trim_start);
+    let list_item = trimmed.strip_prefix("- ").map(str::trim_start);
+    let item = list_item.unwrap_or(trimmed);
     let unquoted = item.trim_start_matches(['"', '\'']);
     let length = unquoted
         .bytes()
@@ -906,13 +721,15 @@ fn yaml_item_name(line: &str) -> Option<(&str, usize)> {
         .count();
     let name = &unquoted[..length];
     let rest = unquoted[length..].trim_start_matches(['"', '\'']);
-    let follows = rest.is_empty() || rest.starts_with(['=', ':']);
+    // A name without a value is only possible in a list.
+    let is_bare = rest.trim().is_empty() && list_item.is_some();
+    let follows = is_bare || rest.starts_with(['=', ':']);
     let offset = line.len() - unquoted.len();
     (is_env_name(name) && follows).then_some((name, offset))
 }
 
 fn yaml_block_names(text: &str, key: &str, context: UsageContext, hits: &mut Vec<Hit>) {
-    let lines = lines_with_offsets(text);
+    let lines = yaml_lines(text);
     for (offset, line) in yaml_block_lines(&lines, key) {
         if let Some((name, at)) = yaml_item_name(line) {
             hits.push(Hit::new(name, offset + at, context));
@@ -920,17 +737,41 @@ fn yaml_block_names(text: &str, key: &str, context: UsageContext, hits: &mut Vec
     }
 }
 
+/// Keys of the objects that the patterns of a group open.
+fn objects(group: Group, language: Language, text: &str, hits: &mut Vec<Hit>) {
+    let names = object_names(text, language.syntax(), group).into_iter();
+    hits.extend(names.map(|(name, offset, context)| Hit::new(name, offset, context)));
+}
+
 /// Docker Compose `${VAR}` interpolation and `environment:` keys.
 fn compose(text: &str, hits: &mut Vec<Hit>) {
     apply(Group::ComposeRef, text, hits);
     yaml_block_names(text, "environment", Config, hits);
+    objects(Group::ComposeInline, Language::Compose, text, hits);
 }
 
-/// GitHub Actions `secrets.X`, `vars.X`, `env.X` and `env:` keys.
+/// GitHub Actions `secrets.X`, `vars.X`, `env.X` in expressions and `env:` keys.
 fn github_actions(text: &str, hits: &mut Vec<Hit>) {
     let mut found = Vec::new();
-    apply(Group::ActionsRef, text, &mut found);
+    for compiled in patterns(Group::ActionsExpression) {
+        for captures in compiled.regex.captures_iter(text) {
+            let Some(expression) = captures.get(1) else {
+                continue;
+            };
+            let mut names = Vec::new();
+            apply(Group::ActionsRef, expression.as_str(), &mut names);
+            for hit in names {
+                let end = hit.offset + hit.name.len();
+                // `env.some-key`
+                if !expression.as_str()[end..].starts_with('-') {
+                    let offset = expression.start() + hit.offset;
+                    found.push(Hit { offset, ..hit });
+                }
+            }
+        }
+    }
     yaml_block_names(text, "env", Build, &mut found);
+    objects(Group::ActionsInline, Language::GithubActions, text, &mut found);
     hits.extend(found.into_iter().filter(|hit| hit.name != "GITHUB_TOKEN"));
 }
 
@@ -939,7 +780,7 @@ fn kubernetes(text: &str, hits: &mut Vec<Hit>) {
     if !(text.contains("apiVersion:") && text.contains("kind:")) {
         return;
     }
-    let lines = lines_with_offsets(text);
+    let lines = yaml_lines(text);
     for (offset, line) in yaml_block_lines(&lines, "env") {
         if let Some((name, at)) = first_capture(Group::KubernetesName, line) {
             hits.push(Hit::new(name, offset + at, Config));
@@ -1037,7 +878,9 @@ mod tests {
             ("compose.yaml", Some(Language::Compose)),
             (".github/workflows/ci.yml", Some(Language::GithubActions)),
             ("k8s/deploy.yaml", Some(Language::Kubernetes)),
+            ("actions/setup/action.yml", Some(Language::GithubActions)),
             ("wrangler.toml", Some(Language::Toml)),
+            ("wrangler.jsonc", Some(Language::Wrangler)),
             ("Cargo.toml", None),
             ("vercel.json", Some(Language::Vercel)),
             ("package.json", None),
@@ -1090,6 +933,40 @@ mod tests {
         assert_eq!(laravel[0].2, Config);
         let plain = found("src/util.js", "import.meta.env.E");
         assert_eq!(plain[0].2, Client);
+        let next = found("src/instrumentation-client.ts", "process.env.F");
+        assert_eq!(next[0].2, Client);
+        let sentry = found("sentry.edge.config.ts", "process.env.G");
+        assert_eq!(sentry[0].2, Server);
+    }
+
+    #[test]
+    fn public_names_run_on_the_client() {
+        let text = "process.env.NEXT_PUBLIC_URL; process.env.KEY";
+        let expected = [("NEXT_PUBLIC_URL", 1, Client), ("KEY", 1, Server)];
+        assert_eq!(found("app/api/route.ts", text), owned(&expected));
+        assert_eq!(found("deploy.sh", "echo $VITE_A")[0].2, Unknown);
+    }
+
+    #[test]
+    fn comments_do_not_count() {
+        let cases = [
+            (
+                "a.ts",
+                "// process.env.A\n/* process.env.B */ process.env.C // 'D' in process.env",
+            ),
+            (
+                "a.py",
+                "# os.environ['A']\nos.environ['C']  # os.getenv('B')",
+            ),
+            ("a.go", "// os.Getenv(\"A\")\nos.Getenv(\"C\")"),
+            ("a.sh", "# $A\necho $C # ${B}"),
+            ("Dockerfile", "# ENV A=1\nENV C=1"),
+            ("compose.yml", "# ${A}\nimage: ${C} # $B"),
+            ("schema.prisma", "// env(\"A\")\nurl = env(\"C\")"),
+        ];
+        for (path, text) in cases {
+            assert_eq!(names(path, text), ["C"], "{path}");
+        }
     }
 
     #[test]
@@ -1248,6 +1125,31 @@ class Other:
     }
 
     #[test]
+    fn github_actions_scripts_are_not_yaml() {
+        let text = r#"env: &shared
+  A: 1
+jobs:
+  x:
+    environment: { name: production }
+    env: { B: "1, 2", C: x }
+    if: env.D == 'x' && vars['E'] != steps.env.outputs
+    steps:
+      - run: |
+          if x; then
+            env:
+              path: 1
+          fi
+        env:
+          F: ${{ env.key-1 }}${{ secrets.G || secrets.H }}
+          I: |
+            else: 1
+"#;
+        let mut all = names(".github/workflows/ci.yml", text);
+        all.sort();
+        assert_eq!(all, ["A", "B", "C", "D", "E", "F", "G", "H", "I"]);
+    }
+
+    #[test]
     fn finds_kubernetes_env() {
         let text = "apiVersion: apps/v1\nkind: Deployment\nspec:\n  containers:\n    - name: app\n\
                     \x20     env:\n      - name: K8S_A\n        value: x\n      - name: \"K8S_B\"\n\
@@ -1264,25 +1166,14 @@ class Other:
         assert_eq!(names("wrangler.toml", wrangler), ["API_HOST", "PROD_ONLY"]);
         let netlify = "[build]\nenvironment = { NODE_VERSION = \"20\", FLAG = \"1\" }\n";
         assert_eq!(names("netlify.toml", netlify), ["NODE_VERSION", "FLAG"]);
+        let json = "{ // }\n \"vars\": { \"A\": \"}\", \"B\": { \"x\": 1 }, },\n\
+                    \"env\": { \"dev\": { \"vars\": { \"C\": 1 } } } }";
+        assert_eq!(names("wrangler.jsonc", json), ["A", "B", "C"]);
         let vercel = r#"{
   "env": { "V_A": "1" },
   "build": { "env": { "V_B": "2" } }
 }"#;
         let expected = [("V_A", 2, Config), ("V_B", 3, Config)];
         assert_eq!(found("vercel.json", vercel), owned(&expected));
-    }
-
-    #[test]
-    fn brackets_skip_strings_and_comments() {
-        let text = "f({ a: '}', /* } */ b: [1, 2] // }\n })";
-        assert_eq!(matching_close(text, 1), Some(text.len() - 1));
-        let open = 2;
-        let close = text.len() - 2;
-        let keys: Vec<String> = top_level_keys(text, open, close)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(keys, ["a", "b"]);
-        assert_eq!(matching_close("(", 0), None);
     }
 }

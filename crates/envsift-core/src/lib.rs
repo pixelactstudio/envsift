@@ -17,6 +17,7 @@
 //! - [`fingerprint::Fingerprinter`] makes salted fingerprints that only compare within one report.
 //! - [`scanner::scan`] finds every env var mention in a project; [`scanner::scan_source`] does the
 //!   same for one file.
+//! - [`turbo::Turbo::read`] tells which variables `turbo.json` lists for each package.
 //! - [`envfiles::discover`] finds and parses the project's env files.
 //! - [`frameworks::detect`] and [`frameworks::resolve`] explain which env file wins for a variable.
 //! - [`report::ReportBuilder`] builds the report (names, shapes and fingerprints only).
@@ -50,5 +51,6 @@ pub mod suggest;
 mod text;
 pub mod time;
 pub mod trace;
+pub mod turbo;
 pub mod workspace;
 pub mod writer;
