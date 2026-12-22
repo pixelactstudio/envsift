@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of, main_example};
-use envsift_core::parser::{Document, parse};
 use envsift_core::inventory::label;
+use envsift_core::parser::{Document, parse};
 use envsift_core::quote::quote_name;
 use envsift_core::schema::{self, Schema};
 use envsift_core::suggest::suggestions;
@@ -20,13 +20,14 @@ use zeroize::Zeroizing;
 
 use super::SetupArgs;
 use super::code::Code;
-use super::files::AppFiles;
+use super::files::{AppFiles, Place, place_in};
 use super::template::{
     EXAMPLE_FILE, MAX_LISTED, SCHEMA_FILE, Template, no_example, other_examples, without_ending,
 };
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::files::{read_optional, relative, resolve};
+use crate::share::gitignore::is_tracked;
 use crate::share::prompt::choose;
 use crate::share::select::matches;
 use crate::ui::{self, plural, prompt};
@@ -70,6 +71,8 @@ pub struct Job {
     pub apps: Vec<String>,
     /// The example file and the file to write.
     pub template: Template,
+    /// What there is to know about the file to write.
+    pub place: Place,
     /// Folder that file names are shown relative to.
     pub base: PathBuf,
     /// Folder with the `.gitignore` that keeps the file out of git.
@@ -92,6 +95,8 @@ pub struct Job {
     pub lists_code: bool,
     /// The app, when it is only one, as `envsift fix --app` takes it.
     pub only_app: Option<String>,
+    /// The code, when picking the job took a look at it already.
+    pub scanned: Option<Code>,
 }
 
 /// What to set up.
@@ -227,8 +232,14 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         CliError::Usage(format!("{name} does not end in .example"))
             .next_step("say which file to write with `--out`")
     })?;
+    let name_there = relative(&ctx.root, &target);
+    let place = Place {
+        is_public: args.out.is_none() && is_tracked(&ctx.root, &name_there),
+        ..Place::private(target.clone())
+    };
     Ok(Job {
         apps: Vec::new(),
+        place,
         loaded: with_overrides(&target, Vec::new()),
         template: Template::read(&ctx.root, target, &[(name, source)])?,
         base: ctx.root.clone(),
@@ -241,6 +252,7 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         only_read: false,
         lists_code: false,
         only_app: None,
+        scanned: None,
     })
 }
 
@@ -435,7 +447,7 @@ impl<'a> Repository<'a> {
             return Ok(job);
         }
         let app = self.workspace.apps.iter().find(|app| app.dir == folder);
-        let job = app.map(|app| self.from_code(app)).transpose()?;
+        let job = app.map(|app| self.job_of_code(app)).transpose()?;
         job.flatten().ok_or_else(|| {
             CliError::Usage(format!("{name} has no example file"))
                 .why("its code reads no variables that you have to set")
@@ -471,7 +483,7 @@ impl<'a> Repository<'a> {
             let apps = self.workspace.apps.iter();
             let is_wanted = |app: &&App| here.map_or(app.is_app, |here| here.dir == app.dir);
             for app in apps.filter(is_wanted) {
-                jobs.extend(self.from_code(app)?);
+                jobs.extend(self.job_of_code(app)?);
             }
         }
         if jobs.is_empty() {
@@ -481,28 +493,32 @@ impl<'a> Repository<'a> {
     }
 
     /// How to set up an app without an example file. `None` when its code reads no variables.
-    fn from_code(&self, app: &App) -> Result<Option<Job>, CliError> {
-        let files = AppFiles::in_folder(self, &app.dir);
-        let target = match &self.args.out {
-            Some(out) => self.path(&self.here).join(out),
-            None => files.new_file().to_path_buf(),
-        };
+    fn job_of_code(&self, app: &App) -> Result<Option<Job>, CliError> {
+        let place = self.named_place();
+        let place = place.unwrap_or_else(|| AppFiles::in_folder(self, &app.dir).new_place());
         let loaded = self.workspace.env_files_of(app, None);
         let loaded = loaded.iter().map(|file| self.path(file.real_path()));
         let base = self.path(&self.here);
         let example = self.path(&join(&app.dir, EXAMPLE_FILE));
         let template = Template {
             name: relative(&base, &example),
-            target,
+            target: place.file.clone(),
             schema: Schema::default(),
             warnings: Vec::new(),
             is_from_code: true,
         };
-        let mut job = self.job_with(template, loaded.collect(), &app.dir, &[app]);
-        let reads = Code::read(&job)?.reads();
-        let names: Vec<String> = reads.keys().map(|name| format!("{name}=")).collect();
+        let mut job = self.job_with(template, place, loaded.collect(), &app.dir, &[app]);
+        let code = Code::read(&job)?;
+        let names: Vec<String> = code.reads().keys().map(|it| format!("{it}=")).collect();
         job.template.schema = schema::parse(&names.join("\n"));
+        job.scanned = Some(code);
         Ok((!names.is_empty()).then_some(job))
+    }
+
+    /// The file that `--out` names. It is the one to write, whatever there is to say about it.
+    fn named_place(&self) -> Option<Place> {
+        let out = self.args.out.as_ref()?;
+        Some(Place::private(self.path(&self.here).join(out)))
     }
 
     /// The folder `--app` means: one of an app, or one with an example file.
@@ -589,13 +605,14 @@ impl<'a> Repository<'a> {
             let name = if home == folder && !is_dev { own } else { ENV };
             (join(folder, name), Vec::new())
         });
-        let only_read = file.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
+        let mut only_read = file.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
         let link = self.workspace.env_file(&file);
         let link = link.and_then(|file| file.link_to.clone());
-        let target = match &self.args.out {
-            Some(out) => self.path(&self.here).join(out),
-            None => self.path(&link.unwrap_or(file)),
-        };
+        let place = self.named_place();
+        let place = place.unwrap_or_else(|| place_in(self, apps, &link.unwrap_or(file)));
+        // A private file that an app has over the shared one is its own.
+        let is_beside = place.file.parent().is_some_and(|it| it == self.path(home));
+        only_read |= place.instead_of.is_some() && !is_beside;
         let loaded: Vec<PathBuf> = loaded
             .iter()
             .filter(|path| **path != example.path)
@@ -612,11 +629,11 @@ impl<'a> Repository<'a> {
             .into_iter()
             .map(|path| (relative(&base, &path), path))
             .collect();
-        let template = Template::read(&base, target, &sources)?;
+        let template = Template::read(&base, place.file.clone(), &sources)?;
         Ok(Job {
             only_read,
             lists_code: local_name(example.file_name()).is_some(),
-            ..self.job_with(template, loaded, folder, apps)
+            ..self.job_with(template, place, loaded, folder, apps)
         })
     }
 
@@ -624,6 +641,7 @@ impl<'a> Repository<'a> {
     fn job_with(
         &self,
         template: Template,
+        place: Place,
         loaded: Vec<PathBuf>,
         folder: &str,
         apps: &[&App],
@@ -663,7 +681,9 @@ impl<'a> Repository<'a> {
                 [app] => Some(label(app).to_owned()),
                 _ => None,
             },
+            scanned: None,
             template,
+            place,
             base,
             repository: self.workspace.root.clone(),
             others: Vec::new(),

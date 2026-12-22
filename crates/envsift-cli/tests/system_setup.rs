@@ -187,3 +187,21 @@ fn offers_to_write_the_example_file() {
     answer("\r");
     assert_eq!(project.read(".env.example"), "MAIL_KEY=\n");
 }
+
+#[test]
+fn asks_before_it_writes_into_a_file_in_git() {
+    let project = Project::empty();
+    project.write(".env.example", "PORT=3000\n");
+    project.write(".env", "OTHER=1\n");
+    project.init_git();
+    let question = ".env is in git, so new values would be committed.";
+    let run = in_terminal(&project, "setup", &[(question, "\r")]);
+    assert_eq!(run.status.code(), Some(3), "{}", describe(&run));
+    assert_eq!(project.read(".env"), "OTHER=1\n");
+
+    let steps = [(question, "y\r"), ("Write these to .env?", "\r")];
+    let run = in_terminal(&project, "setup", &steps);
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert_eq!(project.read(".env"), "OTHER=1\nPORT=3000\n");
+    assert!(!project.root.join(".gitignore").exists());
+}

@@ -10,6 +10,7 @@ use serde::Serialize;
 use super::plan::{Entry, Plan, Proposal, Source, State, docs_for};
 use super::probe::{Check, Status};
 use super::session::{Session, groups};
+use crate::error::{Advice, CliError};
 use crate::output::Output;
 use crate::ui::{Column, Page, Table, Text, Tone, dim, link, mark, next_step, plural, strong};
 
@@ -50,6 +51,17 @@ pub struct SetupReport {
     /// Results of `--check`.
     #[serde(skip_serializing_if = "Option::is_none")]
     checks: Option<Vec<Check>>,
+    /// Why nothing could be written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Refusal>,
+}
+
+#[derive(Serialize)]
+struct Refusal {
+    kind: &'static str,
+    message: String,
+    why: Option<String>,
+    next: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -90,6 +102,7 @@ impl SetupReport {
             unlisted: plan.unlisted.clone(),
             gitignore_updated: session.gitignore_updated,
             checks,
+            error: None,
         };
         for (at, entry) in plan.entries.iter().enumerate() {
             let name = entry.item.name.clone();
@@ -128,8 +141,25 @@ impl SetupReport {
         report
     }
 
+    /// The report of a run that `error` stopped before it wrote anything.
+    pub fn stopped_by(session: &Session<'_>, plan: &Plan, error: &CliError) -> Self {
+        let Advice { why, next, .. } = error.advice();
+        Self {
+            error: Some(Refusal {
+                kind: error.kind(),
+                message: error.message(),
+                why,
+                next,
+            }),
+            ..Self::new(session, plan, None, false)
+        }
+    }
+
     /// Whether the user still has something to do.
     pub fn has_problems(&self) -> bool {
+        if self.error.is_some() {
+            return true;
+        }
         let silent = |check: &Check| check.status == Status::Silent;
         let unreachable = self.checks.iter().flatten().any(silent);
         !self.dry_run && (!self.missing.is_empty() || unreachable)

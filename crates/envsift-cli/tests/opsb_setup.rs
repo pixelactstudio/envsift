@@ -263,10 +263,7 @@ fn asks_for_what_the_example_forgot() {
 #[test]
 fn lists_values_that_only_stand_in_for_a_key() {
     let project = Project::empty();
-    project.write(
-        ".env.example",
-        "PORT=3000\nRESEND_API_KEY=resend-api-key\n",
-    );
+    project.write(".env.example", "PORT=3000\nRESEND_API_KEY=resend-api-key\n");
     let run = output(project.envsift().args(["setup", "--yes"]), 0);
     let printed = describe(&run);
     assert!(printed.contains("Stand-ins  1 value"), "{printed}");
@@ -488,15 +485,67 @@ fn a_failed_write_leaves_the_old_file() {
     }
 }
 
-#[test]
-fn warns_when_git_tracks_the_file() {
+/// A project with a `.env` in git, which has only one of the values.
+fn with_env_in_git(package: &str) -> Project {
     let project = Project::empty();
-    project.write(".env.example", "PORT=3000\n");
-    project.write(".env", "OTHER=1\n");
+    project.write("package.json", package);
+    project.write(".env", "PORT=4000\n");
+    project.write(".env.example", "PORT=3000\nREGION=eu\n");
     project.init_git();
+    project
+}
+
+#[test]
+fn a_private_file_gets_the_values_when_git_has_the_other_one() {
+    let project = with_env_in_git(r#"{ "dependencies": { "next": "16" } }"#);
     let run = output(project.envsift().args(["setup", "--yes"]), 0);
     let stderr = String::from_utf8_lossy(&run.stderr);
+    let why = "New values go to .env.local, because .env is in git.";
+    assert!(stderr.contains(why), "{stderr}");
+    assert_eq!(project.read(".env"), "PORT=4000\n");
+    assert_eq!(project.read(".env.local"), "REGION=eu\n");
+    assert!(project.read(".gitignore").contains("/.env.local\n"));
+
+    let again = report(&project, &["--yes"], 0);
+    assert_eq!(again["file"], json!(".env.local"));
+    assert_eq!(again["kept"], json!(["PORT", "REGION"]));
+    // Git still has a file that is only gone here.
+    std::fs::remove_file(project.root.join(".env.local")).unwrap();
+    std::fs::remove_file(project.root.join(".env")).unwrap();
+    output(project.envsift().args(["setup", "--yes"]), 1);
+    assert!(!project.root.join(".env").exists());
+}
+
+#[test]
+fn a_file_in_git_gets_no_values() {
+    let project = with_env_in_git("{}");
+    let run = output(project.envsift().args(["setup", "--yes"]), 1);
+    let printed = describe(&run);
+    let what = ".env is in git, so nothing was written";
+    assert!(printed.contains(what), "{printed}");
+    assert!(printed.contains("`--out`"), "{printed}");
+    assert!(!printed.contains("envsift setup"), "one step: {printed}");
+    assert_eq!(project.read(".env"), "PORT=4000\n");
+    assert!(!project.root.join(".gitignore").exists());
+
+    let refused = report(&project, &["--yes"], 1);
+    assert_eq!(refused["error"]["kind"], json!("in_git"));
+    assert_eq!(refused["written"], json!(false));
+    assert_eq!(names(&refused["missing"]), ["REGION"]);
+    let dry = output(project.envsift().args(["setup", "--dry-run"]), 0);
+    let printed = describe(&dry);
+    assert!(printed.contains(".env is in git"), "{printed}");
+
+    // Whoever names the file means it.
+    let run = output(
+        project.envsift().args(["setup", "--yes", "--out", ".env"]),
+        0,
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains(".env is tracked by git"), "{stderr}");
+    assert_eq!(project.read(".env"), "PORT=4000\nREGION=eu\n");
+    // With nothing to write there is nothing to refuse.
+    report(&project, &["--yes"], 0);
 }
 
 #[test]

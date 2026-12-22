@@ -29,9 +29,9 @@ use serde_json::json;
 
 use self::apps::{Job, Picked};
 use self::ask::Terminal;
-pub use self::files::{AppFiles, Place};
-use self::plan::{Plan, State};
+pub use self::files::{AppFiles, Place, in_git};
 pub(crate) use self::plan::random_value;
+use self::plan::{Entry, Plan, State};
 use self::print::SetupReport;
 use self::session::Session;
 pub use self::template::{EXAMPLE_FILE, example_file, read_schema};
@@ -157,26 +157,21 @@ fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bo
     }
 
     let mut session = Session::new(ctx, &plan);
-    let has_blank = plan
-        .entries
-        .iter()
-        .any(|entry| !matches!(entry.state, State::Set(_)));
-    if !args.dry_run && has_blank && args.out.is_none() {
-        // Whoever names an example file also picked the folder that it is in.
-        let folder = plan.target.parent().unwrap_or(&plan.repository);
-        let is_inside = is_inside(&plan.repository, &plan.target);
-        let root: &Path = if is_inside { &plan.repository } else { folder };
-        check_link(root, &plan.target, interactive)?;
+    let can_change = |entry: &Entry| match entry.state {
+        State::Set(_) => interactive && (entry.is_stand_in || !args.only.is_empty()),
+        State::Ready(_) => true,
+        State::Needed(_) | State::Optional => interactive || args.dry_run,
+    };
+    if plan.entries.iter().any(can_change) {
+        if let Some(error) = refusal(ctx, args, job, &plan, interactive)? {
+            if !ctx.output.is_json() {
+                ctx.output.failure(&error);
+            }
+            let report = SetupReport::stopped_by(&session, &plan, &error);
+            return Ok((report, false));
+        }
     }
     if !args.dry_run {
-        let name = relative(&plan.repository, &plan.target);
-        if gitignore::is_tracked(&plan.repository, &name) {
-            ctx.output.warn(&format!(
-                "{} is tracked by git, so new values would be committed; write to another file \
-                 with --out",
-                plan.file
-            ));
-        }
         if interactive {
             let mut terminal = Terminal::new(ctx.output);
             session.run(&mut terminal, !args.only.is_empty())?;
@@ -209,6 +204,54 @@ fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bo
         offer_example(ctx, job, &plan, interactive)?;
     }
     Ok((report, session.stopped))
+}
+
+/// Checks the file before the first value goes in, and asks what a person has to decide. Returns
+/// why nothing can be written when that needs a person and there is none.
+fn refusal(
+    ctx: &Context,
+    args: &SetupArgs,
+    job: &Job,
+    plan: &Plan,
+    interactive: bool,
+) -> Result<Option<CliError>, CliError> {
+    let file = &plan.file;
+    if args.out.is_some() {
+        // Whoever names the file means it.
+        let name = relative(&plan.repository, &plan.target);
+        if gitignore::is_tracked(&plan.repository, &name) {
+            ctx.output.warn(&format!(
+                "{file} is tracked by git, so the new values will be committed"
+            ));
+        }
+        return Ok(None);
+    }
+    if let Some(public) = &job.place.instead_of {
+        let public = relative(&job.base, public);
+        ctx.output.note(&format!(
+            "New values go to {file}, because {public} is in git."
+        ));
+    }
+    if args.dry_run {
+        if plan.is_public {
+            ctx.output.warn(&format!(
+                "{file} is in git: `setup` asks before it writes there, and stops with `--yes`"
+            ));
+        }
+        return Ok(None);
+    }
+    // Whoever names an example file also picked the folder that it is in.
+    let folder = plan.target.parent().unwrap_or(&plan.repository);
+    let is_inside = is_inside(&plan.repository, &plan.target);
+    let root: &Path = if is_inside { &plan.repository } else { folder };
+    check_link(root, &plan.target, interactive)?;
+    if job.place.allows("new values", interactive)? {
+        return Ok(None);
+    }
+    if interactive {
+        return Err(CliError::failed("cancelled", "nothing was written"));
+    }
+    Ok(Some(in_git(file, "--out")))
 }
 
 /// Offers to put the names that only the code has into the example file, so that the next person

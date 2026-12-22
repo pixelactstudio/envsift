@@ -293,8 +293,12 @@ impl<'a> Session<'a> {
         Ok(complete)
     }
 
-    /// Makes sure that git ignores the file, when it is inside the project.
+    /// Makes sure that git ignores the file, when it is inside the project. One that is in git on
+    /// purpose stays there.
     pub fn keep_out_of_git(&mut self) -> Result<(), CliError> {
+        if self.plan.is_public {
+            return Ok(());
+        }
         self.gitignore_updated |= gitignore::keep_out(&self.plan.repository, &self.plan.target)?;
         Ok(())
     }
@@ -599,7 +603,7 @@ mod tests {
         }
         let mut script = Script::default();
         assert!(!run(&ctx, &SetupArgs::default(), &mut script));
-        assert!(script.asked.is_empty());
+        assert_eq!(script.asked, [] as [String; 0]);
     }
 
     #[test]

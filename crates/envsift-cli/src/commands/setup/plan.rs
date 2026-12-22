@@ -187,6 +187,8 @@ pub struct Plan {
     pub file: String,
     /// Path of that file.
     pub target: PathBuf,
+    /// Whether that file is in git, and nobody named it.
+    pub is_public: bool,
     /// Folder with the `.gitignore` for it.
     pub repository: PathBuf,
     /// Env files that are loaded together with it, the strongest first.
@@ -241,12 +243,18 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let mut warnings = job.template.warnings.clone();
     let is_from_code = job.template.is_from_code;
     let spinner = Spinner::start(ctx.output, "Reading what the code needs");
-    let code = Code::read(job)?;
+    let read;
+    let code = if let Some(code) = &job.scanned {
+        code
+    } else {
+        read = Code::read(job)?;
+        &read
+    };
     let mut items = job.template.schema.items.clone();
     if is_from_code {
         items.clear();
     } else if job.only_read && !items.is_empty() {
-        keep_read(&mut items, job, &code, &example)?;
+        keep_read(&mut items, job, code, &example)?;
     }
 
     // The file itself first: only a value in there can be changed here.
@@ -255,7 +263,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let public = read_files(&job.base, &job.public)?;
     let blank = undecided(&items);
     let shows_all = items.is_empty() || !args.only.is_empty();
-    let unlisted = unlisted(job, &code, &items, &current, &public);
+    let unlisted = unlisted(job, code, &items, &current, &public);
     let names: Vec<String> = unlisted.keys().map(|name| format!("{name}=")).collect();
     items.extend(schema::parse(&names.join("\n")).items);
     if items.is_empty() {
@@ -317,6 +325,7 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
         example,
         file,
         target: target.clone(),
+        is_public: job.place.is_public,
         repository: job.repository.clone(),
         loaded: job.loaded.clone(),
         entries,
@@ -389,7 +398,7 @@ impl Known<'_> {
 /// example file that is everything.
 fn unlisted(
     job: &Job,
-    code: &Code<'_>,
+    code: &Code,
     items: &[SchemaItem],
     current: &[(String, Values)],
     public: &[(String, Values)],
@@ -420,7 +429,7 @@ fn undecided(items: &[SchemaItem]) -> usize {
 fn keep_read(
     items: &mut Vec<SchemaItem>,
     job: &Job,
-    code: &Code<'_>,
+    code: &Code,
     example: &str,
 ) -> Result<(), CliError> {
     let read = code.names();

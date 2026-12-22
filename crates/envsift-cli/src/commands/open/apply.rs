@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use super::{Signature, keep_out_of_git, not_env};
 use crate::commands::Context;
-use crate::commands::setup::{AppFiles, Place};
+use crate::commands::setup::{AppFiles, Place, in_git};
 use crate::error::CliError;
 use crate::share::files::{check_link, read_optional, shown, write_private};
 use crate::share::merge::{self, MergePlan};
@@ -278,46 +278,30 @@ fn preview(parts: &[Part]) -> Page {
 /// gets them. `yes` does not answer that: the file has to be named.
 fn spare_public_files(ctx: &Context, parts: &mut [Part], yes: bool) -> Result<(), CliError> {
     let mut spared = Vec::new();
-    let is_asked = !yes && prompt::interactive();
-    for part in &mut *parts {
-        if !part.place.is_public || !part.plan.has_changes() {
-            continue;
-        }
-        let file = part.file();
+    let can_ask = !yes && prompt::interactive();
+    for part in parts.iter_mut().filter(|part| part.plan.has_changes()) {
         let names = [part.plan.added.as_slice(), &part.plan.changed].concat();
         let names = names.join(", ");
-        if is_asked {
-            let question =
-                format!("{file} is in git, so {names} would be committed. Write there anyway?");
-            if !prompt::confirm(&question, false)? {
-                part.drop_changes();
-            }
-            continue;
+        if !part.place.allows(&names, can_ask)? {
+            part.drop_changes();
+            spared.push((part.file(), names));
         }
-        part.drop_changes();
-        spared.push((file, names));
     }
-    if spared.is_empty() {
+    // Whoever was asked knows.
+    if spared.is_empty() || can_ask {
         return Ok(());
     }
-    let ask = "name the file with `--merge` to write there anyway";
     if parts.iter().any(|part| part.plan.has_changes()) {
         for (file, names) in spared {
-            ctx.output
-                .warn(&format!("{names} is left out: {file} is in git. {ask}."));
+            ctx.output.warn(&format!(
+                "{names} is left out: {file} is in git. Name the file with `--merge` to write \
+                 there anyway."
+            ));
         }
         return Ok(());
     }
     let files: Vec<String> = spared.into_iter().map(|(file, _)| file).collect();
-    let files = files.join(" and ");
-    Err(CliError::failed(
-        "in_git",
-        format!("{files} is in git, so nothing was written"),
-    )
-    .why("the values would be committed")
-    .next_step(format!(
-        "take the file out of git with `git rm --cached`, or {ask}"
-    )))
+    Err(in_git(&files.join(" and "), "--merge"))
 }
 
 /// Asks once more before values that are there get replaced by ones that anybody can have sent. The
