@@ -980,11 +980,13 @@ Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what 
 2. It asks for the values the app needs to start, with a link to get each one.
 3. It offers the other blank variables by group. Skip them if you like.
 
-**Without an example file** it starts from the variables that the code reads. At the end it offers
-to write `.env.example` with their names and no values, so that the next person gets them from
-there. An example file that is not complete works the same way: `setup` also asks for a name that
-only the code has when the app stops without it, or when there are only a few of them, and offers to
-add it to the example file. `envsift fix --only example` adds all of them.
+**Without an example file** it starts from the variables that the code reads and has no default for.
+At the end it offers to write `.env.example` with their names and no values, so that the next person
+gets them from there. An example file that is not complete works the same way: `setup` also asks for
+a name that only the code has when the app stops without it, or when there are only a few of them,
+and offers to add it to the example file. `envsift fix --only example` adds all of them. With
+`--yes`, a name that is not in the example file only counts as missing when the app stops without
+it.
 
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
