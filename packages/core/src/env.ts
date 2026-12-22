@@ -1,5 +1,6 @@
 import { ENV_KEY_PATTERN, UNQUOTED_ENV_VALUE_PATTERN } from "./constants"
 import { DEFAULT_SECRET_RULES } from "./default-rules"
+import { BEGIN, isKeyLine, keyBlockEnd } from "./key-block"
 
 export type EnvEntry = {
   key: string
@@ -44,6 +45,7 @@ const NOT_PORTABLE =
 const UNCLOSED_QUOTE = "The quoted value is not closed."
 const TEXT_AFTER_QUOTE = "There is text after the closing quote."
 const HASH_CUTS = "The value stops at #; put it in quotes to keep the rest."
+const UNQUOTED_KEY = "Most tools read only the first line of a key without quotes."
 const DUPLICATE_KEY = "Duplicate key; the last value usually wins."
 const EMPTY_VALUE = "This variable has an empty value."
 
@@ -135,7 +137,8 @@ function uniqueEntries<Entry extends EnvEntry>(entries: Entry[]) {
 
 /**
  * Parses ENV text the way dotenv 16 does. The Rust parser in `crates/envsift-core` follows the
- * same rules, and both must pass the cases in `fixtures/env`.
+ * same rules, and both must pass the cases in `fixtures/env`. One thing differs from dotenv on
+ * purpose: no line of a key without quotes is a name (see `key-block.ts`).
  */
 export function parseEnv(source: string): EnvDocument {
   const { entries, issues, duplicateKeys } = parseSource(source)
@@ -151,6 +154,8 @@ function parseSource(source: string) {
   const entries: ParsedEntry[] = []
   const issues: EnvIssue[] = []
   const counts = new Map<string, number>()
+  // Lines below a BEGIN that belong to no variable: they are neither names nor comments.
+  const keyText = new Set<number>()
 
   let start = 0
   let line = 1
@@ -159,24 +164,38 @@ function parseSource(source: string) {
     const rawLine = text.slice(start, firstEnd)
     const trimmed = rawLine.trim()
     const isText = trimmed !== "" && !trimmed.startsWith("#")
-    const match = isText ? ASSIGNMENT.exec(rawLine) : null
+    const written = isText ? ASSIGNMENT.exec(rawLine) : null
+    // The last line of a key, `dGFpbA==`, reads as an assignment and is none.
+    const match =
+      written && !isKeyLine(written[2], rawLine.slice(written[0].length))
+        ? written
+        : null
     if (!match) {
       if (isText) {
         issues.push({ severity: "error", line, message: INVALID_LINE })
       }
-      start = firstEnd + 1
-      line += 1
+      const end = keyBlockEnd(text, start, firstEnd) ?? firstEnd
+      const lastLine = line + text.slice(start, end).split("\n").length - 1
+      for (let below = line + 1; below <= lastLine; below += 1) {
+        keyText.add(below)
+      }
+      start = end + 1
+      line = lastLine + 1
       continue
     }
 
     const key = match[2]
     const read = readValue(text, start + match[0].length, firstEnd)
-    const lastLine = line + text.slice(start, read.end).split("\n").length - 1
+    const blockEnd = keyBlockEnd(text, start, read.end)
+    const end = blockEnd ?? read.end
+    const lastLine = line + text.slice(start, end).split("\n").length - 1
     const count = (counts.get(key) ?? 0) + 1
     counts.set(key, count)
 
-    if (read.error) {
-      issues.push({ severity: "error", line, key, message: read.error })
+    const error =
+      read.error ?? (blockEnd === undefined ? undefined : UNQUOTED_KEY)
+    if (error) {
+      issues.push({ severity: "error", line, key, message: error })
     }
     const warnings: Array<[boolean, string]> = [
       [rawLine !== trimmed, WHITESPACE],
@@ -198,7 +217,7 @@ function parseSource(source: string) {
       exported: Boolean(match[1]),
       comment: read.comment ?? "",
     })
-    start = read.end + 1
+    start = end + 1
     line = lastLine + 1
   }
 
@@ -224,6 +243,7 @@ function parseSource(source: string) {
       .filter(([, count]) => count > 1)
       .map(([key]) => key),
     lines: text.split("\n"),
+    keyText,
   }
 }
 
@@ -364,7 +384,11 @@ function writeEntry(
  * The comment lines right above each assignment, the comments a blank line
  * separates from one, and those at the end of the file.
  */
-function commentBlocks(entries: ParsedEntry[], lines: string[]) {
+function commentBlocks({
+  entries,
+  lines,
+  keyText,
+}: ReturnType<typeof parseSource>) {
   const starts = new Map(entries.map((entry) => [entry.line, entry]))
   const attached = new Map<string, string[]>()
   const loose: string[] = []
@@ -379,7 +403,7 @@ function commentBlocks(entries: ParsedEntry[], lines: string[]) {
       continue
     }
     const line = lines[index].trimEnd()
-    if (line.trimStart().startsWith("#")) {
+    if (line.trimStart().startsWith("#") || keyText.has(index + 1)) {
       pending.push(line)
     } else {
       loose.push(...pending)
@@ -443,10 +467,7 @@ export function formatEnvFile(
   if (!keepComments) {
     output = entries.map(write).join("\n")
   } else if (sort) {
-    const { attached, loose, trailing } = commentBlocks(
-      document.entries,
-      document.lines
-    )
+    const { attached, loose, trailing } = commentBlocks(document)
     const blocks = entries.flatMap((entry, index) => {
       const above = attached.get(entry.key) ?? []
       const gap = above.length && index ? [""] : []
@@ -460,7 +481,8 @@ export function formatEnvFile(
     const entriesByLine = new Map(entries.map((entry) => [entry.line, entry]))
     output = lines
       .flatMap(({ text, number }) => {
-        if (!text.trim() || text.trimStart().startsWith("#")) {
+        const comment = text.trimStart().startsWith("#")
+        if (!text.trim() || comment || document.keyText.has(number)) {
           return [text.trimEnd()]
         }
         const entry = entriesByLine.get(number)
@@ -495,15 +517,6 @@ const COMMENTED_COLON =
   /^(\s*#[#\s-]*(?:[A-Z][A-Z0-9]*_[A-Z0-9_]*|PASSWORD|SECRET|TOKEN):)\s+\S+\s*$/
 /** The password in a URL such as `postgres://user:password@host`. */
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]+@/gi
-const KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY/
-/** A BEGIN that its own line does not close. */
-const KEY_BLOCK_OPEN =
-  /-----BEGIN [A-Z ]*PRIVATE KEY(?!.*-----END [A-Z ]*PRIVATE KEY)/
-const KEY_BLOCK_END = /-----END [A-Z ]*PRIVATE KEY/
-/** Without an END line, what may still be key text: no spaces, or a header. */
-const KEY_BLOCK_BODY =
-  /^[#\s]*(?:(?:Proc-Type|DEK-Info|Version|Comment|Charset):.*|[A-Za-z0-9+/\\"'`]*=*["'`]?)\s*$/
-
 /** A comment line without the secrets people leave in comments. */
 function scrubComment(line: string) {
   let text = line
@@ -519,32 +532,8 @@ function scrubComment(line: string) {
   return text
 }
 
-/** Line numbers after a private key's BEGIN, up to and with its END. */
-function keyBlockLines(lines: string[]) {
-  const inside = new Set<number>()
-  lines.forEach((line, start) => {
-    if (!KEY_BLOCK_OPEN.test(line)) return
-    const rest = lines.slice(start + 1)
-    const next = rest.findIndex(
-      (other) => KEY_BLOCK.test(other) || KEY_BLOCK_END.test(other)
-    )
-    let length = next + 1
-    if (next === -1 || !KEY_BLOCK_END.test(rest[next])) {
-      const other = rest.findIndex((text) => !KEY_BLOCK_BODY.test(text))
-      length = other === -1 ? rest.length : other
-    }
-    for (let offset = 0; offset < length; offset += 1) {
-      inside.add(start + 2 + offset)
-    }
-  })
-  return inside
-}
-
 export function generateExample(source: string, sort = false) {
-  const { entries: parsed, lines } = parseSource(source)
-  // Key text can read as an assignment (`dGFpbA==`): drop it before all else.
-  const inKey = keyBlockLines(lines)
-  const entries = parsed.filter((entry) => !inKey.has(entry.line))
+  const { entries, lines, keyText } = parseSource(source)
   const assignment = (entry: ParsedEntry) =>
     `${entry.exported ? "export " : ""}${entry.key}=`
   if (sort) {
@@ -572,10 +561,11 @@ export function generateExample(source: string, sort = false) {
       continue
     }
     index += 1
-    if (inKey.has(index)) continue
+    if (keyText.has(index)) continue
     const comment = line.trim().startsWith("#")
-    if (comment && KEY_BLOCK.test(line)) {
-      output.push("# (private key removed)")
+    const isPrivate = line.includes("PRIVATE KEY")
+    if (comment && BEGIN.test(line) && (isPrivate || keyText.has(index + 1))) {
+      output.push(`# (${isPrivate ? "private key" : "certificate"} removed)`)
     } else if (comment) {
       output.push(scrubComment(line))
     } else {
@@ -625,7 +615,7 @@ function mergeIntoLeft(
     index = entry.lastLine
   }
 
-  const { attached } = commentBlocks(right.entries, right.lines)
+  const { attached } = commentBlocks(right)
   const added = uniqueEntries(right.entries)
     .filter((entry) => !last.has(entry.key))
     .flatMap((entry) => [

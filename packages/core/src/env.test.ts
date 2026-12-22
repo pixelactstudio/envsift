@@ -245,6 +245,15 @@ describe("ENV helpers", () => {
     }
   })
 
+  it("leaves the lines of a commented key where they are", () => {
+    const begin = ["-----BEGIN", "PRIVATE KEY-----"].join(" ")
+    const end = ["-----END", "PRIVATE KEY-----"].join(" ")
+    const key = [`# OLD=${begin}`, "dGFpbA==", `# ${end}`].join("\n")
+    const source = `${key}\nB=1\nA=2`
+    expect(formatEnvFile(source, "smart", false).output).toBe(source)
+    expect(formatEnvFile(source).output).toBe(`A=2\n\n${key}\nB=1`)
+  })
+
   it("merges into File A's layout", () => {
     const left = [
       "# Server",
@@ -345,6 +354,8 @@ describe("ENV helpers", () => {
         () => pieces[random(pieces.length)]
       ).join("")
       const source = round % 3 ? `A=${text}` : text
+      // `name==` can be the last line of a key, which dotenv reads and we do not.
+      if (/\w[^\S\n]*[=:][^\S\n]*=[^\S\n]*$/m.test(source)) continue
       const ours = Object.fromEntries(
         parseEnv(source).entries.map(({ key, value }) => [key, value])
       )
