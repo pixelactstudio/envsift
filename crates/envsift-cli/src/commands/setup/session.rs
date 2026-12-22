@@ -296,7 +296,7 @@ impl<'a> Session<'a> {
     /// Makes sure that git ignores the file, when it is inside the project. One that is in git on
     /// purpose stays there.
     pub fn keep_out_of_git(&mut self) -> Result<(), CliError> {
-        if self.plan.is_public {
+        if self.plan.is_public || gitignore::is_in_git(&self.plan.target) {
             return Ok(());
         }
         self.gitignore_updated |= gitignore::keep_out(&self.plan.repository, &self.plan.target)?;

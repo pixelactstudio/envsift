@@ -231,6 +231,15 @@
               "severity": { "type": "string" }
             }
           }
+        },
+        "skipped": {
+          "type": "object",
+          "required": ["tooLarge", "unreadable", "cutShort"],
+          "properties": {
+            "tooLarge": { "type": "integer", "minimum": 0 },
+            "unreadable": { "type": "integer", "minimum": 0 },
+            "cutShort": { "type": "boolean" }
+          }
         }
       }
     },

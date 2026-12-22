@@ -2,9 +2,10 @@
 //!
 //! `pre-commit` reads the staged version of each file from the index, so what is checked is
 //! exactly what would be committed, and reports only lines the commit adds. It runs `git` a few
-//! times, not once per file. Values of the local env files are looked for in any form.
-//! `post-merge` and `post-checkout` compare variable names in templates and team files with the
-//! local env files.
+//! times, not once per file. `commit-msg` reads the message. `pre-push` reads what each commit
+//! adds that the remote does not have, so a secret that a later commit removed is found too.
+//! Values of the local env files are looked for in any form. `post-merge` and `post-checkout`
+//! compare variable names in templates and team files with the local env files.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -25,7 +26,7 @@ use super::detect::{
     PRIVATE_KEY_RULE, SERVICE_ACCOUNT_RULE,
 };
 use super::exposed::masked;
-use super::git::{Git, nul_fields};
+use super::git::{Blobs, Git, nul_fields};
 use super::known::{KnownValues, Searcher, is_secret_entry};
 use super::sources::is_secret_env_file;
 use crate::error::CliError;
@@ -67,9 +68,21 @@ const NOISE_FOLDERS: &[&str] = &[
 /// Lines longer than this are minified or generated.
 const MAX_WRITTEN_LINE: usize = 1000;
 
+/// Lines searched on both sides of the added ones: more than a private key takes.
+const CONTEXT: usize = 60;
+
 /// The rule of a finding by name, and of a whole env file, in `.guard-allow`.
 const NAMED_RULE: &str = "credential";
 const ENV_FILE_RULE: &str = "env-file";
+
+/// The most commits of one push that are checked.
+pub const MAX_PUSHED: usize = 500;
+
+/// Where a finding in a commit message is said to be.
+const MESSAGE: &str = "commit message";
+
+/// What `git commit --verbose` puts above the diff, which git cuts off the message again.
+const SCISSORS: &str = "------------------------ >8 ------------------------";
 
 /// Whether a finding stops the commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +110,9 @@ pub struct Issue {
     /// The env variable the value is a copy of: `DB_PASSWORD in .env`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used_in: Option<String>,
+    /// The commit that added it, when the commits of a push are checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     /// The rule, as `.guard-allow` names it.
     pub rule: String,
     /// Fingerprint of the value for `.guard-allow`. Not in JSON: it is the same on every
@@ -119,6 +135,8 @@ pub struct Checked {
     pub allowed: usize,
     /// What was not checked: binary or oversized files, and what cannot be read.
     pub skipped: Vec<String>,
+    /// Commits of a push that were not checked: the older ones, past [`MAX_PUSHED`].
+    pub commits_not_checked: usize,
 }
 
 impl Checked {
@@ -131,6 +149,36 @@ impl Checked {
             Level::Block => self.blocked.push(issue),
             Level::Warn => self.warnings.push(issue),
         }
+    }
+
+    /// Adds what one commit holds, naming the commit. What an older commit showed already is not
+    /// listed again.
+    fn add_commit(&mut self, commit: &str, found: Checked) {
+        let lists = [
+            (&mut self.blocked, found.blocked),
+            (&mut self.warnings, found.warnings),
+        ];
+        for (list, new) in lists {
+            let seen = list.len();
+            for mut issue in new {
+                let known = list[..seen].iter().any(|old| {
+                    old.path == issue.path
+                        && old.rule == issue.rule
+                        && old.fingerprint == issue.fingerprint
+                });
+                if !known {
+                    issue.commit = Some(commit.to_owned());
+                    list.push(issue);
+                }
+            }
+        }
+        for path in found.skipped {
+            if !self.skipped.contains(&path) {
+                self.skipped.push(path);
+            }
+        }
+        self.files_checked += found.files_checked;
+        self.allowed += found.allowed;
     }
 }
 
@@ -192,6 +240,7 @@ fn env_file(path: &str, text: &str, blocks: bool) -> Option<(Level, Issue)> {
         label: label.to_owned(),
         masked: None,
         used_in: None,
+        commit: None,
         rule: ENV_FILE_RULE.to_owned(),
         fingerprint: allow::fingerprint(ENV_FILE_RULE, &content),
     };
@@ -206,6 +255,7 @@ fn unread_env_file(path: String) -> Issue {
         label: "env file that cannot be read".to_owned(),
         masked: None,
         used_in: None,
+        commit: None,
         rule: ENV_FILE_RULE.to_owned(),
     }
 }
@@ -415,7 +465,14 @@ fn secret_issue(path: &str, found: Found, top: &Path) -> Issue {
         rule,
         label: found.detection.label,
         used_in,
+        commit: None,
     }
+}
+
+/// The line a finding is on.
+fn written<'a>(lines: &[&'a str], found: &Found) -> &'a str {
+    let line = lines.get(found.line.saturating_sub(1));
+    line.copied().unwrap_or_default()
 }
 
 /// What a file holds, as far as it can be checked.
@@ -467,28 +524,98 @@ struct Staged {
     submodule: bool,
 }
 
-/// The files that differ from `parent`, or from HEAD, and the lines each adds: one `git diff`
-/// for all of them.
-fn staged_changes(git: &Git, parent: Option<&str>) -> Result<Vec<Staged>, CliError> {
-    let mut args = vec!["diff", "--cached"];
-    args.extend(parent);
-    args.extend([
-        "--raw",
-        "--no-abbrev",
-        "-z",
-        "--patch",
-        "--unified=0",
-        "--inter-hunk-context=0",
-        "--find-renames",
-        "--diff-filter=ACMRT",
-        "--ignore-submodules=all",
-        "--submodule=short",
-        "--text",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-    ]);
+/// What the diffs are read with, whatever git is set to.
+const DIFF_FLAGS: [&str; 14] = [
+    "--raw",
+    "--no-abbrev",
+    "-z",
+    "--patch",
+    "--unified=0",
+    "--inter-hunk-context=0",
+    "--find-renames",
+    "--diff-filter=ACMRT",
+    "--ignore-submodules=all",
+    "--submodule=short",
+    "--text",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+];
+
+/// The files a diff changes and the lines each adds: one run of git for all of them.
+fn changes(git: &Git, command: &[&str], trees: &[&str]) -> Result<Vec<Staged>, CliError> {
+    let mut args = command.to_vec();
+    args.extend(DIFF_FLAGS);
+    args.extend(trees);
     git.stream(&args, |mut diff| read_diff(&mut diff))
+}
+
+/// What a commit adds. For a merge, only what differs from every parent: the rest came with one
+/// of them.
+fn commit_changes(git: &Git, commit: &str, parents: &[&str]) -> Result<Vec<Staged>, CliError> {
+    let command = ["diff-tree", "-r", "--no-commit-id"];
+    match parents {
+        [] => changes(git, &command, &["--root", commit]),
+        &[parent] => changes(git, &command, &[parent, commit]),
+        _ => merged_changes(git, &command, parents, Some(commit)),
+    }
+}
+
+/// The files that differ from every parent of a merge, and the lines each adds to all of them.
+/// Paths are compared before contents are asked for: a partial clone may lack what only one side
+/// changed, and envsift fetches nothing. Without `commit`, the index is compared.
+fn merged_changes(
+    git: &Git,
+    command: &[&str],
+    parents: &[&str],
+    commit: Option<&str>,
+) -> Result<Vec<Staged>, CliError> {
+    let mut differ: Option<HashSet<String>> = None;
+    for &parent in parents {
+        let mut args = command.to_vec();
+        args.extend(["--name-only", "--no-renames", "-z", parent]);
+        args.extend(commit);
+        let paths: HashSet<String> = nul_fields(&git.bytes(&args)?).into_iter().collect();
+        match &mut differ {
+            Some(differ) => differ.retain(|path| paths.contains(path)),
+            None => differ = Some(paths),
+        }
+    }
+    let differ = differ.unwrap_or_default().into_iter();
+    let specs: Vec<String> = differ.map(|path| format!(":(literal){path}")).collect();
+    let mut files = Vec::new();
+    // In parts, because a command line has a limit.
+    for part in specs.chunks(200) {
+        let mut new: Option<Vec<Staged>> = None;
+        for &parent in parents {
+            let mut trees = vec![parent];
+            trees.extend(commit);
+            trees.push("--");
+            trees.extend(part.iter().map(String::as_str));
+            let added = changes(git, command, &trees)?;
+            match &mut new {
+                Some(new) => only_new(new, added),
+                None => new = Some(added),
+            }
+        }
+        files.extend(new.unwrap_or_default());
+    }
+    Ok(files)
+}
+
+/// Keeps what is also new compared with another parent of a merge.
+fn only_new(files: &mut Vec<Staged>, other: Vec<Staged>) {
+    let other: HashMap<String, Vec<Range<usize>>> = other
+        .into_iter()
+        .map(|file| (file.path, file.added))
+        .collect();
+    files.retain_mut(|file| {
+        let Some(ranges) = other.get(&file.path) else {
+            return false;
+        };
+        file.added = both(&file.added, ranges);
+        true
+    });
 }
 
 /// Reads `git diff --raw -z --patch`: an entry for every file, an empty field, then the patches
@@ -611,79 +738,222 @@ const LINE_START: usize = 128;
 /// Checks what every staged file adds. In a merge, only what differs from both parents: the
 /// rest is history of one of them.
 pub fn check_staged(git: &Git) -> Result<Checked, CliError> {
-    let mut files = staged_changes(git, None)?;
-    let mut checked = Checked::default();
-    if git
-        .optional(&["rev-parse", "-q", "--verify", MERGE_PARENT])
-        .is_some()
-    {
-        let theirs: HashMap<String, Vec<Range<usize>>> = staged_changes(git, Some(MERGE_PARENT))?
-            .into_iter()
-            .map(|file| (file.path, file.added))
-            .collect();
-        files.retain_mut(|file| {
-            let Some(ranges) = theirs.get(&file.path) else {
-                return false;
-            };
-            file.added = both(&file.added, ranges);
-            true
-        });
-    }
+    let command = ["diff", "--cached"];
+    let merging = ["rev-parse", "-q", "--verify", MERGE_PARENT];
+    let mut files = if git.optional(&merging).is_some() {
+        merged_changes(git, &command, &["HEAD", MERGE_PARENT], None)?
+    } else {
+        changes(git, &command, &[])?
+    };
     let changed: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
-    // Nothing added, as in a rename or a deletion, so nothing new to find. An env file is
-    // judged whole.
-    let staged = files.len();
-    files.retain(|file| !file.added.is_empty() || is_blocked_env_path(&file.path));
-    checked.files_checked = staged - files.len();
+    let mut checked = Checked::default();
+    keep_additions(&mut files, &mut checked);
     if files.is_empty() {
         return Ok(checked);
     }
-    let searcher = searcher(git, &changed);
+    Versions::new(git, &changed)?.check(files, &mut checked)?;
+    Ok(checked)
+}
+
+/// Drops what adds nothing, as in a rename or a deletion: there is nothing new to find in it. An
+/// env file is judged whole.
+fn keep_additions(files: &mut Vec<Staged>, checked: &mut Checked) {
+    let before = files.len();
+    files.retain(|file| !file.added.is_empty() || is_blocked_env_path(&file.path));
+    checked.files_checked += before - files.len();
+}
+
+/// Checks versions of files that git has.
+struct Versions<'a> {
+    top: &'a Path,
+    searcher: Searcher,
+    allowed: AllowList,
+    blobs: Blobs,
+}
+
+impl<'a> Versions<'a> {
+    fn new(git: &'a Git, changed: &HashSet<String>) -> Result<Self, CliError> {
+        Ok(Self {
+            top: git.dir(),
+            searcher: searcher(git, changed),
+            allowed: AllowList::load(git.dir()),
+            blobs: git.blobs()?,
+        })
+    }
+
+    /// Looks at the added lines of each file, in the version that has them.
+    fn check(&mut self, files: Vec<Staged>, checked: &mut Checked) -> Result<(), CliError> {
+        for file in files {
+            let env = is_blocked_env_path(&file.path);
+            let bytes = self.blobs.read(&file.id, MAX_CHECKED_BYTES)?;
+            let held = bytes.as_deref().map_or(Content::TooLarge, content);
+            let text = match held {
+                Content::Text(text) => text,
+                Content::Binary if is_media(&file.path) => continue,
+                // An env file that cannot be checked is not let through.
+                Content::Binary | Content::TooLarge if env => {
+                    let issue = unread_env_file(file.path);
+                    checked.record(&self.allowed, Level::Block, issue);
+                    continue;
+                }
+                Content::Binary | Content::TooLarge => {
+                    checked.skipped.push(file.path);
+                    continue;
+                }
+            };
+            checked.files_checked += 1;
+            let lines: Vec<&str> = text.lines().collect();
+            let names = names_for(&file.path);
+            // An env file is judged whole.
+            let found = if env {
+                self.searcher.find(&text, names)
+            } else {
+                find_added(&self.searcher, &lines, &file.added, names)
+            };
+            if env {
+                let blocks = found.iter().any(|item| {
+                    let level = judge(item, &file.path, written(&lines, item), &text);
+                    level == Some(Level::Block)
+                });
+                if let Some((level, issue)) = env_file(&file.path, &text, blocks) {
+                    checked.record(&self.allowed, level, issue);
+                }
+                continue;
+            }
+            for item in found {
+                if !file.added.iter().any(|added| added.contains(&item.line)) {
+                    continue;
+                }
+                let line = written(&lines, &item);
+                if let Some(level) = judge(&item, &file.path, line, &text) {
+                    let issue = secret_issue(&file.path, item, self.top);
+                    checked.record(&self.allowed, level, issue);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Searches the lines around what a version adds. The rest of the file can hold no new
+/// finding, and it is most of what a commit would have searched.
+fn find_added(
+    searcher: &Searcher,
+    lines: &[&str],
+    added: &[Range<usize>],
+    names: Names,
+) -> Vec<Found> {
+    let mut found = Vec::new();
+    for window in windows(added, lines.len()) {
+        let start = window.start;
+        let mut here = searcher.find(&lines[window].join("\n"), names);
+        for item in &mut here {
+            item.line += start;
+        }
+        found.append(&mut here);
+    }
+    found
+}
+
+/// The added lines with [`CONTEXT`] lines on both sides, as ranges of indices that do not
+/// overlap. `added` counts lines from 1, in order.
+fn windows(added: &[Range<usize>], lines: usize) -> Vec<Range<usize>> {
+    let mut windows: Vec<Range<usize>> = Vec::new();
+    for range in added {
+        let start = range.start.saturating_sub(1 + CONTEXT).min(lines);
+        let end = (range.end + CONTEXT).saturating_sub(1).min(lines);
+        match windows.last_mut() {
+            Some(last) if start <= last.end => last.end = last.end.max(end),
+            _ => windows.push(start..end),
+        }
+    }
+    windows
+}
+
+/// Checks the message of a commit that is being made, in the file git hands the hook.
+pub fn check_message(git: &Git, file: &Path) -> Result<Checked, CliError> {
+    let bytes =
+        fs::read(file).map_err(|error| CliError::io("could not read the commit message", error))?;
+    let message = String::from_utf8_lossy(&bytes);
+    let message: String = message
+        .split_inclusive('\n')
+        .take_while(|line| !line.contains(SCISSORS))
+        .collect();
+    let lines: Vec<&str> = message.lines().collect();
     let allowed = AllowList::load(git.dir());
-    let mut blobs = git.blobs()?;
-    for file in files {
-        let env = is_blocked_env_path(&file.path);
-        let bytes = blobs.read(&file.id, MAX_CHECKED_BYTES)?;
-        let held = bytes.as_deref().map_or(Content::TooLarge, content);
-        let text = match held {
-            Content::Text(text) => text,
-            Content::Binary if is_media(&file.path) => continue,
-            // An env file that cannot be checked is not let through.
-            Content::Binary | Content::TooLarge if env => {
-                let issue = unread_env_file(file.path);
-                checked.record(&allowed, Level::Block, issue);
-                continue;
-            }
-            Content::Binary | Content::TooLarge => {
-                checked.skipped.push(file.path);
-                continue;
-            }
-        };
-        checked.files_checked += 1;
-        let lines: Vec<&str> = text.lines().collect();
-        let line_of = |found: &Found| {
-            let line = lines.get(found.line.saturating_sub(1));
-            line.copied().unwrap_or_default()
-        };
-        let found = searcher.find(&text, names_for(&file.path));
-        if env {
-            let blocks = found
-                .iter()
-                .any(|item| judge(item, &file.path, line_of(item), &text) == Some(Level::Block));
-            if let Some((level, issue)) = env_file(&file.path, &text, blocks) {
-                checked.record(&allowed, level, issue);
-            }
+    let mut checked = Checked {
+        files_checked: 1,
+        ..Checked::default()
+    };
+    for found in searcher(git, &HashSet::new()).find(&message, Names::Source) {
+        let line = written(&lines, &found);
+        if let Some(level) = judge(&found, MESSAGE, line, &message) {
+            let issue = secret_issue(MESSAGE, found, git.dir());
+            checked.record(&allowed, level, issue);
+        }
+    }
+    Ok(checked)
+}
+
+/// One ref that a push updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    /// The commit that is sent, as git names it.
+    pub local: String,
+    /// What the remote has now; none when the ref is new there.
+    pub remote: Option<String>,
+}
+
+/// Checks what each commit of a push adds, oldest first. A secret that a later commit removed is
+/// sent all the same. `remote` is the remote as git names it: a name or an address.
+pub fn check_pushed(
+    git: &Git,
+    updates: &[Update],
+    remote: Option<&str>,
+) -> Result<Checked, CliError> {
+    let mut checked = Checked::default();
+    if updates.is_empty() {
+        return Ok(checked);
+    }
+    // An address has no branches to compare with, so what any remote has counts as sent.
+    let named = remote.filter(|name| {
+        let url = format!("remote.{name}.url");
+        git.optional(&["config", "--get", &url]).is_some()
+    });
+    let known = named.map_or_else(
+        || "--remotes".to_owned(),
+        |name| format!("--remotes={name}"),
+    );
+    let mut args = vec!["rev-list", "--parents", "--topo-order", "--ignore-missing"];
+    args.extend(updates.iter().map(|update| update.local.as_str()));
+    args.push("--not");
+    args.extend(updates.iter().filter_map(|update| update.remote.as_deref()));
+    args.extend([known.as_str(), "--"]);
+    let listed = git.text(&args)?;
+    // Each line is a commit and its parents, the newest first.
+    let commits: Vec<&str> = listed.lines().collect();
+    checked.commits_not_checked = commits.len().saturating_sub(MAX_PUSHED);
+    let mut found = Vec::new();
+    let mut changed = HashSet::new();
+    for line in commits.iter().take(MAX_PUSHED).rev() {
+        let mut ids = line.split(' ');
+        let Some(commit) = ids.next() else {
             continue;
-        }
-        for item in found {
-            if !file.added.iter().any(|added| added.contains(&item.line)) {
-                continue;
-            }
-            if let Some(level) = judge(&item, &file.path, line_of(&item), &text) {
-                let issue = secret_issue(&file.path, item, git.dir());
-                checked.record(&allowed, level, issue);
-            }
-        }
+        };
+        let parents: Vec<&str> = ids.collect();
+        let mut files = commit_changes(git, commit, &parents)?;
+        changed.extend(files.iter().map(|file| file.path.clone()));
+        let mut part = Checked::default();
+        keep_additions(&mut files, &mut part);
+        found.push((commit, files, part));
+    }
+    if found.is_empty() {
+        return Ok(checked);
+    }
+    let mut versions = Versions::new(git, &changed)?;
+    for (commit, files, mut part) in found {
+        versions.check(files, &mut part)?;
+        checked.add_commit(commit, part);
     }
     Ok(checked)
 }
@@ -738,8 +1008,7 @@ pub fn check_tree(git: &Git, below: Option<&str>) -> Result<Checked, CliError> {
         let lines: Vec<&str> = text.lines().collect();
         let found = searcher.find(&text, names_for(&path));
         let mut judged = found.into_iter().filter_map(|item| {
-            let line = lines.get(item.line.saturating_sub(1));
-            let line = line.copied().unwrap_or_default();
+            let line = written(&lines, &item);
             Some((judge(&item, &path, line, &text)?, item))
         });
         if is_blocked_env_path(&path) {
@@ -970,6 +1239,23 @@ mod tests {
         // A patch that is missing is an error, not a file that adds nothing.
         let cut = entry("M") + "x\0\0";
         assert!(read_diff(&mut cut.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn searches_around_the_added_lines() {
+        let close = [10..11, 100..101, 500..501];
+        assert_eq!(windows(&close, 520), [0..160, 439..520]);
+        let key = format!("sk_{}_{}", "live", "4eC39HqLyjWDarjtT1zdp7dc");
+        let secret = format!("const key = \"{key}\";");
+        let mut lines = vec!["const a = 1;"; 1000];
+        lines[9] = &secret;
+        lines[699] = &secret;
+        let searcher = Searcher::new(KnownValues::default());
+        let added = 700..701;
+        let added = std::slice::from_ref(&added);
+        let found = find_added(&searcher, &lines, added, Names::Source);
+        let at: Vec<usize> = found.iter().map(|item| item.line).collect();
+        assert_eq!(at, [700]);
     }
 
     #[test]

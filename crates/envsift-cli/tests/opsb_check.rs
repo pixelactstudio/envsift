@@ -284,27 +284,47 @@ fn starts_no_program_that_the_repository_names() {
     }
 }
 
+/// A clone of the repository without the files that only older commits have.
+#[cfg(unix)]
+fn partial_clone(project: &Project) -> String {
+    project.git(&["config", "uploadpack.allowFilter", "true"]);
+    let from = format!("file://{}", project.root.display());
+    let clone = project.outside("clone").to_str().unwrap().to_owned();
+    project.git(&["clone", "--quiet", "--filter=blob:none", &from, &clone]);
+    clone
+}
+
 /// Without the old files every name would look new.
 #[cfg(unix)]
 #[test]
 fn a_partial_clone_is_an_error() {
     let project = repository();
-    project.git(&["config", "uploadpack.allowFilter", "true"]);
-    let clone = project.outside("clone");
-    let (from, to) = (project.root.display(), clone.to_str().unwrap());
-    let from = format!("file://{from}");
-    project.git(&["clone", "--quiet", "--filter=blob:none", &from, to]);
-    let check = |code| {
+    let clone = partial_clone(&project);
+    let check = |code| -> Value {
         let mut command = project.envsift();
         command.args(["check", "--base", "origin/main", "--json"]);
-        stdout(command.current_dir(&clone), code)
+        let text = stdout(command.current_dir(&clone), code);
+        serde_json::from_str(&text).unwrap()
     };
-    let answer: Value = serde_json::from_str(&check(3)).unwrap();
-    let next = answer["error"]["next"].as_str().unwrap();
-    assert!(next.contains("--refetch --no-filter"), "{next}");
+    let next = &check(3)["error"]["next"];
+    assert_eq!(next, "run `git fetch --refetch --no-filter`");
 
-    project.git(&["-C", to, "fetch", "--quiet", "--refetch", "--no-filter"]);
-    let report: Value = serde_json::from_str(&check(1)).unwrap();
+    project.git(&["-C", &clone, "fetch", "--refetch", "--no-filter"]);
+    let expected = ["PAYMENTS_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
+    assert_eq!(names(&check(1)), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ci_job_may_load_the_rest_of_a_partial_clone() {
+    let project = repository();
+    let clone = partial_clone(&project);
+    let mut command = project.envsift();
+    command
+        .args(["check", "--base", "origin/main", "--json"])
+        .env("GITHUB_ACTIONS", "true");
+    let text = stdout(command.current_dir(&clone), 1);
+    let report: Value = serde_json::from_str(&text).unwrap();
     let expected = ["PAYMENTS_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
     assert_eq!(names(&report), expected);
 }

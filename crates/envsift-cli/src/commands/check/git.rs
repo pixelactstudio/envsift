@@ -12,21 +12,25 @@ use std::thread;
 use envsift_core::envfiles::is_env_file_name;
 use envsift_core::scanner::Language;
 
+use crate::broker::unattended;
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::failed;
 
 /// git in `root`. A repository can come from somebody else, so git starts neither the file monitor
-/// nor the hooks that it brings along, and loads nothing from its remotes.
+/// nor the hooks that it brings along. Only in a CI job, where the service made the clone, it may
+/// load what a partial clone lacks.
 fn command(root: &Path) -> Command {
     let mut git = Command::new("git");
     git.args(["-c", "core.fsmonitor=false"])
         .args(["-c", "core.hooksPath=/dev/null", "-C"])
         .arg(root)
-        // A list of protocols. There is none with this name.
-        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stderr(Stdio::null());
+    if !unattended::is_requested() {
+        // A list of protocols. There is none with this name.
+        git.env("GIT_ALLOW_PROTOCOL", "none");
+    }
     git
 }
 
@@ -217,11 +221,8 @@ fn explain(root: &Path, error: CliError) -> CliError {
         return error;
     }
     failed("git", "this clone lacks files of the base commit")
-        .why("it is a partial clone, and envsift does not let git load the rest")
-        .next_step(
-            "run `git fetch --refetch --no-filter`; in GitHub Actions, remove `filter` from \
-             actions/checkout",
-        )
+        .why("it is a partial clone, and envsift lets git load the rest only in CI")
+        .next_step("run `git fetch --refetch --no-filter`")
 }
 
 /// The text of `files` at `base`, for code and env files that existed then.

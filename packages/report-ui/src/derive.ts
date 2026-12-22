@@ -1,8 +1,10 @@
+import { plural } from "./format"
 import { SEVERITIES } from "./report"
 import type {
   EnvFile,
   Finding,
   FindingKind,
+  Machine,
   Report,
   SetupState,
   Severity,
@@ -391,4 +393,18 @@ export function groupFindings(findings: readonly Finding[]): FindingGroup[] {
     }
     return group
   })
+}
+
+/** What the search of the machine left out, in one line. */
+export function notChecked({ skipped }: Machine) {
+  if (!skipped) return undefined
+  const left: string[] = []
+  if (skipped.tooLarge > 0) {
+    left.push(`${plural(skipped.tooLarge, "file")} over the size limit`)
+  }
+  if (skipped.unreadable > 0) {
+    left.push(`${plural(skipped.unreadable, "path")} that cannot be read`)
+  }
+  if (skipped.cutShort) left.push("what came after the file limit")
+  return left.length > 0 ? `Not checked: ${left.join(", ")}.` : undefined
 }
