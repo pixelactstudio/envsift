@@ -1,0 +1,513 @@
+//! The one gate for values: every command that hands them to a process asks here first.
+//!
+//! [`release`] applies the policy, asks a person when needed, loads the values and builds the
+//! scrubber for the output. [`Release::finish`] writes the log entry.
+//!
+//! Approval is needed for environments whose rule is `grant` and for live keys in any
+//! environment. It comes from an active grant, from the person at this terminal, from the
+//! question the MCP client shows, or from the approval queue.
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use anstream::eprintln;
+use envsift_core::rules::rules;
+use envsift_core::scrub::{Scrubber, is_sensitive};
+use envsift_core::shape::KeyMode;
+use envsift_core::time::now_unix;
+use sha2::{Digest, Sha256};
+
+use super::approvals::{Answer, Approvals, Question};
+use super::audit::{self, Approval, Entry, Outcome};
+use super::caller::{BROKER_ENV, Caller, Person, refuse_agents};
+use super::display::{command_line, printable, shorten};
+use super::grants::Grants;
+use super::policy::{self, Allow, Policy};
+use super::unattended;
+use super::values::{self, EnvValues, Variable};
+use super::{hex, project_base};
+use crate::commands::Context;
+use crate::config::process_env;
+use crate::error::CliError;
+use crate::share::failed;
+
+/// How many seconds a command waits for an answer from the approval queue.
+pub const WAIT_ENV: &str = "ENVSIFT_APPROVAL_WAIT";
+const DEFAULT_WAIT: Duration = Duration::from_secs(60);
+/// How long "for 15 minutes" is.
+const GRANT_MINUTES: u32 = 15;
+/// Added when a command says that nobody is there, but nothing confirms it.
+const NOT_A_SERVER: &str = ". The environment says that nobody is here to ask, but this does not \
+    look like a CI job, a container or a server. If it is one, a person can run \
+    `envsift agent unattended on` there once";
+/// Longest command line in a question. The person is told when something is cut off.
+const MAX_SHOWN: usize = 2000;
+/// Longest reason in an error; it lists the live keys.
+const MAX_REASON: usize = 160;
+
+/// A command that wants the values of an environment.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
+    /// `exec` or `mcp`, for the log.
+    pub via: &'a str,
+    /// Environment name.
+    pub env: &'a str,
+    /// Program and arguments.
+    pub argv: &'a [String],
+    /// Key for team values.
+    pub identity: Option<&'a Path>,
+}
+
+/// Asks the person behind an MCP client. `None` when the client cannot ask, or when its answer
+/// would not count.
+pub type AskInClient<'a> = &'a mut dyn FnMut(&Question) -> Result<Option<bool>, CliError>;
+
+/// Values that may be used now, and what hides them in the output.
+#[derive(Debug)]
+pub struct Release {
+    /// The values. Give them to the command and nothing else.
+    pub values: EnvValues,
+    /// Hides every secret of the project.
+    pub scrubber: Scrubber,
+    entry: Entry,
+}
+
+impl Release {
+    /// Puts the values into the environment of `command`.
+    pub fn apply(&self, command: &mut Command) {
+        for variable in &self.values.variables {
+            command.env(&variable.name, variable.value.as_str());
+        }
+        command.env(BROKER_ENV, "1");
+    }
+
+    /// Writes the log entry of the finished command.
+    pub fn finish(mut self, ctx: &Context, exit_code: u8, hidden: usize) {
+        self.entry.exit_code = Some(exit_code);
+        self.entry.hidden = hidden;
+        log(ctx, &self.entry);
+    }
+}
+
+/// Decides whether `request` may have its values, and loads them.
+pub fn release(
+    ctx: &Context,
+    request: &Request<'_>,
+    ask_in_client: Option<AskInClient<'_>>,
+) -> Result<Release, CliError> {
+    let policy = policy::in_force(ctx)?;
+    if policy.allow(request.env) == Allow::Deny {
+        let scrubber = values::scrub_set(ctx, request.identity, None, &[])?;
+        let entry = new_entry(ctx, request, &scrubber);
+        return Err(refuse(ctx, entry, Outcome::Denied, denied(request.env)));
+    }
+    let (loaded, identities) = values::load(ctx, request.env, request.identity)?;
+    let scrubber = values::scrub_set(
+        ctx,
+        request.identity,
+        identities.as_ref(),
+        &loaded.variables,
+    )?;
+    let mut entry = new_entry(ctx, request, &scrubber);
+    entry.variables = loaded.names();
+
+    let needs = Needs::new(&policy, request.env, &ctx.root, &loaded);
+    if let Some(what) = &needs.denied {
+        return Err(refuse(ctx, entry, Outcome::Denied, denied(what)));
+    }
+    if needs.grants.is_empty() {
+        entry.approval = Some(Approval::Policy);
+    } else {
+        let caller = Caller::detect(&ctx.paths.state);
+        entry.caller = Some(caller.label().to_owned());
+        let question = Question {
+            project: project_base(&ctx.root).to_string_lossy().into_owned(),
+            folder: printable(&entry.project),
+            via: request.via.to_owned(),
+            caller: caller.label().to_owned(),
+            env: request.env.to_owned(),
+            command: shorten(&command_line(request.argv, &scrubber), MAX_SHOWN),
+            variables: loaded.variables.len(),
+            live_keys: needs.live_keys,
+            grants: needs.grants,
+        };
+        match approve(ctx, request, &caller, question, ask_in_client) {
+            Ok(approval) => entry.approval = Some(approval),
+            Err(error) => return Err(refuse(ctx, entry, Outcome::NotGranted, error)),
+        }
+    }
+    entry.outcome = Outcome::Ran;
+    Ok(Release {
+        values: loaded,
+        scrubber,
+        entry,
+    })
+}
+
+/// Refuses an environment that the policy denies, for tools that only describe it.
+pub fn refuse_if_denied(ctx: &Context, env: &str) -> Result<(), CliError> {
+    if policy::in_force(ctx)?.allow(env) == Allow::Deny {
+        return Err(denied(env));
+    }
+    Ok(())
+}
+
+/// Writing the values of a protected environment to a plain file is for people.
+pub fn refuse_plain_copy(ctx: &Context, env: &str) -> Result<(), CliError> {
+    if policy::in_force(ctx)?.allow(env) == Allow::Auto {
+        return Ok(());
+    }
+    refuse_agents(&format!("write {env} values to a file"))
+}
+
+fn new_entry(ctx: &Context, request: &Request<'_>, scrubber: &Scrubber) -> Entry {
+    let program = request.argv.first().map_or("", String::as_str);
+    let line = command_line(request.argv, scrubber);
+    Entry::new(request.via, &ctx.root, request.env, program, &line)
+}
+
+fn refuse(ctx: &Context, mut entry: Entry, outcome: Outcome, error: CliError) -> CliError {
+    entry.outcome = outcome;
+    log(ctx, &entry);
+    error
+}
+
+/// A log that cannot be written is reported on stderr but does not fail the command.
+fn log(ctx: &Context, entry: &Entry) {
+    if let Err(error) = audit::append(&ctx.paths.state, entry) {
+        ctx.output
+            .warn(&format!("could not write the agent log: {error}"));
+    }
+}
+
+fn denied(what: &str) -> CliError {
+    failed(
+        "agent_denied",
+        format!(
+            "the policy does not allow the use of {what} values; a person can change it in \
+             {}/{} and run `envsift agent trust`",
+            envsift_crypto::team::DIR,
+            policy::FILE
+        ),
+    )
+}
+
+/// What stands between a command and the values.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Needs {
+    /// Environments that need an active grant. Empty when nobody has to approve.
+    grants: Vec<String>,
+    /// Names of the live keys that need approval.
+    live_keys: Vec<String>,
+    /// What the policy forbids, for example `staging`.
+    denied: Option<String>,
+}
+
+impl Needs {
+    fn new(policy: &Policy, env: &str, root: &Path, loaded: &EnvValues) -> Self {
+        let mut needs = Self::default();
+        let mut envs = vec![env.to_owned()];
+        envs.extend(values::linked_envs(root, loaded));
+        for env in envs {
+            match policy.allow(&env) {
+                Allow::Auto => {}
+                Allow::Grant => needs.grants.push(env),
+                Allow::Deny => needs.denied = Some(env),
+            }
+        }
+        if policy.live_keys() == Allow::Auto {
+            return needs;
+        }
+        needs.live_keys = loaded
+            .variables
+            .iter()
+            .filter(|variable| is_live_key(variable))
+            .map(|variable| variable.name.clone())
+            .collect();
+        if needs.live_keys.is_empty() {
+            return needs;
+        }
+        if policy.live_keys() == Allow::Deny {
+            needs.denied = Some("live key".to_owned());
+        } else if needs.grants.is_empty() {
+            needs.grants.push(env.to_owned());
+        }
+        needs
+    }
+}
+
+/// Whether a value can move real money or touch real users: the provider says it is a live key, or
+/// the name or the value says so.
+fn is_live_key(variable: &Variable) -> bool {
+    let (name, value) = (&variable.name, variable.value.as_str());
+    if let Some(rule) = rules().provider_rule(name, value) {
+        match rule.mode {
+            _ if !rule.is_secret() => return false,
+            Some(KeyMode::Live) => return true,
+            Some(KeyMode::Test) => return false,
+            None => {}
+        }
+    }
+    let named = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| {
+            matches!(
+                part.to_ascii_uppercase().as_str(),
+                "LIVE" | "PROD" | "PRODUCTION"
+            )
+        });
+    let marked = value.starts_with("live_") || value.contains("_live_");
+    (named || marked) && is_sensitive(name, value)
+}
+
+/// Finds or asks for the approval. An error means that the command must not run.
+fn approve(
+    ctx: &Context,
+    request: &Request<'_>,
+    caller: &Caller,
+    question: Question,
+    ask_in_client: Option<AskInClient<'_>>,
+) -> Result<Approval, CliError> {
+    let grants = Grants::for_project(&ctx.paths.state, &ctx.root);
+    let now = now_unix();
+    if question
+        .grants
+        .iter()
+        .all(|env| grants.active(env, now).is_some())
+    {
+        return Ok(Approval::Grant);
+    }
+    if *caller == Caller::Unattended {
+        return Ok(Approval::Unattended);
+    }
+    if let Some(ask) = ask_in_client {
+        match ask(&question)? {
+            Some(true) => return Ok(Approval::Client),
+            Some(false) => return Err(not_approved(&question.env)),
+            None => {}
+        }
+    } else if *caller == Caller::Person {
+        let person = Person::at_terminal()?;
+        return ask_here(&person, &grants, &question);
+    }
+    ask_in_queue(ctx, request, caller, question)
+}
+
+fn ask_here(person: &Person, grants: &Grants, question: &Question) -> Result<Approval, CliError> {
+    let answer = person.ask(&format!(
+        "{}\n\nRun it? [y] once  [t] yes, for {GRANT_MINUTES} minutes  [N] no:",
+        question.text()
+    ))?;
+    match answer.as_str() {
+        "y" | "yes" => Ok(Approval::Person),
+        "t" => {
+            for env in &question.grants {
+                grants.grant(person, env, GRANT_MINUTES, now_unix())?;
+            }
+            Ok(Approval::Person)
+        }
+        _ => Err(not_approved(&question.env)),
+    }
+}
+
+fn ask_in_queue(
+    ctx: &Context,
+    request: &Request<'_>,
+    caller: &Caller,
+    question: Question,
+) -> Result<Approval, CliError> {
+    let env = question.env.clone();
+    let reasons = question.reasons().join("; ");
+    let reason = if reasons.is_empty() {
+        reasons
+    } else {
+        format!(" ({})", shorten(&reasons, MAX_REASON))
+    };
+    let queue = Approvals::new(&ctx.paths.state);
+    let asked = queue.ask(question, &fingerprint(ctx, request))?;
+    let patience = process_env(WAIT_ENV)
+        .and_then(|seconds| seconds.trim().parse().ok())
+        .map_or(DEFAULT_WAIT, Duration::from_secs);
+    if !patience.is_zero() && !ctx.output.is_quiet() {
+        eprintln!(
+            "Waiting for a person to run `envsift agent approve {}` in their own terminal \
+             (up to {} seconds).",
+            asked.id,
+            patience.as_secs()
+        );
+    }
+    match queue.wait(&asked.id, patience) {
+        Some(Answer::Allowed) => Ok(Approval::Person),
+        Some(Answer::Denied) => Err(not_approved(&env)),
+        None => {
+            let unconfirmed = *caller == Caller::Unknown && unattended::is_requested();
+            Err(failed(
+                "agent_not_granted",
+                format!(
+                    "using the {env} values needs approval{reason}. Ask the person you work for \
+                     to run `envsift agent approve {}` in their own terminal, then run the same \
+                     command again{}",
+                    asked.id,
+                    if unconfirmed { NOT_A_SERVER } else { "" }
+                ),
+            ))
+        }
+    }
+}
+
+fn not_approved(env: &str) -> CliError {
+    failed(
+        "agent_not_granted",
+        format!("a person did not approve running this with the {env} values"),
+    )
+}
+
+/// Everything that must stay the same between the question and the run.
+fn fingerprint(ctx: &Context, request: &Request<'_>) -> String {
+    let folder = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
+    let folder = folder.to_string_lossy();
+    let mut hash = Sha256::new();
+    let parts = [&*folder, request.via, request.env];
+    for part in parts
+        .into_iter()
+        .chain(request.argv.iter().map(String::as_str))
+    {
+        // The length keeps `a b` and `ab` with other neighbours apart.
+        hash.update(part.len().to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    hex(&hash.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::broker::values::Source;
+
+    fn values(env: &str, pairs: &[(&str, &str)]) -> EnvValues {
+        EnvValues {
+            env: env.into(),
+            source: Source::Files,
+            variables: pairs
+                .iter()
+                .map(|(name, value)| Variable {
+                    name: (*name).into(),
+                    value: Zeroizing::new((*value).into()),
+                    other_reading: None,
+                    defined_in: vec![".env".into()],
+                })
+                .collect(),
+            files: Vec::new(),
+        }
+    }
+
+    fn needs(policy: &str, env: &str, pairs: &[(&str, &str)]) -> Needs {
+        let policy = Policy::parse(policy).unwrap();
+        Needs::new(&policy, env, Path::new("."), &values(env, pairs))
+    }
+
+    fn live_key() -> String {
+        ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_")
+    }
+
+    #[test]
+    fn development_values_need_nobody() {
+        let test_key = ["sk", "test", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        let pairs = [("PORT", "3000"), ("STRIPE_SECRET_KEY", test_key.as_str())];
+        assert_eq!(needs("", "development", &pairs), Needs::default());
+    }
+
+    #[test]
+    fn live_keys_need_approval_in_any_file() {
+        let live = live_key();
+        let pairs = [("PORT", "3000"), ("STRIPE_SECRET_KEY", live.as_str())];
+        let found = needs("", "development", &pairs);
+        assert_eq!(found.live_keys, ["STRIPE_SECRET_KEY"]);
+        assert_eq!(found.grants, ["development"]);
+        assert_eq!(found.denied, None);
+
+        let allowed = needs("live_keys = \"auto\"", "development", &pairs);
+        assert_eq!(allowed, Needs::default());
+        let forbidden = needs("live_keys = \"deny\"", "development", &pairs);
+        assert_eq!(forbidden.denied.as_deref(), Some("live key"));
+    }
+
+    #[test]
+    fn names_can_mark_a_live_key() {
+        let live = |name: &str, value: &str| {
+            is_live_key(&Variable {
+                name: name.into(),
+                value: Zeroizing::new(value.into()),
+                other_reading: None,
+                defined_in: Vec::new(),
+            })
+        };
+        assert!(live(
+            "PROD_DATABASE_URL",
+            "postgres://app:hunter2hunter2@db/app"
+        ));
+        assert!(live("MOLLIE_KEY", "live_hunter2hunter2"));
+        assert!(!live("PRODUCTION_URL", "https://example.com"));
+        assert!(!live("PRODUCT_TOKEN", "hunter2hunter2"));
+        assert!(!live("LIVE_RELOAD", "enabled"));
+        let publishable = ["pk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        assert!(!live("STRIPE_PUBLISHABLE_KEY", &publishable));
+    }
+
+    #[test]
+    fn protected_environments_need_a_grant() {
+        let found = needs("", "production", &[("A", "1")]);
+        assert_eq!(found.grants, ["production"]);
+        assert_eq!(found.live_keys, Vec::<String>::new());
+        let auto = "[environments.production]\nallow = \"auto\"\n";
+        assert_eq!(needs(auto, "production", &[("A", "1")]), Needs::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_need_the_approval_of_their_target() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".env.production"), "A=1\n").unwrap();
+        let link = dir.path().join(".env.local");
+        std::os::unix::fs::symlink(".env.production", link).unwrap();
+        let mut loaded = values("development", &[("A", "1")]);
+        loaded.files = vec![".env.local".into()];
+        let found = Needs::new(&Policy::default(), "development", dir.path(), &loaded);
+        assert_eq!(found.grants, ["production"]);
+    }
+
+    #[test]
+    fn an_approval_is_for_one_command() {
+        let ctx = |root: &str| Context {
+            output: crate::output::Output::plain(),
+            paths: crate::config::Paths {
+                config: "config".into(),
+                state: "state".into(),
+            },
+            root: root.into(),
+        };
+        let print = |root: &str, env: &str, argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+            let request = Request {
+                via: "exec",
+                env,
+                argv: &argv,
+                identity: None,
+            };
+            fingerprint(&ctx(root), &request)
+        };
+        let base = print("/no/app", "production", &["npm", "test"]);
+        assert_eq!(base, print("/no/app", "production", &["npm", "test"]));
+        for other in [
+            print("/no/other", "production", &["npm", "test"]),
+            print("/no/app", "staging", &["npm", "test"]),
+            print("/no/app", "production", &["npm test"]),
+            print("/no/app", "production", &["npm", "test", "--force"]),
+        ] {
+            assert_ne!(base, other);
+        }
+    }
+}

@@ -18,6 +18,7 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::resolve;
@@ -84,6 +85,7 @@ struct SendReport {
 
 /// Runs `envsift send`.
 pub fn run(ctx: &Context, args: &SendArgs) -> CommandResult {
+    refuse_agents("send values to other people")?;
     let out = args.out.as_deref().map(|path| resolve(ctx, path));
     if args.sign && out.as_deref().is_some_and(is_age_path) {
         return Err(CliError::Usage(

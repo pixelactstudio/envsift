@@ -1,6 +1,6 @@
 //! GitHub public key lookup.
 //!
-//! SSH keys come from `GET /users/<user>/keys`. age recipients (from `envsift init`) come from
+//! SSH keys come from `GET /users/<user>/keys`. age recipients (from `envsift key`) come from
 //! a public gist file named `envsift.pub`. Requests are unauthenticated unless `GITHUB_TOKEN` or
 //! `GH_TOKEN` is set, which raises the rate limit. `ENVSIFT_GITHUB_API` points the lookups at
 //! another API base URL (GitHub Enterprise, or a mock server in tests).

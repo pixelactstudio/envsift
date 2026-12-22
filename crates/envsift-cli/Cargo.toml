@@ -26,6 +26,7 @@ clap_complete = { workspace = true }
 directories = { workspace = true }
 envsift-core = { workspace = true }
 envsift-crypto = { workspace = true }
+hmac = { workspace = true }
 inquire = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }

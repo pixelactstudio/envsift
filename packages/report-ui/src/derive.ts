@@ -2,6 +2,7 @@ import { SEVERITIES } from "./report"
 import type {
   EnvFile,
   Finding,
+  FindingKind,
   Report,
   Severity,
   ShapeKind,
@@ -270,4 +271,93 @@ export function sortFindings(findings: readonly Finding[]) {
   return [...findings].sort(
     (left, right) => severityRank(left.severity) - severityRank(right.severity)
   )
+}
+
+export const KIND_LABELS: Record<FindingKind, string> = {
+  "public-secret": "Secrets with a public prefix",
+  "committed-env-file": "Env files git can commit",
+  "live-key-in-dev": "Live keys in development files",
+  "same-secret-across-envs": "Secrets shared between environments",
+  "weak-value": "Placeholder or weak values",
+  expiring: "Expired or expiring values",
+  "duplicate-key": "Variables set twice in one file",
+  "invalid-line": "Lines that cannot be parsed",
+  "missing-in-example": "Missing from the example file",
+  unused: "Never read",
+  exposed: "Secrets exposed outside the project",
+  "trace-unexpected-read": "Unexpected reads by packages",
+}
+
+/** Used when the findings of a group do not share one fix. */
+const KIND_ACTIONS: Record<FindingKind, string> = {
+  "public-secret":
+    "Drop the public prefix, use these on the server only, then rotate them.",
+  "committed-env-file":
+    "Remove them from git, add them to .gitignore and rotate their secrets.",
+  "live-key-in-dev": "Use test keys in development files.",
+  "same-secret-across-envs": "Give each environment its own value.",
+  "weak-value": "Generate a random value for each.",
+  expiring: "Issue new ones and replace them.",
+  "duplicate-key": "Keep one assignment of each name.",
+  "invalid-line": "Fix the lines below so they can be read.",
+  "missing-in-example": "Add these names to the example file.",
+  unused: "Remove what nothing outside this project needs.",
+  exposed: "Rotate these keys and delete the copies.",
+  "trace-unexpected-read": "Check why each package needs these values.",
+}
+
+export type FindingGroup = {
+  id: string
+  kind: FindingKind
+  severity: Severity
+  findings: Finding[]
+  /** What to do, once, for the whole group. */
+  action: string
+  /** Shell commands that do it, when the findings carry them. */
+  command?: string
+  /** `NAME=` lines to paste into the example file. */
+  lines?: string
+}
+
+function joinCommands(commands: readonly string[]) {
+  if (commands.length === 0) return undefined
+  const remove = "git rm --cached "
+  if (commands.every((command) => command.startsWith(remove))) {
+    const paths = commands.map((command) => command.slice(remove.length))
+    return remove + paths.join(" ")
+  }
+  return commands.join("\n")
+}
+
+/** One group per severity and kind, most severe first. */
+export function groupFindings(findings: readonly Finding[]): FindingGroup[] {
+  const groups = new Map<string, Finding[]>()
+  for (const finding of sortFindings(findings)) {
+    const id = `${finding.severity}-${finding.kind}`
+    const list = groups.get(id)
+    if (list) list.push(finding)
+    else groups.set(id, [finding])
+  }
+  return [...groups].map(([id, list]) => {
+    const { kind, severity } = list[0]!
+    const fixes = [...new Set(list.map((finding) => finding.fix))]
+    const group: FindingGroup = {
+      id,
+      kind,
+      severity,
+      findings: list,
+      action: (fixes.length === 1 && fixes[0]) || KIND_ACTIONS[kind],
+    }
+    const command = joinCommands([
+      ...new Set(list.flatMap((finding) => finding.command ?? [])),
+    ])
+    if (command) group.command = command
+    if (kind === "missing-in-example") {
+      const names = new Set(list.flatMap((finding) => finding.variable ?? []))
+      if (names.size > 0) {
+        group.lines = [...names].map((name) => `${name}=`).join("\n")
+      }
+    }
+    return group
+  })
 }

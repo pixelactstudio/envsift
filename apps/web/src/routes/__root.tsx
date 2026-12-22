@@ -26,7 +26,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "Compare, inspect, format, merge, redact, and convert .env files privately in your browser. No uploads, accounts, or server processing.",
+          "Compare, validate, format, merge and convert .env files, or send them encrypted, privately in your browser. No uploads or accounts.",
       },
       {
         name: "author",
@@ -47,7 +47,7 @@ export const Route = createRootRoute({
       {
         property: "og:description",
         content:
-          "Compare, inspect, format, merge, redact, and convert .env files without uploading secrets.",
+          "Compare, validate, format, merge and convert .env files without uploading secrets.",
       },
       {
         property: "og:type",
@@ -72,7 +72,7 @@ export const Route = createRootRoute({
       {
         name: "twitter:description",
         content:
-          "Compare, inspect, format, merge, redact, and convert .env files without uploading secrets.",
+          "Compare, validate, format, merge and convert .env files without uploading secrets.",
       },
       {
         name: "theme-color",
@@ -117,8 +117,16 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       storageKey="envsift-theme"
     >
       <TooltipProvider delay={1200} timeout={0}>
+        <a
+          href="#content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:border focus:bg-background focus:px-3 focus:py-2 focus:text-sm"
+        >
+          Skip to content
+        </a>
         <AppHeader />
-        {children}
+        <div id="content" tabIndex={-1} className="outline-none">
+          {children}
+        </div>
       </TooltipProvider>
     </ThemeProvider>
   )

@@ -15,7 +15,6 @@ export type ToolName =
   | "send"
   | "open"
   | "request"
-  | "handover"
 export type ToolErrorCode =
   | "invalid_input"
   | "file_read_failed"
@@ -112,10 +111,17 @@ const EVENT_PROPERTIES: {
   "score shared": ["method"],
   "why diagnosed": ["stack", "diagnosis", "side", "when"],
 }
+// Cookieless mode needs the user agent: PostHog hashes it with the IP and a
+// daily salt into the visitor id, then drops it. Events without it are dropped.
+// An event without `$process_person_profile: false` gets a person profile.
+// `$timezone` stays out of every event: it picks the daily salt, so events with
+// and without it could count one visitor twice.
 const REQUIRED_POSTHOG_PROPERTIES = [
   "token",
   "distinct_id",
   "$cookieless_mode",
+  "$raw_user_agent",
+  "$process_person_profile",
 ] as const
 const SAFE_CONTEXT_PROPERTIES = [
   "$session_id",
@@ -146,12 +152,48 @@ const AUTOCAPTURE_PROPERTIES = [
   "location",
   "tool",
 ] as const
-const AUTOMATIC_EVENTS = new Set([
-  "$pageview",
-  "$pageleave",
-  "$web_vitals",
-  "$$heatmap",
+// What page stats and scroll depth read about the page that was left.
+const PREVIOUS_PAGE_PROPERTIES = [
+  "$prev_pageview_id",
+  "$prev_pageview_pathname",
+  "$prev_pageview_duration",
+  "$prev_pageview_last_scroll",
+  "$prev_pageview_last_scroll_percentage",
+  "$prev_pageview_max_scroll",
+  "$prev_pageview_max_scroll_percentage",
+  "$prev_pageview_last_content",
+  "$prev_pageview_last_content_percentage",
+  "$prev_pageview_max_content",
+  "$prev_pageview_max_content_percentage",
+] as const
+const WEB_VITALS = ["CLS", "FCP", "INP", "LCP"]
+const WEB_VITAL_EVENTS = WEB_VITALS.map((name) => `$web_vitals_${name}_event`)
+// PostHog's own events get a list too, so a new posthog-js version cannot add a
+// field with a full address.
+const AUTOMATIC_PROPERTIES = new Map<string, readonly string[]>([
+  ["$pageview", PREVIOUS_PAGE_PROPERTIES],
+  ["$pageleave", PREVIOUS_PAGE_PROPERTIES],
+  [
+    "$web_vitals",
+    [
+      ...WEB_VITAL_EVENTS,
+      ...WEB_VITALS.map((name) => `$web_vitals_${name}_value`),
+    ],
+  ],
+  ["$$heatmap", ["$heatmap_data"]],
 ])
+// The rest of a web vital is the browser's performance entries, which hold the
+// addresses of the page and of what it loaded.
+const WEB_VITAL_FIELDS = [
+  "name",
+  "value",
+  "delta",
+  "rating",
+  "id",
+  "navigationType",
+  "timestamp",
+] as const
+const HEATMAP_POINT_FIELDS = ["x", "y", "target_fixed", "type"] as const
 
 export const POSTHOG_API_KEY = import.meta.env.VITE_POSTHOG_KEY
 type PageKind =
@@ -173,7 +215,6 @@ const TOOL_BY_PATH: Partial<Record<string, TrackedTool>> = {
   "/send": "send",
   "/o": "open",
   "/request": "request",
-  "/handover": "handover",
   "/report": "report",
   "/score": "score",
   "/why": "why",
@@ -185,14 +226,53 @@ const PAGE_KIND_BY_PATH: Partial<Record<string, PageKind>> = {
   "/cli": "cli",
 }
 
+function pick(source: unknown, keys: readonly string[]) {
+  const record = Object(source) as Record<string, unknown>
+  return Object.fromEntries(
+    keys
+      .filter((key) => record[key] !== undefined)
+      .map((key) => [key, record[key]])
+  )
+}
+
+/** Origin and path of a web address: no query string and no `#`. */
 function cleanUrl(value: unknown) {
   if (typeof value !== "string") return undefined
   try {
     const url = new URL(value, "https://envsift.damnlabs.com")
+    // The "path" of a data: or blob: address is its content.
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined
     return `${url.origin}${url.pathname}`
   } catch {
     return undefined
   }
+}
+
+function cleanPath(value: unknown) {
+  return typeof value === "string" ? value.split(/[?#]/, 1)[0] : undefined
+}
+
+function cleanWebVital(metric: unknown) {
+  if (!metric) return undefined
+  const { $current_url } = metric as { $current_url?: unknown }
+  return {
+    ...pick(metric, WEB_VITAL_FIELDS),
+    $current_url: cleanUrl($current_url),
+  }
+}
+
+/** Heatmap points are filed under the full address of their page. */
+function cleanHeatmap(data: unknown) {
+  const pages: Record<string, unknown[]> = {}
+  for (const [address, points] of Object.entries(Object(data))) {
+    const url = cleanUrl(address)
+    if (!url || !Array.isArray(points)) continue
+    pages[url] = [
+      ...(pages[url] ?? []),
+      ...points.map((point) => pick(point, HEATMAP_POINT_FIELDS)),
+    ]
+  }
+  return pages
 }
 
 function pageContext(pathname: string) {
@@ -232,63 +312,55 @@ export const POSTHOG_OPTIONS = {
   rageclick: false,
   person_profiles: "never",
   cookieless_mode: "always",
-  property_denylist: ["$raw_user_agent"],
+  // `before_send` is the guarantee; this has the library drop `#` as well.
+  disable_capture_url_hashes: true,
   mask_all_text: true,
   respect_dnt: true,
   before_send: (event) => {
     if (!event) return null
 
-    const properties: Record<string, unknown> = {
-      ...event.properties,
-      $geoip_disable: true,
-    }
-    const currentUrl = cleanUrl(properties.$current_url)
-    const referrer = cleanUrl(properties.$referrer)
-    if (currentUrl) properties.$current_url = currentUrl
-    else delete properties.$current_url
-    if (referrer) properties.$referrer = referrer
-    else delete properties.$referrer
-    delete properties.$raw_user_agent
-    Object.keys(properties).forEach((property) => {
-      if (property.startsWith("$geoip_") && property !== "$geoip_disable") {
-        delete properties[property]
-      }
-    })
-
-    const pathname =
-      typeof properties.$pathname === "string"
-        ? properties.$pathname.split(/[?#]/, 1)[0]
-        : currentUrl
-          ? new URL(currentUrl).pathname
-          : "/"
-    properties.$pathname = pathname
-    const context = pageContext(pathname)
-
-    if (AUTOMATIC_EVENTS.has(event.event)) {
-      return { ...event, properties: { ...properties, ...context } }
-    }
-
     const eventName = event.event as keyof AnalyticsEvents
-    const eventProperties = Object.hasOwn(EVENT_PROPERTIES, eventName)
-      ? EVENT_PROPERTIES[eventName]
-      : event.event === "$autocapture"
-        ? AUTOCAPTURE_PROPERTIES
-        : undefined
+    const eventProperties =
+      AUTOMATIC_PROPERTIES.get(event.event) ??
+      (Object.hasOwn(EVENT_PROPERTIES, eventName)
+        ? EVENT_PROPERTIES[eventName]
+        : event.event === "$autocapture"
+          ? AUTOCAPTURE_PROPERTIES
+          : undefined)
     if (!eventProperties) return null
+
+    const raw = event.properties
+    const currentUrl = cleanUrl(raw.$current_url)
+    const pathname =
+      cleanPath(raw.$pathname) ??
+      (currentUrl ? new URL(currentUrl).pathname : "/")
+    const properties: Record<string, unknown> = {
+      ...raw,
+      $geoip_disable: true,
+      $current_url: currentUrl,
+      // PostHog's word for "no referrer".
+      $referrer:
+        raw.$referrer === "$direct" ? "$direct" : cleanUrl(raw.$referrer),
+      $pathname: pathname,
+      $prev_pageview_pathname: cleanPath(raw.$prev_pageview_pathname),
+      $heatmap_data: cleanHeatmap(raw.$heatmap_data),
+    }
+    for (const key of WEB_VITAL_EVENTS) {
+      properties[key] = cleanWebVital(properties[key])
+    }
 
     return {
       ...event,
+      // Person properties would carry the first address of the visit.
+      $set: undefined,
+      $set_once: undefined,
       properties: {
-        ...Object.fromEntries(
-          [
-            ...REQUIRED_POSTHOG_PROPERTIES,
-            ...SAFE_CONTEXT_PROPERTIES,
-            ...eventProperties,
-          ]
-            .filter((property) => properties[property] !== undefined)
-            .map((property) => [property, properties[property]])
-        ),
-        ...context,
+        ...pick(properties, [
+          ...REQUIRED_POSTHOG_PROPERTIES,
+          ...SAFE_CONTEXT_PROPERTIES,
+          ...eventProperties,
+        ]),
+        ...pageContext(pathname),
       },
     }
   },

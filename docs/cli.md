@@ -7,7 +7,7 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 - [Global flags and exit codes](#global-flags-and-exit-codes)
 - [Env files](#env-files)
 - [Understand](#understand): `scan`, `why`, `report`
-- [Share](#share): `send`, `open`, `init`
+- [Share](#share): `send`, `open`, `key`
 - [Team](#team): `team`, `run`
 - [AI agents](#ai-agents): `agent`, `exec`, `mcp`, `mask`
 - [Runtime](#runtime): `trace`
@@ -198,7 +198,7 @@ envsift send [FILE|-] --to <USER>... [--sign] [-i <FILE>] [--out <FILE>] [--prin
 
 Encrypts an env file (default `.env`, or stdin with `-`) to GitHub users. Recipient keys are
 the `ssh-ed25519` and `ssh-rsa` keys on their GitHub profile, plus an age key from a public gist
-file named `envsift.pub` (see `init`). envsift shows each recipient's key fingerprints before it
+file named `envsift.pub` (see `key`). envsift shows each recipient's key fingerprints before it
 encrypts. The output is a link whose payload sits after the `#`, which browsers never send to a
 server; `--out` writes a `.envsift` file instead, or a raw age file when the name ends in `.age`
 (`age -d -i ~/.ssh/id_ed25519` can open it).
@@ -254,27 +254,41 @@ Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or de
 envsift open ./from-octocat.envsift --merge .env
 ```
 
-### `envsift init`
+### `envsift key`
 
 ```text
-envsift init [--force]
+envsift key [--force]
+envsift key show
+envsift key publish [-y]
+envsift key check <USER>
 ```
 
-Creates an envsift age identity in the config directory (`identity.txt`) for keys that cannot
-decrypt age files (hardware keys, ECDSA keys) or if you want a separate key for secrets. It
-prints the public key and the `gh gist create` command that publishes it as `envsift.pub`, where
-`envsift send --to <you>` finds it. Running it again shows the existing key.
+Your envsift key opens what people send you. You need one when your SSH key cannot decrypt age
+files (hardware keys, ECDSA keys), when you have no SSH key on GitHub, or when you want a separate
+key for secrets.
 
-| Flag      | Effect                                                               |
-| --------- | -------------------------------------------------------------------- |
-| `--force` | Replace an existing identity. Payloads sent to the old key are lost. |
+| Command       | What it does                                                                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`         | Create the key in the config directory (`identity.txt`), or show the one you have.                                                                               |
+| `key show`    | Print only the public key.                                                                                                                                       |
+| `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips). |
+| `key check`   | Show the keys that a file sent to a GitHub user is encrypted to.                                                                                                 |
 
-Exit codes: 0, 3 on errors.
+`--force` makes a new key. The old one is kept next to it as `identity.old-1.txt`, because
+whatever was sent to it can only be opened with it.
 
-`--json`: `{ path, publicKey, created }`.
+`envsift init` is the old name of this command and still works. To set a project up, use
+[`envsift setup`](#envsift-setup).
+
+Exit codes: 0, 2 for bad input, 3 on errors (no key yet, `gh` missing or signed out, a user without
+keys).
+
+`--json`: `key` and `key show` print `{ path, publicKey, created, previous }`, `key publish`
+`{ user, publicKey, published, alreadyPublished, url, otherKeys }`, `key check`
+`{ user, keys: [{ type, fingerprint, source }], warnings }`.
 
 ```sh
-envsift init
+envsift key publish
 ```
 
 ## Team
@@ -317,25 +331,6 @@ environment; 2 for bad input; 3 for decryption and I/O errors.
 envsift team add octocat --env development --env staging
 ```
 
-### `envsift run`
-
-```text
-envsift run [--env <NAME>] [-i <FILE>] -- <COMMAND>...
-```
-
-Runs a command with the decrypted team values in its environment. Nothing is written to disk.
-
-| Flag                      | Effect                                       |
-| ------------------------- | -------------------------------------------- |
-| `--env <NAME>`            | Team environment to load.                    |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with. |
-
-Exit codes: the command's exit code; 2 or 3 when envsift cannot start it.
-
-```sh
-envsift run --env staging -- npm run migrate
-```
-
 ## AI agents
 
 These commands let coding agents use secrets without reading them. The workflow and the threat
@@ -345,46 +340,67 @@ model are in [agents.md](./agents.md).
 
 ```text
 envsift agent init [-y]
-envsift agent grant <ENV> [--minutes <MINUTES>] [-y]
+envsift agent approve [ID]
+envsift agent grant <ENV> [--minutes <MINUTES>]
+envsift agent trust
 envsift agent revoke [ENV]
+envsift agent unattended <on|off>
 envsift agent log [--limit <N>]
 ```
 
-| Subcommand | What it does                                                                                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init`     | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
-| `grant`    | Let agents use a protected environment for a limited time (default 15 minutes, at most 1440). Run it in your own terminal.                                                                              |
-| `revoke`   | Revoke the grant for one environment, or all grants.                                                                                                                                                    |
-| `log`      | Print the audit log of agent runs; `--limit` shows the last N entries.                                                                                                                                  |
+| Subcommand   | What it does                                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init`       | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
+| `approve`    | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request.                                                                          |
+| `grant`      | Let agents use a protected environment, and live keys in it, for a limited time (default 15 minutes, at most 1440).                                                                                     |
+| `trust`      | Review rules in `.envsift/agent.toml` that give agents more access, and let them count.                                                                                                                 |
+| `revoke`     | Revoke the grant for one environment, or all grants.                                                                                                                                                    |
+| `unattended` | Let commands that set `ENVSIFT_UNATTENDED=1` run without asking on this machine. Only needed on servers that envsift does not recognize, see [CI and servers](./agents.md#ci-and-servers).              |
+| `log`        | Print the audit log of agent runs; `--limit` shows the last N entries, `--verbose` adds the variable names.                                                                                             |
 
-Exit codes: 0; 2 for an invalid environment name, out-of-range `--minutes`, or a grant for an
-environment that `.envsift/agent.toml` denies.
+`approve`, `grant`, `trust` and `unattended on` only work for a person: in a terminal, and not when an agent or a
+command run by envsift started them.
 
-`--json`: `init` prints `{ changed }`, `grant` the grant (`env`, `project`, `grantedAt`,
-`expiresAt`), `revoke` `{ revoked }`, `log` the list of entries.
+Exit codes: 0; 2 for an invalid environment name, an unknown request, out-of-range `--minutes`, or
+a grant for an environment that the policy denies; 3 when no person is there to answer.
+
+`--json`: `init` prints `{ changed }`, `approve` the waiting requests without asking (with an id,
+the answered request), `grant` the grant (`env`, `project`, `grantedAt`, `expiresAt`), `trust`
+`{ trusted }`, `revoke` `{ revoked }`, `unattended` `{ unattended }`, `log` the list of entries.
 
 ```sh
-envsift agent grant production --minutes 10
+envsift agent approve
 ```
 
 ### `envsift exec`
 
 ```text
-envsift exec [--env <NAME>] [-i <FILE>] -- <COMMAND>...
+envsift exec [--env <NAME>] [-i <FILE>] [--raw] -- <COMMAND>...
 ```
 
 Runs a command with the values of an environment (team mode first, else the project's `.env*`
-files in the framework's load order). The policy in `.envsift/agent.toml` decides whether the
-environment may be used. Secret values in the command's output are replaced with `[NAME]`. Every
-run, allowed or refused, is written to the audit log (names only).
+files in the framework's load order). Nothing is written to disk. `envsift run` is another name
+for it.
 
-| Flag                      | Effect                                              |
-| ------------------------- | --------------------------------------------------- |
-| `--env <NAME>`            | Environment to load. Default: `development`.        |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values. |
+The policy in `.envsift/agent.toml` decides whether the environment may be used. Protected
+environments and live keys need approval: in your terminal you are asked right away, a command
+started by an agent waits for `envsift agent approve`. Secrets in the command's output are replaced
+with `[NAME]`; configuration stays readable. Every run, allowed or refused, is written to the audit
+log (names only).
 
-Exit codes: the command's exit code; 3 when the policy denies the environment or it needs a
-grant that is not active.
+| Flag                      | Effect                                                                                          |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--env <NAME>`            | Environment to load. Default: `development`, or the only environment of the team.               |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values.                                             |
+| `--raw`                   | Leave the output alone and connect the command to your terminal. Only for a person, not agents. |
+
+| Variable                | Effect                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `ENVSIFT_APPROVAL_WAIT` | Seconds to wait for an approval from another terminal. Default: 60.                                                                      |
+| `ENVSIFT_UNATTENDED`    | Set it to `1` where nobody can approve. It counts in CI jobs, containers and services, see [CI and servers](./agents.md#ci-and-servers). |
+
+Exit codes: the command's exit code; 2 when the environment does not exist; 3 when the policy
+denies it or nobody approved.
 
 ```sh
 envsift exec -- npm test
@@ -408,10 +424,11 @@ Exit codes: 0 when the client disconnects.
 envsift mask [-i <FILE>] -- <COMMAND>...
 ```
 
-Runs a command and replaces secret values in its output with `[NAME]`. Hidden values: every
-value in the project's env files, every team environment you can decrypt, and variables of the
-current environment whose name or value looks secret. The command gets the environment it would
-get anyway; only its output changes. Values shorter than 6 characters are not hidden.
+Runs a command and replaces secrets in its output with `[NAME]`: those in every env file of the
+repository, in every team environment you can decrypt, and in variables of the current environment
+that look secret. Configuration such as `development` stays readable. The command gets the
+environment it would get anyway; only its output changes. Values shorter than 6 characters are not
+hidden.
 
 | Flag                      | Effect                                              |
 | ------------------------- | --------------------------------------------------- |
@@ -428,29 +445,80 @@ envsift mask -- docker compose config
 ### `envsift trace`
 
 ```text
-envsift trace [--out <FILE>] -- <COMMAND>...
+envsift trace [--save [<FILE>] | --check [<FILE>]] [--summary <FILE>] [--out <FILE>]
+              -- <COMMAND>...
 ```
 
-Runs a command and records which env files load and which variables are read, and by whom (your
-app or a named npm package, Python module or native program). It injects hooks through
-`NODE_OPTIONS`, `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so` (found next
-to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing off). The
-trace holds names, callers and file paths, never values. Afterwards it prints a summary to
-stderr: loads, reads by your app and by packages, unexpected secret reads by packages, and
-variables defined in `.env` that nothing read.
+Runs a command and records which env files load and which variables are read, and by whom: your
+app, a named npm package or Python distribution (with version, file and line), or a native
+program. It injects hooks through `NODE_OPTIONS`, `PYTHONPATH` and, on Linux, `LD_PRELOAD` with
+`libenvsift_trace.so` (found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value
+turns native tracing off). The trace holds names, callers and file paths, never values.
 
-| Flag           | Effect                                                                 |
-| -------------- | ---------------------------------------------------------------------- |
-| `--out <FILE>` | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`. |
+Afterwards it prints a summary to stderr, most important first:
 
-Exit codes: the command's exit code.
+- packages that can see secrets: they listed every variable, opened an env file themselves, or
+  read a secret their name gives them no reason to read;
+- env files loaded, and what your app and each package read;
+- variables in your env files that nothing read, directly or as `${NAME}` in a value that was.
 
-`--json`: `{ traceFile, exitCode, ...summary }`. Feed the trace file to
-`envsift report --trace <FILE>`.
+Env loaders (dotenv, `@next/env`, Vite, python-dotenv, pydantic-settings and others) are
+expected to read the variables of the files they load, so that is not reported. What Node.js,
+Python, package managers (npm, pnpm, Yarn) and native code read for their own needs is counted,
+and listed with `--verbose`.
+
+| Flag               | Effect                                                                       |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `--save [<FILE>]`  | Add what packages read to the allow file. Default: `.envsift/packages.toml`. |
+| `--check [<FILE>]` | Fail when a package reads something the allow file does not list.            |
+| `--summary <FILE>` | Also write the result as JSON to FILE.                                       |
+| `--out <FILE>`     | Where to write the trace (JSON lines). Default: `envsift-trace.jsonl`.       |
+
+Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
+read something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
+Node.js or Python process besides the package manager could be traced, for example when
+`npm test` runs Bun.
+
+`--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
+standard output then goes to stderr, so stdout holds one JSON document. Use `--summary` to keep
+the command's output where it is. Feed the trace file to `envsift report --trace <FILE>`.
 
 ```sh
 envsift trace -- npm run dev
+envsift trace --save -- npm test     # write .envsift/packages.toml, then commit it
+envsift trace --check -- npm test    # in CI, for example after dependency updates
 ```
+
+#### Package watch
+
+The allow file says which package may read which variable:
+
+```toml
+version = 1
+
+[npm]
+"@prisma/client" = ["DATABASE_URL"]
+debug = ["*"] # may see every variable: list them, or open an env file
+
+[python]
+boto3 = ["AWS_SECRET_ACCESS_KEY"]
+```
+
+Only what is worth reviewing is recorded: secrets (well-known ones, and names like `*_TOKEN`),
+your own variables from env files and `.env.example`, listing the whole environment, and
+opening an env file. Public variables and plain settings such as `NODE_ENV` and `PORT` are left
+out. `--save` adds and never removes, so delete the entries you no longer want. A failed check
+names the package, version, file and line, and the command that accepts it.
+
+Not checked yet: a program that a package starts, such as `sh -c env`, gets every variable,
+and `--check` does not fail on it. Without an `env` option the trace does not even see the
+start, because Node.js and Python then copy the environment natively.
+
+Also not checked: code a bundler copies into your app's own output counts as your app;
+printing `process.env` with `console.log` or `util.inspect` is not seen; native programs and
+package managers are not packages; Bun and Deno are not traced; and Turborepo's strict mode
+drops `PYTHONPATH`, so Python tasks under it are not traced. `structuredClone(process.env)`
+fails under the trace.
 
 ## Protect this machine and repository
 
@@ -532,18 +600,55 @@ envsift panic --file .env.production
 ### `envsift setup`
 
 ```text
-envsift setup [-y] [--env <NAME>] [-i <FILE>]
+envsift setup [EXAMPLE] [--out <FILE>] [-y | --dry-run] [--only <NAME>] [--from <FILE>] [--check]
+              [--env <NAME>] [-i <FILE>]
 ```
 
-Fills in `.env` from `.env.example` (and `.env.schema`). For every variable `.env` does not have
-yet it proposes a value from, in order: team mode, a Compose service (Postgres, MySQL, Redis,
-Mongo, RabbitMQ, MinIO, Mailpit and others, using their ports and credentials), a generator, or
-the example's default. It asks for the rest, with hidden input for secrets. Existing lines are
-never changed, and `.env` is kept out of git. Values are never printed.
+Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what the app needs:
 
-`.env.example` comments can carry decorators: `@required`, `@optional`, `@sensitive`,
-`@type=<type>` (such as `url`, `port`, `email`), `@docs <url>`, `@pattern <regex>`,
-`@generate hex:N|base64:N|uuid` and `@from compose:<service>`.
+1. It lists the values that need no answer and writes them after one question.
+2. It asks for the values the app needs to start, with a link to get each one.
+3. It offers the other blank variables by group. Skip them if you like.
+
+Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
+While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
+random secret.
+
+Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
+value in the file while `setup` asks for it, that value stays and the question comes again. The file
+is replaced in one step, so a full disk or a crash leaves the old one. `.env` is kept out of git,
+and values in `.env.local`, `.env.development` and `.env.development.local` count as set.
+Passwords and other secrets are never printed.
+
+**What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
+check at the top of a file that stops the app, zod, valibot, envalid, yup, Joi and pydantic
+schemas, `ENV.fetch`, `${NAME:?}` in a Compose file); and the words in the example file ("optional",
+a heading such as "REQUIRED"). If nothing says so and only a few variables are blank, it asks for
+all of them.
+
+**Where values come from**, in order: `--from` files, team mode, `@from compose:<service>`,
+`@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
+Compose service that fits the name and publishes its port, and a random value for well known
+secrets. Placeholders such as `your-api-key` are not used; a secret with a placeholder gets a random
+value when the comment or its name says how to make one. For a blank variable the app does not need,
+guesses are only suggested, because a value can switch a feature on.
+
+`.env.example` comments can carry decorators:
+
+| Decorator                                                         | Meaning                                                                                                |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `@required`, `@optional`                                          | Whether the app needs it. Without either, a decorated file means `@required`.                          |
+| `@sensitive`, `@public`                                           | Whether typing is hidden. Guessed from the name otherwise.                                             |
+| `@type=<type>`                                                    | `url`, `port`, `email`, `number`, `integer`, `boolean`, `uuid`, `hex`, `base64`, `json`, `enum(a, b)`. |
+| `@pattern <regex>`                                                | What the whole value has to match. Takes the rest of the line.                                         |
+| `@docs <url>`                                                     | Where to get a value. Any link in the comment works too.                                               |
+| `@generate hex:N`, `base64:N` or `uuid`                           | Make a random value.                                                                                   |
+| `@from compose:<service>`                                         | Take the address or credentials of a Compose service.                                                  |
+| `@defaultRequired`, `@defaultSensitive` before the first variable | Defaults for the whole file.                                                                           |
+
+Other tags, such as `@see`, are left alone. `.env.schema` files written for Varlock work too: types
+with options, `@docs(...)`, `@required=forEnv(dev)`, `@defaultRequired=infer`, and values computed by
+functions, which are not asked for.
 
 ```sh
 # @required @sensitive @from compose:db
@@ -551,18 +656,29 @@ DATABASE_URL=
 SESSION_SECRET= # @generate hex:32
 ```
 
-| Flag                      | Effect                                                                     |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `-y`, `--yes`             | Accept suggestions without prompting; fail when a required value has none. |
-| `--env <NAME>`            | Team environment to take values from. Default: `development`.              |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity that opens team values.                        |
+| Flag                      | Effect                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `EXAMPLE`                 | Another example file, such as `.env.dev.example`.                                                          |
+| `--out <FILE>`            | File to write. Default: `.env`, or the name of `EXAMPLE` without `.example`.                               |
+| `-y`, `--yes`             | Write every value that needs no answer, and list the ones still needed.                                    |
+| `--dry-run`               | Show what would be written and what is still needed. Changes nothing.                                      |
+| `--only <NAME>`           | Only these variables, also when they have a value. Separate names with commas; `*` matches any text.       |
+| `--from <FILE>`           | Take values from another env file on this machine. Repeat it for more files.                               |
+| `--check`                 | Check that the databases and services in the file answer. Only connects to this machine and sends nothing. |
+| `--env <NAME>`            | Team environment to take values from. Default: `development`.                                              |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity that opens team values.                                                        |
 
-Exit codes: 0; 2 for bad input; 3 when `--yes` leaves a required value empty.
+Exit codes: 0; 1 when a value the app needs is still missing or `--check` finds a service that does
+not answer; 2 for bad input; 3 for errors.
 
-`--json`: `{ file, filled: [{ name, source }], skipped, kept, written }`.
+`--json`: `{ example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
+reason, section, docs }], skipped, gitignoreUpdated, checks }`. `source` is `file:<path>`, `team`,
+`compose:<service>`, `generated`, `default` or `input`.
 
 ```sh
-envsift setup --yes
+envsift setup --dry-run
+envsift setup --yes --from ../old-checkout/.env
+envsift setup --only "STRIPE_*"
 ```
 
 ### `envsift drift`

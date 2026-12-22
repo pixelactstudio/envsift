@@ -1,21 +1,20 @@
-//! `envsift exec`: run a command with values from the secret broker.
+//! `envsift exec` (also `envsift run`): run a command with values from the secret broker.
 //!
-//! The policy in `.envsift/agent.toml` decides whether the environment may be used (see
-//! `envsift agent grant`). The child gets the values in its environment, its output goes
-//! through the scrubber, and every run is written to the audit log (names only).
+//! The gate decides whether the command may have the values (see `docs/agents.md`). The child gets
+//! them in its environment and nothing is written to disk. Its output goes through the scrubber,
+//! and every run is written to the audit log (names only).
 
 use std::path::PathBuf;
 use std::process::Command;
 
 use clap::Args;
-use envsift_core::time::now_unix;
 
 use super::{CommandResult, Context};
-use crate::broker::audit::{Entry, Outcome};
-use crate::broker::grants::Grants;
-use crate::broker::policy::{Policy, Refusal, authorize};
-use crate::broker::{log_run, process, values};
+use crate::broker::caller::Person;
+use crate::broker::process::Finished;
+use crate::broker::{gate, process, values};
 use crate::error::{CliError, ExitStatus};
+use crate::share::child;
 
 /// Arguments for `envsift exec`.
 #[derive(Debug, Clone, Args)]
@@ -28,6 +27,11 @@ pub struct ExecArgs {
     #[arg(short, long, value_name = "FILE")]
     pub identity: Option<PathBuf>,
 
+    /// Do not hide secrets in the output, and connect the command to your terminal. Only for
+    /// people: agents cannot use it.
+    #[arg(long)]
+    pub raw: bool,
+
     /// Command to run, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,
@@ -38,39 +42,37 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let env = values::env_name(args.env.as_deref())?;
-    let policy = Policy::load(&ctx.root)?;
-    let grants = Grants::for_project(&ctx.paths.state, &ctx.root);
-    if let Err(refusal) = authorize(&policy, &grants, &env, now_unix()) {
-        let outcome = match refusal {
-            Refusal::Denied => Outcome::Denied,
-            Refusal::NeedsGrant => Outcome::NotGranted,
-        };
-        log_run(ctx, &Entry::new("exec", &ctx.root, &env, program, outcome));
-        return Err(refusal.into_error(&env));
+    if args.raw {
+        Person::at_terminal()?;
     }
-
-    let loaded = values::load(ctx, &env, args.identity.as_deref())?;
-    if loaded.variables.is_empty() {
+    let env = values::env_name(&ctx.root, args.env.as_deref())?;
+    let request = gate::Request {
+        via: "exec",
+        env: &env,
+        argv: &args.command,
+        identity: args.identity.as_deref(),
+    };
+    let release = gate::release(ctx, &request, None)?;
+    if release.values.variables.is_empty() {
         ctx.output
             .warn(&format!("no values found for the {env} environment"));
     }
     ctx.output.detail(&format!(
         "Running {program} with {} variables from {env} ({})",
-        loaded.variables.len(),
-        loaded.source.as_str()
+        release.values.variables.len(),
+        release.values.source.as_str()
     ));
-    let scrubber = loaded.scrubber()?;
     let mut command = Command::new(program);
     command.args(rest).current_dir(&ctx.root);
-    for variable in &loaded.variables {
-        command.env(&variable.name, variable.value.as_str());
-    }
-    let code = process::run_streaming(&mut command, program, &scrubber)?;
-
-    let mut entry = Entry::new("exec", &ctx.root, &env, program, Outcome::Ran);
-    entry.variables = loaded.names();
-    entry.exit_code = Some(code);
-    log_run(ctx, &entry);
-    Ok(ExitStatus::Code(code))
+    release.apply(&mut command);
+    let finished = if args.raw {
+        Finished {
+            exit_code: child::run(&mut command, program)?,
+            hidden: 0,
+        }
+    } else {
+        process::run_streaming(&mut command, program, &release.scrubber)?
+    };
+    release.finish(ctx, finished.exit_code, finished.hidden);
+    Ok(ExitStatus::Code(finished.exit_code))
 }

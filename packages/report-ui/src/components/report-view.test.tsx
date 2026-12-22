@@ -92,18 +92,27 @@ describe("ReportView", () => {
     ).toBeTruthy()
   })
 
-  it("groups findings by severity and jumps to a variable", () => {
+  it("groups findings with one action each and jumps to a variable", () => {
     render(<ReportView report={report} initialTab="findings" />)
 
     const headings = screen.getAllByRole("heading", { level: 3 })
     expect(headings.map((heading) => heading.textContent)).toEqual([
-      "Critical2",
-      "High3",
-      "Medium3",
-      "Low1",
-      "Info1",
+      "Stripe secret key is exposed to the browser",
+      ".env.production is committed to git",
+      "JWT_SECRET uses a weak value",
+      "JWT_SECRET is the same in development and production",
+      "analytics-sdk read STRIPE_SECRET_KEY",
+      "Missing from the example file",
+      "SUPABASE_SERVICE_ROLE_KEY expires on 2027-01-05",
+      "LEGACY_MAILGUN_KEY is never read",
+      "REDIS_URL is set twice in .env",
     ])
     expect(screen.getByText("git rm --cached .env.production")).toBeTruthy()
+    expect(
+      screen.getByRole("button", {
+        name: "Copy 2 lines for the example file",
+      })
+    ).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "LEGACY_MAILGUN_KEY" }))
     expect(selectedTab()).toContain("Variables")
@@ -123,9 +132,58 @@ describe("ReportView", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("searchbox"))
     )
+    // "/" searches the section that is open.
+    expect(selectedTab()).toContain("Findings")
 
     fireEvent.keyDown(window, { key: "?" })
     expect(screen.getByText("Keyboard shortcuts")).toBeTruthy()
+  })
+
+  it("filters findings by severity and search", () => {
+    render(<ReportView report={report} initialTab="findings" />)
+
+    fireEvent.click(screen.getByRole("button", { name: /^Critical/ }))
+    expect(screen.getByText("Showing 2 of 10 findings")).toBeTruthy()
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "nothing matches this" },
+    })
+    expect(screen.getByText("No findings match these filters.")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+    expect(screen.getByText("Showing 10 of 10 findings")).toBeTruthy()
+  })
+
+  it("jumps from the overview to filtered lists", () => {
+    render(<ReportView report={report} />)
+
+    fireEvent.click(screen.getByRole("button", { name: /^Unused/ }))
+    expect(selectedTab()).toContain("Variables")
+    expect(screen.getByText("Showing 1 of 12 variables")).toBeTruthy()
+
+    openTab(/Overview/)
+    fireEvent.click(screen.getByRole("button", { name: "2 critical" }))
+    expect(selectedTab()).toContain("Findings")
+    expect(screen.getByText("Showing 2 of 10 findings")).toBeTruthy()
+  })
+
+  it("folds long groups until asked", () => {
+    const many = Array.from({ length: 200 }, (_, index) => ({
+      id: `unused:${index}`,
+      severity: "low" as const,
+      kind: "unused" as const,
+      title: `VAR_${index} is never read`,
+      detail: "No code or config in the project mentions it.",
+      variable: `VAR_${index}`,
+    }))
+    render(
+      <ReportView
+        report={{ ...report, findings: many }}
+        initialTab="findings"
+      />
+    )
+
+    expect(screen.queryByRole("button", { name: "VAR_5" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Show all 200" }))
+    expect(screen.getByRole("button", { name: "VAR_199" })).toBeTruthy()
   })
 
   it("moves between tabs with arrow keys", () => {
@@ -171,6 +229,8 @@ describe("ReportView", () => {
     expect(count("Defined in .env.production:5, value A")).toBe(1)
     expect(count("Defined in .env:6, value A")).toBe(1)
     expect(count("Not in .env.example")).toBeGreaterThan(0)
+    // The grey cells have a name in the legend too.
+    expect(screen.getByText("Defined, nothing to compare")).toBeTruthy()
   })
 
   it("shows trace readers and machine locations", () => {

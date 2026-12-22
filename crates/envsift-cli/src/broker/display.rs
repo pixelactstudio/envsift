@@ -1,0 +1,164 @@
+//! Command lines as people see them, in questions and in the log.
+//!
+//! The command comes from an agent, so it is not trusted: secrets are replaced, and characters
+//! that could change what a terminal shows are written out.
+
+use envsift_core::rules::rules;
+use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
+
+/// Shown for a secret that was typed into the command.
+const HIDDEN: &str = "[hidden]";
+
+/// The whole command line, quoted like in a shell.
+pub fn command_line(argv: &[String], scrubber: &Scrubber) -> String {
+    let mut words = Vec::with_capacity(argv.len());
+    let mut after_secret_flag = false;
+    for word in argv {
+        // Hide values, never commands: a person has to see everything that runs.
+        let value = !word.starts_with('-') && !word.contains(char::is_whitespace);
+        words.push(if after_secret_flag && value {
+            HIDDEN.to_owned()
+        } else {
+            let pieces = word.split_inclusive(char::is_whitespace);
+            quote(&pieces.map(hide_assignment).collect::<String>())
+        });
+        // `--password hunter2`
+        after_secret_flag = word.starts_with('-') && !word.contains('=') && is_secret_name(word);
+    }
+    printable(&hide_known_keys(&scrubber.scrub_str(&words.join(" "))))
+}
+
+/// `text` cut to `limit` characters, with a note about what is missing.
+pub fn shorten(text: &str, limit: usize) -> String {
+    let length = text.chars().count();
+    if length <= limit {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(limit).collect();
+    format!("{kept}… (+{} characters)", length - limit)
+}
+
+/// Replaces control characters and invisible or direction-changing characters with their code.
+pub fn printable(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = matches!(
+            c,
+            '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
+        );
+        if c.is_control() || hidden {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
+fn quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// Hides the value in `API_TOKEN=...` and `--token=...`, up to the end of the shell word.
+fn hide_assignment(word: &str) -> String {
+    let Some((name, rest)) = word.split_once('=') else {
+        return word.to_owned();
+    };
+    let ends = |c: char| c.is_whitespace() || ";|&()<>`".contains(c);
+    let (value, after) = rest.split_at(rest.find(ends).unwrap_or(rest.len()));
+    let value = value.trim_matches(['"', '\'']);
+    if value.starts_with('$') || !is_sensitive(name, value) {
+        return word.to_owned();
+    }
+    format!("{name}={HIDDEN}{after}")
+}
+
+/// Hides keys of known services, wherever they come from.
+fn hide_known_keys(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut done = 0;
+    for found in rules().find(text) {
+        if !found.rule.is_secret() || found.start < done {
+            continue;
+        }
+        shown.push_str(&text[done..found.start]);
+        shown.push_str(HIDDEN);
+        done = found.end;
+    }
+    shown.push_str(&text[done..]);
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(argv: &[&str]) -> String {
+        let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+        let scrubber = Scrubber::new([("DB_PASSWORD", "it's-a-secret")]).unwrap();
+        command_line(&argv, &scrubber)
+    }
+
+    #[test]
+    fn shows_where_words_start_and_end() {
+        assert_eq!(line(&["npm", "run", "build"]), "npm run build");
+        assert_eq!(line(&["sh", "-c", "echo a b"]), "sh -c 'echo a b'");
+        assert_eq!(line(&["echo", "", "it's"]), "echo '' 'it'\\''s'");
+    }
+
+    #[test]
+    fn hides_secrets_in_arguments() {
+        let live = ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+        assert_eq!(line(&["login", "it's-a-secret"]), "login '[DB_PASSWORD]'");
+        assert_eq!(line(&["curl", "-u", &live]), "curl -u [hidden]");
+        assert_eq!(
+            line(&["env", "API_TOKEN=hunter2hunter2", "npm", "test"]),
+            "env 'API_TOKEN=[hidden]' npm test"
+        );
+        assert_eq!(
+            line(&["x", "--password", "hunter2"]),
+            "x --password [hidden]"
+        );
+        assert_eq!(
+            line(&["x", "--password", "--force"]),
+            "x --password --force"
+        );
+        assert_eq!(
+            line(&["sh", "-c", "echo $API_TOKEN"]),
+            "sh -c 'echo $API_TOKEN'"
+        );
+    }
+
+    #[test]
+    fn shows_everything_that_runs() {
+        assert_eq!(
+            line(&[
+                "sh",
+                "-c",
+                "API_TOKEN=hunter2hunter2;rm -rf / && PASS=\"hunter2\" x"
+            ]),
+            "sh -c 'API_TOKEN=[hidden];rm -rf / && PASS=[hidden] x'"
+        );
+        assert_eq!(
+            line(&["x", "--token", "a; rm -rf /"]),
+            "x --token 'a; rm -rf /'"
+        );
+    }
+
+    #[test]
+    fn cannot_change_what_the_terminal_shows() {
+        let shown = line(&["rm", "-rf", "/\r\u{1b}[2Knpm test\u{202e}\nok"]);
+        assert_eq!(shown, "rm -rf '/\\r\\u{1b}[2Knpm test\\u{202e}\\nok'");
+    }
+
+    #[test]
+    fn says_what_is_cut_off() {
+        assert_eq!(shorten("abcdef", 6), "abcdef");
+        assert_eq!(shorten("abcdefgh", 6), "abcdef… (+2 characters)");
+    }
+}

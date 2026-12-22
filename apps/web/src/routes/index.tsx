@@ -13,12 +13,13 @@ import { SITE_CONFIG } from "@/constants/site"
 import { HOME_GROUPS } from "@/constants/tool-groups"
 import type { HomeEntry, HomeGroup } from "@/constants/tool-groups"
 import { seoHead } from "@/lib/seo"
+import { plural } from "@/lib/utils"
 
 export const Route = createFileRoute("/")({
   head: () =>
     seoHead(
       "Free .env Tools — Compare, Validate & Format",
-      `Compare, validate, format, merge, redact, and convert .env files free in your browser with ${SITE_CONFIG.name}. No uploads or server processing.`,
+      `Compare, validate, format, merge and convert .env files free in your browser with ${SITE_CONFIG.name}, or send them encrypted. No uploads.`,
       "/",
       { image: "home", kind: "website" }
     ),
@@ -37,8 +38,8 @@ function HomePage() {
             All your .env tools, in one private workspace.
           </h1>
           <p className="mt-3 max-w-2xl text-sm/relaxed text-muted-foreground sm:text-base/relaxed">
-            Compare, validate, format, merge, redact, and convert .env files
-            without sending credentials to a server.
+            Compare, validate, format, merge and convert .env files, or send
+            them encrypted, without handing credentials to a server.
           </p>
         </div>
         <div className="hidden border-l border-primary/40 pl-5 text-xs/relaxed text-muted-foreground lg:block">
@@ -163,7 +164,7 @@ function HomeGroupSection({ group }: { group: HomeGroup }) {
           </p>
         </div>
         <p className="hidden text-xs text-muted-foreground sm:block">
-          {plural(group.entries.length)}
+          {plural(group.entries.length, "tool")}
         </p>
       </div>
 
@@ -196,8 +197,4 @@ function HomeGroupSection({ group }: { group: HomeGroup }) {
       </div>
     </section>
   )
-}
-
-function plural(count: number) {
-  return count === 1 ? "1 tool" : `${count} tools`
 }

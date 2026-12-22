@@ -7,6 +7,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useToolCompletion } from "@/lib/analytics"
 import { generateExample, parseEnv } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
+import { plural } from "@/lib/utils"
 
 export const Route = createFileRoute("/example")({
   head: () =>
@@ -59,11 +60,11 @@ function ExamplePage() {
           </NativeSelectOption>
         </NativeSelect>
         <Badge variant="outline">
-          {document.entries.length} variables found
+          {plural(document.entries.length, "variable")} found
         </Badge>
         {document.duplicateKeys.length ? (
           <Badge variant="destructive">
-            {document.duplicateKeys.length} duplicate keys
+            {plural(document.duplicateKeys.length, "duplicate key")}
           </Badge>
         ) : null}
       </div>

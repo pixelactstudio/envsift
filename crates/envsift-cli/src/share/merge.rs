@@ -12,6 +12,9 @@ use envsift_core::writer::{Unwritable, format_entry};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
+/// Writes `NAME=value` for a name and a value.
+type Formatter<'a> = &'a dyn Fn(&str, &str) -> Result<Zeroizing<String>, Unwritable>;
+
 /// What a merge would change.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct MergePlan {
@@ -82,6 +85,15 @@ pub fn apply(
     existing: &str,
     incoming: &[(String, Zeroizing<String>)],
 ) -> Result<Zeroizing<String>, Unwritable> {
+    apply_with(existing, incoming, &format_entry)
+}
+
+/// Like [`apply`], with the caller writing the `NAME=value` lines.
+pub fn apply_with(
+    existing: &str,
+    incoming: &[(String, Zeroizing<String>)],
+    format: Formatter<'_>,
+) -> Result<Zeroizing<String>, Unwritable> {
     let entries = parse(existing).entries;
     let lines = raw_lines(existing);
     let mut replacements: BTreeMap<usize, (usize, Zeroizing<String>)> = BTreeMap::new();
@@ -90,7 +102,11 @@ pub fn apply(
         match entries.iter().rev().find(|entry| entry.key == *name) {
             Some(entry) if entry.value.as_str() == value.as_str() => {}
             Some(entry) => {
-                let mut line = format_entry(name, value)?;
+                let mut line = Zeroizing::new(String::new());
+                if lines[entry.line - 1].trim_start().starts_with("export ") {
+                    line.push_str("export ");
+                }
+                line.push_str(&format(name, value)?);
                 let comment = lines[entry.last_line - 1][entry.value_end..].trim();
                 // Behind a value over several lines the comment would sit on the wrong line.
                 if !comment.is_empty() && !line.contains('\n') {
@@ -99,17 +115,22 @@ pub fn apply(
                 }
                 replacements.insert(entry.line - 1, (entry.last_line, line));
             }
-            None => additions.push(format_entry(name, value)?),
+            None => additions.push(format(name, value)?),
         }
     }
 
+    let newline = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let mut merged = Zeroizing::new(String::with_capacity(existing.len() + 64));
     let mut index = 0;
     while index < lines.len() {
         if let Some((next, line)) = replacements.get(&index) {
             merged.push_str(line);
             let ending = lines[next - 1].trim_start_matches(|c: char| !matches!(c, '\r' | '\n'));
-            merged.push_str(if ending.is_empty() { "\n" } else { ending });
+            merged.push_str(if ending.is_empty() { newline } else { ending });
             index = *next;
             continue;
         }
@@ -118,11 +139,11 @@ pub fn apply(
     }
     if !additions.is_empty() {
         if !merged.is_empty() && !merged.ends_with('\n') {
-            merged.push('\n');
+            merged.push_str(newline);
         }
         for line in additions {
             merged.push_str(&line);
-            merged.push('\n');
+            merged.push_str(newline);
         }
     }
     Ok(merged)
@@ -166,10 +187,21 @@ mod tests {
     }
 
     #[test]
+    fn keeps_exports() {
+        let existing = "export A=1 # one\n  export B=2\n";
+        let merged = apply(existing, &incoming(&[("A", "x"), ("B", "y")])).unwrap();
+        assert_eq!(merged.as_str(), "export A=x # one\nexport B=y\n");
+    }
+
+    #[test]
     fn keeps_line_endings() {
         let existing = "A=1\r\nB=\"x\r\ny\"\r\nC=3\r\n";
         let merged = apply(existing, &incoming(&[("A", "2"), ("B", "z")])).unwrap();
         assert_eq!(merged.as_str(), "A=2\r\nB=z\r\nC=3\r\n");
+        let added = apply("A=1\r\nB=2", &incoming(&[("B", "3"), ("C", "4")])).unwrap();
+        assert_eq!(added.as_str(), "A=1\r\nB=3\r\nC=4\r\n");
+        let added = apply("A=1\r\nB=2", &incoming(&[("C", "4")])).unwrap();
+        assert_eq!(added.as_str(), "A=1\r\nB=2\r\nC=4\r\n");
     }
 
     #[test]
@@ -187,7 +219,7 @@ mod tests {
         let existing = "A=\"old\" # rotate in March\r\nB=old#1  # it's\nC=old\nD='x\ny' # last";
         let new = incoming(&[("A", "it's"), ("B", "2"), ("C", "3"), ("D", "z #\\")]);
         let merged = apply(existing, &new).unwrap();
-        let expected = "A=\"it's\" # rotate in March\r\nB=2 # it's\nC=3\nD='z #\\' #'. # last\n";
+        let expected = "A=\"it's\" # rotate in March\r\nB=2 # it's\nC=3\nD='z #\\' #'. # last\r\n";
         assert_eq!(merged.as_str(), expected);
         assert_eq!(plan(&merged, &new).same.len(), 4);
 

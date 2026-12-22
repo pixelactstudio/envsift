@@ -27,7 +27,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Understand",
         &["scan", "why", "report", "check", "drift", "fix", "trace"],
     ),
-    ("Share", &["send", "open", "key", "init", "team"]),
+    ("Share", &["send", "open", "key", "team"]),
     ("AI agents", &["agent", "exec", "run", "mask", "mcp"]),
     ("Protect", &["exposed", "guard", "panic"]),
     ("Set up", &["setup", "completions", "telemetry"]),
@@ -85,7 +85,14 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     ),
     (
         "trace",
-        &[("envsift trace -- npm run dev", "who reads what at runtime")],
+        &[
+            ("envsift trace -- npm run dev", "who reads what at runtime"),
+            ("envsift trace --save -- npm test", "allow what it saw"),
+            (
+                "envsift trace --check -- npm test",
+                "fail CI on anything new",
+            ),
+        ],
     ),
     (
         "send",
@@ -103,6 +110,13 @@ const EXAMPLES: &[(&str, &[Example])] = &[
             "envsift open staging.age --merge .env",
             "preview, then merge into .env",
         )],
+    ),
+    (
+        "key",
+        &[
+            ("envsift key", "create your key, or show it"),
+            ("envsift key publish", "let people send to your username"),
+        ],
     ),
     (
         "agent",
@@ -143,8 +157,9 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     (
         "setup",
         &[
-            ("envsift setup", "ask for what is missing"),
-            ("envsift setup --yes", "take suggested values, for scripts"),
+            ("envsift setup", "ask for what the app needs"),
+            ("envsift setup --dry-run", "look first, change nothing"),
+            ("envsift setup --yes", "write what needs no answer"),
         ],
     ),
 ];
