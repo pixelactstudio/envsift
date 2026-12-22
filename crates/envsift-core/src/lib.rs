@@ -57,6 +57,7 @@ pub mod suggest;
 mod text;
 pub mod time;
 pub mod trace;
+mod tree;
 pub mod turbo;
 pub mod workspace;
 pub mod writer;

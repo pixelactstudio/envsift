@@ -8,10 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
 
 use aho_corasick::AhoCorasick;
-use ignore::{WalkBuilder, WalkState};
 use serde::Serialize;
 
 use crate::automatic;
@@ -19,9 +17,9 @@ use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::needs::{self, Need};
 use crate::parser::parse;
 use crate::scanner::{
-    Language, MAX_FILE_BYTES, SKIP_DIRS, ScanError, ScanOptions, ScanResult, Scope, Unreadable,
-    Usage, relative_path, scan,
+    MAX_FILE_BYTES, ScanError, ScanOptions, ScanResult, Scope, Unreadable, Usage, read, read_code,
 };
+use crate::tree::in_parallel;
 use crate::turbo::Turbo;
 use crate::workspace::{App, Workspace};
 
@@ -78,6 +76,8 @@ pub struct Inventory {
     pub usages: Vec<Usage>,
     /// How many files the scanner read.
     pub files_scanned: usize,
+    /// Files that can read a variable, also in a way that the scanner does not understand.
+    files: Vec<String>,
     /// Files and folders with code that could not be read, so names in them are missing.
     pub unreadable: Vec<Unreadable>,
     /// What `turbo.json` lists, when the workspace uses it.
@@ -95,8 +95,9 @@ pub struct Inventory {
 impl Inventory {
     /// Reads the repository around `start`, which may be any folder inside it.
     pub fn read(start: &Path) -> Result<Self, InventoryError> {
-        let workspace = Workspace::discover(start)?;
-        let scanned = scan(&workspace.root, &ScanOptions::default())?;
+        let options = ScanOptions::default();
+        let (workspace, code) = Workspace::discover_with_code(start, &options)?;
+        let scanned = read_code(&workspace.root, code, &options);
         Ok(Self::new(workspace, scanned))
     }
 
@@ -125,6 +126,7 @@ impl Inventory {
             workspace,
             usages: scanned.usages,
             files_scanned: scanned.files_scanned,
+            files: scanned.files,
             unreadable: scanned.unreadable,
             owners,
             by_name,
@@ -266,7 +268,7 @@ impl Inventory {
         let referenced = self.references_in_env_files(&unread);
         unread.retain(|name, _| !referenced.contains(*name));
         let names: Vec<&str> = unread.keys().copied().collect();
-        let found = named_in_code(&self.workspace.root, &names);
+        let found = named_in_code(&self.workspace.root, &self.files, &names);
         unread.retain(|name, _| !found.contains_key(*name));
         unread
     }
@@ -283,13 +285,13 @@ impl Inventory {
 
     /// What the code says about which of `names` it needs to start. See [`needs::find`].
     pub fn needs(&self, names: &BTreeSet<String>) -> BTreeMap<String, Need> {
-        needs::find(&self.workspace.root, &self.usages, names, &[])
+        needs::find(&self.workspace.root, &self.usages, &self.files, names, &[])
     }
 
     /// The first place in the code that has `name` as a word. Finds names that the scanner does
     /// not take for a variable, such as the keys of a validation schema.
     pub fn named_in_code(&self, name: &str) -> Option<Place> {
-        named_in_code(&self.workspace.root, &[name]).remove(name)
+        named_in_code(&self.workspace.root, &self.files, &[name]).remove(name)
     }
 
     /// Which of the names are used by another value, as in `URL=http://$HOST`.
@@ -374,80 +376,49 @@ fn team_names(workspace: &Workspace) -> BTreeSet<String> {
     names
 }
 
-/// The first place that has each name as a word, in files the scanner knows and in build files.
-fn named_in_code(root: &Path, names: &[&str]) -> BTreeMap<String, Place> {
+/// The first place in `files` that has each name as a word.
+fn named_in_code(root: &Path, files: &[String], names: &[&str]) -> BTreeMap<String, Place> {
     let search = AhoCorasick::new(names).ok();
     let Some(search) = search.filter(|_| !names.is_empty()) else {
         return BTreeMap::new();
     };
-    let found: Mutex<BTreeMap<String, Place>> = Mutex::new(BTreeMap::new());
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .hidden(false)
-        .require_git(false)
-        .git_global(false)
-        .max_filesize(Some(MAX_FILE_BYTES))
-        .filter_entry(|entry| {
-            let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-            let name = entry.file_name().to_string_lossy();
-            entry.depth() == 0 || !is_folder || !SKIP_DIRS.contains(&name.as_ref())
-        });
-    builder.build_parallel().run(|| {
-        let (found, search) = (&found, &search);
-        Box::new(move |entry| {
-            let Ok(entry) = entry else {
-                return WalkState::Continue;
-            };
-            let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
-            let path = relative_path(root, entry.path());
-            let Some(path) = path.filter(|path| is_file && is_code(path)) else {
-                return WalkState::Continue;
-            };
-            let Ok(bytes) = fs::read(entry.path()) else {
-                return WalkState::Continue;
-            };
-            let is_part = |byte: Option<&u8>| {
-                byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            };
-            for hit in search.find_overlapping_iter(&bytes) {
-                let before = hit.start().checked_sub(1).and_then(|at| bytes.get(at));
-                if is_part(before) || is_part(bytes.get(hit.end())) {
-                    continue;
-                }
-                let lines = bytes[..hit.start()].split(|byte| *byte == b'\n');
-                let place = Place {
-                    file: path.clone(),
-                    line: lines.count(),
-                };
-                let name = names[hit.pattern().as_usize()];
-                let mut all = found.lock().unwrap_or_else(PoisonError::into_inner);
-                let first = all.entry(name.to_owned()).or_insert_with(|| place.clone());
-                if place < *first {
-                    *first = place;
-                }
+    let is_part =
+        |byte: Option<&u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+    let found = in_parallel(files, 0, |path| {
+        let bytes = read(&root.join(path), MAX_FILE_BYTES).ok()?;
+        // Hits come in the order of the text, so the first one of a name is the one to keep.
+        let mut first: BTreeMap<usize, usize> = BTreeMap::new();
+        for hit in search.find_overlapping_iter(&bytes) {
+            let before = hit.start().checked_sub(1).and_then(|at| bytes.get(at));
+            if !is_part(before) && !is_part(bytes.get(hit.end())) {
+                first
+                    .entry(hit.pattern().as_usize())
+                    .or_insert(hit.start());
             }
-            WalkState::Continue
-        })
+        }
+        if first.is_empty() {
+            return None;
+        }
+        let line = |at: usize| bytes[..at].split(|byte| *byte == b'\n').count();
+        let lines = first.into_iter().map(|(name, at)| (name, line(at)));
+        Some((path.to_owned(), lines.collect::<Vec<_>>()))
     });
-    found.into_inner().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Files that can read a variable: what the scanner reads, and what starts or builds a project.
-fn is_code(path: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "Justfile",
-        "Makefile",
-        "Procfile",
-        "justfile",
-        "package.json",
-    ];
-    const EXTENSIONS: &[&str] = &[
-        "cfg", "conf", "erb", "fish", "gradle", "hcl", "ini", "mk", "nix", "ps1", "sql", "tf",
-        "toml", "tpl",
-    ];
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    Language::detect(path).is_some() || NAMES.contains(&name) || EXTENSIONS.contains(&extension)
+    let mut places: BTreeMap<String, Place> = BTreeMap::new();
+    for (file, lines) in &found {
+        for (name, line) in lines {
+            let place = Place {
+                file: file.clone(),
+                line: *line,
+            };
+            let first = places
+                .entry(names[*name].to_owned())
+                .or_insert_with(|| place.clone());
+            if place < *first {
+                *first = place;
+            }
+        }
+    }
+    places
 }
 
 /// The words of a text that can be names.

@@ -6,15 +6,13 @@
 //! functions do not count, because they only run when a feature is used.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use ignore::WalkBuilder;
 use regex::{Match, Regex};
 use serde::Serialize;
 
-use crate::scanner::{Language, MAX_FILE_BYTES, SKIP_DIRS, Usage, relative_path};
+use crate::scanner::{Language, MAX_FILE_BYTES, Usage, read};
 use crate::schema::constant_regex;
 
 /// Folders with code that does not run when the app starts.
@@ -59,21 +57,23 @@ pub struct Need {
     pub line: usize,
 }
 
-/// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` are
-/// those of a scan of `root`. A variable that one file requires and another calls optional is
-/// required.
+/// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` and
+/// `files` come from a scan of `root`. A variable that one file requires and another calls
+/// optional is required.
 pub fn find(
     root: &Path,
     usages: &[Usage],
+    files: &[String],
     names: &BTreeSet<String>,
     skipped: &[PathBuf],
 ) -> BTreeMap<String, Need> {
-    let mut files: BTreeSet<String> = usages
+    let settings = files.iter().filter(|path| is_settings_file(path));
+    let mut files: BTreeSet<&str> = usages
         .iter()
         .filter(|usage| names.contains(&usage.variable))
-        .map(|usage| usage.file.clone())
+        .map(|usage| usage.file.as_str())
         .collect();
-    files.extend(settings_files(root));
+    files.extend(settings.map(String::as_str));
 
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for file in files.iter().filter(|file| runs_at_start(file)) {
@@ -81,7 +81,7 @@ pub fn find(
         if skipped.iter().any(|folder| path.starts_with(folder)) {
             continue;
         }
-        let Ok(bytes) = fs::read(path) else {
+        let Ok(bytes) = read(&path, MAX_FILE_BYTES) else {
             continue;
         };
         for need in find_in_source(file, &String::from_utf8_lossy(&bytes), names) {
@@ -125,36 +125,15 @@ pub fn find_in_source(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<N
         .collect()
 }
 
-/// Files that may hold a schema without a direct mention of a variable, such as
+/// Whether a file may hold a schema without a direct mention of a variable, such as
 /// `z.object({...}).parse(process.env)`.
-fn settings_files(root: &Path) -> Vec<String> {
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .hidden(false)
-        .require_git(false)
-        .git_global(false)
-        .max_filesize(Some(MAX_FILE_BYTES))
-        .filter_entry(|entry| {
-            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            let name = entry.file_name().to_string_lossy();
-            entry.depth() == 0 || !is_dir || !SKIP_DIRS.contains(&name.as_ref())
-        });
-    builder
-        .build()
-        .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            SETTINGS_NAMES.iter().any(|part| name.contains(part))
-        })
-        .filter_map(|entry| relative_path(root, entry.path()))
-        .filter(|path| {
-            matches!(
-                Language::detect(path),
-                Some(Language::JavaScript | Language::TypeScript | Language::Python)
-            )
-        })
-        .collect()
+fn is_settings_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    SETTINGS_NAMES.iter().any(|part| name.contains(part))
+        && matches!(
+            Language::detect(path),
+            Some(Language::JavaScript | Language::TypeScript | Language::Python)
+        )
 }
 
 fn runs_at_start(path: &str) -> bool {
@@ -491,6 +470,8 @@ fn settings_class(text: &str, at: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::scanner::{ScanOptions, scan};
 
@@ -739,8 +720,8 @@ export const env = createEnv({
         write("packages/api/env.ts", optional);
 
         let wanted = names(&["WEB_KEY", "TEST_KEY", "SCRIPT_KEY", "DEP_KEY", "DB_URL"]);
-        let usages = scan(root, &ScanOptions::default()).unwrap().usages;
-        let needs = find(root, &usages, &wanted, &[]);
+        let scanned = scan(root, &ScanOptions::default()).unwrap();
+        let needs = find(root, &scanned.usages, &scanned.files, &wanted, &[]);
         let found: Vec<(&str, &str, bool)> = needs
             .values()
             .map(|need| (need.variable.as_str(), need.file.as_str(), need.required))

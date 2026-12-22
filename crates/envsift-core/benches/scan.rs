@@ -11,6 +11,7 @@ use std::path::Path;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use envsift_core::fingerprint::Fingerprinter;
+use envsift_core::inventory::Inventory;
 use envsift_core::parser::parse;
 use envsift_core::report::ReportBuilder;
 use envsift_core::scanner::{ScanOptions, scan};
@@ -98,6 +99,14 @@ fn benchmarks(c: &mut Criterion) {
     group.sample_size(10);
     group.bench_function("scan 5k files", |b| {
         b.iter(|| scan(black_box(dir.path()), &options).expect("scan"));
+    });
+    // What `envsift scan` and `envsift why` read: one walk for env files and code.
+    group.bench_function("inventory 5k files", |b| {
+        b.iter(|| {
+            let inventory = Inventory::read(black_box(dir.path())).expect("read");
+            let open = inventory.names().map(str::to_owned).collect();
+            (inventory.unread().len(), inventory.needs(&open).len())
+        });
     });
     group.bench_function("report 5k files", |b| {
         b.iter(|| {

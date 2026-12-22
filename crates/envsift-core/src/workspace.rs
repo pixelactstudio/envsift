@@ -20,7 +20,8 @@ use crate::envfiles::{self, EnvFile, EnvFilesError, canonical, is_home_or_top, r
 use crate::frameworks::{Framework, framework, frameworks};
 use crate::loader::{self, Loader, Shell, Values};
 use crate::parser::{Document, Entry};
-use crate::scanner::{MAX_FILE_BYTES, relative_path};
+use crate::scanner::{MAX_FILE_BYTES, ScanOptions};
+use crate::tree::{self, Code, relative_path};
 
 /// The tool that ties the packages of a repository together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -222,19 +223,23 @@ struct Found {
     hints: Vec<Hint>,
 }
 
+impl Found {
+    /// What the file at `path` says, or nothing when it does not matter here.
+    fn read(path: &str, full: &Path) -> Option<Self> {
+        let name = file_name(path);
+        let found = Self {
+            is_env: envfiles::is_env_file_name(name),
+            is_marker: MARKERS.contains(name),
+            hints: loads::hints(path, || read_small(full)),
+            path: path.to_owned(),
+        };
+        (found.is_env || found.is_marker || !found.hints.is_empty()).then_some(found)
+    }
+}
+
 impl Files {
-    fn read(root: &Path) -> Self {
+    fn new(found: Vec<Found>) -> Self {
         let mut files = Self::default();
-        let found = envfiles::walk_files(root, |path, full| {
-            let name = file_name(path);
-            let found = Found {
-                is_env: envfiles::is_env_file_name(name),
-                is_marker: MARKERS.contains(name),
-                hints: loads::hints(path, || read_small(full)),
-                path: path.to_owned(),
-            };
-            (found.is_env || found.is_marker || !found.hints.is_empty()).then_some(found)
-        });
         for found in found {
             if !found.hints.is_empty() {
                 files.loaders.insert(found.path.clone(), found.hints);
@@ -253,11 +258,22 @@ impl Files {
 impl Workspace {
     /// Finds the workspace around `start`, which may be any folder inside it.
     pub fn discover(start: &Path) -> Result<Self, EnvFilesError> {
-        if !start.is_dir() {
-            return Err(EnvFilesError::NotADirectory(start.to_path_buf()));
-        }
-        let root = find_root(&canonical(start));
-        let mut files = Files::read(&root);
+        let root = root_of(start)?;
+        let files = tree::walk_files(&root, &Found::read);
+        Ok(Self::new(root, Files::new(files)))
+    }
+
+    /// The same, and the code of the repository, in one walk.
+    pub(crate) fn discover_with_code(
+        start: &Path,
+        options: &ScanOptions,
+    ) -> Result<(Self, Code), EnvFilesError> {
+        let root = root_of(start)?;
+        let (files, code) = tree::walk_all(&root, &Found::read, options);
+        Ok((Self::new(root, Files::new(files)), code))
+    }
+
+    fn new(root: PathBuf, mut files: Files) -> Self {
         let mut env_files = envfiles::read_all(&root, std::mem::take(&mut files.env));
         let apps = packages::read(&root, &files, &env_files);
         let missed = missed_files(&root, &apps, &env_files);
@@ -284,7 +300,7 @@ impl Workspace {
         for (app, env_files) in workspace.apps.iter_mut().zip(app_files) {
             app.env_files = env_files;
         }
-        Ok(workspace)
+        workspace
     }
 
     /// The app with this folder or name. `web` also finds `apps/web` and `@acme/web`; when
@@ -493,6 +509,14 @@ fn missed_files(root: &Path, apps: &[App], env_files: &[EnvFile]) -> Vec<String>
         .filter(|path| !known.contains(path) && root.join(path).is_file())
         .collect();
     missed.into_iter().map(str::to_owned).collect()
+}
+
+/// The root of the workspace around `start`, which may be any folder inside it.
+fn root_of(start: &Path) -> Result<PathBuf, EnvFilesError> {
+    if !start.is_dir() {
+        return Err(EnvFilesError::NotADirectory(start.to_path_buf()));
+    }
+    Ok(find_root(&canonical(start)))
 }
 
 /// The repository around `start`; without one, the highest workspace folder above it. Never

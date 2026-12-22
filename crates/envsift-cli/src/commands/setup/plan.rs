@@ -492,7 +492,7 @@ fn read_code(
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for folder in &job.code {
         let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
-        for (name, mut need) in needs::find(folder, &report.usages, &open, &job.skipped) {
+        for (name, mut need) in needs::find(folder, &report.usages, &report.files, &open, &job.skipped) {
             need.file = relative(&job.base, &folder.join(&need.file));
             let known = needs.get(&name);
             if known.is_none_or(|known| need.required && !known.required) {
