@@ -361,7 +361,7 @@
     {
       "name": "setup",
       "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
-      "summary": "Fill in .env from .env.example, for one app of a monorepo or all of them. Asks only for what the app needs and saves each answer; --yes exits with 1 if something is missing.",
+      "summary": "Fill in .env from .env.example, or from the variables the code reads when there is none, for one app of a monorepo or all of them. Asks only for what the app needs, saves each answer and points out example values that are no real keys; --yes exits with 1 if something is missing.",
       "example": "envsift setup",
       "group": "setup"
     },

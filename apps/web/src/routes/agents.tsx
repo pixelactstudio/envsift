@@ -42,11 +42,11 @@ const REFUSED = [
 const TOOLS = [
   {
     name: "env_describe",
-    what: "Variable names of an environment, the shape of each value (kind, provider, length, URL host), the files that define it and whether it looks secret.",
+    what: "The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, kind, URL host) and the files that define them.",
   },
   {
     name: "env_missing",
-    what: "Variables the code reads or .env.example lists that nobody has set, with where they are used.",
+    what: "Variables that the code reads but that have no value, with the place in the code. The ones the code cannot run without come first.",
   },
   {
     name: "run_with_env",
@@ -279,6 +279,14 @@ function AgentsPage() {
               </div>
             ))}
           </dl>
+          <p>
+            In a monorepo, every tool takes an <Code>app</Code>. Answers are
+            short, so a large repository does not fill the agent&apos;s context:
+            when there is too much to say, they have the names alone.{" "}
+            <Code>env_describe</Code> and <Code>env_missing</Code> take{" "}
+            <Code>query</Code> for part of a name, <Code>only</Code> for one
+            part, such as secrets, and <Code>details</Code> for more.
+          </p>
         </Section>
 
         <Section id="approvals" title="You stay in charge">
