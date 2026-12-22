@@ -74,6 +74,64 @@ fn finds_an_env_file_deleted_on_another_branch() {
 }
 
 #[test]
+fn finds_env_files_that_only_a_merged_branch_or_a_stash_holds() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let git = |args: &[&str]| sandbox.git(&repo, args);
+    let env = format!("STRIPE_SECRET_KEY={}\n", stripe_live());
+    let commit = |name: &str| {
+        // Not the bare name, which `git checkout` could not tell from a branch.
+        write(&repo.join(format!("{name}.txt")), "x\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", name]);
+    };
+    commit("base");
+
+    // A branch that added an env file and removed it again before it was merged and deleted.
+    git(&["checkout", "-q", "-b", "side"]);
+    write(&repo.join(".env"), &env);
+    git(&["add", ".env"]);
+    git(&["commit", "-q", "-m", "add config"]);
+    git(&["rm", "-q", ".env"]);
+    git(&["commit", "-q", "-m", "remove config"]);
+    git(&["checkout", "-q", "main"]);
+    commit("main");
+    git(&["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    git(&["branch", "-q", "-d", "side"]);
+
+    // Two stashes, of which `--all` only has the newer one.
+    write(&repo.join(".env.local"), &env);
+    git(&["stash", "push", "-q", "--include-untracked"]);
+    write(&repo.join("config.env"), "PORT=1\n");
+    git(&["add", "config.env"]);
+    git(&["commit", "-q", "-m", "settings"]);
+    write(&repo.join("config.env"), &env);
+    git(&["stash", "push", "-q"]);
+
+    // A merge that adds an env file itself.
+    git(&["checkout", "-q", "-b", "other"]);
+    commit("other");
+    git(&["checkout", "-q", "main"]);
+    git(&["merge", "-q", "--no-ff", "--no-commit", "other"]);
+    write(&repo.join(".env.production"), &env);
+    git(&["add", ".env.production"]);
+    git(&["commit", "-q", "-m", "merge other"]);
+
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert!(!stdout.contains(&stripe_live()), "{stdout}");
+    let files = report["files"].as_array().unwrap();
+    let paths: Vec<&str> = files
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    let expected = [".env", ".env.local", ".env.production", "config.env"];
+    assert_eq!(paths, expected, "{stdout}");
+    for file in files {
+        assert_eq!(file["leaks"][0]["variable"], "STRIPE_SECRET_KEY", "{stdout}");
+    }
+}
+
+#[test]
 fn prints_purge_steps_and_the_checklist() {
     let sandbox = Sandbox::new();
     let key = stripe_live();

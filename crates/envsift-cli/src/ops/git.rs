@@ -67,6 +67,32 @@ impl Git {
         self.text(args).ok()
     }
 
+    /// Stdout of the command `to`, fed with what the command `from` prints.
+    pub fn piped(&self, from: &[&str], to: &[&str]) -> Result<Vec<u8>, CliError> {
+        let not_run = |error| CliError::io("could not run git", error);
+        let mut first = self
+            .command(from)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(not_run)?;
+        let input = first.stdout.take().map_or_else(Stdio::null, Stdio::from);
+        let second = self.command(to).stdin(input).output();
+        let first = first.wait_with_output().map_err(not_run)?;
+        let second = second.map_err(not_run)?;
+        // A second command that failed also breaks the pipe of the first: report it first.
+        for (args, output) in [(to, &second), (from, &first)] {
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let reason = stderr.lines().next().unwrap_or("no message").trim();
+                let command = args.first().copied().unwrap_or("git");
+                let message = format!("git {command} failed: {reason}");
+                return Err(failed("git", message));
+            }
+        }
+        Ok(second.stdout)
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command

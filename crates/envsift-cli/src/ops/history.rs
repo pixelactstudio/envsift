@@ -1,7 +1,8 @@
 //! `envsift panic`: env files ever committed on any ref, and the secrets in them.
 //!
-//! Commits come from `git log --all` with a pathspec, changed paths from `git diff-tree -z`,
-//! and file contents from blobs. Only names, masked values and rule metadata leave this module.
+//! Every commit of every ref and stash goes through one `git diff-tree` with a pathspec, and
+//! file contents come from blobs. Only names, masked values and rule metadata leave this
+//! module.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -13,7 +14,7 @@ use zeroize::Zeroizing;
 
 use super::detect::{Detection, classify_entry, plausible_credential};
 use super::exposed::masked;
-use super::git::{Git, nul_fields};
+use super::git::Git;
 use super::staged::is_blocked_env_path;
 use crate::error::CliError;
 
@@ -83,40 +84,49 @@ struct Commit {
     subject: String,
 }
 
-/// Finds env files in the history of every ref. With `file`, only that path is searched (and
-/// templates are not filtered out).
+/// A file one commit changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Changed {
+    /// `added`, `modified` or `deleted`.
+    change: &'static str,
+    path: String,
+    /// The blob the commit left there, unless it deleted the file.
+    blob: Option<String>,
+}
+
+/// Finds env files in the history of every ref and stash. With `file`, only that path is
+/// searched (and templates are not filtered out).
 pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<CommittedFile>, CliError> {
     let literal = file.map(|path| format!(":(literal){path}"));
     let pathspecs = literal
         .as_deref()
         .map_or_else(|| ENV_PATHSPECS.to_vec(), |literal| vec![literal]);
+    // `--all` has only the newest stash. The older ones are in its reflog.
+    let stashes = git.optional(&["rev-list", "--walk-reflogs", "refs/stash"]);
+    let mut revisions = vec!["rev-list", "--all"];
+    revisions.extend(stashes.as_deref().unwrap_or_default().lines());
+    // Each commit is compared with its parents. `git log` with paths would instead skip the
+    // side of a merge that left them as the other side had them.
     let mut args = vec![
-        "log",
-        "--all",
+        "diff-tree",
+        "--stdin",
+        "-r",
+        // A merge, which a stash is too, lists what it has differently from every parent.
+        "-c",
+        "--root",
         "--no-renames",
-        "--format=%H%x00%an%x00%aI%x00%s",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        "--format=%x01%H%x00%an%x00%aI%x00%s",
         "--",
     ];
     args.extend(&pathspecs);
-    let log = git.text(&args)?;
-    let commits = parse_log(&log);
+    let log = git.piped(&revisions, &args)?;
     let mut files: BTreeMap<String, CommittedFile> = BTreeMap::new();
     let mut blobs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-    for commit in &commits {
-        let mut args = vec![
-            "diff-tree",
-            "-r",
-            "-z",
-            "--root",
-            "--no-commit-id",
-            "--no-renames",
-            "--name-status",
-            &commit.sha,
-            "--",
-        ];
-        args.extend(&pathspecs);
-        let output = git.bytes(&args)?;
-        for (status, path) in parse_name_status(&nul_fields(&output)) {
+    for (commit, changes) in parse_log(&log) {
+        for Changed { change, path, blob } in changes {
             if file.is_none() && !is_blocked_env_path(&path) {
                 continue;
             }
@@ -132,11 +142,9 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
                 author: commit.author.clone(),
                 date: commit.date.clone(),
                 subject: commit.subject.clone(),
-                change: status,
+                change,
             });
-            if status != "deleted" {
-                let spec = format!("{}:{path}", commit.sha);
-                let blob = git.text(&["rev-parse", &spec])?.trim().to_owned();
+            if let Some(blob) = blob {
                 blobs.entry(path).or_default().insert(blob);
             }
         }
@@ -197,40 +205,55 @@ pub fn secrets_in_env(text: &str) -> Vec<(String, Detection, Zeroizing<String>)>
     found
 }
 
-fn parse_log(log: &str) -> Vec<Commit> {
-    log.lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\0');
-            let sha = fields.next()?.trim();
-            if sha.is_empty() {
-                return None;
-            }
-            Some(Commit {
+/// Reads `git diff-tree --stdin -c --raw -z`: for each commit `\x01<id>`, author, date and
+/// subject, then the files it changed.
+fn parse_log(log: &[u8]) -> Vec<(Commit, Vec<Changed>)> {
+    let mut commits: Vec<(Commit, Vec<Changed>)> = Vec::new();
+    let mut fields = log
+        .split(|byte| *byte == 0)
+        .map(|field| String::from_utf8_lossy(field).into_owned());
+    while let Some(field) = fields.next() {
+        if let Some(sha) = field.strip_prefix('\u{1}') {
+            let mut next = || fields.next().unwrap_or_default();
+            let commit = Commit {
                 sha: sha.to_owned(),
-                author: fields.next().unwrap_or_default().to_owned(),
-                date: fields.next().unwrap_or_default().to_owned(),
-                subject: fields.next().unwrap_or_default().to_owned(),
-            })
-        })
-        .collect()
-}
-
-/// Pairs `--name-status -z` fields into `(change, path)`.
-fn parse_name_status(fields: &[String]) -> Vec<(&'static str, String)> {
-    fields
-        .chunks(2)
-        .filter_map(|pair| {
-            let [status, path] = pair else {
-                return None;
+                author: next(),
+                date: next(),
+                subject: next(),
             };
-            let change = match status.chars().next() {
-                Some('A') => "added",
-                Some('D') => "deleted",
-                _ => "modified",
-            };
-            Some((change, path.clone()))
-        })
-        .collect()
+            commits.push((commit, Vec::new()));
+            continue;
+        }
+        // `:<mode> <mode> <id> <id> <status>`, with one more colon, mode and id for each further
+        // parent of a merge. The last mode and id are what the commit left.
+        let entry = field.trim_start_matches('\n');
+        let rest = entry.trim_start_matches(':');
+        let parents = entry.len() - rest.len();
+        let parts: Vec<&str> = rest.split(' ').collect();
+        let (Some(&mode), Some(&id), Some(&status)) =
+            (parts.get(parents), parts.get(2 * parents + 1), parts.last())
+        else {
+            continue;
+        };
+        if parents == 0 {
+            continue;
+        }
+        let (Some(path), Some((_, changes))) = (fields.next(), commits.last_mut()) else {
+            break;
+        };
+        // A submodule is a commit of another repository, not a file.
+        if mode == "160000" {
+            continue;
+        }
+        let change = match status.chars().next() {
+            Some('A') => "added",
+            Some('D') => "deleted",
+            _ => "modified",
+        };
+        let blob = (change != "deleted").then(|| id.to_owned());
+        changes.push(Changed { change, path, blob });
+    }
+    commits
 }
 
 /// `git filter-repo` command that removes the paths from every commit. `None` when a path cannot
@@ -277,23 +300,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_log_lines() {
-        let log = "abc\0Dev\x002026-01-02T03:04:05+00:00\0add config\n\ndef\0A\0B\0C\n";
-        let commits = parse_log(log);
-        assert_eq!(commits.len(), 2);
-        assert_eq!(commits[0].subject, "add config");
-        assert_eq!(commits[1].sha, "def");
-    }
-
-    #[test]
-    fn pairs_name_status_fields() {
-        let fields = nul_fields(b"A\0.env\0D\0apps/a b/.env.local\0M\0");
-        let pairs = parse_name_status(&fields);
-        let expected = vec![
-            ("added", ".env".to_owned()),
-            ("deleted", "apps/a b/.env.local".to_owned()),
-        ];
-        assert_eq!(pairs, expected);
+    fn reads_commits_and_what_they_changed() {
+        let log = [
+            "\u{1}m1\0Dev\0day\0merge\0\0::000000 000000 100644 0 0 c3 AA\0.env\0",
+            "\u{1}c1\0Dev\0day\0remove\0\n:100644 000000 a1 0 D\0a b/.env\0",
+            "\u{1}c2\0Dev\0day\0nothing\0\0",
+            "\u{1}c3\0A\0B\0add\0\n:000000 100644 0 a1 A\0.env\0:000000 160000 0 f1 A\0x.env\0",
+        ]
+        .concat();
+        let commits = parse_log(log.as_bytes());
+        let ids: Vec<&str> = commits
+            .iter()
+            .map(|(commit, _)| commit.sha.as_str())
+            .collect();
+        assert_eq!(ids, ["m1", "c1", "c2", "c3"]);
+        assert_eq!(commits[1].0.subject, "remove");
+        let changed = |at: usize| {
+            let changes = commits[at].1.iter();
+            changes
+                .map(|file| (file.change, file.path.as_str(), file.blob.as_deref()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(changed(0), [("added", ".env", Some("c3"))]);
+        assert_eq!(changed(1), [("deleted", "a b/.env", None)]);
+        assert_eq!(changed(2), []);
+        assert_eq!(changed(3), [("added", ".env", Some("a1"))]);
     }
 
     #[test]
