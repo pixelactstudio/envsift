@@ -59,7 +59,7 @@ envsift scan                       # every env var the code and config read, wit
 envsift why DATABASE_URL           # which file wins, shell overrides, usages, restart hints
 envsift report                     # health report in your browser (names and shapes only)
 envsift send --to octocat          # encrypt .env to a GitHub user's SSH keys, get a link
-envsift open 'https://envsift.damnlabs.com/o#v2...' --merge .env
+envsift open 'https://envsift.damnlabs.com/o#v2...' --merge   # into the env files your app reads
 envsift team init && envsift team add octocat --env development
 envsift agent init                 # give AI agents the envsift MCP server instead of your .env
 envsift exec -- npm test           # run with env or team values; secrets in output become [NAME]

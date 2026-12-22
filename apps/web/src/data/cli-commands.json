@@ -150,16 +150,16 @@
     },
     {
       "name": "send",
-      "usage": "envsift send [FILE|-] --to <user>... [--only <name>...] [--except <name>...] [--expires <time>] [--note <text>] [--sign] [--identity <file>] [--out <file>] [--print-link] [--from <user>] [--yes]",
-      "summary": "Encrypt an env file to GitHub users' SSH keys. Prints a link or writes a file.",
-      "example": "envsift send .env --to octocat --sign",
+      "usage": "envsift send [FILE|-] --to <user>... [--only <name>...] [--except <name>...] [--expires <time>] [--note <text>] [--sign | --no-sign] [--identity <file>] [--out <file>] [--print-link] [--from <user>] [--yes]",
+      "summary": "Encrypt an env file to GitHub users' SSH keys, signed when that asks you nothing. Prints a link or writes a file.",
+      "example": "envsift send .env --to octocat",
       "group": "share"
     },
     {
       "name": "open",
-      "usage": "envsift open <LINK|FILE> [--identity <file>] [--print | --write <file> | --merge [file] | --app <name>] [--only <name>...] [--except <name>...] [--yes]",
-      "summary": "Decrypt a link or file from envsift send with your SSH key, with a merge preview.",
-      "example": "envsift open envsift.envsift --merge .env",
+      "usage": "envsift open [LINK|FILE|-] [--identity <file>] [--print | --write <file> | --merge [file] | --app <name>] [--only <name>...] [--except <name>...] [--yes]",
+      "summary": "Decrypt a link or file from envsift send with your SSH key, with a preview before it merges each variable into the env file your app takes it from. Without an argument it asks for the link.",
+      "example": "envsift open envsift.envsift --merge",
       "group": "share"
     },
     {
