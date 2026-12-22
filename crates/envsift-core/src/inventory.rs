@@ -245,11 +245,11 @@ impl Inventory {
     /// Names that an env file or a template has but that nothing in the repository seems to read,
     /// with every place that lists them. Names that a system or a library reads by itself are not
     /// among them, and neither is a name that appears anywhere in the code, for example in a
-    /// schema that the scanner does not understand.
+    /// schema that the scanner does not understand. Files that only containers get are left out.
     pub fn unread(&self) -> BTreeMap<&str, Vec<Place>> {
         let mut unread: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
         let files = self.workspace.env_files.iter();
-        for file in files.filter(|file| !file.is_link()) {
+        for file in files.filter(|file| !file.is_link() && !self.is_for_containers(file)) {
             for entry in file.document.unique_entries() {
                 let name = entry.key.as_str();
                 let is_explained = self.mentions_name(name)
@@ -269,6 +269,16 @@ impl Inventory {
         let found = named_in_code(&self.workspace.root, &names);
         unread.retain(|name, _| !found.contains_key(*name));
         unread
+    }
+
+    /// Whether only containers get the file, or the one that people make from a template.
+    fn is_for_containers(&self, file: &EnvFile) -> bool {
+        let path = file.path.as_str();
+        let made = match path.rsplit_once(['.', '-', '_']) {
+            Some((made, _)) if file.is_example() => made,
+            _ => path,
+        };
+        self.workspace.is_only_for_containers(made)
     }
 
     /// What the code says about which of `names` it needs to start. See [`needs::find`].
@@ -464,6 +474,11 @@ mod tests {
         (".env.example", "DATABASE_URL=\nSTALE_KEY=\n"),
         (".envsift/production.env", "TEAM_KEY=sealed\n"),
         ("turbo.json", r#"{"globalEnv": ["DATABASE_URL"]}"#),
+        (
+            "docker/compose.yaml",
+            "services:\n  search:\n    image: search:1\n    env_file: search.env\n",
+        ),
+        ("docker/search.env.example", "SEARCH_PASSWORD=\n"),
         ("Makefile", "up:\n\tdocker run app:$(IMAGE_TAG)\n"),
         (
             ".github/workflows/ci.yml",
@@ -573,8 +588,8 @@ mod tests {
     #[test]
     fn unread_leaves_out_names_that_something_uses() {
         let (_dir, inventory) = inventory();
-        // `SITE_HOST` is part of another value, libpq reads `PGHOST`, and the Makefile has
-        // `IMAGE_TAG`.
+        // `SITE_HOST` is part of another value, libpq reads `PGHOST`, the Makefile has
+        // `IMAGE_TAG`, and the image of a container may read `SEARCH_PASSWORD`.
         let expected = [
             ("APP_URL", vec![place(".env", 3)]),
             ("OLD_KEY", vec![place(".env", 7)]),

@@ -132,8 +132,9 @@ anything: `envsift scan 'STRIPE_*'`.
 | `--app <NAME\|DIR>` | Only one app, by package name or folder. Inside an app this is the default. |
 
 Variables that the system, a platform or a tool sets, such as `NODE_ENV` or `VERCEL_URL`, are never
-missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, or that
-appears anywhere in the code is never unused.
+missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, that
+appears anywhere in the code, or whose env file only goes to containers (`env_file` in a Compose
+file) is never unused.
 
 Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
