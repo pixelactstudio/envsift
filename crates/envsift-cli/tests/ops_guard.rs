@@ -415,6 +415,26 @@ fn reads_utf16_and_names_files_it_does_not_check() {
 
 #[cfg(unix)]
 #[test]
+fn scan_names_the_folders_it_may_not_open() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let locked = repo.join("locked");
+    write(&locked.join("app.js"), "const a = 1;\n");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root opens it all the same.
+    let open = fs::read_dir(&locked).is_ok();
+    let report = (!open).then(|| guard(&sandbox, &repo, &["scan", "--json"], 0).0);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(stdout) = report {
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["skipped"][0], "locked/", "{stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn runs_no_command_that_the_config_of_the_repository_names() {
     use std::os::unix::fs::PermissionsExt;
 

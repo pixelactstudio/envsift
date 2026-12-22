@@ -94,6 +94,12 @@ struct Changed {
     blob: Option<String>,
 }
 
+/// Whether the clone lacks older commits, which are then not searched.
+pub fn is_shallow(git: &Git) -> bool {
+    let answer = git.optional(&["rev-parse", "--is-shallow-repository"]);
+    answer.is_some_and(|answer| answer.trim() == "true")
+}
+
 /// Finds env files in the history of every ref and stash. With `file`, only that path is
 /// searched (and templates are not filtered out).
 pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<CommittedFile>, CliError> {

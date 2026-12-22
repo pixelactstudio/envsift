@@ -50,10 +50,29 @@ impl Git {
         if output.status.success() {
             return Ok(output.stdout);
         }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let reason = stderr.lines().next().unwrap_or("no message").trim();
-        let command = args.first().copied().unwrap_or("git");
-        Err(failed("git", format!("git {command} failed: {reason}")))
+        Err(failure(args, &output.stderr))
+    }
+
+    /// Stdout of a command that lists files, and the folders git says it could not open.
+    pub fn listing(&self, args: &[&str]) -> Result<(Vec<u8>, Vec<String>), CliError> {
+        let output = self
+            .command(args)
+            // The warnings are read below, so they must not be translated.
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| CliError::io("could not run git", error))?;
+        if !output.status.success() {
+            return Err(failure(args, &output.stderr));
+        }
+        let warnings = String::from_utf8_lossy(&output.stderr);
+        let unopened = warnings.lines().filter_map(|line| {
+            let rest = line.strip_prefix("warning: could not open directory '")?;
+            rest.rsplit_once("': ")
+                .map(|(folder, _)| folder.to_owned())
+        });
+        let unopened = unopened.collect();
+        Ok((output.stdout, unopened))
     }
 
     /// Stdout of a successful command as text.
@@ -83,11 +102,7 @@ impl Git {
         // A second command that failed also breaks the pipe of the first: report it first.
         for (args, output) in [(to, &second), (from, &first)] {
             if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let reason = stderr.lines().next().unwrap_or("no message").trim();
-                let command = args.first().copied().unwrap_or("git");
-                let message = format!("git {command} failed: {reason}");
-                return Err(failed("git", message));
+                return Err(failure(args, &output.stderr));
             }
         }
         Ok(second.stdout)
@@ -105,6 +120,13 @@ impl Git {
             .stderr(Stdio::piped());
         command
     }
+}
+
+fn failure(args: &[&str], stderr: &[u8]) -> CliError {
+    let stderr = String::from_utf8_lossy(stderr);
+    let reason = stderr.lines().next().unwrap_or("no message").trim();
+    let command = args.first().copied().unwrap_or("git");
+    failed("git", format!("git {command} failed: {reason}"))
 }
 
 /// Splits `-z` output into its non-empty fields.

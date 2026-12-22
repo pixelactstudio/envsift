@@ -4,6 +4,8 @@
 
 mod ops_common;
 
+use std::fs;
+
 use envsift_core::redact::mask;
 use ops_common::{Sandbox, github_token, run, stripe_live, unencrypted_ssh_key};
 use serde_json::Value;
@@ -21,6 +23,30 @@ fn sources(exposure: &Value) -> Vec<String> {
         .iter()
         .map(|location| location["source"].as_str().unwrap().to_owned())
         .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn says_what_it_could_not_look_at() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    sandbox.home_file(".npmrc", &"#".repeat(3 * 1024 * 1024));
+    let history = sandbox.home_file(".zsh_history", "ls\n");
+    fs::set_permissions(&history, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it all the same.
+    if fs::File::open(&history).is_ok() {
+        return;
+    }
+    let (stdout, _) = exposed(&sandbox, &["--json"], 0);
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["skipped"]["tooLarge"], 1, "{stdout}");
+    assert_eq!(report["skipped"]["unreadable"], 1, "{stdout}");
+    let (stdout, _) = exposed(&sandbox, &[], 0);
+    let title = "No exposed secrets found in what could be read";
+    assert!(stdout.contains(title), "{stdout}");
+    let left = "Not checked: 1 file over the size limit, 1 path that cannot be read.";
+    assert!(stdout.contains(left), "{stdout}");
 }
 
 #[test]

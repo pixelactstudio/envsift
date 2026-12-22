@@ -16,7 +16,7 @@ use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ops::ai::{Overrides, Tool};
 use crate::ops::exposed::{
-    self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Source, places,
+    self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Skipped, Source, places,
 };
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
@@ -162,6 +162,7 @@ struct Summary {
     places: BTreeMap<&'static str, usize>,
     severities: BTreeMap<&'static str, usize>,
     unreadable_ai_stores: usize,
+    skipped: Skipped,
     note: &'static str,
 }
 
@@ -182,6 +183,7 @@ impl Summary {
             places: kinds,
             severities,
             unreadable_ai_stores: result.ai.unreadable.len(),
+            skipped: result.skipped,
             note: AGENT_NOTE,
         }
     }
@@ -189,7 +191,8 @@ impl Summary {
     fn page(&self) -> Page {
         let mut page = Page::new();
         if self.secrets == 0 {
-            page.add(Callout::new(Tone::Good, "No exposed secrets found"));
+            let stores = self.unreadable_ai_stores;
+            page.add(nothing_found(self.skipped, stores));
         } else {
             let secrets = plural(self.secrets, "secret");
             let title = format!("{secrets} exposed on this machine");
@@ -198,6 +201,9 @@ impl Summary {
         }
         for (kind, count) in &self.places {
             page.line(format!("{kind}: {}", places(*count)));
+        }
+        if let Some(line) = not_checked(self.skipped) {
+            page.line(dim(line));
         }
         page.line(dim(AGENT_NOTE));
         page
@@ -215,7 +221,7 @@ fn page(result: &Exposed, ai_only: bool) -> Page {
         page.add(verdict(result, seen));
     } else if result.exposures.is_empty() {
         let files = plural(result.files, "file");
-        let callout = Callout::new(Tone::Good, "No exposed secrets found");
+        let callout = nothing_found(result.skipped, result.ai.unreadable.len());
         page.add(callout.detail(format!("{files} checked.")));
     }
     if !result.exposures.is_empty() {
@@ -239,7 +245,36 @@ fn page(result: &Exposed, ai_only: bool) -> Page {
         let line = format!("Cannot be read, so not checked: {stores}, such as {first}.");
         page.line(dim(line));
     }
+    if let Some(line) = not_checked(result.skipped) {
+        page.line(dim(line));
+    }
     page
+}
+
+/// Only a search that could look at everything gets a check mark.
+fn nothing_found(skipped: Skipped, unreadable_stores: usize) -> Callout {
+    if skipped == Skipped::default() && unreadable_stores == 0 {
+        Callout::new(Tone::Good, "No exposed secrets found")
+    } else {
+        Callout::new(Tone::Warn, "No exposed secrets found in what could be read")
+    }
+}
+
+/// What the search had to leave out, in one line.
+fn not_checked(skipped: Skipped) -> Option<String> {
+    let mut left = Vec::new();
+    if skipped.too_large > 0 {
+        let files = plural(skipped.too_large, "file");
+        left.push(format!("{files} over the size limit"));
+    }
+    if skipped.unreadable > 0 {
+        let paths = plural(skipped.unreadable, "path");
+        left.push(format!("{paths} that cannot be read"));
+    }
+    if skipped.cut_short {
+        left.push("what came after the file limit".to_owned());
+    }
+    (!left.is_empty()).then(|| format!("Not checked: {}.", left.join(", ")))
 }
 
 fn seen_by_ai(exposure: &Exposure) -> bool {
@@ -275,6 +310,9 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
     } else if !ai.unreadable.is_empty() {
         Callout::new(Tone::Warn, "No secrets found in what could be read")
             .detail("Some AI stores cannot be read, so they are not checked.")
+    } else if result.skipped != Skipped::default() {
+        Callout::new(Tone::Warn, "No secrets found in what could be read")
+            .detail("Some files could not be checked.")
     } else if ai.files == 0 {
         let looked = "Looked for Claude Code, Codex, Cursor, Gemini CLI, Copilot and others.";
         Callout::new(Tone::Dim, "No AI tool files found").detail(looked)

@@ -362,13 +362,13 @@ fn left_out(page: &mut Page, checked: &Checked) {
         page.line(dim(format!("{findings} let through by {file}.")));
     }
     if let Some(first) = checked.skipped.first() {
-        let files = plural(checked.skipped.len(), "file");
+        let paths = plural(checked.skipped.len(), "path");
         let more = if checked.skipped.len() == 1 {
             ""
         } else {
             " and others"
         };
-        let line = format!("Not checked, binary or over 10 MB: {files}, {first}{more}.");
+        let line = format!("Not checked, binary, too large or unreadable: {paths}, {first}{more}.");
         page.line(dim(line));
     }
 }

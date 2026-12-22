@@ -132,6 +132,24 @@ fn finds_env_files_that_only_a_merged_branch_or_a_stash_holds() {
 }
 
 #[test]
+fn says_when_a_shallow_clone_hides_history() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    write(&repo.join("README.md"), "# app, again\n");
+    sandbox.git(&repo, &["commit", "-q", "-a", "-m", "second commit"]);
+    let from = repo.display().to_string();
+    let args = ["clone", "-q", "--no-local", "--depth=1", &from, "shallow"];
+    sandbox.git(&sandbox.work, &args);
+    let clone = sandbox.work.join("shallow");
+    let (report, stdout) = panic_json(&sandbox, &clone, 0);
+    assert_eq!(report["shallow"], true, "{stdout}");
+    let mut command = sandbox.envsift(&clone);
+    command.arg("panic");
+    let (_, stderr) = run(&mut command, 0);
+    assert!(stderr.contains("git fetch --unshallow"), "{stderr}");
+}
+
+#[test]
 fn prints_purge_steps_and_the_checklist() {
     let sandbox = Sandbox::new();
     let key = stripe_live();

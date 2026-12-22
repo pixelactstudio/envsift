@@ -36,7 +36,12 @@ struct PanicReport<'a> {
     files: &'a [CommittedFile],
     commands: Vec<String>,
     checklist: &'a Checklist,
+    /// The clone lacks older commits, which were not searched.
+    shallow: bool,
 }
+
+const SHALLOW: &str = "This clone is shallow, so older commits were not searched.\n\
+                       Run `git fetch --unshallow`, then `envsift panic` again.";
 
 /// Runs `envsift panic`.
 pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
@@ -46,6 +51,7 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         .as_deref()
         .map(|path| repo_path(&ctx.root, git.dir(), path));
     let files = history::committed_env_files(&git, file.as_deref())?;
+    let shallow = history::is_shallow(&git);
     let saved = Checklist::load(git.dir());
     let mut checklist = Checklist::build(&files, saved.as_ref());
     let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
@@ -59,16 +65,24 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
             files: &files,
             commands,
             checklist: &checklist,
+            shallow,
         };
         ctx.output.json(&report)?;
         return Ok(status(&files));
     }
     if files.is_empty() {
-        ctx.output
-            .success("No env files with real values in the history of any branch.");
+        if shallow {
+            ctx.output.warn(SHALLOW);
+        } else {
+            ctx.output
+                .success("No env files with real values in the history of any branch.");
+        }
         return Ok(ExitStatus::Success);
     }
     ctx.output.page(&file_page(&files));
+    if shallow {
+        ctx.output.warn(SHALLOW);
+    }
     let bfg = history::bfg_command(&paths);
     print_purge(ctx.output, &commands, bfg.as_deref());
     checklist.save(git.dir())?;

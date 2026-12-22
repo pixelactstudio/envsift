@@ -6,6 +6,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use envsift_core::findings::{Finding, FindingKind};
@@ -266,6 +267,60 @@ pub struct Exposed {
     pub ai: AiSummary,
     /// Fake keys made by envsift, which are not leaks and were left out.
     pub fakes: usize,
+    /// What could not be looked at.
+    pub skipped: Skipped,
+}
+
+/// What a search could not look at, so that silence is not taken for an answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skipped {
+    /// Files larger than their kind is read up to.
+    pub too_large: usize,
+    /// Files and folders this user may not read.
+    pub unreadable: usize,
+    /// Whether a search stopped at its limit of files.
+    pub cut_short: bool,
+}
+
+/// The paths a search leaves out, noted while it runs. A path counts once.
+#[derive(Debug, Default)]
+pub struct LeftOut {
+    too_large: HashSet<PathBuf>,
+    unreadable: HashSet<PathBuf>,
+    cut_short: bool,
+}
+
+impl LeftOut {
+    pub fn too_large(&mut self, path: &Path) {
+        self.too_large.insert(path.to_path_buf());
+    }
+
+    /// Notes what `error` kept from being read, unless there is just nothing there.
+    pub fn failed(&mut self, path: &Path, error: &io::Error) {
+        let absent = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+        if !absent.contains(&error.kind()) {
+            self.unreadable.insert(path.to_path_buf());
+        }
+    }
+
+    pub fn cut_short(&mut self) {
+        self.cut_short = true;
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.too_large.extend(other.too_large.iter().cloned());
+        self.unreadable.extend(other.unreadable.iter().cloned());
+        self.cut_short |= other.cut_short;
+    }
+
+    fn counts(&self) -> Skipped {
+        Skipped {
+            too_large: self.too_large.len(),
+            unreadable: self.unreadable.len(),
+            cut_short: self.cut_short,
+        }
+    }
 }
 
 /// The AI tools found on this machine and how much of them was read.
@@ -366,7 +421,7 @@ pub fn scan_with(
         collector.survey_folder(project);
     }
     let files = collector.files();
-    let (mut hits, survey) = collector.into_parts();
+    let (mut hits, survey, mut left_out) = collector.into_parts();
 
     let env_files: Vec<PathBuf> = survey.env_files.into_iter().collect();
     let templates: Vec<PathBuf> = survey.templates.into_iter().collect();
@@ -376,6 +431,7 @@ pub fn scan_with(
     let projects: Vec<PathBuf> = projects.into_iter().collect();
     // Clipboard histories belong to no AI tool.
     let discovery = ai::discover(home, &projects, &options.overrides, everything);
+    left_out.add(&discovery.left_out);
     let (ai_hits, ai_fakes) = ai::scan(&discovery.files, &searcher, progress);
     hits.extend(ai_hits.into_iter().map(|hit| ai_hit(hit, home)));
 
@@ -397,6 +453,7 @@ pub fn scan_with(
         roots: roots.collect(),
         ai,
         fakes: fakes.len() + ai_fakes,
+        skipped: left_out.counts(),
     }
 }
 
@@ -619,6 +676,7 @@ mod tests {
             roots: Vec::new(),
             ai: AiSummary::default(),
             fakes: 0,
+            skipped: Skipped::default(),
         };
         assert_eq!(exposed.places(), 2);
         let machine = exposed.machine();
