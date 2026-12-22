@@ -417,7 +417,10 @@ mod tests {
         let python = hooks.python_dir.join(PYTHON_HOOK_FILE);
         assert_eq!(fs::read_to_string(&python).unwrap(), PYTHON_HOOK_SOURCE);
         let bun = fs::read_to_string(&hooks.bun).unwrap();
-        assert!(bun.contains("appendFileSync(\"/p/a \\\"t\\\".jsonl\","), "{bun}");
+        assert!(
+            bun.contains("appendFileSync(\"/p/a \\\"t\\\".jsonl\","),
+            "{bun}"
+        );
         assert_eq!(install(cache.path(), trace, root).unwrap(), hooks);
         assert!(hooks.node.is_absolute());
         // Another run gets its own stub.
