@@ -4,6 +4,9 @@
 
 mod opsb_common;
 
+#[cfg(unix)]
+use std::fs;
+
 use mockito::{Matcher, Server};
 use opsb_common::{Project, fake_token, output, stdout};
 use serde_json::{Value, json};
@@ -233,6 +236,48 @@ fn needs_a_git_repository() {
     let out = output(project.envsift().arg("check"), 2);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("not inside a git repository"), "{stderr}");
+}
+
+/// Whoever sends a repository has also written its git config.
+#[cfg(unix)]
+#[test]
+fn starts_no_program_that_the_repository_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = repository();
+    let started = |name: &str| project.outside(&format!("{name}.started"));
+    let program = |name: &str| format!(": > '{}'; cat", started(name).display());
+    project.git(&["config", "core.fsmonitor", &program("monitor")]);
+    project.git(&["config", "filter.one.clean", &program("clean")]);
+    project.git(&["config", "filter.two.process", &program("process")]);
+    project.git(&["config", "hook.mine.event", "post-index-change"]);
+    project.git(&["config", "hook.mine.command", &program("config-hook")]);
+    project.write(".git/info/attributes", "*.js filter=one\n.env* filter=two");
+    let hook = ".git/hooks/post-index-change";
+    project.write(hook, &format!("#!/bin/sh\n{}\n", program("hook")));
+    let hook = project.root.join(hook);
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    // A file with a new date and the same text makes git read it and write its index.
+    project.write(".env.example", "DATABASE_URL=\n");
+    project.write("src/billing.js", "const url = process.env.INVOICES_URL;\n");
+
+    let out = stdout(
+        project
+            .envsift()
+            .args(["check", "--base", "main", "--json"]),
+        1,
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    let expected = ["INVOICES_URL", "STRIPE_KEY"].map(|name| (name.to_owned(), false));
+    assert_eq!(names(&report), expected);
+    for name in ["monitor", "clean", "process", "hook", "config-hook"] {
+        assert!(!started(name).exists(), "{name}");
+    }
+    // git alone does start them.
+    project.git(&["diff", "--name-only", "main"]);
+    for name in ["monitor", "clean", "process"] {
+        assert!(started(name).exists(), "{name}");
+    }
 }
 
 #[test]
