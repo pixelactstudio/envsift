@@ -410,6 +410,7 @@ mod tests {
 
     /// A repository with a second one in it, inside a folder with ignore files of its own.
     const FILES: &[(&str, &str)] = &[
+        // Git does not look above a repository.
         (".gitignore", "*.gen.js\nabove/\n"),
         (".ignore", "vetoed.js\n"),
         ("repo/.git/info/exclude", "private.js\n"),
@@ -444,7 +445,7 @@ mod tests {
         ("repo/sub/private.js", ""),
         ("repo/sub/logs/i.js", ""),
         ("repo/sub/.ignore", "!g.js\n"),
-        ("repo/module/.git/HEAD", ""),
+        ("repo/module/.git/info/exclude", ""),
         ("repo/module/private.js", ""),
         ("repo/module/y.tmp.js", ""),
         ("repo/module/vetoed.js", ""),
@@ -469,7 +470,6 @@ mod tests {
         builder
             .hidden(false)
             .git_global(false)
-            .require_git(false)
             .filter_entry(|entry| !is_skipped(entry));
         let files = builder.build().map(Result::unwrap);
         let files = files.filter(|entry| entry.file_type().unwrap().is_file());
@@ -491,6 +491,8 @@ mod tests {
             ("keep.tmp.js", true),
             ("data/kept/e.js", true),
             ("sub/g.js", true),
+            ("a.gen.js", true),
+            ("above/b.js", true),
             ("module/private.js", true),
             ("1/2/3/4/5/6/7/8/9/10/deep.js", true),
             ("logs/c.js", false),
@@ -506,6 +508,33 @@ mod tests {
         };
         let all = code_files(&root, &all).files;
         assert!(all.iter().any(|path| path == "logs/c.js"), "{all:?}");
+    }
+
+    #[test]
+    fn ignore_files_mean_what_they_mean_to_git() {
+        let (dir, root) = repository();
+        // Git does not know these.
+        for path in [".ignore", "repo/sub/.ignore"] {
+            fs::remove_file(dir.path().join(path)).unwrap();
+        }
+        let mut expected = Vec::new();
+        for folder in ["", "module/"] {
+            let git = |args: &[&str]| {
+                let mut git = crate::git::command(&root.join(folder));
+                // Not what the person ignores everywhere.
+                git.args(["-c", "core.excludesFile="]).args(args);
+                let output = git.output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                String::from_utf8(output.stdout).unwrap()
+            };
+            git(&["init", "-q"]);
+            let files = git(&["ls-files", "--others", "--exclude-standard"]);
+            expected.extend(files.lines().map(|path| format!("{folder}{path}")));
+        }
+        expected.retain(|path| is_code(path) && !path.starts_with("node_modules/"));
+        expected.sort();
+        let code = code_files(&root, &ScanOptions::default());
+        assert_eq!(code.files, expected);
     }
 
     #[test]

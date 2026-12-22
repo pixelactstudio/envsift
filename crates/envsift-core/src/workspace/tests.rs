@@ -216,6 +216,11 @@ fn knows_which_library_reads_a_file() {
             "web/package.json",
             r#"{"name": "web", "dependencies": {"next": "15", "vite": "8"}}"#,
         ),
+        ("web/next.config.js", ""),
+        ("page/package.json", r#"{"devDependencies": {"vite": "8"}}"#),
+        ("page/index.html", ""),
+        ("tested/package.json", r#"{"devDependencies": {"vite": "8"}}"#),
+        ("tested/Dockerfile", ""),
         ("worker/package.json", r#"{"name": "worker"}"#),
         ("worker/wrangler.toml", "name = \"worker\"\n"),
         ("shop/manage.py", ""),
@@ -230,6 +235,8 @@ fn knows_which_library_reads_a_file() {
     ]);
     let loader = |app: &str, path: &str| workspace.app(app).unwrap().loader(path);
     assert_eq!(loader("web", "web/.env"), Some(Loader::Next));
+    assert_eq!(loader("page", "page/.env"), Some(Loader::Vite));
+    assert_eq!(loader("tested", "tested/.env"), None);
     assert_eq!(loader("worker", "worker/.env"), Some(Loader::Wrangler));
     assert_eq!(loader("worker", "worker/.dev.vars"), Some(Loader::Dotenv));
     assert_eq!(loader("shop", "shop/.env"), Some(Loader::PythonDotenv));

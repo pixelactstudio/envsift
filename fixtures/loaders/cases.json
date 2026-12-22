@@ -780,8 +780,7 @@
         "db": ["expo", "godotenv"],
         "${H}": ["dotenv"]
       }
-    },
-    "differs": ["expo"]
+    }
   },
   {
     "files": {".env": "H='a$b'\nV=${H}\n"},
@@ -1490,8 +1489,7 @@
         "x:+p}": ["expo"],
         "x$H:+p}": ["godotenv"]
       }
-    },
-    "differs": ["expo"]
+    }
   },
   {
     "files": {".env": "H=db\nE=\nV=\\n${H}$H \n"},
@@ -1504,8 +1502,7 @@
         "\\n${H}$H": ["dotenv"],
         "n": ["ruby-dotenv"]
       }
-    },
-    "differs": ["expo"]
+    }
   },
   {
     "files": {".env": "H=db\nV=a$H-b\n"},
