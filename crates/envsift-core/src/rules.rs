@@ -102,11 +102,13 @@ pub struct SecretRule {
     pub jwt_claims: BTreeMap<String, String>,
     /// A generic shape (JWT, PEM, database URL) rather than a provider key.
     pub generic: bool,
-    /// Hosts the provider's documentation tells you to send the key to. `*.` covers subdomains
-    /// and `{claim}` stands for a claim of the key when it is a JWT; see
-    /// [`SecretRule::hosts_for`].
+    /// Hosts the provider's documentation tells you to send the key to. `{claim}` stands for a
+    /// claim of the key when it is a JWT; see [`SecretRule::hosts_for`]. Never a wildcard: on a
+    /// domain where every customer has a host, the wrong one would receive the key.
     pub hosts: Vec<String>,
-    /// Variables that hold the URL of the project the key belongs to.
+    /// Variables that hold the address of the project the key belongs to, for keys that do not
+    /// say it themselves. Whoever can change those variables chooses the host, so a person has
+    /// to confirm it.
     pub host_vars: Vec<String>,
     /// Where in a request the key belongs: `header:<name>`, `query:<name>`, `path` or `body`.
     /// Empty means the `Authorization` header.
@@ -660,6 +662,9 @@ mod tests {
                 swappable || rule.unswappable.is_some() || id == "jwt",
                 "{id}"
             );
+            for host in &rule.hosts {
+                assert!(!host.contains('*'), "{id}: {host}");
+            }
             for place in &rule.sent_in {
                 let known = matches!(place.as_str(), "path" | "body")
                     || place.starts_with("header:")

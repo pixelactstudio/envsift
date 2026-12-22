@@ -10,6 +10,7 @@
 
 use std::env;
 use std::error::Error;
+use std::io;
 use std::process::{Command, ExitCode};
 
 use envsift_proxy::{Plan, ProxyConfig, plan, start};
@@ -29,7 +30,15 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     };
     for name in names {
         match plan(&name, &env::var(&name)?, &|other| env::var(other).ok()) {
-            Plan::Fake(secret) => {
+            Plan::Fake(mut secret) => {
+                for asked in secret.asked_hosts.clone() {
+                    eprint!("proxy: may {name} go to {asked}? [y/N] ");
+                    let mut answer = String::new();
+                    io::stdin().read_line(&mut answer)?;
+                    if answer.trim() == "y" {
+                        secret.approve(&asked.host);
+                    }
+                }
                 eprintln!("proxy: {name} is fake, for {}", secret.hosts.join(", "));
                 command.env(name, &secret.fake);
                 config.secrets.push(secret);

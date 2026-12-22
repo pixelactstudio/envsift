@@ -81,6 +81,8 @@ pub struct Key {
     pub real: Zeroizing<String>,
     pub fake: String,
     pub hosts: Vec<HostPattern>,
+    /// Hosts nobody has approved. The key does not go there; events say why.
+    pub asked: Vec<HostPattern>,
     pub places: Places,
 }
 
@@ -143,6 +145,8 @@ impl Keyring {
                     Ok(())
                 } else if !tls && key.hosts.iter().any(|host| host.covers(target)) {
                     Err(Reason::NotEncrypted)
+                } else if key.asked.iter().any(|host| host.takes_key(target, tls)) {
+                    Err(Reason::NotApproved)
                 } else {
                     Err(Reason::WrongHost)
                 }
@@ -171,11 +175,11 @@ impl Keyring {
     }
 
     /// Whether a key names exactly this host, not only its parent domain.
-    pub fn names(&self, target: &Target) -> bool {
+    pub fn names(&self, host: &str) -> bool {
         self.keys
             .iter()
             .flat_map(|key| &key.hosts)
-            .any(|host| host.names(target))
+            .any(|known| known.names(host))
     }
 
     /// Names of the found keys, grouped by what became of them.
@@ -522,6 +526,7 @@ mod tests {
             real: Zeroizing::new(real.to_owned()),
             fake: fake.to_owned(),
             hosts: vec![HostPattern::parse("api.example.test").unwrap()],
+            asked: vec![HostPattern::parse("asked.example.test").unwrap()],
             places,
         }
     }
@@ -560,6 +565,10 @@ mod tests {
         let (sent, findings) = header(&ring, "evil.test", "Authorization", &bearer);
         assert_eq!(sent, bearer);
         assert_eq!(ring.summary(&findings)[&Some(Reason::WrongHost)], ["KEY"]);
+
+        let (sent, findings) = header(&ring, "asked.example.test", "Authorization", &bearer);
+        assert_eq!(sent, bearer);
+        assert_eq!(ring.summary(&findings)[&Some(Reason::NotApproved)], ["KEY"]);
 
         let (sent, findings) = header(&ring, "api.example.test", "User-Agent", &bearer);
         assert_eq!(sent, bearer);

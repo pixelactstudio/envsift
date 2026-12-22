@@ -7,7 +7,7 @@ mod support;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use envsift_proxy::{Action, Places, Reason};
+use envsift_proxy::{Action, AskedHost, FakeSecret, Places, Reason};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 use support::{Client, HOST, Lab, OTHER, PAUSE, header};
@@ -287,6 +287,41 @@ fn keys_do_not_go_out_unencrypted() {
     assert!(seen.contains(&lab.fake) && !seen.contains(&lab.real));
     assert_eq!(header(&seen, "proxy-authorization"), None);
     lab.event(Action::KeptFake, Some(Reason::NotEncrypted));
+}
+
+#[test]
+fn a_host_nobody_approved_gets_the_fake() {
+    let change = |secret: &mut FakeSecret, _| {
+        secret.hosts.clear();
+        secret.asked_hosts = vec![AskedHost {
+            host: HOST.to_owned(),
+            variable: "PROVIDER_URL".to_owned(),
+        }];
+    };
+    let lab = Lab::changed(change, None, true);
+    lab.client(HOST).get(HOST, "/echo", &bearer(&lab.fake));
+    let seen = lab.server.request();
+    assert!(seen.contains(&lab.fake) && !seen.contains(&lab.real));
+    lab.event(Action::KeptFake, Some(Reason::NotApproved));
+}
+
+#[test]
+fn a_local_service_the_user_named_gets_the_key() {
+    let change = |secret: &mut FakeSecret, address| {
+        secret.hosts = vec![format!("http://{address}")];
+    };
+    let lab = Lab::changed(change, None, true);
+    // Programs must not go around the proxy for it.
+    assert_eq!(lab.setting("NO_PROXY"), "localhost,::1");
+    let local = lab.server.address;
+    let request = format!(
+        "GET http://{local}/echo HTTP/1.1\r\nHost: {local}\r\n{}{}\r\n",
+        lab.credentials(),
+        bearer(&lab.fake)
+    );
+    let (_, answer) = lab.ask_proxy(&request);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(lab.server.request().contains(&lab.real));
 }
 
 #[test]

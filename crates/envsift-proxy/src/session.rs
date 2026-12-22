@@ -72,8 +72,9 @@ impl Shared {
 
     /// Addresses of this machine are only for hosts that someone named.
     fn may_be_local(&self, target: &Target) -> bool {
-        let allowed = self.allow.iter().flatten().any(|host| host.names(target));
-        allowed || self.keys.names(target)
+        let host = target.host.as_str();
+        let allowed = self.allow.iter().flatten().any(|known| known.names(host));
+        allowed || self.keys.names(host)
     }
 
     /// Whether the request comes from the started program.

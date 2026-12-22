@@ -78,6 +78,8 @@ pub enum Action {
 pub enum Reason {
     /// The key does not belong to this host.
     WrongHost,
+    /// The host was read from another variable, and nobody has approved it.
+    NotApproved,
     /// The host is right, but the key was somewhere its provider does not expect it.
     WrongPlace,
     /// The host is right, but the connection is not encrypted.
@@ -107,6 +109,7 @@ impl Reason {
     pub fn explain(self) -> &'static str {
         match self {
             Self::WrongHost => "the key does not belong to this host",
+            Self::NotApproved => "nobody has approved this host for the key",
             Self::WrongPlace => "its provider does not take the key in this part of a request",
             Self::NotEncrypted => "real keys only go out over HTTPS",
             Self::HostNotAllowed => "this run may not reach the host",

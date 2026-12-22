@@ -34,6 +34,14 @@
 //!   and the `Host` of each request must agree, and the server must prove that name with a
 //!   certificate from a public authority or from the system's own list. The list is read from
 //!   fixed places: no environment variable can add an authority.
+//! - **Nobody else picks the host.** Most hosts come from the provider rules, or from the key
+//!   itself when it names its project. Some keys do not say where they belong, such as the newer
+//!   Supabase keys and Shopify tokens, and the only hint is another variable like
+//!   `SUPABASE_URL`. Whoever can write an env file could put a host of their own there, also one
+//!   at the same provider. Such a host is listed in [`FakeSecret::asked_hosts`] and the key stays
+//!   fake until a person has agreed and [`FakeSecret::approve`] was called with that exact host.
+//!   When the variable changes later, the old approval no longer fits. Rules never contain a
+//!   wildcard, because on a domain like `*.myshopify.com` every customer has a host.
 //! - **Only the right place.** Each provider rule says where its key belongs, usually the
 //!   `Authorization` header. A fake that shows up in the text of an issue, a file name or a
 //!   deployed script stays fake, so it cannot be published in its real form.
@@ -103,7 +111,7 @@ use rustls::pki_types::CertificateDer;
 use tempfile::TempDir;
 
 pub use crate::event::{Action, Event, Reason};
-pub use crate::fake::{FakeSecret, Plan, Unfaked, fake_for, is_fake, plan};
+pub use crate::fake::{AskedHost, FakeSecret, Plan, Unfaked, fake_for, is_fake, plan};
 pub use crate::keys::Places;
 
 use crate::ca::{Authority, CaError};
@@ -118,7 +126,7 @@ pub type EventSink = Box<dyn Fn(Event) + Send + Sync>;
 
 const USER: &str = "envsift";
 /// Hosts the program should reach without the proxy: its own local services.
-const DIRECT: &str = "localhost,127.0.0.1,::1";
+const DIRECT: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 const CA_FILE: &str = "ca.pem";
 const BUNDLE_FILE: &str = "bundle.pem";
 
@@ -264,6 +272,10 @@ impl ProxyHandle {
     /// the system's own list on macOS and Windows. Java and PHP have no such settings.
     pub fn child_env(&self) -> Vec<(String, String)> {
         let proxy = format!("http://{USER}:{}@{}", self.token, self.address);
+        // A local service that takes a key has to be reached through the proxy.
+        let mut direct = DIRECT.to_vec();
+        direct.retain(|host| !self.shared.keys.names(host));
+        let direct = direct.join(",");
         let file = |name| self.folder.path().join(name).to_string_lossy().into_owned();
         // Tools that add certificates to their own list get the authority alone. The others
         // replace their list, so theirs also has the usual authorities.
@@ -273,8 +285,8 @@ impl ProxyHandle {
             ("https_proxy", proxy.as_str()),
             ("HTTP_PROXY", proxy.as_str()),
             ("http_proxy", proxy.as_str()),
-            ("NO_PROXY", DIRECT),
-            ("no_proxy", DIRECT),
+            ("NO_PROXY", direct.as_str()),
+            ("no_proxy", direct.as_str()),
             ("NODE_USE_ENV_PROXY", "1"),
             ("NODE_EXTRA_CA_CERTS", own.as_str()),
             ("DENO_CERT", own.as_str()),
@@ -343,12 +355,13 @@ fn prepare(secret: FakeSecret) -> Result<Key, ProxyError> {
         return Err(ProxyError::Fake(secret.name));
     }
     let hosts = secret.hosts.iter().map(|host| pattern(host));
-    let hosts = hosts.collect::<Result<_, _>>()?;
+    let asked = secret.asked_hosts.iter().map(|asked| pattern(&asked.host));
     Ok(Key {
+        hosts: hosts.collect::<Result<_, _>>()?,
+        asked: asked.collect::<Result<_, _>>()?,
         name: secret.name,
         real: secret.real,
         fake: secret.fake,
-        hosts,
         places: secret.places,
     })
 }

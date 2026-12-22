@@ -5,6 +5,8 @@
 //! rest is random. Its last characters also carry a checksum, which is how
 //! [`is_fake`] tells a fake that ended up in a file or a commit from a key that leaked.
 
+use std::fmt;
+
 use envsift_core::rules::{SecretRule, Unswappable, rules};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -36,21 +38,53 @@ pub struct FakeSecret {
     /// Hosts the real key may be sent to: `api.example.com`, `*.example.com`, `host:8443`, or
     /// `http://localhost:3000` for a local service without TLS.
     pub hosts: Vec<String>,
+    /// Hosts that were only read from another variable. The key stays fake there until
+    /// [`FakeSecret::approve`] moves them to `hosts`.
+    pub asked_hosts: Vec<AskedHost>,
     /// Where in a request the key may be put.
     pub places: Places,
+}
+
+/// A host that another variable says a key belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AskedHost {
+    /// The host, with the port unless it is 443.
+    pub host: String,
+    /// The variable it was read from.
+    pub variable: String,
+}
+
+impl fmt::Display for AskedHost {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{} (from {})", self.host, self.variable)
+    }
 }
 
 impl FakeSecret {
     /// A fake for a key whose hosts the user named, allowed anywhere in a request to them.
     /// `None` when the value is too short or too regular to be faked.
+    ///
+    /// The hosts must come from a person. A file in the repository is not one: whoever can
+    /// change it would choose who receives the key.
     pub fn new(name: &str, real: &str, hosts: Vec<String>) -> Option<Self> {
         Some(Self {
             name: name.to_owned(),
             real: Zeroizing::new(real.to_owned()),
             fake: fake_for(None, real)?,
             hosts,
+            asked_hosts: Vec::new(),
             places: Places::anywhere(),
         })
+    }
+
+    /// Allows one of `asked_hosts`, after a person has agreed to it. `false` when the host is
+    /// not one of them: an earlier approval does not cover a host that was changed since.
+    pub fn approve(&mut self, host: &str) -> bool {
+        let Some(index) = self.asked_hosts.iter().position(|asked| asked.host == host) else {
+            return false;
+        };
+        self.hosts.push(self.asked_hosts.swap_remove(index).host);
+        true
     }
 }
 
@@ -101,6 +135,8 @@ impl Unfaked {
 
 /// Decides what to do with a variable, from the provider rules. `var` looks up other variables
 /// of the same environment: the key of a Supabase project belongs to the host in `SUPABASE_URL`.
+/// Such a host lands in [`FakeSecret::asked_hosts`], because whoever can write that variable
+/// could name a host of their own. A key that names its project itself ignores the variables.
 pub fn plan(name: &str, value: &str, var: &dyn Fn(&str) -> Option<String>) -> Plan {
     let found = rules().find_named(name, value);
     // Part of a longer value, for example of a JSON document, is not a key by itself. Some keys
@@ -118,15 +154,23 @@ pub fn plan(name: &str, value: &str, var: &dyn Fn(&str) -> Option<String>) -> Pl
         None if !rule.is_secret() => return Plan::Keep(Unfaked::Public),
         None => {}
     }
-    let mut hosts = rule.hosts_for(value);
-    let from_vars = rule.host_vars.iter().filter_map(|name| {
-        let target = Target::from_https_url(&var(name)?)?;
-        Some(target.to_string())
-    });
-    hosts.extend(from_vars);
-    hosts.sort();
-    hosts.dedup();
-    if hosts.is_empty() || whole.is_none() {
+    let hosts = rule.hosts_for(value);
+    let mut asked_hosts: Vec<AskedHost> = Vec::new();
+    if hosts.is_empty() {
+        for variable in &rule.host_vars {
+            let Some(target) = var(variable).and_then(|text| Target::from_address(&text)) else {
+                continue;
+            };
+            let host = target.to_string();
+            if asked_hosts.iter().all(|asked| asked.host != host) {
+                asked_hosts.push(AskedHost {
+                    host,
+                    variable: variable.clone(),
+                });
+            }
+        }
+    }
+    if (hosts.is_empty() && asked_hosts.is_empty()) || whole.is_none() {
         return Plan::Keep(Unfaked::UnknownHost);
     }
     match fake_for(Some(rule), value) {
@@ -135,6 +179,7 @@ pub fn plan(name: &str, value: &str, var: &dyn Fn(&str) -> Option<String>) -> Pl
             real: Zeroizing::new(value.to_owned()),
             fake,
             hosts,
+            asked_hosts,
             places: Places::from_rule(&rule.sent_in),
         }),
         None => Plan::Keep(Unfaked::TooShort),
@@ -397,8 +442,13 @@ mod tests {
         ]
     }
 
-    fn supabase_url(name: &str) -> Option<String> {
-        (name == "SUPABASE_URL").then(|| "https://abcdefghij.supabase.co".to_owned())
+    fn project(name: &str) -> Option<String> {
+        let address = match name {
+            "SUPABASE_URL" => "https://klmnopqrst.supabase.co/",
+            "SHOPIFY_STORE_DOMAIN" => "one.myshopify.com",
+            _ => return None,
+        };
+        Some(address.to_owned())
     }
 
     #[test]
@@ -413,7 +463,7 @@ mod tests {
     #[test]
     fn fakes_look_like_the_real_key() {
         for (name, real, id) in keys() {
-            let Plan::Fake(secret) = plan(name, &real, &supabase_url) else {
+            let Plan::Fake(secret) = plan(name, &real, &project) else {
                 panic!("{id} has no fake");
             };
             let fake = secret.fake.as_str();
@@ -433,6 +483,7 @@ mod tests {
                     "{id}"
                 );
             }
+            assert!(secret.hosts.len() + secret.asked_hosts.len() > 0, "{id}");
             for host in &secret.hosts {
                 assert!(crate::hosts::HostPattern::parse(host).is_some(), "{host}");
             }
@@ -497,17 +548,41 @@ mod tests {
         assert_eq!(why("CONFIG", &wrapped), Unfaked::UnknownHost);
     }
 
+    fn fake(value: &str, var: &dyn Fn(&str) -> Option<String>) -> FakeSecret {
+        match plan("KEY", value, var) {
+            Plan::Fake(secret) => secret,
+            Plan::Keep(why) => panic!("{}", why.explain()),
+        }
+    }
+
     #[test]
-    fn a_supabase_key_belongs_to_its_project() {
+    fn a_key_that_names_its_project_ignores_the_variables() {
         let service = r#"{"iss":"supabase","ref":"abcdefghij","role":"service_role"}"#;
-        let Plan::Fake(secret) = plan("KEY", &jwt(service), &|_| None) else {
-            panic!("no fake");
-        };
+        let secret = fake(&jwt(service), &project);
         assert_eq!(secret.hosts, ["abcdefghij.supabase.co"]);
-        let real = format!("sb_secret_{}", &MIXED[..31]);
-        let Plan::Fake(secret) = plan("KEY", &real, &supabase_url) else {
-            panic!("no fake");
-        };
-        assert_eq!(secret.hosts, ["abcdefghij.supabase.co"]);
+        assert_eq!(secret.asked_hosts.len(), 0);
+    }
+
+    #[test]
+    fn a_host_from_a_variable_has_to_be_approved() {
+        let old = r#"{"iss":"supabase","role":"service_role"}"#;
+        let new = format!("sb_secret_{}", &MIXED[..31]);
+        for value in [jwt(old), new] {
+            let mut secret = fake(&value, &project);
+            assert_eq!(secret.hosts.len(), 0);
+            let asked = secret.asked_hosts[0].to_string();
+            assert_eq!(asked, "klmnopqrst.supabase.co (from SUPABASE_URL)");
+
+            // Approved for another project, before someone changed the variable.
+            assert!(!secret.approve("abcdefghij.supabase.co"));
+            assert_eq!(secret.hosts.len(), 0);
+
+            assert!(secret.approve("klmnopqrst.supabase.co"));
+            assert_eq!(secret.hosts, ["klmnopqrst.supabase.co"]);
+            assert_eq!(secret.asked_hosts.len(), 0);
+        }
+        let shop = fake(&format!("shpat_{}", &HEX[..32]), &project);
+        assert_eq!(shop.hosts.len(), 0);
+        assert_eq!(shop.asked_hosts[0].host, "one.myshopify.com");
     }
 }

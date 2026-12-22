@@ -51,11 +51,13 @@ impl Target {
         })
     }
 
-    /// Reads the host of an `https://` URL. The port is 443 when the URL has none.
-    pub fn from_https_url(url: &str) -> Option<Self> {
-        let rest = url.trim().strip_prefix("https://")?;
+    /// Reads the host of an `https://` address, or a full host name by itself. The port is 443
+    /// when there is none.
+    pub fn from_address(address: &str) -> Option<Self> {
+        let address = address.trim();
+        let rest = address.strip_prefix("https://").unwrap_or(address);
         let authority = rest.split(['/', '?', '#']).next()?;
-        Self::parse(authority, 443)
+        Self::parse(authority, 443).filter(|target| target.host.contains('.'))
     }
 }
 
@@ -127,9 +129,9 @@ impl HostPattern {
         self.port.is_none_or(|port| port == target.port) && self.matches_name(&target.host)
     }
 
-    /// Whether the pattern names exactly this host, without a wildcard.
-    pub fn names(&self, target: &Target) -> bool {
-        !self.subdomains && self.covers(target)
+    /// Whether the pattern names exactly this host, on any port, without a wildcard.
+    pub fn names(&self, host: &str) -> bool {
+        !self.subdomains && self.name == host
     }
 }
 
@@ -187,8 +189,8 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_host_of_a_url() {
-        let read = |url| Target::from_https_url(url).map(|target| target.to_string());
+    fn reads_the_host_of_an_address() {
+        let read = |text| Target::from_address(text).map(|target| target.to_string());
         assert_eq!(
             read("https://ab.supabase.co/x"),
             Some("ab.supabase.co".to_owned())
@@ -197,7 +199,13 @@ mod tests {
             read("https://ab.test:8443?x"),
             Some("ab.test:8443".to_owned())
         );
+        assert_eq!(
+            read("shop.myshopify.com"),
+            Some("shop.myshopify.com".to_owned())
+        );
         assert_eq!(read("http://ab.supabase.co"), None);
+        assert_eq!(read("shop"), None);
+        assert_eq!(read("*.myshopify.com"), None);
         assert_eq!(read("https://user:pw@evil.test"), None);
     }
 

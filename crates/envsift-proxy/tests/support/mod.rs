@@ -259,10 +259,20 @@ impl Lab {
     }
 
     pub fn with(places: Places, allow_hosts: Option<Vec<String>>, trusted: bool) -> Self {
+        let change = |secret: &mut FakeSecret, _| secret.places = places;
+        Self::changed(change, allow_hosts, trusted)
+    }
+
+    /// With a key for [`HOST`] that `change` can adjust. It also gets the server's address.
+    pub fn changed(
+        change: impl FnOnce(&mut FakeSecret, SocketAddr),
+        allow_hosts: Option<Vec<String>>,
+        trusted: bool,
+    ) -> Self {
         let server = Server::start();
         let real = format!("sk_live_{}/{}+==", "aB3dE6gH9jK2mN5p", "Q8sT1vW4yZ7bC0eF");
         let mut secret = FakeSecret::new("PROVIDER_KEY", &real, vec![HOST.to_owned()]).unwrap();
-        secret.places = places;
+        change(&mut secret, server.address);
         let fake = secret.fake.clone();
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
