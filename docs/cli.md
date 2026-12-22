@@ -108,10 +108,10 @@ with pydantic settings, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell, Doc
 files, GitHub Actions workflows and actions, `wrangler.toml`, `wrangler.jsonc`, `fly.toml`,
 Kubernetes manifests, `netlify.toml` and `vercel.json`. Names in comments do not count, nor do
 variables that a shell script sets itself. In JS/TS a name with a public prefix such as
-`NEXT_PUBLIC_` always runs on the client. The walk respects `.gitignore` and skips
-dependency and build folders. Each variable is shown with where it runs (client, server, build,
-config), its number of uses and where it is first seen. In terminals with link support a click on
-a location opens the file.
+`NEXT_PUBLIC_` always runs on the client. Dependency and build folders are skipped, and so are
+files that `.gitignore` names, unless git tracks them. Each variable is shown with where it runs
+(client, server, build, config), its number of uses and where it is first seen. In terminals with
+link support a click on a location opens the file.
 
 | Flag        | Effect                                                    |
 | ----------- | --------------------------------------------------------- |
