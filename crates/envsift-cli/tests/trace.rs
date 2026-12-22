@@ -96,11 +96,13 @@ fn injects_the_hooks_into_the_command() {
     assert!(trace_file.is_file());
 
     let node_options = &env["NODE_OPTIONS"];
-    let expected = "--max-old-space-size=64 --import file://";
-    assert!(node_options.starts_with(expected), "{node_options}");
-    let hook = "/envsift-trace.mjs?";
-    assert!(node_options.contains(hook), "{node_options}");
-    assert!(!node_options.contains('&'), "{node_options}");
+    // `--require` is taken by every Node.js from 16 on; `--import` is not.
+    let expected = "--max-old-space-size=64 --require=";
+    let stub = node_options.strip_prefix(expected);
+    let stub = stub.unwrap_or_else(|| panic!("{node_options}"));
+    let script = fs::read_to_string(stub.trim_matches('"')).unwrap();
+    assert!(script.contains("envsift-trace.cjs"), "{script}");
+    assert!(script.contains("trace.jsonl"), "{script}");
 
     let python_path: Vec<PathBuf> = std::env::split_paths(&env["PYTHONPATH"]).collect();
     assert_eq!(python_path.len(), 2, "{python_path:?}");
@@ -137,7 +139,7 @@ fn fails_when_the_command_is_missing() {
         .assert()
         .code(3)
         .stderr(predicate::str::contains(
-            "could not run `envsift-no-such-command`",
+            "command not found: envsift-no-such-command",
         ));
 }
 
@@ -232,6 +234,47 @@ fn keeps_json_apart_from_the_commands_output() {
     assert_eq!(summary["exitCode"], 0);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("from-the-app"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hides_secrets_in_the_commands_output() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let value = ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_");
+    let env_file = format!("STRIPE_SECRET_KEY={value}\n");
+    fs::write(project.path().join(".env"), env_file).unwrap();
+    let script = "cat .env; cat .env >&2";
+
+    let output = envsift(&home, project.path())
+        .args(["trace", "--quiet", "--", "sh", "-c", script])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let shown = "STRIPE_SECRET_KEY=[STRIPE_SECRET_KEY]\n";
+    assert_eq!(String::from_utf8_lossy(&output.stdout), shown);
+    // Elsewhere than on Linux, a warning about native tracing comes first.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.ends_with(shown), "{stderr}");
+
+    // With `--json`, the command's output goes to standard error, hidden too.
+    let output = envsift(&home, project.path())
+        .args(["trace", "--json", "--", "sh", "-c", script])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("[STRIPE_SECRET_KEY]"), "{stderr}");
+    assert!(!stderr.contains(&value), "{stderr}");
+
+    // Raw output is for a person at a terminal.
+    envsift(&home, project.path())
+        .args(["trace", "--raw", "--", "sh", "-c", "touch ran"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("a person has to do this"));
+    assert!(!project.path().join("ran").exists());
 }
 
 #[cfg(unix)]

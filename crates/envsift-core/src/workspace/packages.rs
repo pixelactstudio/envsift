@@ -137,7 +137,8 @@ pub(super) fn read(root: &Path, files: &Files, env_files: &[EnvFile]) -> Vec<App
                 framework: frameworks
                     .iter()
                     .copied()
-                    .find(|framework| !framework.load_order.is_empty()),
+                    .find(|framework| !framework.load_order.is_empty())
+                    .or_else(|| frameworks.first().copied()),
                 is_app: package.is_app,
                 uses: used_packages(package, &by_name),
                 env_files: Vec::new(),

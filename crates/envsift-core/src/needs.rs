@@ -14,9 +14,7 @@ use ignore::WalkBuilder;
 use regex::{Match, Regex};
 use serde::Serialize;
 
-use crate::scanner::{
-    Language, MAX_FILE_BYTES, SKIP_DIRS, ScanError, ScanOptions, relative_path, scan,
-};
+use crate::scanner::{Language, MAX_FILE_BYTES, SKIP_DIRS, Usage, relative_path};
 use crate::schema::constant_regex;
 
 /// Folders with code that does not run when the app starts.
@@ -61,18 +59,19 @@ pub struct Need {
     pub line: usize,
 }
 
-/// Evidence for `names` in the code under `root`, without the folders in `skipped`. A variable
-/// that one file requires and another calls optional is required.
+/// Evidence for `names` in the code under `root`, without the folders in `skipped`. `usages` are
+/// those of a scan of `root`. A variable that one file requires and another calls optional is
+/// required.
 pub fn find(
     root: &Path,
+    usages: &[Usage],
     names: &BTreeSet<String>,
     skipped: &[PathBuf],
-) -> Result<BTreeMap<String, Need>, ScanError> {
-    let mut files: BTreeSet<String> = scan(root, &ScanOptions::default())?
-        .usages
-        .into_iter()
+) -> BTreeMap<String, Need> {
+    let mut files: BTreeSet<String> = usages
+        .iter()
         .filter(|usage| names.contains(&usage.variable))
-        .map(|usage| usage.file)
+        .map(|usage| usage.file.clone())
         .collect();
     files.extend(settings_files(root));
 
@@ -92,7 +91,7 @@ pub fn find(
             }
         }
     }
-    Ok(needs)
+    needs
 }
 
 /// Evidence for `names` in one file. `path` decides the language.
@@ -493,6 +492,7 @@ fn settings_class(text: &str, at: usize) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scanner::{ScanOptions, scan};
 
     fn names(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
@@ -739,7 +739,8 @@ export const env = createEnv({
         write("packages/api/env.ts", optional);
 
         let wanted = names(&["WEB_KEY", "TEST_KEY", "SCRIPT_KEY", "DEP_KEY", "DB_URL"]);
-        let needs = find(root, &wanted, &[]).unwrap();
+        let usages = scan(root, &ScanOptions::default()).unwrap().usages;
+        let needs = find(root, &usages, &wanted, &[]);
         let found: Vec<(&str, &str, bool)> = needs
             .values()
             .map(|need| (need.variable.as_str(), need.file.as_str(), need.required))

@@ -485,9 +485,8 @@ fn read_code(
     let _spinner = Spinner::start(ctx.output, "Reading what the code needs");
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for folder in &job.code {
-        let found = needs::find(folder, &open, &job.skipped);
-        let found = found.map_err(|error| unreadable(&error))?;
-        for (name, mut need) in found {
+        let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
+        for (name, mut need) in needs::find(folder, &report.usages, &open, &job.skipped) {
             need.file = relative(&job.base, &folder.join(&need.file));
             let known = needs.get(&name);
             if known.is_none_or(|known| need.required && !known.required) {

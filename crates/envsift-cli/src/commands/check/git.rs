@@ -2,8 +2,14 @@
 //!
 //! Paths are relative to the project root (`-C`), which may be a folder inside the repository.
 
+use std::fmt::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
+
+use envsift_core::envfiles::is_env_file_name;
+use envsift_core::scanner::Language;
 
 use crate::config::process_env;
 use crate::error::CliError;
@@ -120,7 +126,8 @@ fn default_base(root: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Files changed since `base` (committed, staged, unstaged and untracked), relative to `root`.
+/// Files that differ from `base` (committed, staged, unstaged and untracked), relative to `root`.
+/// Files that are gone are in the list too, and a renamed file is there with both names.
 pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
     let diff = git(
         root,
@@ -128,7 +135,7 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
             "diff",
             "--relative",
             "--name-only",
-            "--diff-filter=ACMR",
+            "--no-renames",
             "-z",
             base,
         ],
@@ -147,9 +154,83 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>, CliError> {
     Ok(files)
 }
 
-/// A file's text at `base`, or `None` when it did not exist.
-pub fn show(root: &Path, base: &str, path: &str) -> Option<String> {
-    let spec = format!("{base}:./{path}");
-    let bytes = git(root, &["show", spec.as_str()])?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+/// The text of `files` at `base`, for code and env files that existed then.
+pub fn contents(
+    root: &Path,
+    base: &str,
+    files: &[String],
+) -> Result<Vec<(String, String)>, CliError> {
+    let is_wanted = |file: &&String| {
+        let name = file.rsplit('/').next().unwrap_or(file);
+        (Language::detect(file).is_some() || is_env_file_name(name)) && !file.contains('\n')
+    };
+    let files: Vec<&String> = files.iter().filter(is_wanted).collect();
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| CliError::io("could not run git", error))?;
+    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let mut request = String::new();
+    for file in &files {
+        let _ = writeln!(request, "{base}:./{file}");
+    }
+    let mut output = Vec::new();
+    // git answers while it still reads, so both ends have to move at the same time.
+    let read = thread::scope(|scope| {
+        scope.spawn(|| {
+            if let Some(mut stdin) = stdin {
+                // When git stops early, the missing answers say so.
+                let _written = stdin.write_all(request.as_bytes());
+            }
+        });
+        stdout.map_or(Ok(0), |mut stdout| stdout.read_to_end(&mut output))
+    });
+    let _status = child.wait();
+    read.map_err(|error| CliError::io("could not read from git", error))?;
+    Ok(answers(&files, &output))
+}
+
+/// Reads what `git cat-file --batch` prints for `files`: `<hash> <type> <size>`, the content and a
+/// line break, or a line that ends in `missing`.
+fn answers(files: &[&String], output: &[u8]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut rest = output;
+    for file in files {
+        let Some(end) = rest.iter().position(|byte| *byte == b'\n') else {
+            break;
+        };
+        let header = String::from_utf8_lossy(&rest[..end]).into_owned();
+        rest = &rest[end + 1..];
+        let size = header.rsplit(' ').next().and_then(|size| size.parse().ok());
+        let Some(content) = size.and_then(|size: usize| rest.get(..size)) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(content).into_owned();
+        found.push(((*file).clone(), text));
+        rest = rest.get(content.len() + 1..).unwrap_or_default();
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_answers_of_git() {
+        let files = ["a.ts", "gone.ts", "empty.ts", "b.ts"].map(str::to_owned);
+        let output = b"1f blob 5\none\n2\nbase:./gone.ts missing\n2f blob 0\n\n3f blob 3\ntwo\n";
+        let answers = answers(&files.iter().collect::<Vec<_>>(), output);
+        let expected = [("a.ts", "one\n2"), ("empty.ts", ""), ("b.ts", "two")];
+        let expected = expected.map(|(file, text)| (file.to_owned(), text.to_owned()));
+        assert_eq!(answers, expected);
+    }
 }
