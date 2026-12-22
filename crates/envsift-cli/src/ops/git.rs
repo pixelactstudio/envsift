@@ -112,6 +112,8 @@ impl Git {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command
+            // A command that the config of the repository names, which must not run here.
+            .args(["-c", "core.fsmonitor=false"])
             .arg("-C")
             .arg(&self.dir)
             .args(args)

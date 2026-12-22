@@ -112,6 +112,8 @@ impl Checklist {
 /// Adds the state file to `.gitignore` unless git already ignores it.
 fn ensure_ignored(root: &Path) -> Result<(), CliError> {
     let ignored = Command::new("git")
+        // A command that the config of the repository names, which must not run here.
+        .args(["-c", "core.fsmonitor=false"])
         .arg("-C")
         .arg(root)
         .args(["check-ignore", "-q", "--no-index", "--", STATE_PATH])
