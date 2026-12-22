@@ -106,6 +106,9 @@ it("keeps only privacy-safe manual, route, and navigation properties", async () 
         $browser: "Chrome",
         editor_state: "SECRET=value",
         $raw_user_agent: "test-user-agent",
+        $process_person_profile: false,
+        $referrer: "$direct",
+        $timezone: "Europe/Berlin",
       },
     })
   ).toEqual({
@@ -116,6 +119,9 @@ it("keeps only privacy-safe manual, route, and navigation properties", async () 
       $cookieless_mode: true,
       // PostHog drops cookieless events that arrive without it.
       $raw_user_agent: "test-user-agent",
+      // Without it PostHog creates a person profile.
+      $process_person_profile: false,
+      $referrer: "$direct",
       $session_id: "session-id",
       $current_url: "https://envsift.damnlabs.com/format",
       $pathname: "/format",
@@ -237,4 +243,144 @@ it("retries after the analytics chunk fails to load", async () => {
     })
   )
   expect(imports).toBe(2)
+})
+
+const SITE = "https://envsift.damnlabs.com"
+const PAYLOAD = "payload-marker"
+const POINT = { x: 1, y: 2, target_fixed: false, type: "click" }
+
+type Sent = {
+  event: string
+  properties: Record<string, unknown>
+  $set?: unknown
+  $set_once?: unknown
+}
+
+/** PostHog's own events for a page, as posthog-js 1.404.0 builds them. */
+function automaticEvents(address: string): Sent[] {
+  const path = address.slice(SITE.length)
+  const base = {
+    token: "phc_test",
+    distinct_id: "$posthog_cookieless",
+    $cookieless_mode: true,
+    $process_person_profile: false,
+    $raw_user_agent: "test-user-agent",
+    $current_url: address,
+    $host: "envsift.damnlabs.com",
+    $pathname: new URL(address).pathname,
+    $referrer: address,
+    $referring_domain: "envsift.damnlabs.com",
+    $viewport_width: 1280,
+    $viewport_height: 800,
+    // Fields that hold, or could hold, the address.
+    $session_entry_url: address,
+    $session_entry_referrer: address,
+    $initial_current_url: address,
+    $geoip_city_name: PAYLOAD,
+    title: address,
+    utm_source: PAYLOAD,
+    ph_keyword: PAYLOAD,
+    added_by_a_later_version: address,
+  }
+  const person = { $initial_current_url: address, $initial_referrer: address }
+  const vital = (name: string) => ({
+    name,
+    value: 1.5,
+    delta: 1.5,
+    rating: "good",
+    id: "v4-1",
+    navigationType: "navigate",
+    timestamp: 1,
+    $current_url: address,
+    entries: [{ name: address, url: address }],
+    attribution: { url: address },
+  })
+
+  return [
+    {
+      event: "$pageview",
+      properties: {
+        ...base,
+        $prev_pageview_pathname: path,
+        $prev_pageview_max_scroll: 100,
+      },
+      $set_once: person,
+    },
+    {
+      event: "$pageleave",
+      properties: { ...base, $prev_pageview_pathname: path },
+      $set: person,
+    },
+    {
+      event: "$web_vitals",
+      properties: {
+        ...base,
+        $web_vitals_LCP_event: vital("LCP"),
+        $web_vitals_LCP_value: 1.5,
+        $web_vitals_CLS_event: vital("CLS"),
+        $web_vitals_CLS_value: 1.5,
+      },
+    },
+    {
+      event: "$$heatmap",
+      properties: {
+        ...base,
+        $heatmap_data: {
+          [address]: [{ ...POINT, href: address }],
+          [`${address}-again`]: [POINT],
+        },
+      },
+    },
+  ]
+}
+
+async function send(events: Sent[]) {
+  const { POSTHOG_OPTIONS } = await import("./analytics")
+  const beforeSend = (POSTHOG_OPTIONS as Record<string, unknown>)
+    .before_send as (event: Sent) => Sent | null
+  return events.map((event) => beforeSend(event))
+}
+
+it.each([
+  `${SITE}/o#v1.${PAYLOAD}`,
+  `${SITE}/report#data=${PAYLOAD}`,
+  `${SITE}/request#r1.${PAYLOAD}`,
+  `${SITE}/format?env=${PAYLOAD}`,
+])("sends nothing after the path of %s", async (address) => {
+  const sent = await send(automaticEvents(address))
+
+  expect(sent).not.toContain(null)
+  expect(JSON.stringify(sent)).not.toContain(PAYLOAD)
+})
+
+it("keeps what page, speed and heatmap reports read", async () => {
+  const [pageview, , vitals, heatmap] = await send(
+    automaticEvents(`${SITE}/o#v1.${PAYLOAD}`)
+  )
+
+  expect(pageview?.properties).toMatchObject({
+    $current_url: `${SITE}/o`,
+    $referrer: `${SITE}/o`,
+    $process_person_profile: false,
+    $prev_pageview_pathname: "/o",
+    $prev_pageview_max_scroll: 100,
+    $viewport_width: 1280,
+    route: "/o",
+    tool: "open",
+  })
+  expect(vitals?.properties.$web_vitals_LCP_value).toBe(1.5)
+  expect(vitals?.properties.$web_vitals_LCP_event).toEqual({
+    name: "LCP",
+    value: 1.5,
+    delta: 1.5,
+    rating: "good",
+    id: "v4-1",
+    navigationType: "navigate",
+    timestamp: 1,
+    $current_url: `${SITE}/o`,
+  })
+  // Both addresses are the same page, so their points are filed together.
+  expect(heatmap?.properties.$heatmap_data).toEqual({
+    [`${SITE}/o`]: [POINT, POINT],
+  })
 })

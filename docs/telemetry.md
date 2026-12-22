@@ -85,9 +85,9 @@ The site loads PostHog only when the build has a project key, and runs it with:
   dead-click and rage-click capture all off.
 - `respect_dnt: true`: browsers that send Do Not Track send nothing.
 - GeoIP enrichment disabled.
-- URLs reduced to origin and path: query strings are removed from `$current_url` and
-  `$referrer`, and `#` fragments (where `/o` links keep their encrypted payload) are never
-  captured.
+- Addresses reduced to origin and path wherever they appear, including web vital measurements
+  and heatmap data: no query string and no `#` fragment (where `/o` links keep their encrypted
+  payload).
 - Text masking on, copied text never captured.
 
 The only thing EnvSift itself stores in your browser is the selected theme.
@@ -124,8 +124,10 @@ Buckets: counts are `0`, `1`, `2-10`, `11-50`, `51-100`, `101+` for variables an
 `file_read_failed`, `copy_failed`, `lookup_failed`, `encrypt_failed`, `decrypt_failed` and
 `invalid_link`.
 
-PostHog's automatic events are kept: `$pageview`, `$pageleave`, `$web_vitals` and heatmap
-coordinates (`$$heatmap`). Clicks are captured only on links and buttons explicitly marked with
+PostHog's automatic events are kept, each with its own list: `$pageview` and `$pageleave` (the
+previous page's path, time on it and scroll depth), `$web_vitals` (name, value and rating of
+each measurement, not the browser's performance entries) and heatmap coordinates
+(`$$heatmap`). Clicks are captured only on links and buttons explicitly marked with
 `data-ph-capture`, with the properties `action`, `destination`, `location` and `tool`.
 
 Every kept event also carries the route, the kind of page (home, tool, guide, ...) and these
