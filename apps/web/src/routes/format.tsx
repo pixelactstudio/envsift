@@ -23,7 +23,7 @@ export const Route = createFileRoute("/format")({
 function FormatPage() {
   const [source, setSource] = useState("")
   const [quotes, setQuotes] = useState<EnvQuoteMode>("smart")
-  const [sort, setSort] = useState(true)
+  const [sort, setSort] = useState(false)
   const [keepComments, setKeepComments] = useState(true)
   const result = useMemo(
     () => formatEnvFile(source, quotes, sort, keepComments),
@@ -134,7 +134,7 @@ function FormatPage() {
           description={
             keepComments
               ? sort
-                ? "Comments are kept above the sorted assignments."
+                ? "Each comment moves with the variable below it."
                 : "Comments stay in their original positions."
               : "Only normalized assignments are included."
           }

@@ -13,7 +13,7 @@ import {
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useToolCompletion } from "@/lib/analytics"
 import { mergeEnvs, parseEnv } from "@envsift/core"
-import type { MergeResolution, MergeWinner } from "@envsift/core"
+import type { MergeLayout, MergeResolution, MergeWinner } from "@envsift/core"
 import { seoHead } from "@/lib/seo"
 import { cn } from "@/lib/utils"
 
@@ -21,7 +21,7 @@ export const Route = createFileRoute("/merge")({
   head: () =>
     seoHead(
       "Merge .env Files Online — Clean Duplicate Keys",
-      "Merge two .env files with explicit conflict precedence, duplicate removal, and stable sorting in your browser.",
+      "Merge two .env files in your browser: add new variables to your .env without losing its comments, choose who wins conflicts, or sort the result.",
       "/merge",
       { image: "merge", kind: "tool" }
     ),
@@ -32,12 +32,13 @@ function MergePage() {
   const [left, setLeft] = useState("")
   const [right, setRight] = useState("")
   const [winner, setWinner] = useState<MergeWinner>("right")
+  const [layout, setLayout] = useState<MergeLayout>("left")
   const [resolutions, setResolutions] = useState<
     Partial<Record<string, MergeResolution>>
   >({})
   const result = useMemo(
-    () => mergeEnvs(left, right, winner, resolutions),
-    [left, right, winner, resolutions]
+    () => mergeEnvs(left, right, winner, resolutions, layout),
+    [left, right, winner, resolutions, layout]
   )
   const duplicates = useMemo(
     () =>
@@ -59,7 +60,7 @@ function MergePage() {
     <ToolPage
       tool="merge"
       title="Merge & Clean"
-      description="Combine two ENV files into one sorted result. Duplicate keys are collapsed and your chosen file wins when values conflict."
+      description="Combine two ENV files. Keep File A's comments and order and add what only File B has, or sort the result. You choose who wins when values conflict."
     >
       <div className="mb-4 flex flex-wrap items-center gap-3 border bg-muted/30 p-3">
         <label htmlFor="merge-priority" className="text-xs font-medium">
@@ -75,6 +76,19 @@ function MergePage() {
           <NativeSelectOption value="manual">
             Choose each conflict
           </NativeSelectOption>
+        </NativeSelect>
+        <label htmlFor="merge-layout" className="text-xs font-medium">
+          Result
+        </label>
+        <NativeSelect
+          id="merge-layout"
+          value={layout}
+          onChange={(event) => setLayout(event.target.value as typeof layout)}
+        >
+          <NativeSelectOption value="left">
+            File A&apos;s layout
+          </NativeSelectOption>
+          <NativeSelectOption value="sorted">Sorted keys</NativeSelectOption>
         </NativeSelect>
         <Badge variant="outline">
           {result.total} final variable{result.total === 1 ? "" : "s"}
@@ -176,7 +190,11 @@ function MergePage() {
           tool="merge"
           id="merge-output"
           label="Merged ENV"
-          description="Keys are sorted alphabetically for a stable, reviewable result."
+          description={
+            layout === "left"
+              ? "File A with the chosen values, then what only File B has."
+              : "Keys sorted alphabetically, without comments."
+          }
           value={result.output}
           filename=".env.merged"
           error={

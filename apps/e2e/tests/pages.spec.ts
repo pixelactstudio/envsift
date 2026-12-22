@@ -33,7 +33,6 @@ const PAGES = [
   "/",
   "/compare",
   "/example",
-  "/validator",
   "/merge",
   "/format",
   "/convert",
@@ -43,6 +42,7 @@ const PAGES = [
   "/request",
   "/o",
   "/report",
+  "/agents",
   "/cli",
   "/guides",
   "/guides/compare-env-and-env-example",
@@ -251,7 +251,7 @@ for (const { device, viewport, touch } of DEVICES) {
 test.describe("light theme", () => {
   test.use({ viewport: { width: 1280, height: 800 } })
 
-  for (const path of ["/", "/compare", "/send", "/cli"]) {
+  for (const path of ["/", "/agents", "/compare", "/send", "/cli"]) {
     test(`${path} in light`, async ({ page }) => {
       await page.addInitScript(() =>
         window.localStorage.setItem("envsift-theme", "light")
