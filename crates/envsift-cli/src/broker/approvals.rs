@@ -18,8 +18,10 @@ use envsift_core::time::{iso_from_unix, now_unix};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::agreed::{Agreed, Destination};
 use super::audit::{self, Entry};
 use super::caller::Person;
+use super::display::names;
 use super::grants::{Grants, MAX_MINUTES, unix_from_iso};
 use super::seal::Seal;
 use crate::error::CliError;
@@ -61,8 +63,18 @@ pub struct Question {
     pub variables: usize,
     /// Names of the live keys among them.
     pub live_keys: Vec<String>,
-    /// Environments that need a grant to run this without asking.
+    /// Environments that need a grant to run this without asking. Empty when the command has run,
+    /// and the question is only about `destinations`.
     pub grants: Vec<String>,
+    /// Names of the keys that it gets fakes for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fake: Vec<String>,
+    /// Names of the secrets that it gets as they are, although it gets fakes where that works.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub real: Vec<String>,
+    /// Where real keys may go from now on, when the person agrees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub destinations: Vec<Destination>,
 }
 
 impl Question {
@@ -81,12 +93,36 @@ impl Question {
         reasons
     }
 
+    /// Whether the command has run, and wants to know where it may send keys next time.
+    pub fn is_about_hosts(&self) -> bool {
+        self.grants.is_empty()
+    }
+
     /// The question in words, without the possible answers.
     pub fn text(&self) -> String {
+        let hosts = self.destinations.iter().map(Destination::text);
+        if self.is_about_hosts() {
+            let hosts: Vec<String> = hosts.collect();
+            return format!(
+                "{} ran this:\n\n  {}\n\nin {}\n\nIt wants to {}.",
+                capitalized(&self.caller),
+                self.command,
+                self.folder,
+                hosts.join(",\nand to "),
+            );
+        }
+        let mut lines = self.reasons();
+        if !self.fake.is_empty() {
+            lines.push(format!("fake keys: {}", names(&self.fake)));
+        }
+        if !self.real.is_empty() {
+            lines.push(format!("real values: {}", names(&self.real)));
+        }
+        lines.extend(hosts.map(|host| format!("from now on it may {host}")));
         let mut notes = String::new();
-        for reason in self.reasons() {
+        for line in lines {
             notes.push('\n');
-            notes.push_str(&capitalized(&reason));
+            notes.push_str(&capitalized(&line));
         }
         let plural = if self.variables == 1 { "" } else { "s" };
         format!(
@@ -233,6 +269,11 @@ impl Approvals {
             for env in &request.question.grants {
                 grants.grant(person, env, minutes, now)?;
             }
+        }
+        let destinations = &request.question.destinations;
+        if decision != Decision::Deny && !destinations.is_empty() {
+            let agreed = Agreed::for_base(&self.state, &request.question.project);
+            agreed.add(person, destinations)?;
         }
         request.answer = Some(match decision {
             Decision::Deny => Answer::Denied,
@@ -435,6 +476,9 @@ mod tests {
             variables: 12,
             live_keys: vec!["STRIPE_SECRET_KEY".into()],
             grants: vec!["production".into()],
+            fake: Vec::new(),
+            real: Vec::new(),
+            destinations: Vec::new(),
         }
     }
 

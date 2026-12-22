@@ -8,23 +8,29 @@
 //! - [`caller`]: whether a person, an agent or something else started envsift, and
 //!   [`unattended`]: whether anybody is there to ask.
 //! - [`grants`] and [`approvals`]: permissions a person gives, for some minutes or for one run.
+//! - [`fakes`]: fake keys, and the proxy that puts the real ones into requests to their hosts;
+//!   [`agreed`]: the hosts that a person had to confirm for that.
 //! - [`seal`]: the format of those records.
+//! - [`pause`]: a switch that stops all of this for agents.
 //! - [`process`]: child processes whose output goes through the scrubber.
 //! - [`lock`]: keeps an agent away from every value at the level of the operating system.
 //! - [`audit`]: the JSONL log of agent runs (names only), and [`display`] for command lines.
 //! - [`mcp`]: the MCP server behind `envsift mcp`.
 //! - [`setup`], [`json`] and [`diff`]: the files `envsift agent init` writes, and their preview.
 
+pub mod agreed;
 pub mod approvals;
 pub mod audit;
 pub mod caller;
 pub mod diff;
 pub mod display;
+pub mod fakes;
 pub mod gate;
 pub mod grants;
 pub mod json;
 pub mod lock;
 pub mod mcp;
+pub mod pause;
 pub mod policy;
 pub mod process;
 pub mod seal;

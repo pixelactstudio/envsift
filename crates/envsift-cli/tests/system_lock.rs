@@ -499,6 +499,7 @@ fn commands_get_values_through_the_broker() {
         log.contains("\"sh\"") && !log.contains("ENVSIFT_INSIDE_"),
         "{log}"
     );
+    assert!(log.contains("\"locked\":true"), "{log}");
 }
 
 #[test]

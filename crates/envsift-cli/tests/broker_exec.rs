@@ -291,3 +291,71 @@ fn agent_log_lists_runs() {
     let (text, _) = run_expecting(project.envsift().args(["agent", "log"]), 0);
     assert!(text.contains("echo login --password [hidden]"), "{text}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_variable_can_be_for_some_commands_only() {
+    let project = Project::empty();
+    let token = secret("token", 40);
+    project.write(".env", &format!("API_TOKEN={token}\nPORT=3000\n"));
+    project.write("print.sh", "echo \"$PORT:$API_TOKEN\"\n");
+    project.write(
+        ".envsift/agent.toml",
+        "[variables.\"API_*\"]\ncommands = [\"sh print.sh\"]\n",
+    );
+    // A rule that takes something away needs nobody.
+    let (stdout, _) = run_expecting(project.agent().args(["exec", "--", "sh", "print.sh"]), 0);
+    assert_eq!(stdout, "3000:[API_TOKEN]\n");
+    let others = [
+        &["sh", "./print.sh"][..],
+        &["sh", "-c", "sh print.sh"],
+        &["env", "sh", "print.sh"],
+    ];
+    for other in others {
+        let mut agent = project.agent();
+        let (stdout, stderr) = run_expecting(agent.args(["exec", "--"]).args(other), 0);
+        assert_eq!(stdout, "3000:\n", "{other:?}");
+        assert!(stderr.contains("Left out: API_TOKEN."), "{stderr}");
+        assert_eq!(
+            last_audit_entry(&project)["variables"],
+            serde_json::json!(["PORT"])
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_person_can_pause_all_agents() {
+    let project = Project::empty();
+    project.write(".env", "GREETING=hello\n");
+    let print = ["exec", "--", "sh", "-c", "echo $GREETING"];
+    for mut command in [project.envsift(), project.agent()] {
+        run_expecting(command.args(["agent", "pause"]), 3);
+    }
+    let (code, shown) = project.in_terminal(&["agent", "pause"], "");
+    assert_eq!(code, Some(0), "{shown}");
+
+    for mut command in [project.envsift(), project.agent()] {
+        let (stdout, stderr) = run_expecting(command.args(print), 3);
+        assert_eq!(stdout, "");
+        assert!(stderr.contains("a person has paused all agents"), "{stderr}");
+    }
+    let entry = last_audit_entry(&project);
+    assert_eq!(entry["outcome"], "denied");
+    assert_eq!(entry["caller"], "Claude Code");
+    let call = ("env_describe", serde_json::json!({}));
+    let (results, _) = project.mcp(&[call]);
+    assert_eq!(results[0]["isError"], true, "{results:?}");
+    // The person goes on working.
+    let (code, shown) = project.in_terminal(&print, "");
+    assert_eq!(code, Some(0), "{shown}");
+
+    run_expecting(project.agent().args(["agent", "resume"]), 3);
+    let (_, shown) = project.in_terminal(&["agent", "resume"], "n\n");
+    assert!(shown.contains("Agents stay paused."), "{shown}");
+    run_expecting(project.agent().args(print), 3);
+    let (_, shown) = project.in_terminal(&["agent", "resume"], "y\n");
+    assert!(shown.contains("Agents can work again."), "{shown}");
+    let (stdout, _) = run_expecting(project.agent().args(print), 0);
+    assert_eq!(stdout, "hello\n");
+}

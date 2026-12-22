@@ -18,11 +18,14 @@ use serde_json::Value;
 
 use super::lock;
 use super::unattended::{Place, is_unattended};
+use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::failed;
 
 /// Set for every command that runs with values from the broker.
 pub const BROKER_ENV: &str = "ENVSIFT_BROKER";
+/// Its value when the command has fake keys.
+pub const FAKE_KEYS: &str = "fake-keys";
 
 /// Variables that agents set for the commands they run, and the agent's name.
 const AGENT_VARIABLES: &[(&str, &str)] = &[
@@ -112,6 +115,16 @@ impl Caller {
             Self::Broker => "a command started by envsift",
             Self::Unattended => "an unattended job",
             Self::Unknown => "an unknown program",
+        }
+    }
+
+    /// Whether its commands get fake keys without anybody asking for that.
+    pub fn gets_fake_keys(&self) -> bool {
+        match self {
+            Self::Agent(_) => true,
+            // The command around this one has fakes. This is not a way to the real ones.
+            Self::Broker => process_env(BROKER_ENV).as_deref() == Some(FAKE_KEYS),
+            Self::Person | Self::Unattended | Self::Unknown => false,
         }
     }
 }

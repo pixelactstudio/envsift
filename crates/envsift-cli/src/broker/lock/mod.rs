@@ -43,6 +43,8 @@ mod terminal;
 #[cfg(not(target_os = "linux"))]
 mod unavailable;
 
+use std::collections::BTreeMap;
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
@@ -85,6 +87,23 @@ impl Launch {
         } else {
             self.command.env(name, value);
         }
+    }
+
+    /// Every variable the command would get, by the name it knows. Leaves out what is not text.
+    pub fn variables(&self) -> BTreeMap<String, String> {
+        let inherited = (!self.is_locked).then(env::vars_os).into_iter().flatten();
+        let set = self.command.get_envs();
+        let set = set.filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())));
+        inherited
+            .chain(set)
+            .filter_map(|(name, value)| {
+                let mut name = name.into_string().ok()?;
+                if self.is_locked {
+                    name = name.strip_prefix(INSIDE_VARIABLE)?.to_owned();
+                }
+                Some((name, value.into_string().ok()?))
+            })
+            .collect()
     }
 }
 

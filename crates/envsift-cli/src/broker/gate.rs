@@ -3,6 +3,8 @@
 //! [`release`] applies the policy, asks a person when needed, loads the values and builds the
 //! scrubber for the output. [`Release::finish`] writes the log entry.
 //!
+//! Commands of agents get fake keys where that works (see [`super::fakes`]).
+//!
 //! Approval is needed for environments whose rule is `grant` and for live keys in any
 //! environment. It comes from an active grant, from the person at this terminal, from the
 //! question the MCP client shows, or from the approval queue.
@@ -17,17 +19,21 @@ use envsift_core::shape::KeyMode;
 use envsift_core::time::now_unix;
 use sha2::{Digest, Sha256};
 
+use super::agreed::{Agreed, Destination};
 use super::approvals::{Answer, Approvals, Question};
 use super::audit::{self, Approval, Entry, Outcome};
 use super::caller::{BROKER_ENV, Caller, Person, refuse_agents};
-use super::display::{command_line, printable, shorten};
+use super::display::{command_line, names, printable, shorten};
+use super::fakes::Fakes;
 use super::grants::Grants;
-use super::lock::Launch;
+use super::lock::{self, Launch};
+use super::pause;
 use super::policy::{self, Allow, Policy};
 use super::unattended;
 use super::values::{self, EnvValues, Variable};
 use super::{hex, project_base};
 use crate::commands::Context;
+use crate::commands::trace::cache_dir;
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::failed;
@@ -45,6 +51,8 @@ const NOT_A_SERVER: &str = ". The environment says that nobody is here to ask, b
 const MAX_SHOWN: usize = 2000;
 /// Longest reason in an error; it lists the live keys.
 const MAX_REASON: usize = 160;
+/// What the answer to a question about hosts depends on, besides the question.
+const ABOUT_HOSTS: &str = "hosts";
 
 /// A command that wants the values of an environment.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +65,8 @@ pub struct Request<'a> {
     pub argv: &'a [String],
     /// Key for team values.
     pub identity: Option<&'a Path>,
+    /// Whether the command gets fake keys, whoever runs it. Commands of agents always do.
+    pub fake_keys: bool,
 }
 
 /// Asks the person behind an MCP client. `None` when the client cannot ask, or when its answer
@@ -64,29 +74,101 @@ pub struct Request<'a> {
 pub type AskInClient<'a> = &'a mut dyn FnMut(&Question) -> Result<Option<bool>, CliError>;
 
 /// Values that may be used now, and what hides them in the output.
-#[derive(Debug)]
 pub struct Release {
     /// The values. Give them to the command and nothing else.
     pub values: EnvValues,
     /// Hides every secret of the project.
     pub scrubber: Scrubber,
+    /// Variables that the policy keeps from this command.
+    left_out: Vec<String>,
+    fakes: Option<Fakes>,
+    question: Question,
     entry: Entry,
 }
 
 impl Release {
+    /// What the person and the agent should know before the command runs.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if !self.question.fake.is_empty() {
+            let real = if self.question.real.is_empty() {
+                String::new()
+            } else {
+                format!(" Real values: {}.", names(&self.question.real))
+            };
+            notes.push(format!("Fake keys: {}.{real}", names(&self.question.fake)));
+        }
+        if !self.left_out.is_empty() {
+            notes.push(format!(
+                "Left out: {}. The policy gives them to other commands only.",
+                names(&self.left_out)
+            ));
+        }
+        notes
+    }
+
     /// Puts the values into the environment of the command.
-    pub fn apply(&self, launch: &mut Launch) {
+    pub fn apply(&mut self, ctx: &Context, launch: &mut Launch) -> Result<(), CliError> {
         for variable in &self.values.variables {
             launch.env(&variable.name, variable.value.as_str());
         }
-        launch.env(BROKER_ENV, "1");
+        let Some(fakes) = &mut self.fakes else {
+            launch.env(BROKER_ENV, "1");
+            return Ok(());
+        };
+        let cache = cache_dir(&ctx.paths.state, &|name: &str| std::env::var_os(name));
+        fakes.apply(launch, cache.join("proxy"))
     }
 
-    /// Writes the log entry of the finished command.
-    pub fn finish(mut self, ctx: &Context, exit_code: u8, hidden: usize) {
+    /// Writes the log entry of the finished command. Returns what the person and the agent should
+    /// know about its keys.
+    pub fn finish(mut self, ctx: &Context, exit_code: u8, hidden: usize) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(fakes) = self.fakes.take() {
+            let report = fakes.finish(exit_code);
+            notes = report.notes;
+            self.entry.uses = report.uses;
+            if !report.open.is_empty() {
+                notes.push(ask_for_hosts(ctx, self.question, report.open));
+            }
+        }
         self.entry.exit_code = Some(exit_code);
         self.entry.hidden = hidden;
         log(ctx, &self.entry);
+        notes
+    }
+}
+
+/// Puts the hosts that a finished command wanted to use in the queue. Returns what to tell it.
+fn ask_for_hosts(ctx: &Context, question: Question, hosts: Vec<Destination>) -> String {
+    let texts: Vec<String> = hosts.iter().map(Destination::text).collect();
+    let wish = texts.join(" and to ");
+    let question = Question {
+        destinations: hosts,
+        grants: Vec::new(),
+        live_keys: Vec::new(),
+        ..question
+    };
+    let queue = Approvals::new(&ctx.paths.state);
+    // One request for all the commands that need the same.
+    let mut waiting = queue.list_pending().into_iter();
+    let known = waiting.find(|request| {
+        let known = &request.question;
+        known.is_about_hosts()
+            && known.project == question.project
+            && known.destinations == question.destinations
+    });
+    let asked = known.map_or_else(|| queue.ask(question, ABOUT_HOSTS), Ok);
+    match asked {
+        Ok(asked) if queue.wait(&asked, Duration::ZERO) == Some(Answer::Denied) => {
+            format!("A person did not agree to {wish}.")
+        }
+        Ok(asked) => format!(
+            "Nobody has agreed yet to {wish}. A person can do that with `envsift agent approve \
+             {}` in their own terminal. Then run the command again.",
+            asked.id
+        ),
+        Err(error) => format!("Nobody has agreed yet to {wish}. {error}"),
     }
 }
 
@@ -96,53 +178,90 @@ pub fn release(
     request: &Request<'_>,
     ask_in_client: Option<AskInClient<'_>>,
 ) -> Result<Release, CliError> {
+    let caller = Caller::detect(&ctx.paths.state);
     let policy = policy::in_force(ctx)?;
-    if policy.allow(request.env) == Allow::Deny {
+    let refused = pause::check(&caller, &ctx.paths.state)
+        .err()
+        .or_else(|| (policy.allow(request.env) == Allow::Deny).then(|| denied(request.env)));
+    if let Some(error) = refused {
         let scrubber = values::scrub_set(ctx, request.identity, None, &[])?;
-        let entry = new_entry(ctx, request, &scrubber);
-        return Err(refuse(ctx, entry, Outcome::Denied, denied(request.env)));
+        let entry = new_entry(ctx, request, &caller, &scrubber);
+        return Err(refuse(ctx, entry, Outcome::Denied, error));
     }
-    let (loaded, identities) = values::load(ctx, request.env, request.identity)?;
+    let (mut loaded, identities) = values::load(ctx, request.env, request.identity)?;
     let scrubber = values::scrub_set(
         ctx,
         request.identity,
         identities.as_ref(),
         &loaded.variables,
     )?;
-    let mut entry = new_entry(ctx, request, &scrubber);
+    let mut left_out = Vec::new();
+    loaded.variables.retain(|variable| {
+        let is_given = policy.rule(&variable.name).allows_command(request.argv);
+        if !is_given {
+            left_out.push(variable.name.clone());
+        }
+        is_given
+    });
+    let mut entry = new_entry(ctx, request, &caller, &scrubber);
     entry.variables = loaded.names();
 
     let needs = Needs::new(&policy, request.env, &loaded);
     if let Some(what) = &needs.denied {
         return Err(refuse(ctx, entry, Outcome::Denied, denied(what)));
     }
-    if needs.grants.is_empty() {
+    let project = project_base(&ctx.root).to_string_lossy().into_owned();
+    let mut fakes = (request.fake_keys || caller.gets_fake_keys()).then(|| {
+        let agreed = Agreed::for_base(&ctx.paths.state, &project).list();
+        Fakes::plan(&loaded.variables, &policy, &agreed)
+    });
+    let mut question = Question {
+        project,
+        folder: printable(&entry.project),
+        via: request.via.to_owned(),
+        caller: caller.label().to_owned(),
+        env: request.env.to_owned(),
+        command: shorten(&command_line(request.argv, &scrubber), MAX_SHOWN),
+        variables: loaded.variables.len(),
+        live_keys: needs.live_keys,
+        grants: needs.grants,
+        fake: Vec::new(),
+        real: Vec::new(),
+        destinations: Vec::new(),
+    };
+    if let Some(fakes) = &fakes {
+        question.fake = fakes.names();
+        question.real.clone_from(&fakes.real);
+        question.destinations.clone_from(&fakes.open);
+        entry.fake.clone_from(&question.fake);
+    }
+    if question.grants.is_empty() {
         entry.approval = Some(Approval::Policy);
     } else {
-        let caller = Caller::detect(&ctx.paths.state);
-        entry.caller = Some(caller.label().to_owned());
-        let question = Question {
-            project: project_base(&ctx.root).to_string_lossy().into_owned(),
-            folder: printable(&entry.project),
-            via: request.via.to_owned(),
-            caller: caller.label().to_owned(),
-            env: request.env.to_owned(),
-            command: shorten(&command_line(request.argv, &scrubber), MAX_SHOWN),
-            variables: loaded.variables.len(),
-            live_keys: needs.live_keys,
-            grants: needs.grants,
-        };
-        match approve(ctx, request, &caller, question, ask_in_client) {
+        match approve(ctx, request, &caller, &question, ask_in_client) {
             Ok(approval) => entry.approval = Some(approval),
             Err(error) => return Err(refuse(ctx, entry, Outcome::NotGranted, error)),
         }
+    }
+    // Only these two come from somebody who has seen the hosts.
+    let is_seen = matches!(entry.approval, Some(Approval::Person | Approval::Client));
+    if let Some(fakes) = fakes.as_mut().filter(|_| is_seen) {
+        fakes.agree();
     }
     entry.outcome = Outcome::Ran;
     Ok(Release {
         values: loaded,
         scrubber,
+        left_out,
+        fakes,
+        question,
         entry,
     })
+}
+
+/// Refuses everything while a person has paused the agents.
+pub fn refuse_when_paused(ctx: &Context) -> Result<(), CliError> {
+    pause::check(&Caller::detect(&ctx.paths.state), &ctx.paths.state)
 }
 
 /// Refuses an environment that the policy denies, for tools that only describe it.
@@ -155,16 +274,25 @@ pub fn refuse_if_denied(ctx: &Context, env: &str) -> Result<(), CliError> {
 
 /// Writing the values of a protected environment to a plain file is for people.
 pub fn refuse_plain_copy(ctx: &Context, env: &str) -> Result<(), CliError> {
-    if policy::in_force(ctx)?.allow(env) == Allow::Auto {
+    let is_paused = pause::since(&ctx.paths.state).is_some();
+    if !is_paused && policy::in_force(ctx)?.allow(env) == Allow::Auto {
         return Ok(());
     }
     refuse_agents(&format!("write {env} values to a file"))
 }
 
-fn new_entry(ctx: &Context, request: &Request<'_>, scrubber: &Scrubber) -> Entry {
+fn new_entry(
+    ctx: &Context,
+    request: &Request<'_>,
+    caller: &Caller,
+    scrubber: &Scrubber,
+) -> Entry {
     let program = request.argv.first().map_or("", String::as_str);
     let line = command_line(request.argv, scrubber);
-    Entry::new(request.via, &ctx.root, request.env, program, &line)
+    let mut entry = Entry::new(request.via, &ctx.root, request.env, program, &line);
+    entry.caller = Some(caller.label().to_owned());
+    entry.locked = lock::works_for().is_some();
+    entry
 }
 
 fn refuse(ctx: &Context, mut entry: Entry, outcome: Outcome, error: CliError) -> CliError {
@@ -266,7 +394,7 @@ fn approve(
     ctx: &Context,
     request: &Request<'_>,
     caller: &Caller,
-    question: Question,
+    question: &Question,
     ask_in_client: Option<AskInClient<'_>>,
 ) -> Result<Approval, CliError> {
     let grants = Grants::for_project(&ctx.paths.state, &ctx.root);
@@ -282,33 +410,42 @@ fn approve(
         return Ok(Approval::Unattended);
     }
     if let Some(ask) = ask_in_client {
-        match ask(&question)? {
+        match ask(question)? {
             Some(true) => return Ok(Approval::Client),
             Some(false) => return Err(not_approved(&question.env)),
             None => {}
         }
     } else if *caller == Caller::Person {
         let person = Person::at_terminal()?;
-        return ask_here(&person, &grants, &question);
+        return ask_here(ctx, &person, &grants, question);
     }
-    ask_in_queue(ctx, request, caller, question)
+    ask_in_queue(ctx, request, caller, question.clone())
 }
 
-fn ask_here(person: &Person, grants: &Grants, question: &Question) -> Result<Approval, CliError> {
+fn ask_here(
+    ctx: &Context,
+    person: &Person,
+    grants: &Grants,
+    question: &Question,
+) -> Result<Approval, CliError> {
     let answer = person.ask(&format!(
         "{}\n\nRun it? [y] once  [t] yes, for {GRANT_MINUTES} minutes  [N] no:",
         question.text()
     ))?;
     match answer.as_str() {
-        "y" | "yes" => Ok(Approval::Person),
+        "y" | "yes" => {}
         "t" => {
             for env in &question.grants {
                 grants.grant(person, env, GRANT_MINUTES, now_unix())?;
             }
-            Ok(Approval::Person)
         }
-        _ => Err(not_approved(&question.env)),
+        _ => return Err(not_approved(&question.env)),
     }
+    if !question.destinations.is_empty() {
+        let agreed = Agreed::for_base(&ctx.paths.state, &question.project);
+        agreed.add(person, &question.destinations)?;
+    }
+    Ok(Approval::Person)
 }
 
 fn ask_in_queue(
@@ -493,6 +630,7 @@ mod tests {
                 env,
                 argv: &argv,
                 identity: None,
+                fake_keys: false,
             };
             fingerprint(&ctx(root), &request)
         };

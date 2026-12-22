@@ -12,6 +12,8 @@ mod hooks;
 mod print;
 mod versions;
 
+pub(crate) use hooks::cache_dir;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;

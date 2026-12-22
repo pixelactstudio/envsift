@@ -158,6 +158,12 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                 return Err(RpcError::new(INVALID_PARAMS, "arguments must be an object"));
             }
         };
+        // The gate says the same for `run_with_env`, and writes it to the log.
+        if name != "run_with_env" {
+            if let Err(error) = gate::refuse_when_paused(self.ctx) {
+                return Ok(text_result(&error.to_string(), true));
+            }
+        }
         let outcome = match name {
             "env_describe" => self.env_describe(arguments),
             "env_missing" => self.env_missing(arguments),
@@ -247,13 +253,15 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             env: &env,
             argv: &argv,
             identity: None,
+            fake_keys: true,
         };
         let mut ask = |question: &Question| self.approve(question);
-        let release = gate::release(ctx, &request, Some(&mut ask))?;
+        let mut release = gate::release(ctx, &request, Some(&mut ask))?;
+        let mut notes = release.notes();
 
         let program = &argv[0];
         let mut launch = lock::launch(program, &argv[1..], &ctx.root)?;
-        release.apply(&mut launch);
+        release.apply(ctx, &mut launch)?;
         let captured = process::run_captured(
             &mut launch,
             program,
@@ -261,15 +269,16 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             OUTPUT_LIMIT,
             timeout,
         )?;
-        release.finish(ctx, captured.exit_code, captured.hidden);
+        notes.extend(release.finish(ctx, captured.exit_code, captured.hidden));
 
-        let note = if captured.timed_out {
+        let timeout = if captured.timed_out {
             " (stopped after the timeout)"
         } else {
             ""
         };
+        let about_keys = notes.iter().fold(String::new(), |all, note| all + "\n" + note);
         let text = format!(
-            "exit code {}{note}\n\n--- stdout ---\n{}\n--- stderr ---\n{}",
+            "exit code {}{timeout}{about_keys}\n\n--- stdout ---\n{}\n--- stderr ---\n{}",
             captured.exit_code, captured.stdout, captured.stderr
         );
         let structured = json!({
@@ -279,6 +288,7 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             "stderr": captured.stderr,
             "truncated": captured.truncated,
             "timedOut": captured.timed_out,
+            "notes": notes,
         });
         Ok(json!({
             "content": [{ "type": "text", "text": text }],
