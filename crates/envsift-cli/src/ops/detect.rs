@@ -40,6 +40,26 @@ const MIN_RANDOM_LEN: usize = 16;
 /// Longest PEM block read after a `BEGIN` line.
 const MAX_PEM_LINES: usize = 200;
 
+/// Shortest run of base64 that is key material.
+const MIN_KEY_LINE: usize = 40;
+
+/// Findings kept per line: more would only repeat themselves, and make the check quadratic.
+pub const MAX_PER_LINE: usize = 100;
+
+/// Words that only a sample key is made of, as in `xoxb-test-token`.
+const SAMPLE_WORDS: &[&str] = &[
+    "demo", "dummy", "fake", "invalid", "mock", "secret", "token",
+];
+
+/// Ends of names that hold a position in a list, not a secret.
+const PAGING_NAMES: &[&str] = &[
+    "CONTINUATION_TOKEN",
+    "NEXT_TOKEN",
+    "PAGE_TOKEN",
+    "PAGINATION_TOKEN",
+    "SYNC_TOKEN",
+];
+
 /// Start of the account key that the Azure storage emulator publishes.
 const AZURITE_KEY: &str = concat!("Eby8vdM02x", "NOcqFlqUwJP");
 
@@ -88,12 +108,14 @@ const PLACEHOLDERS: &[&str] = &[
 
 /// Last words of names that describe a secret without holding it: `TOKEN_URL`, `SECRET_NAME`.
 const DESCRIBING: &[&str] = &[
+    "ADDRESS",
     "AGE",
     "AT",
     "DIR",
     "ENABLED",
     "ENDPOINT",
     "ENV",
+    "EXPIRED",
     "EXPIRES",
     "EXPIRY",
     "FIELD",
@@ -128,7 +150,8 @@ const DESCRIBING: &[&str] = &[
 /// `name = value`, with the name and the value quoted or not.
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     built_in(concat!(
-        r#"(?:^|[^A-Za-z0-9_.])["']?(?P<name>[A-Za-z_][A-Za-z0-9_.-]+)["']?"#,
+        // PowerShell writes `$env:NAME = "value"`.
+        r#"(?:^|[^A-Za-z0-9_.])(?:\$env:)?["']?(?P<name>[A-Za-z_][A-Za-z0-9_.-]+)["']?"#,
         r"(?:\s*:\s*(?:str|string|String|bytes|Optional\[str\]))?",
         r"\s*(?::=|=>|===|==|!=|=|:)\s*",
         r#"(?:"(?P<double>(?:[^"\\]|\\.)+)"|'(?P<single>(?:[^'\\]|\\.)+)'|`(?P<tick>[^`]+)`"#,
@@ -214,6 +237,9 @@ pub struct EnvUse {
     pub name: String,
     /// The env file.
     pub file: PathBuf,
+    /// Its name or a provider rule says the value is a secret; otherwise it is only generated
+    /// looking.
+    pub secret: bool,
 }
 
 /// A secret found in text.
@@ -258,8 +284,32 @@ pub fn classify_entry(name: &str, value: &str) -> Option<Detection> {
     rules()
         .find_named(name, value)
         .into_iter()
-        .find(|found| found.rule.is_secret())
+        .find(|found| is_real(found.rule, &value[found.start..found.end]))
         .map(|found| Detection::from_rule(found.rule))
+}
+
+/// Whether a rule match is a secret, not a sample of one.
+pub fn is_real(rule: &SecretRule, matched: &str) -> bool {
+    // A URL is a sample when its password is: a host or a path can hold any word.
+    let sample = if matched.contains("://") {
+        is_placeholder(url_login(matched).map_or(matched, |login| login.password))
+    } else {
+        is_sample(matched)
+    };
+    rule.is_secret() && (rule.id == PRIVATE_KEY_RULE || !sample)
+}
+
+/// Whether a value in a provider's format is one that documentation and tests write:
+/// placeholders, and words like `xoxb-test-token` with no random part.
+pub fn is_sample(value: &str) -> bool {
+    let words = || value.split(['-', '_']);
+    let sample_word = |word: &str| {
+        SAMPLE_WORDS
+            .iter()
+            .any(|sample| word.eq_ignore_ascii_case(sample))
+    };
+    is_placeholder(value)
+        || (words().all(|word| word.len() < MIN_RANDOM_LEN) && words().any(sample_word))
 }
 
 /// Classifies a lone value: a provider rule, else a generic credential with `label` when the
@@ -367,6 +417,11 @@ pub fn is_local_host(host: &str) -> bool {
         || is_placeholder(&host)
 }
 
+/// Whether a value was encrypted to be committed, as dotenvx and `envsift team` do.
+pub fn is_encrypted(value: &str) -> bool {
+    value.starts_with("enc:v1:") || value.starts_with("encrypted:")
+}
+
 /// Whether a JSON web token is still worth something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Jwt {
@@ -382,7 +437,12 @@ pub enum Jwt {
 pub fn jwt_state(token: &str) -> Jwt {
     let payload = token.split('.').nth(1);
     let payload = payload.and_then(|part| b64url_decode(part).ok());
-    if payload.is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains("John Doe")) {
+    let sample = payload.is_some_and(|bytes| {
+        let claims = String::from_utf8_lossy(&bytes);
+        // jwt.io's token, and the keys of a local Supabase that everybody has.
+        claims.contains("John Doe") || claims.contains("supabase-demo")
+    });
+    if sample {
         return Jwt::Example;
     }
     match shape("TOKEN", token).expires_at {
@@ -452,11 +512,14 @@ pub fn is_distinctive(value: &str) -> bool {
 /// Whether a value looks randomly generated, as keys and strong passwords do.
 pub fn looks_random(value: &str) -> bool {
     let value = value.trim();
+    // Generated keys are ASCII; a long word of another script is a word.
     if value.chars().count() < MIN_RANDOM_LEN
+        || !value.is_ascii()
         || value.chars().any(char::is_whitespace)
         || value.contains("://")
         || value.starts_with(['/', '.', '~'])
         || is_placeholder(value)
+        || is_identifier(value)
     {
         return false;
     }
@@ -466,6 +529,16 @@ pub fn looks_random(value: &str) -> bool {
         .bytes()
         .all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
     digit && letter && entropy(value) >= if hex { 3.0 } else { 3.5 }
+}
+
+/// Ids that look random and are no secrets: UUIDs and blockchain addresses.
+pub fn is_identifier(value: &str) -> bool {
+    let hex = |part: &str| part.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let groups: Vec<&str> = value.split('-').collect();
+    let lengths: Vec<usize> = groups.iter().map(|group| group.len()).collect();
+    let uuid = lengths == [8, 4, 4, 4, 12] && groups.iter().all(|group| hex(group));
+    let address = value.strip_prefix("0x");
+    uuid || address.is_some_and(|rest| rest.len() == 40 && hex(rest))
 }
 
 /// Shannon entropy in bits per byte.
@@ -494,6 +567,7 @@ pub fn is_secret_variable(name: &str) -> bool {
 pub fn describes_secret(name: &str) -> bool {
     let last = name.rsplit('_').next();
     last.is_some_and(|word| DESCRIBING.contains(&word))
+        || PAGING_NAMES.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether a normalized name says its value is public.
@@ -535,6 +609,8 @@ fn holds_secret(assignment: &Assignment<'_>) -> bool {
     is_secret_variable(&name)
         && !describes_secret(&name)
         && !is_public_name(&name)
+        && assignment.value.is_ascii()
+        && !is_encrypted(assignment.value)
         && plausible_credential(assignment.value)
         && is_distinctive(assignment.value)
         && !is_reference(assignment)
@@ -584,23 +660,25 @@ pub(super) fn scan_line(line: &str, number: usize, names: Names, found: &mut Vec
     for assignment in &assigned {
         let name = normalize_name(assignment.name);
         for hit in rules.find_named(&name, assignment.value) {
-            if hit.rule.is_secret() {
+            let text = &assignment.value[hit.start..hit.end];
+            if is_real(hit.rule, text) {
                 let detection = Detection::from_rule(hit.rule);
-                let text = &assignment.value[hit.start..hit.end];
                 push(found, detection, text, Some(assignment.name), number);
             }
         }
     }
     for hit in rules.find(line) {
-        if hit.rule.is_secret() {
+        let text = &line[hit.start..hit.end];
+        if is_real(hit.rule, text) {
             let detection = Detection::from_rule(hit.rule);
-            let text = &line[hit.start..hit.end];
             push(found, detection, text, None, number);
         }
     }
     // What no rule knows: by name, as a bearer token or as the login of a URL.
     for assignment in &assigned {
-        let literal = names == Names::Settings || assignment.quoted;
+        // In source code a UUID or an address is an id, not a credential.
+        let literal = names == Names::Settings
+            || (assignment.quoted && !is_identifier(assignment.value));
         if literal && holds_secret(assignment) {
             let detection = Detection::credential(format!("Credential ({})", assignment.name));
             let name = Some(assignment.name);
@@ -624,12 +702,14 @@ pub(super) fn scan_line(line: &str, number: usize, names: Names, found: &mut Vec
 
 /// Adds a finding unless the same value was already found on this line.
 fn push(found: &mut Vec<Found>, detection: Detection, value: &str, key: Option<&str>, line: usize) {
+    let mut on_line = 0;
     let duplicate = found
         .iter()
         .rev()
         .take_while(|item| item.line == line)
+        .inspect(|_| on_line += 1)
         .any(|item| item.value.contains(value) || value.contains(item.value.as_str()));
-    if duplicate || value.is_empty() {
+    if duplicate || on_line >= MAX_PER_LINE || value.is_empty() {
         return;
     }
     found.push(Found {
@@ -641,13 +721,32 @@ fn push(found: &mut Vec<Found>, detection: Detection, value: &str, key: Option<&
     });
 }
 
-/// A private key match is only its `BEGIN` line: the value is the whole block.
-pub(super) fn fill_pem_blocks(lines: &[&str], found: &mut [Found]) {
-    for item in found.iter_mut() {
-        if item.detection.is_private_key() {
-            item.value = pem_block(lines.get(item.line - 1..).unwrap_or_default());
+/// A private key match is only its `BEGIN` line: the value is the whole block. Code and
+/// templates often hold the line without a key, which is dropped.
+pub(super) fn fill_pem_blocks(lines: &[&str], found: &mut Vec<Found>) {
+    found.retain_mut(|item| {
+        if !item.detection.is_private_key() {
+            return true;
         }
-    }
+        item.value = pem_block(lines.get(item.line - 1..).unwrap_or_default());
+        has_key_body(&item.value)
+    });
+}
+
+/// Whether key material follows the `BEGIN` line, as base64 lines or with `\n` escapes.
+pub fn has_key_body(block: &str) -> bool {
+    let text = block.replace("\\n", "\n").replace("\\r", "");
+    let after = text.split_once("PRIVATE KEY");
+    let Some((_, body)) = after.and_then(|(_, rest)| rest.split_once("-----")) else {
+        return false;
+    };
+    body.lines()
+        .take_while(|line| !line.contains("-----END"))
+        .flat_map(|line| line.split(['"', '\'', '`', ',', ' ']))
+        .any(|word| {
+            let base64 = |byte: u8| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte);
+            word.len() >= MIN_KEY_LINE && word.bytes().all(base64)
+        })
 }
 
 /// The PEM block that starts on the first line, up to and including its `END` line.
@@ -655,7 +754,8 @@ fn pem_block(lines: &[&str]) -> String {
     let mut block = Vec::new();
     for line in lines.iter().take(MAX_PEM_LINES) {
         block.push(line.trim());
-        if block.len() > 1 && line.contains("-----END") {
+        // A key on one line, as in JSON, ends where it begins.
+        if line.contains("-----END") {
             break;
         }
     }
@@ -870,12 +970,66 @@ mod tests {
     #[test]
     fn uses_the_whole_pem_block() {
         let begin = format!("-----BEGIN {} KEY-----", "PRIVATE");
-        let text = format!("x\n{begin}\nAAAA\nBBBB\n-----END PRIVATE KEY-----\ny\n");
+        let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj".repeat(2);
+        let text = format!("x\n{begin}\n{body}\nBBBB\n-----END PRIVATE KEY-----\ny\n");
         let found = scan_text(&text, Names::Settings);
         assert_eq!(found.len(), 1);
         assert!(found[0].value.contains("BBBB"));
+        let escaped = format!("\"key\": \"{begin}\\n{body}\\n-----END PRIVATE KEY-----\"\n");
+        assert_eq!(scan_text(&escaped, Names::Settings).len(), 1);
+        let code = format!("if line.starts_with(\"{begin}\") {{\n    return parse(all);\n}}\n");
+        let blank = format!("KEY=\"{begin}\n...\n-----END PRIVATE KEY-----\"\n");
+        for empty in [code, blank] {
+            assert_eq!(scan_text(&empty, Names::Settings).len(), 0, "{empty}");
+        }
         assert!(found[0].detection.is_private_key());
         assert!(found[0].detection.live);
+    }
+
+    #[test]
+    fn keeps_real_keys_that_hold_a_sample_word() {
+        let random = "q7Rk2mXw9PzL4vNsT6hYb3Jd".repeat(2);
+        for key in [
+            format!("sb_{}_{random}", "secret"),
+            format!("{}_{}", "secret", random.split_at(43).0),
+        ] {
+            assert!(!is_sample(&key), "{key}");
+        }
+        assert!(is_sample(&format!("xoxb-{}-bot-{}-12345", "secret", "token")));
+    }
+
+    #[test]
+    fn leaves_samples_and_ids_alone() {
+        let aws = format!("AKIA{}", "IOSFODNN7EXAMPLE");
+        let slack = format!("xoxb-{}-{}", "test", "token");
+        let uuid = ["1b4e28ba", "2fa1", "11d2", "883f", "0016d3cca427"].join("-");
+        let address = format!("0x{}", "5aAeb6053F3E94C9".repeat(3).split_at(40).0);
+        for line in [
+            format!("AWS_ACCESS_KEY_ID={aws}"),
+            format!("SLACK_BOT_TOKEN={slack}"),
+            format!("tokenAddress = \"{address}\""),
+            format!("nextPageToken: \"{}\"", random()),
+            "access_token: \"トークンの有効期限が切れています\"".to_owned(),
+        ] {
+            assert_eq!(values(&line, Names::Settings).len(), 0, "{line}");
+        }
+        let line = format!("token = \"{uuid}\"");
+        assert_eq!(values(&line, Names::Source).len(), 0);
+        assert_eq!(values(&line, Names::Settings).len(), 1);
+    }
+
+    #[test]
+    fn reads_powershell_assignments() {
+        let line = format!("$env:API_SECRET = \"{}\"", random());
+        assert_eq!(values(&line, Names::Settings), [random()]);
+    }
+
+    #[test]
+    fn keeps_a_line_of_many_findings_short() {
+        let pairs: Vec<String> = (0..300)
+            .map(|n| format!("\"token\": \"q7Rk2mXw9PzL4vNs{n:04}\", "))
+            .collect();
+        assert_eq!(values(&pairs.concat(), Names::Settings).len(), MAX_PER_LINE);
     }
 
     #[test]

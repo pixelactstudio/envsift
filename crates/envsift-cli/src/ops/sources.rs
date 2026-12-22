@@ -365,15 +365,19 @@ impl Collector {
             return;
         };
         let rules = rules();
+        let lines: Vec<&str> = text.lines().collect();
         for entry in parse(&text).entries {
-            if entry.value.contains(ALLOW_MARKER) {
+            let line = lines.get(entry.line.saturating_sub(1));
+            if line.is_some_and(|line| line.contains(ALLOW_MARKER)) {
                 continue;
             }
             let secret = entry.readings().find_map(|value| {
                 let hit = rules
                     .find_named(&entry.key, value)
                     .into_iter()
-                    .find(|found| found.rule.is_secret())?;
+                    .find(|found| {
+                        detect::is_real(found.rule, &value[found.start..found.end])
+                    })?;
                 let secret = if hit.rule.id == PRIVATE_KEY_RULE {
                     value
                 } else {

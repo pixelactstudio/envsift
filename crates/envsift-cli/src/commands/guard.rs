@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
 use crate::error::{CliError, ExitStatus};
+use crate::ops::allow;
 use crate::ops::git::Git;
 use crate::ops::hooks::{self, HOOK_NAMES, Install};
 use crate::ops::staged::{self, Checked, Issue};
@@ -54,6 +56,15 @@ pub enum GuardCommand {
         /// Folder or file to check (default: the whole repository).
         path: Option<PathBuf>,
     },
+    /// Let a finding through from now on: it is written to .guard-allow.
+    Allow {
+        /// A file, or a file and a line: `src/app.ts:12`.
+        #[arg(required = true, value_name = "PATH[:LINE]")]
+        places: Vec<String>,
+        /// Why it is fine, kept next to the entry.
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
+    },
     /// Run one hook (called by the installed hooks).
     Run {
         /// Hook to run.
@@ -72,6 +83,7 @@ impl GuardCommand {
             Self::Install => "guard install",
             Self::Uninstall => "guard uninstall",
             Self::Scan { .. } => "guard scan",
+            Self::Allow { .. } => "guard allow",
             Self::Run { .. } => "guard run",
         }
     }
@@ -92,6 +104,9 @@ pub fn run(ctx: &Context, args: &GuardArgs) -> CommandResult {
         GuardCommand::Install => install(ctx),
         GuardCommand::Uninstall => uninstall(ctx),
         GuardCommand::Scan { path } => scan(ctx, path.as_deref()),
+        GuardCommand::Allow { places, reason } => {
+            allow_findings(ctx, places, reason.as_deref().unwrap_or_default())
+        }
         GuardCommand::Run { hook, args } => match hook {
             Hook::PreCommit => pre_commit(ctx),
             // The third argument is 1 for a branch checkout and 0 for a file checkout.
@@ -260,18 +275,104 @@ fn print_lefthook(output: Output, file: &str) {
 fn pre_commit(ctx: &Context) -> CommandResult {
     let git = Git::toplevel(&ctx.root)?;
     let checked = staged::check_staged(&git)?;
+    let found = !checked.blocked.is_empty() || !checked.warnings.is_empty();
     if ctx.output.is_json() {
         ctx.output.json(&checked)?;
-    } else if !checked.blocked.is_empty() || !checked.warnings.is_empty() {
+    } else if found {
         if ctx.output.is_quiet() && !checked.blocked.is_empty() {
             ctx.output.error("envsift guard blocked this commit");
         }
         // Hooks talk on stderr.
         let mut page = issues(&checked, git.dir());
-        page.add(commit_advice(&checked));
+        let agent = refuse_agents("skip the check").is_err();
+        page.add(commit_advice(&checked, agent));
+        left_out(&mut page, &checked);
+        ctx.output.aside(&page);
+    } else if !checked.skipped.is_empty() {
+        let mut page = Page::new();
+        left_out(&mut page, &checked);
         ctx.output.aside(&page);
     }
     Ok(status(&checked))
+}
+
+/// Writes the findings of the given places to `.guard-allow`.
+fn allow_findings(ctx: &Context, places: &[String], reason: &str) -> CommandResult {
+    refuse_agents("let findings of guard through")?;
+    let mut added = Vec::new();
+    let mut top = None;
+    for place in places {
+        let (path, line) = place_and_line(place);
+        let start = ctx.root.join(path);
+        let folder = start.parent().filter(|_| !start.is_dir());
+        let git = Git::toplevel(folder.unwrap_or(&start))?;
+        let Some(inside) = below(&git, &start) else {
+            let message = format!("{place}: give a file inside the repository");
+            return Err(CliError::Usage(message));
+        };
+        let checked = staged::check_tree(&git, Some(&inside))?;
+        let found = checked.blocked.into_iter().chain(checked.warnings);
+        let here: Vec<Issue> = found
+            .filter(|issue| line.is_none_or(|line| issue.line == Some(line)))
+            .collect();
+        if here.is_empty() {
+            let message = format!("{place}: guard finds nothing there to let through");
+            return Err(CliError::Usage(message));
+        }
+        added.extend(here);
+        top = Some(git.dir().to_path_buf());
+    }
+    if let Some(top) = &top {
+        let entries = added.iter().map(|issue| {
+            let fingerprint = issue.fingerprint.as_str();
+            (issue.path.as_str(), issue.rule.as_str(), fingerprint)
+        });
+        allow::add(top, entries, reason)?;
+    }
+    if ctx.output.is_json() {
+        ctx.output.json(&added)?;
+    } else {
+        for issue in &added {
+            let line = issue.line.map_or_else(String::new, |line| format!(":{line}"));
+            let message = format!("Allowed {}{line}: {}", issue.path, issue.label);
+            ctx.output.success(&message);
+        }
+        let file = allow::FILE;
+        ctx.output.line(&format!(
+            "Commit {file}, so that everybody gets the same answer."
+        ));
+    }
+    Ok(ExitStatus::Success)
+}
+
+/// `src/a.ts:12` as the path and the line.
+fn place_and_line(place: &str) -> (&str, Option<usize>) {
+    match place.rsplit_once(':') {
+        Some((path, line)) => match line.parse() {
+            Ok(line) => (path, Some(line)),
+            Err(_) => (place, None),
+        },
+        None => (place, None),
+    }
+}
+
+/// What the result does not show: allowed findings and files that were not checked.
+fn left_out(page: &mut Page, checked: &Checked) {
+    if checked.allowed > 0 {
+        let findings = plural(checked.allowed, "finding");
+        let file = allow::FILE;
+        page.line(dim(format!("{findings} let through by {file}.")));
+    }
+    if let Some(first) = checked.skipped.first() {
+        let files = plural(checked.skipped.len(), "file");
+        let more = if checked.skipped.len() == 1 {
+            ""
+        } else {
+            " and others"
+        };
+        let line = format!("Not checked, binary or over 10 MB: {files}, {first}{more}.");
+        page.line(dim(line));
+    }
 }
 
 fn scan(ctx: &Context, path: Option<&Path>) -> CommandResult {
@@ -294,6 +395,7 @@ fn scan(ctx: &Context, path: Option<&Path>) -> CommandResult {
     } else {
         let mut page = issues(&checked, git.dir());
         page.add(scan_summary(&checked));
+        left_out(&mut page, &checked);
         ctx.output.page(&page);
     }
     Ok(status(&checked))
@@ -355,16 +457,26 @@ fn describe(issue: &Issue, tone: Tone, top: &Path) -> Text {
     text
 }
 
-fn commit_advice(checked: &Checked) -> Callout {
+/// What to do about a commit. An agent is told to ask, not how to get past the check.
+fn commit_advice(checked: &Checked, agent: bool) -> Callout {
     if checked.blocked.is_empty() {
         let title = "envsift guard let this commit through";
-        let how = "Check the lines above. `envsift:allow` on a line silences it.";
+        let how = if agent {
+            "Tell the person you work for about the lines above."
+        } else {
+            "Check the lines above. `envsift:allow` on a line silences it."
+        };
         return Callout::new(Tone::Warn, title).detail(marked(how));
     }
     let fix = "Unstage env files with `git restore --staged <file>` and add them to \
                .gitignore. Move secrets into env files, then rotate any that were shared.";
-    let skip = "A false positive? Add `envsift:allow` to the line, or skip the check once: \
-                `git commit --no-verify`.";
+    let skip = if agent {
+        "If a line holds no secret, ask the person you work for to look at it. Only they can \
+         let it through."
+    } else {
+        "A false positive? `envsift guard allow <path>:<line>` remembers it, `envsift:allow` \
+         on the line silences it, and `git commit --no-verify` skips the check once."
+    };
     Callout::new(Tone::Bad, "envsift guard blocked this commit")
         .detail(marked(fix))
         .detail(marked(skip))
@@ -416,6 +528,8 @@ mod tests {
             label: "env file with real values".to_owned(),
             masked: None,
             used_in: None,
+            rule: "env-file".to_owned(),
+            fingerprint: String::new(),
         };
         let line = |issue: &Issue| {
             let mut page = Page::new();
@@ -429,6 +543,36 @@ mod tests {
         issue.masked = Some("sk_l••••9F2".to_owned());
         let expected = "✗ src/a.ts:3: Stripe live secret key (sk_l••••9F2)\n";
         assert_eq!(line(&issue), expected);
+    }
+
+    #[test]
+    fn splits_the_line_off_a_place() {
+        assert_eq!(place_and_line("src/a.ts:12"), ("src/a.ts", Some(12)));
+        assert_eq!(place_and_line(".env"), (".env", None));
+        assert_eq!(place_and_line("C:\\a"), ("C:\\a", None));
+    }
+
+    #[test]
+    fn tells_an_agent_to_ask_not_how_to_skip() {
+        let mut checked = Checked::default();
+        checked.blocked.push(Issue {
+            path: "a".to_owned(),
+            line: Some(1),
+            label: "x".to_owned(),
+            masked: None,
+            used_in: None,
+            rule: "x".to_owned(),
+            fingerprint: String::new(),
+        });
+        let text = |agent| {
+            let mut page = Page::new();
+            page.add(commit_advice(&checked, agent));
+            page.to_plain(80)
+        };
+        let agent = text(true);
+        assert!(!agent.contains("--no-verify"), "{agent}");
+        assert!(!agent.contains("envsift:allow"), "{agent}");
+        assert!(text(false).contains("--no-verify"));
     }
 
     #[test]

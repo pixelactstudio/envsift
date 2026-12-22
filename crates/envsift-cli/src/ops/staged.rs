@@ -14,13 +14,17 @@ use std::path::{Path, PathBuf};
 use envsift_core::envfiles::{self, environment_of, is_env_file_name};
 use envsift_core::parser::parse;
 use serde::Serialize;
+use zeroize::Zeroizing;
 
+use super::ai::MEDIA;
+use super::allow::{self, AllowList};
 use super::detect::{
-    self, DATABASE_RULE, Found, GOOGLE_KEY_RULE, JWT_RULE, Jwt, Names, PRIVATE_KEY_RULE,
+    self, ALLOW_MARKER, DATABASE_RULE, Found, GOOGLE_KEY_RULE, JWT_RULE, Jwt, Names,
+    PRIVATE_KEY_RULE,
 };
 use super::exposed::masked;
 use super::git::{Git, nul_fields};
-use super::known::{KnownValues, Searcher};
+use super::known::{KnownValues, Searcher, is_secret_entry};
 use super::sources::is_secret_env_file;
 use crate::error::CliError;
 
@@ -37,21 +41,33 @@ const SOURCE_EXTENSIONS: &[&str] = &[
     "swift", "ts", "tsx", "vue",
 ];
 
-/// Lock files are full of names and versions that look like credentials.
+/// Lock files that do not end in `.lock`.
 const LOCK_FILES: &[&str] = &[
-    "Cargo.lock",
-    "Gemfile.lock",
-    "Pipfile.lock",
-    "bun.lock",
-    "composer.lock",
     "go.sum",
     "npm-shrinkwrap.json",
     "package-lock.json",
     "pnpm-lock.yaml",
-    "poetry.lock",
-    "uv.lock",
-    "yarn.lock",
 ];
+
+/// Folders of translations and of code somebody else wrote.
+const NOISE_FOLDERS: &[&str] = &[
+    ".yarn",
+    "dist",
+    "i18n",
+    "lang",
+    "locale",
+    "locales",
+    "node_modules",
+    "translations",
+    "vendor",
+];
+
+/// Lines longer than this are minified or generated.
+const MAX_WRITTEN_LINE: usize = 1000;
+
+/// The rule of a finding by name, and of a whole env file, in `.guard-allow`.
+const NAMED_RULE: &str = "credential";
+const ENV_FILE_RULE: &str = "env-file";
 
 /// Whether a finding stops the commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +95,12 @@ pub struct Issue {
     /// The env variable the value is a copy of: `DB_PASSWORD in .env`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used_in: Option<String>,
+    /// The rule, as `.guard-allow` names it.
+    pub rule: String,
+    /// Fingerprint of the value for `.guard-allow`. Not in JSON: it is the same on every
+    /// machine, so a weak value could be guessed from it.
+    #[serde(skip)]
+    pub fingerprint: String,
 }
 
 /// The result of a check.
@@ -91,10 +113,18 @@ pub struct Checked {
     pub warnings: Vec<Issue>,
     /// Number of files looked at.
     pub files_checked: usize,
+    /// Findings that `.guard-allow` lets through.
+    pub allowed: usize,
+    /// Files that were not checked: binary, or too large.
+    pub skipped: Vec<String>,
 }
 
 impl Checked {
-    fn record(&mut self, level: Level, issue: Issue) {
+    fn record(&mut self, allowed: &AllowList, level: Level, issue: Issue) {
+        if allowed.allows(&issue.path, &issue.rule, &issue.fingerprint) {
+            self.allowed += 1;
+            return;
+        }
         match level {
             Level::Block => self.blocked.push(issue),
             Level::Warn => self.warnings.push(issue),
@@ -116,13 +146,65 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn env_file_issue(path: &str, label: &str) -> Issue {
-    Issue {
+/// The finding for an env file: one line for the file says more than one for each value.
+/// `blocks` says that a value in it was found to be a secret. None when all is encrypted.
+fn env_file(path: &str, text: &str, blocks: bool) -> Option<(Level, Issue)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let entries = parse(text).entries;
+    let marked = |line: usize| {
+        let line = lines.get(line.saturating_sub(1));
+        line.is_some_and(|line| line.contains(ALLOW_MARKER))
+    };
+    let secrets: Zeroizing<Vec<String>> = Zeroizing::new(
+        entries
+            .iter()
+            .filter(|entry| !marked(entry.line) && is_secret_entry(&entry.key, &entry.value))
+            .map(|entry| format!("{}={}", entry.key, entry.value.as_str()))
+            .collect(),
+    );
+    // A file as dotenvx writes it: encrypted values and the public key.
+    let locked = entries
+        .iter()
+        .any(|entry| detect::is_encrypted(&entry.value));
+    let encrypted = locked
+        && entries.iter().all(|entry| {
+            let public = detect::is_public_name(&detect::normalize_name(&entry.key));
+            public || entry.value.is_empty() || detect::is_encrypted(&entry.value)
+        });
+    let (level, label) = if blocks || !secrets.is_empty() {
+        (Level::Block, "env file with real values")
+    } else if encrypted {
+        return None;
+    } else {
+        (Level::Warn, "env file, check that it holds no secrets")
+    };
+    // A new secret in the file gives a new fingerprint, so it is reported again.
+    let content = if secrets.is_empty() {
+        Zeroizing::new(text.to_owned())
+    } else {
+        Zeroizing::new(secrets.join("\n"))
+    };
+    let issue = Issue {
         path: path.to_owned(),
         line: None,
         label: label.to_owned(),
         masked: None,
         used_in: None,
+        rule: ENV_FILE_RULE.to_owned(),
+        fingerprint: allow::fingerprint(ENV_FILE_RULE, &content),
+    };
+    Some((level, issue))
+}
+
+fn unread_env_file(path: String) -> Issue {
+    Issue {
+        fingerprint: allow::fingerprint(ENV_FILE_RULE, &path),
+        path,
+        line: None,
+        label: "env file that cannot be read".to_owned(),
+        masked: None,
+        used_in: None,
+        rule: ENV_FILE_RULE.to_owned(),
     }
 }
 
@@ -179,6 +261,32 @@ fn names_for(path: &str) -> Names {
     }
 }
 
+/// Lock files, translations and vendored code are full of names and values that look like
+/// credentials. Only provider keys and env copies count there.
+fn is_noise_path(path: &str) -> bool {
+    let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let extension = Path::new(name).extension();
+    extension.is_some_and(|extension| extension.eq_ignore_ascii_case("lock"))
+        || LOCK_FILES.contains(&name)
+        || name.contains(".min.")
+        || folders
+            .split('/')
+            .any(|folder| NOISE_FOLDERS.contains(&folder))
+}
+
+/// Documentation, examples and API descriptions, whose values are mostly samples.
+fn is_sample_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let (folders, name) = lower.rsplit_once('/').unwrap_or(("", &lower));
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    matches!(extension, Some("md" | "mdx" | "rst" | "adoc"))
+        || name.contains("openapi")
+        || name.contains("swagger")
+        || folders
+            .split('/')
+            .any(|folder| matches!(folder, "docs" | "doc" | "example" | "examples"))
+}
+
 /// Whether a path holds tests or fixtures, which are full of made up values.
 fn is_test_path(path: &str) -> bool {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -195,33 +303,47 @@ fn is_test_path(path: &str) -> bool {
                 | "testdata"
                 | "spec"
                 | "e2e"
+                | "mocks"
+                | "playwright"
+                | "cypress"
         )
     });
     test_folder
-        || [".test.", ".spec.", "_test.", "_spec."]
+        || [".test.", ".spec.", "_test.", "_spec.", ".e2e.", ".e2e-spec."]
             .iter()
             .any(|mark| name.contains(mark))
         || name.starts_with("test_")
 }
 
-/// Whether a finding blocks the commit, is worth a warning or is neither.
-fn judge(found: &Found, path: &str, text: &str) -> Option<Level> {
-    let detection = &found.detection;
+/// Whether a finding blocks the commit, is worth a warning or is neither. `written` is its
+/// line and `text` the whole file.
+fn judge(found: &Found, path: &str, written: &str, text: &str) -> Option<Level> {
     if detect::is_harmless(&found.value) {
         return None;
     }
+    let Some(used) = &found.env else {
+        return weigh(found, path, written, text);
+    };
+    // A documented default may sit in a template; anything generated may not.
     let template = environment_of(file_name(path)) == "example";
-    if found.env.is_some() {
-        // A documented default may sit in a template; anything generated may not.
-        let default = template && !detection.live && !detect::looks_random(&found.value);
-        return Some(if default { Level::Warn } else { Level::Block });
+    if template && !found.detection.live && !detect::looks_random(&found.value) {
+        Some(Level::Warn)
+    } else if used.secret {
+        Some(Level::Block)
+    } else {
+        Some(weigh(found, path, written, text).unwrap_or(Level::Warn))
     }
-    if detection.test || (detection.rule_id.is_none() && LOCK_FILES.contains(&file_name(path))) {
+}
+
+/// [`judge`] for a value that is no copy of a secret from an env file.
+fn weigh(found: &Found, path: &str, written: &str, text: &str) -> Option<Level> {
+    let detection = &found.detection;
+    if detection.test {
         return None;
     }
     let tests = is_test_path(path);
     let block_if = |sure: bool| {
-        Some(if sure && !tests {
+        Some(if sure && !tests && !is_sample_path(path) {
             Level::Block
         } else {
             Level::Warn
@@ -246,9 +368,15 @@ fn judge(found: &Found, path: &str, text: &str) -> Option<Level> {
         }
         // Firebase and Maps keys ship to browsers.
         Some(GOOGLE_KEY_RULE) => block_if(!detect::mentions_public_google_key(text)),
-        _ if detection.live => Some(Level::Block),
+        Some(_) if detection.live => Some(Level::Block),
         Some(_) => Some(Level::Warn),
-        None => block_if(!template && detect::looks_random(&found.value)),
+        // Found by its name only: weaker evidence than a provider format or an env copy, so it
+        // never blocks.
+        None => {
+            let noise = written.len() > MAX_WRITTEN_LINE || is_noise_path(path);
+            let made_up = tests && !detect::looks_random(&found.value);
+            (!noise && !made_up).then_some(Level::Warn)
+        }
     }
 }
 
@@ -257,20 +385,55 @@ fn secret_issue(path: &str, found: Found, top: &Path) -> Issue {
         let file = used.file.strip_prefix(top).unwrap_or(&used.file);
         format!("{} in {}", used.name, file.display())
     });
+    let rule = found.detection.rule_id.as_deref();
+    let rule = rule.unwrap_or(NAMED_RULE).to_owned();
     Issue {
         path: path.to_owned(),
         line: Some(found.line),
         masked: Some(masked(&found.detection, &found.value)),
+        fingerprint: allow::fingerprint(&rule, &found.value),
+        rule,
         label: found.detection.label,
         used_in,
     }
 }
 
-/// The content of a file that is text and not too large.
-fn as_text(bytes: &[u8]) -> Option<Cow<'_, str>> {
-    let probe = &bytes[..bytes.len().min(BINARY_PROBE)];
-    let small = u64::try_from(bytes.len()).is_ok_and(|length| length <= MAX_CHECKED_BYTES);
-    (small && !probe.contains(&0)).then(|| String::from_utf8_lossy(bytes))
+/// What a file holds, as far as it can be checked.
+enum Content<'a> {
+    Text(Cow<'a, str>),
+    Binary,
+    TooLarge,
+}
+
+fn content(bytes: &[u8]) -> Content<'_> {
+    if !u64::try_from(bytes.len()).is_ok_and(|length| length <= MAX_CHECKED_BYTES) {
+        return Content::TooLarge;
+    }
+    // Windows tools often save UTF-16, which is full of NUL bytes.
+    let order: Option<fn([u8; 2]) -> u16> = match bytes {
+        [0xff, 0xfe, ..] => Some(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => Some(u16::from_be_bytes),
+        _ => None,
+    };
+    if let Some(order) = order {
+        let pairs = bytes[2..].chunks_exact(2);
+        let units = pairs.map(|pair| order([pair[0], pair[1]]));
+        let decoded = char::decode_utf16(units);
+        let text = decoded.map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER));
+        return Content::Text(Cow::Owned(text.collect()));
+    }
+    if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
+        Content::Binary
+    } else {
+        Content::Text(String::from_utf8_lossy(bytes))
+    }
+}
+
+/// Pictures, archives and programs, which nobody expects to be checked.
+fn is_media(path: &str) -> bool {
+    let extension = Path::new(path).extension();
+    let extension = extension.map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    extension.is_some_and(|extension| MEDIA.contains(&extension.as_str()) && extension != "lock")
 }
 
 /// A staged file, and the path it was renamed from.
@@ -304,14 +467,18 @@ fn staged_files(git: &Git) -> Result<Vec<Staged>, CliError> {
     Ok(files)
 }
 
-/// The numbers of the lines the commit adds to a file.
-fn added_lines(git: &Git, file: &Staged) -> Result<Vec<Range<usize>>, CliError> {
+/// The numbers of the lines a staged file adds to `parent`, or to HEAD.
+fn added_lines(
+    git: &Git,
+    file: &Staged,
+    parent: Option<&str>,
+) -> Result<Vec<Range<usize>>, CliError> {
     let literal = |path: &str| format!(":(literal){path}");
     let from = file.from.as_deref().map(literal);
     let path = literal(&file.path);
-    let mut args = vec![
-        "diff",
-        "--cached",
+    let mut args = vec!["diff", "--cached"];
+    args.extend(parent);
+    args.extend([
         "-M",
         "-U0",
         "--text",
@@ -319,7 +486,7 @@ fn added_lines(git: &Git, file: &Staged) -> Result<Vec<Range<usize>>, CliError> 
         "--no-ext-diff",
         "--no-textconv",
         "--",
-    ];
+    ]);
     args.extend(from.as_deref());
     args.push(&path);
     let diff = git.bytes(&args)?;
@@ -340,37 +507,92 @@ fn added_ranges(diff: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Checks what every staged file adds.
+/// The other parent of a merge that is being committed.
+const MERGE_PARENT: &str = "MERGE_HEAD";
+
+/// Checks what every staged file adds. In a merge, only what differs from both parents: the
+/// rest is history of one of them.
 pub fn check_staged(git: &Git) -> Result<Checked, CliError> {
-    let files = staged_files(git)?;
+    let mut files = staged_files(git)?;
     let mut checked = Checked::default();
+    let merging = git.optional(&["rev-parse", "-q", "--verify", MERGE_PARENT]);
+    if merging.is_some() {
+        let args = ["diff", "--cached", "--name-only", "-z", MERGE_PARENT];
+        let new: HashSet<String> = nul_fields(&git.bytes(&args)?).into_iter().collect();
+        files.retain(|file| new.contains(&file.path));
+    }
     if files.is_empty() {
         return Ok(checked);
     }
     let changed: HashSet<String> = files.iter().map(|file| file.path.clone()).collect();
     let searcher = searcher(git, &changed);
+    let allowed = AllowList::load(git.dir());
     for file in files {
+        let spec = format!(":{}", file.path);
+        let size = git.text(&["cat-file", "-s", &spec])?;
+        let size = size.trim().parse::<u64>();
+        let small = size.is_ok_and(|size| size <= MAX_CHECKED_BYTES);
+        let bytes = if small {
+            git.bytes(&["show", &spec])?
+        } else {
+            Vec::new()
+        };
+        let held = if small {
+            content(&bytes)
+        } else {
+            Content::TooLarge
+        };
+        let env = is_blocked_env_path(&file.path);
+        let text = match held {
+            Content::Text(text) => text,
+            Content::Binary if is_media(&file.path) => continue,
+            // An env file that cannot be checked is not let through.
+            Content::Binary | Content::TooLarge if env => {
+                let issue = unread_env_file(file.path);
+                checked.record(&allowed, Level::Block, issue);
+                continue;
+            }
+            Content::Binary | Content::TooLarge => {
+                checked.skipped.push(file.path);
+                continue;
+            }
+        };
         checked.files_checked += 1;
-        if is_blocked_env_path(&file.path) {
-            let issue = env_file_issue(&file.path, "env file with real values");
-            checked.blocked.push(issue);
-            continue;
-        }
-        let bytes = git.bytes(&["show", &format!(":{}", file.path)])?;
-        let Some(text) = as_text(&bytes) else {
-            continue;
+        let lines: Vec<&str> = text.lines().collect();
+        let line_of = |found: &Found| {
+            let line = lines.get(found.line.saturating_sub(1));
+            line.copied().unwrap_or_default()
         };
         let found = searcher.find(&text, names_for(&file.path));
+        if env {
+            let blocks = found.iter().any(|item| {
+                judge(item, &file.path, line_of(item), &text) == Some(Level::Block)
+            });
+            if let Some((level, issue)) = env_file(&file.path, &text, blocks) {
+                checked.record(&allowed, level, issue);
+            }
+            continue;
+        }
         if found.is_empty() {
             continue;
         }
-        let added = added_lines(git, &file)?;
+        let added = added_lines(git, &file, None)?;
+        let merged = match &merging {
+            Some(_) => Some(added_lines(git, &file, Some(MERGE_PARENT))?),
+            None => None,
+        };
+        let within = |ranges: &[Range<usize>], line| ranges.iter().any(|r| r.contains(&line));
         for item in found {
-            if !added.iter().any(|range| range.contains(&item.line)) {
+            let new = within(&added, item.line)
+                && merged
+                    .as_deref()
+                    .is_none_or(|ranges| within(ranges, item.line));
+            if !new {
                 continue;
             }
-            if let Some(level) = judge(&item, &file.path, &text) {
-                checked.record(level, secret_issue(&file.path, item, git.dir()));
+            if let Some(level) = judge(&item, &file.path, line_of(&item), &text) {
+                let issue = secret_issue(&file.path, item, git.dir());
+                checked.record(&allowed, level, issue);
             }
         }
     }
@@ -386,39 +608,52 @@ pub fn check_tree(git: &Git, below: Option<&str>) -> Result<Checked, CliError> {
     // A file with a merge conflict is listed once per version.
     paths.dedup();
     let searcher = searcher(git, &HashSet::new());
+    let allowed = AllowList::load(git.dir());
     let mut checked = Checked::default();
     for path in paths {
         let full = git.dir().join(&path);
         // Links are not followed: what they point to is checked where it is.
-        let plain = fs::symlink_metadata(&full)
-            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_CHECKED_BYTES);
-        if !plain || is_team_path(&path) {
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if !meta.is_file() || is_team_path(&path) {
+            continue;
+        }
+        if meta.len() > MAX_CHECKED_BYTES {
+            checked.skipped.push(path);
             continue;
         }
         let Ok(bytes) = fs::read(&full) else {
+            checked.skipped.push(path);
             continue;
+        };
+        let text = match content(&bytes) {
+            Content::Text(text) => text,
+            Content::Binary if is_media(&path) => continue,
+            Content::Binary | Content::TooLarge => {
+                checked.skipped.push(path);
+                continue;
+            }
         };
         checked.files_checked += 1;
-        let Some(text) = as_text(&bytes) else {
-            continue;
-        };
+        let lines: Vec<&str> = text.lines().collect();
         let found = searcher.find(&text, names_for(&path));
-        let judged = found
-            .into_iter()
-            .filter_map(|item| Some((judge(&item, &path, &text)?, item)));
+        let mut judged = found.into_iter().filter_map(|item| {
+            let line = lines.get(item.line.saturating_sub(1));
+            let line = line.copied().unwrap_or_default();
+            Some((judge(&item, &path, line, &text)?, item))
+        });
         if is_blocked_env_path(&path) {
-            // One line for the file says more than one for each of its values.
-            if judged.count() > 0 {
-                let issue = env_file_issue(&path, "env file with secrets, not ignored by git");
-                checked.blocked.push(issue);
-            } else {
-                let issue = env_file_issue(&path, "env file, not ignored by git");
-                checked.warnings.push(issue);
+            let blocks = judged.any(|(level, _)| level == Level::Block);
+            if let Some((level, mut issue)) = env_file(&path, &text, blocks) {
+                issue.label.push_str(", not ignored by git");
+                checked.record(&allowed, level, issue);
             }
             continue;
         }
         for (level, item) in judged {
-            checked.record(level, secret_issue(&path, item, git.dir()));
+            let issue = secret_issue(&path, item, git.dir());
+            checked.record(&allowed, level, issue);
         }
     }
     Ok(checked)
@@ -492,10 +727,11 @@ mod tests {
 
     fn levels(path: &str, text: &str) -> Vec<Level> {
         let searcher = Searcher::new(KnownValues::default());
+        let lines: Vec<&str> = text.lines().collect();
         let found = searcher.find(text, names_for(path));
         found
             .iter()
-            .filter_map(|item| judge(item, path, text))
+            .filter_map(|item| judge(item, path, lines[item.line - 1], text))
             .collect()
     }
 
@@ -535,8 +771,9 @@ mod tests {
         let text = format!("const a = \"{test_key}\";\nconst b = \"{live}\";\n");
         assert_eq!(levels("src/pay.ts", &text), block);
         assert_eq!(levels("test/pay.ts", &text), block);
+        // Found by its name only: never more than a warning.
         let text = format!("API_SECRET={secret}\n");
-        assert_eq!(levels("deploy/prod.yaml", &text), block);
+        assert_eq!(levels("deploy/prod.yaml", &text), warn);
         assert_eq!(levels("test/prod.yaml", &text), warn);
         assert_eq!(
             levels("docker-compose.yml", "password: SuperPassword1\n"),
@@ -553,6 +790,49 @@ mod tests {
             levels("yarn.lock", "  auth-token: ^5.1.0-canary.1\n").len(),
             0
         );
+    }
+
+    #[test]
+    fn leaves_locks_translations_and_vendored_code_alone() {
+        let hash = random();
+        let lock = format!("    reset_password_subject: {hash}\n");
+        assert_eq!(levels("i18n.lock", &lock), Vec::<Level>::new());
+        let words = "\"client_secret\": \"Klientgeheimnis-Wert\"\n";
+        let translation = "apps/web/locales/de/common.json";
+        assert_eq!(levels(translation, words), Vec::<Level>::new());
+        let vendored = format!("apiKey:\"{hash}\"");
+        assert_eq!(levels(".yarn/releases/yarn.cjs", &vendored).len(), 0);
+        let minified = format!("{}apiKey:\"{hash}\"", "a();".repeat(300));
+        assert_eq!(levels("public/app.js", &minified).len(), 0);
+        let bearer = format!("Authorization: Bearer {hash}\n");
+        assert_eq!(levels("docs/api.md", &bearer), [Level::Warn]);
+        let mock = "access_token: \"mock-token-123\"\n";
+        assert_eq!(levels("src/a.test.ts", mock).len(), 0);
+    }
+
+    #[test]
+    fn judges_env_files_by_what_they_hold() {
+        let level = |text: &str| env_file(".env", text, false).map(|(level, _)| level);
+        let secret = format!("API_SECRET={}\n", random());
+        assert_eq!(level(&secret), Some(Level::Block));
+        assert_eq!(level("PORT=3000\nDB_HOST=db\n"), Some(Level::Warn));
+        let marked = format!("API_SECRET={} # envsift:allow\n", random());
+        assert_eq!(level(&marked), Some(Level::Warn));
+        let dotenvx = "DOTENV_PUBLIC_KEY_PRODUCTION=03a1b2c3\nAPI_SECRET=encrypted:BDqDBJiC\n";
+        assert_eq!(level(dotenvx), None);
+        let blocked = env_file(".env", "PORT=1\n", true).map(|(level, _)| level);
+        assert_eq!(blocked, Some(Level::Block));
+    }
+
+    #[test]
+    fn reads_utf16_and_names_what_it_cannot_read() {
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend("KEY=value\n".encode_utf16().flat_map(u16::to_le_bytes));
+        assert!(matches!(content(&bytes), Content::Text(text) if text == "KEY=value\n"));
+        assert!(matches!(content(&[1, 0, 2]), Content::Binary));
+        let large = vec![b'a'; 11 * 1024 * 1024];
+        assert!(matches!(content(&large), Content::TooLarge));
+        assert!(is_media("a/logo.PNG") && !is_media("a/yarn.lock"));
     }
 
     #[test]

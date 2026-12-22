@@ -69,7 +69,7 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         return Ok(ExitStatus::Success);
     }
     ctx.output.page(&file_page(&files));
-    print_purge(ctx.output, &commands);
+    print_purge(ctx.output, &commands, &history::bfg_command(&paths));
     checklist.save(git.dir())?;
     if !args.yes && interactive() && checklist.pending() > 0 {
         ask(ctx.output, &mut checklist, git.dir())?;
@@ -162,7 +162,7 @@ fn file_page(files: &[CommittedFile]) -> Page {
     page
 }
 
-fn print_purge(output: Output, commands: &[String]) {
+fn print_purge(output: Output, commands: &[String], bfg: &str) {
     output.line("");
     output.line("Remove the files from every commit (install git-filter-repo first):");
     // Printed unwrapped, so that they can be copied.
@@ -170,7 +170,8 @@ fn print_purge(output: Output, commands: &[String]) {
         output.line(&format!("    {command}"));
     }
     output.line("Or with BFG (matches file names anywhere):");
-    output.line("    bfg --delete-files '.env*' && git reflog expire --expire=now --all");
+    // The files that were found: a pattern like `.env*` would delete templates too.
+    output.line(&format!("    {bfg} && git reflog expire --expire=now --all"));
     output.line("    git gc --prune=now --aggressive");
     output.warn(
         "History rewrites change commit IDs: collaborators must re-clone or reset to it. \

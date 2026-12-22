@@ -6,12 +6,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use envsift_core::parser::parse;
-use envsift_core::redact::mask;
 use envsift_core::rules::{Severity, rules};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::detect::{Detection, classify_entry, plausible_credential};
+use super::exposed::masked;
 use super::git::{Git, nul_fields};
 use super::staged::is_blocked_env_path;
 use crate::error::CliError;
@@ -159,7 +159,7 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
         let bytes = git.bytes(&["cat-file", "blob", id])?;
         let text = String::from_utf8_lossy(&bytes);
         for (variable, detection, value) in secrets_in_env(&text) {
-            let masked = mask(&value);
+            let shown = masked(&detection, &value);
             let entry = leaks.entry(variable.clone());
             let leak = entry.or_insert_with(|| Leak {
                 variable,
@@ -169,8 +169,8 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
                 revoke_url: detection.revoke_url.clone(),
                 masked: Vec::new(),
             });
-            if !leak.masked.contains(&masked) {
-                leak.masked.push(masked);
+            if !leak.masked.contains(&shown) {
+                leak.masked.push(shown);
             }
         }
     }

@@ -1,7 +1,7 @@
 //! The secrets in env files. A value copied from them is a leak wherever it turns up, whatever
 //! its format. Values stay in memory, are zeroized when dropped and are never printed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -29,10 +29,23 @@ const MIN_ANYWHERE: usize = 12;
 /// A part of a value this long stands for the value.
 const MIN_PART: usize = 16;
 
+/// Names of keys that are secrets, beyond the ones the shared rules know. A bare `KEY` is as
+/// often a cache key or a map key.
+const KEY_NAMES: &[&str] = &[
+    "APP_KEY",
+    "AUTH_KEY",
+    "CIPHER_KEY",
+    "CRYPTO_KEY",
+    "ENCRYPTION_KEY",
+    "JWT_KEY",
+    "MASTER_KEY",
+];
+
 struct Tracked {
     name: String,
     file: PathBuf,
     value: Zeroizing<String>,
+    secret: bool,
 }
 
 impl Tracked {
@@ -40,6 +53,7 @@ impl Tracked {
         EnvUse {
             name: self.name.clone(),
             file: self.file.clone(),
+            secret: self.secret,
         }
     }
 }
@@ -69,9 +83,14 @@ impl KnownValues {
             };
             let name = file.file_name().map(|name| name.to_string_lossy());
             let testing = name.is_some_and(|name| environment_of(&name) == "test");
+            let lines: Vec<&str> = text.lines().collect();
             for entry in parse(&text).entries {
+                let line = lines.get(entry.line.saturating_sub(1));
+                if line.is_some_and(|line| line.contains(ALLOW_MARKER)) {
+                    continue;
+                }
                 for reading in entry.readings() {
-                    for value in secrets(&entry.key, reading, testing) {
+                    for (value, secret) in secrets(&entry.key, reading, testing) {
                         if documented.contains(value) {
                             continue;
                         }
@@ -79,6 +98,7 @@ impl KnownValues {
                             name: entry.key.clone(),
                             file: file.clone(),
                             value: Zeroizing::new(value.to_owned()),
+                            secret,
                         });
                     }
                 }
@@ -90,7 +110,10 @@ impl KnownValues {
     fn build(tracked: Vec<Tracked>) -> Self {
         let mut patterns = Zeroizing::new(Vec::new());
         let mut owners = Vec::new();
-        for (index, entry) in tracked.iter().enumerate() {
+        // Of two equal patterns the first is reported, so secrets come first.
+        let mut order: Vec<(usize, &Tracked)> = tracked.iter().enumerate().collect();
+        order.sort_by_key(|(_, entry)| !entry.secret);
+        for (index, entry) in order {
             let value = entry.value.as_str();
             let forms = if value.len() >= MIN_ENCODED {
                 encoded_forms(value)
@@ -161,13 +184,11 @@ fn read(file: &Path) -> Option<Zeroizing<String>> {
     Some(Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// The strings to search for because of one variable: none when its value is a setting, a
-/// default or public.
-fn secrets<'a>(name: &str, value: &'a str, test_file: bool) -> Vec<&'a str> {
+/// The strings to search for because of one variable, and whether its name or a provider rule
+/// says each is a secret. None when the value is a setting, a default or public.
+fn secrets<'a>(name: &str, value: &'a str, test_file: bool) -> Vec<(&'a str, bool)> {
     let value = value.trim();
-    // Values that were encrypted to be committed are no secrets.
-    let encrypted = value.starts_with("enc:v1:") || value.starts_with("encrypted:");
-    if encrypted
+    if detect::is_encrypted(value)
         || value.len() < MIN_TRACKED
         || detect::is_placeholder(value)
         || detect::is_harmless(value)
@@ -181,16 +202,17 @@ fn secrets<'a>(name: &str, value: &'a str, test_file: bool) -> Vec<&'a str> {
         return if weak {
             Vec::new()
         } else {
-            vec![value, login.password]
+            vec![(value, true), (login.password, true)]
         };
     }
     let upper = detect::normalize_name(name);
     let matched = rules().find_named(&upper, value);
-    if matched
-        .iter()
-        .any(|hit| hit.rule.is_secret() && !hit.rule.generic)
-    {
-        return vec![value];
+    let provider = matched.iter().find(|hit| {
+        let text = &value[hit.start..hit.end];
+        hit.rule.is_secret() && !hit.rule.generic && !detect::is_sample(text)
+    });
+    if provider.is_some() {
+        return vec![(value, true)];
     }
     let public_key = !matched.is_empty() && matched.iter().all(|hit| !hit.rule.is_secret());
     if public_key
@@ -201,15 +223,50 @@ fn secrets<'a>(name: &str, value: &'a str, test_file: bool) -> Vec<&'a str> {
         return Vec::new();
     }
     // Test files hold made up passwords on purpose, so only random values count there.
-    let named = !test_file
-        && (detect::is_secret_variable(&upper)
-            || upper.split('_').any(|word| matches!(word, "KEY" | "SALT")))
-        && detect::is_distinctive(value);
-    if named || detect::looks_random(value) {
-        vec![value]
+    if !test_file && is_secret_key(&upper) && detect::is_distinctive(value) {
+        vec![(value, true)]
+    } else if detect::looks_random(value) && has_random_run(value) {
+        vec![(value, false)]
     } else {
         Vec::new()
     }
+}
+
+fn is_secret_key(upper: &str) -> bool {
+    detect::is_secret_variable(upper)
+        || upper.split('_').any(|word| word == "SALT")
+        || KEY_NAMES.iter().any(|key| upper.ends_with(key))
+}
+
+/// Whether a value holds a long run of mixed letters and digits, as generated keys do and
+/// model names, image tags and option strings do not.
+fn has_random_run(value: &str) -> bool {
+    let mut runs = value.split(|character: char| !character.is_ascii_alphanumeric());
+    runs.any(|run| {
+        run.len() >= MIN_PART
+            && run.bytes().any(|byte| byte.is_ascii_digit())
+            && run.bytes().any(|byte| byte.is_ascii_alphabetic())
+    })
+}
+
+/// Whether a variable of an env file holds a secret that should not be committed.
+pub fn is_secret_entry(name: &str, value: &str) -> bool {
+    if secrets(name, value, false).iter().any(|(_, secret)| *secret) {
+        return true;
+    }
+    // A short or plain password is one too, when the name says so.
+    let upper = detect::normalize_name(name);
+    let value = value.trim();
+    is_secret_key(&upper)
+        && !detect::is_public_name(&upper)
+        && !detect::describes_secret(&upper)
+        && !detect::is_encrypted(value)
+        && !value.contains("://")
+        && !matches!(value, "true" | "false" | "null" | "none")
+        && !value.is_empty()
+        && !detect::is_placeholder(value)
+        && !detect::is_harmless(value)
+        && !rules().is_weak_value(value)
 }
 
 /// Finds secrets with everything envsift knows: the values of env files, the provider rules and
@@ -274,6 +331,11 @@ impl Searcher {
     fn add_copies(&self, text: &str, lines: &[&str], found: &mut Vec<Found>) {
         let mut line = 1;
         let mut counted = 0;
+        // The findings of each line, so that a line or file full of them stays fast.
+        let mut on_line: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (index, item) in found.iter().enumerate() {
+            on_line.entry(item.line).or_default().push(index);
+        }
         for (start, entry) in self.known.copies(text) {
             line += text[counted..start].matches('\n').count();
             counted = start;
@@ -284,13 +346,21 @@ impl Searcher {
                 continue;
             }
             let value = entry.value.as_str();
-            let same = found.iter_mut().find(|item| {
-                item.line == line && (item.value.contains(value) || value.contains(&item.value))
+            let here = on_line.entry(line).or_default();
+            let same = here.iter().copied().find(|&at| {
+                let other = found.get(at).map(|item| item.value.as_str());
+                other.is_some_and(|other| other.contains(value) || value.contains(other))
             });
-            if let Some(item) = same {
-                item.env = Some(entry.env_use());
+            if let Some(item) = same.and_then(|at| found.get_mut(at)) {
+                if item.env.as_ref().is_none_or(|env| !env.secret) {
+                    item.env = Some(entry.env_use());
+                }
                 continue;
             }
+            if here.len() >= detect::MAX_PER_LINE {
+                continue;
+            }
+            here.push(found.len());
             let detection = detect::classify_entry(&entry.name, value)
                 .unwrap_or_else(|| Detection::credential(format!("Value of {}", entry.name)));
             found.push(Found {
@@ -348,6 +418,31 @@ mod tests {
         );
         let known = load(&env, "DEFAULT_TOKEN=documented-Value-123\n");
         assert_eq!(tracked(&known), ["DB_PASSWORD", "SESSION", "DATABASE_URL"]);
+    }
+
+    #[test]
+    fn only_secret_names_and_provider_keys_mark_a_value_as_secret() {
+        let env = format!(
+            "ANTHROPIC_MODEL=claude-3-5-sonnet-20241022\n\
+             NODE_OPTIONS=--max-old-space-size=4096\n\
+             POSTGRES_IMAGE=postgres:16.4-alpine3.20\nSMTP_SERVER=smtp.sendgrid.net\n\
+             GCP_PROJECT=acme-shop-418213\nCACHE_KEY=acme-shop-cache-v1\n\
+             SESSION={session}\nDB_PASSWORD={password}\n\
+             OLD_SECRET={password}x # envsift:allow\n",
+            session = session(),
+            password = password(),
+        );
+        let known = load(&env, "");
+        let kinds: Vec<(&str, bool)> = known
+            .tracked
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.secret))
+            .collect();
+        assert_eq!(kinds, [("SESSION", false), ("DB_PASSWORD", true)]);
+        assert!(is_secret_entry("DB_PASSWORD", "hunter2"));
+        assert!(!is_secret_entry("DB_PASSWORD", "postgres"));
+        assert!(!is_secret_entry("LOG_LEVEL", "debug"));
+        assert!(!is_secret_entry("API_SECRET", "encrypted:BDqDBJiC4iuf"));
     }
 
     #[test]

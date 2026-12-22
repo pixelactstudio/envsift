@@ -4,6 +4,7 @@
 //! without a terminal.
 
 pub mod ai;
+pub mod allow;
 pub mod checklist;
 pub mod detect;
 pub mod exposed;

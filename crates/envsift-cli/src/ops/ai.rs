@@ -121,6 +121,8 @@ pub enum How {
     Config,
     Approval,
     History,
+    /// Logs and app data, which are not part of a chat.
+    Local,
 }
 
 impl How {
@@ -142,6 +144,7 @@ impl How {
             Self::Config => "saved in its config".to_owned(),
             Self::Approval => "saved in a command you approved".to_owned(),
             Self::History => "in its history".to_owned(),
+            Self::Local => "in its logs or app data".to_owned(),
         }
     }
 }
@@ -193,6 +196,8 @@ pub struct Overrides {
     pub claude: Option<PathBuf>,
     /// `CODEX_HOME`.
     pub codex: Option<PathBuf>,
+    /// `COPILOT_HOME`.
+    pub copilot: Option<PathBuf>,
 }
 
 /// Files, folders and what they mostly hold, relative to the home folder.
@@ -201,9 +206,9 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
     (Tool::ClaudeCode, ".claude/paste-cache", How::Typed),
     (Tool::ClaudeCode, ".claude/projects", How::History),
     (Tool::ClaudeCode, ".claude/file-history", How::FileCopy),
-    (Tool::ClaudeCode, ".claude/shell-snapshots", How::History),
-    (Tool::ClaudeCode, ".claude/session-env", How::History),
-    (Tool::ClaudeCode, ".claude/debug", How::History),
+    (Tool::ClaudeCode, ".claude/shell-snapshots", How::Local),
+    (Tool::ClaudeCode, ".claude/session-env", How::Local),
+    (Tool::ClaudeCode, ".claude/debug", How::Local),
     (Tool::ClaudeCode, ".claude/plans", How::AgentWrote),
     (Tool::ClaudeCode, ".claude/todos", How::AgentWrote),
     (Tool::ClaudeCode, ".claude/uploads", How::Attached),
@@ -214,8 +219,8 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
     (Tool::Codex, ".codex/history.jsonl", How::Typed),
     (Tool::Codex, ".codex/sessions", How::History),
     (Tool::Codex, ".codex/archived_sessions", How::History),
-    (Tool::Codex, ".codex/shell_snapshots", How::History),
-    (Tool::Codex, ".codex/log", How::History),
+    (Tool::Codex, ".codex/shell_snapshots", How::Local),
+    (Tool::Codex, ".codex/log", How::Local),
     (Tool::Codex, ".codex/config.toml", How::Config),
     (Tool::Codex, ".codex/.env", How::Config),
     (Tool::Codex, ".codex/rules", How::Approval),
@@ -242,7 +247,7 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
     (Tool::Copilot, ".copilot/command-history-state", How::Typed),
     (Tool::Copilot, ".copilot/session-state", How::History),
     (Tool::Copilot, ".copilot/session-store.db", How::History),
-    (Tool::Copilot, ".copilot/logs", How::History),
+    (Tool::Copilot, ".copilot/logs", How::Local),
     (
         Tool::Windsurf,
         ".codeium/windsurf/mcp_config.json",
@@ -253,6 +258,7 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
         ".codeium/windsurf/memories",
         How::AgentWrote,
     ),
+    (Tool::Windsurf, ".codeium/windsurf/cascade", How::History),
     (Tool::Windsurf, ".windsurf/transcripts", How::History),
     (Tool::Windsurf, ".config/devin", How::Config),
     (Tool::Aider, ".aider.conf.yml", How::Config),
@@ -264,13 +270,13 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
     (Tool::Continue, ".continue/mcpServers", How::Config),
     (Tool::Continue, ".continuerc.json", How::Config),
     (Tool::Continue, ".continue/sessions", How::History),
-    (Tool::Continue, ".continue/dev_data", How::History),
-    (Tool::Continue, ".continue/logs", How::History),
+    (Tool::Continue, ".continue/dev_data", How::Local),
+    (Tool::Continue, ".continue/logs", How::Local),
     (Tool::Zed, ".config/zed/settings.json", How::Config),
     (Tool::Zed, "AppData/Roaming/Zed/settings.json", How::Config),
     (Tool::Zed, ".local/share/zed/threads", How::History),
     (Tool::Zed, ".local/share/zed/db", How::History),
-    (Tool::Zed, ".local/share/zed/logs", How::History),
+    (Tool::Zed, ".local/share/zed/logs", How::Local),
     (
         Tool::Zed,
         "Library/Application Support/Zed/threads",
@@ -281,7 +287,7 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
         "Library/Application Support/Zed/db",
         How::History,
     ),
-    (Tool::Zed, "Library/Logs/Zed", How::History),
+    (Tool::Zed, "Library/Logs/Zed", How::Local),
     (Tool::Zed, "AppData/Local/Zed/threads", How::History),
     (
         Tool::ClaudeDesktop,
@@ -298,11 +304,31 @@ const HOME_PLACES: &[(Tool, &str, How)] = &[
         "AppData/Roaming/Claude/claude_desktop_config.json",
         How::Config,
     ),
-    (Tool::ClaudeDesktop, ".config/Claude/logs", How::History),
-    (Tool::ClaudeDesktop, "Library/Logs/Claude", How::History),
+    (Tool::ClaudeDesktop, ".config/Claude/logs", How::Local),
+    (Tool::ClaudeDesktop, "Library/Logs/Claude", How::Local),
     (
         Tool::ClaudeDesktop,
         "AppData/Roaming/Claude/logs",
+        How::Local,
+    ),
+    (
+        Tool::ClaudeDesktop,
+        ".config/Claude/local-agent-mode-sessions",
+        How::History,
+    ),
+    (
+        Tool::ClaudeDesktop,
+        "Library/Application Support/Claude/local-agent-mode-sessions",
+        How::History,
+    ),
+    (
+        Tool::ClaudeDesktop,
+        "AppData/Roaming/Claude/local-agent-mode-sessions",
+        How::History,
+    ),
+    (
+        Tool::ClaudeDesktop,
+        "AppData/Local/Claude-3p/local-agent-mode-sessions",
         How::History,
     ),
     (
@@ -419,7 +445,7 @@ const OWN_LOGINS: &[&str] = &[
     "oauth_creds.json",
 ];
 
-const MEDIA: &[&str] = &[
+pub(super) const MEDIA: &[&str] = &[
     "bin", "br", "dll", "exe", "gif", "gz", "ico", "jpeg", "jpg", "lock", "mp4", "node", "pb",
     "pdf", "png", "so", "ttf", "wasm", "webp", "woff", "woff2", "zip",
 ];
@@ -428,7 +454,7 @@ const MEDIA: &[&str] = &[
 #[derive(Debug, Default)]
 pub struct Discovery {
     pub files: Vec<AiFile>,
-    /// Compressed stores, which may hold secrets too.
+    /// Compressed or encoded stores, which may hold secrets too.
     pub unreadable: Vec<PathBuf>,
     listed: HashSet<PathBuf>,
 }
@@ -485,14 +511,17 @@ impl Discovery {
     ) {
         let name = file_name(&path);
         let extension = extension(&name);
-        if OWN_LOGINS.contains(&name.as_str()) || MEDIA.contains(&extension) {
+        // Windsurf keeps its chats as protobuf that envsift cannot read.
+        let mut parts = path.components();
+        let cascade = extension == "pb" && parts.any(|part| part.as_os_str() == "cascade");
+        if OWN_LOGINS.contains(&name.as_str()) || (MEDIA.contains(&extension) && !cascade) {
             return;
         }
         let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if self.files.len() >= MAX_FILES || !self.listed.insert(key) {
             return;
         }
-        if extension == "zst" || name == "threads.db" {
+        if cascade || extension == "zst" || name == "threads.db" {
             self.unreadable.push(path);
             return;
         }
@@ -528,6 +557,11 @@ fn place(home: &Path, relative: &str, overrides: &Overrides) -> PathBuf {
     }
     if let Some(folder) = &overrides.codex {
         if let Some(rest) = relative.strip_prefix(".codex/") {
+            return folder.join(rest);
+        }
+    }
+    if let Some(folder) = &overrides.copilot {
+        if let Some(rest) = relative.strip_prefix(".copilot/") {
             return folder.join(rest);
         }
     }
@@ -616,13 +650,13 @@ pub fn referenced_projects(home: &Path, overrides: &Overrides) -> Vec<PathBuf> {
     projects
 }
 
-/// Every file the tools keep in the home folder and in `projects`, and clipboard histories
-/// when `clipboards` is set.
+/// Every file the tools keep in the home folder and in `projects`. With `local_copies`, also
+/// the copies that are no AI tool's: clipboard histories and VS Code's local history.
 pub fn discover(
     home: &Path,
     projects: &[PathBuf],
     overrides: &Overrides,
-    clipboards: bool,
+    local_copies: bool,
 ) -> Discovery {
     let mut discovery = Discovery::default();
     for (tool, relative, how) in HOME_PLACES {
@@ -637,14 +671,14 @@ pub fn discover(
             discovery.add(Some(Tool::Codex), &path, How::History, None);
         }
     }
-    add_editors(&mut discovery, home);
+    add_editors(&mut discovery, home, local_copies);
     for project in projects {
         for (tool, relative, how) in PROJECT_PLACES {
             let path = project.join(relative);
             discovery.add(Some(*tool), &path, *how, Some(project));
         }
     }
-    if clipboards {
+    if local_copies {
         for relative in CLIPBOARDS {
             discovery.add(None, &home.join(relative), How::History, None);
         }
@@ -652,7 +686,7 @@ pub fn discover(
     discovery
 }
 
-fn add_editors(discovery: &mut Discovery, home: &Path) {
+fn add_editors(discovery: &mut Discovery, home: &Path, local_copies: bool) {
     for (editor, tool) in EDITORS {
         for base in EDITOR_BASES {
             let user = home.join(base).join(editor).join("User");
@@ -664,8 +698,14 @@ fn add_editors(discovery: &mut Discovery, home: &Path) {
                 }
             }
             for (other, relative, how) in EDITOR_PLACES {
+                if !local_copies && *other == Some(Tool::VsCode) {
+                    continue;
+                }
                 let tool = other.unwrap_or(*tool);
-                discovery.add(Some(tool), &user.join(relative), *how, None);
+                // VS Code's state database holds far more than chats.
+                let app_data = tool == Tool::Copilot && relative.contains("state.vscdb");
+                let how = if app_data { How::Local } else { *how };
+                discovery.add(Some(tool), &user.join(relative), how, None);
             }
         }
     }
@@ -1055,10 +1095,13 @@ fn line_origin(file: &AiFile, lines: &[&str], number: usize) -> (How, Option<Str
 }
 
 /// Chats are full of code and documentation, so only what is very likely a real secret counts.
-/// Copies of env values always do.
+/// Copies of secrets from env files always do.
 fn worth_reporting(found: &Found, context: &str) -> bool {
-    if found.env.is_some() {
-        return true;
+    match &found.env {
+        Some(env) if env.secret => return true,
+        // A generated looking value of another variable says nothing by itself.
+        Some(_) if found.detection.rule_id.is_none() && found.variable.is_none() => return false,
+        _ => {}
     }
     let value = found.value.as_str();
     match found.detection.rule_id.as_deref() {
@@ -1068,15 +1111,10 @@ fn worth_reporting(found: &Found, context: &str) -> bool {
             !detect::is_weak_password(login.user, login.password)
                 && !detect::is_local_host(login.host)
         }),
-        Some(detect::PRIVATE_KEY_RULE) => has_key_body(value),
         Some(detect::GOOGLE_KEY_RULE) => !detect::mentions_public_google_key(context),
+        // A private key without a body is already dropped by the scanner.
         Some(_) => true,
     }
-}
-
-/// Code often quotes only the first line of a PEM block.
-fn has_key_body(block: &str) -> bool {
-    block.lines().skip(1).any(|line| line.trim().len() >= 40)
 }
 
 fn is_opaque(key: &str, map: &Map<String, Value>) -> bool {
@@ -1370,6 +1408,28 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found.iter().any(|hit| hit.1 == How::CommandOutput));
         assert!(found.iter().any(|hit| hit.1 == How::History));
+    }
+
+    #[test]
+    fn lists_stores_it_cannot_read_and_leaves_local_history_to_the_full_scan() {
+        let home = tempfile::tempdir().unwrap();
+        let cascade = home.path().join(".codeium/windsurf/cascade");
+        fs::create_dir_all(&cascade).unwrap();
+        fs::write(cascade.join("a1.pb"), [8, 1, 18]).unwrap();
+        let history = home.path().join(".config/Code/User/History/a");
+        fs::create_dir_all(&history).unwrap();
+        fs::write(history.join("b.env"), format!("KEY={}", key())).unwrap();
+        let session = home
+            .path()
+            .join(".config/Claude/local-agent-mode-sessions/s.jsonl");
+        write(&session, &[json!({"type": "user", "message": key()})]);
+
+        let ai = discover(home.path(), &[], &Overrides::default(), false);
+        assert_eq!(ai.unreadable.len(), 1);
+        let tools: Vec<_> = ai.files.iter().filter_map(|file| file.tool).collect();
+        assert_eq!(tools, [Tool::ClaudeDesktop]);
+        let all = discover(home.path(), &[], &Overrides::default(), true);
+        assert!(all.files.iter().any(|file| file.tool == Some(Tool::VsCode)));
     }
 
     #[test]
