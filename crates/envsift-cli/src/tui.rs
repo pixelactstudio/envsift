@@ -66,11 +66,13 @@ pub fn run(ctx: &Context) -> CommandResult {
     }
     let person = Arc::new(Person::at_terminal()?);
     let stop = Stop::listen();
-    let (sender, inbox) = mpsc::channel();
-    let reader = start_reader(ctx.root.clone(), sender.clone());
     let mut screen = Screen::open()?;
     let name = name_of(&ctx.root);
-    let app = App::new(Look::new(Theme::stdout()), name, Instant::now());
+    let mut app = App::new(Look::new(Theme::stdout()), name, Instant::now());
+    // Before the reader takes every processor.
+    screen.draw(|frame| app.draw(frame))?;
+    let (sender, inbox) = mpsc::channel();
+    let reader = start_reader(ctx.root.clone(), sender.clone());
     let work = Work::new(ctx, person, sender.clone());
     watch_agents(ctx, sender);
     let mut session = Session {
@@ -108,7 +110,7 @@ struct Session {
 
 impl Session {
     fn run(&mut self, screen: &mut Screen) -> Result<(), CliError> {
-        let mut is_stale = true;
+        let mut is_stale = false;
         let mut drawn = Instant::now();
         let mut title = String::new();
         loop {
@@ -167,6 +169,7 @@ impl Session {
                 self.app.say(Tone::Good, &format!("Copied `{text}`"));
             }
             Some(Effect::Edit { file, line }) => {
+                self.app.hide();
                 let path = self.work.path(&file);
                 let opened = screen.lend(|| work::open_editor(&path, line))?;
                 self.stop.forget();
@@ -175,6 +178,7 @@ impl Session {
                 }
             }
             Some(Effect::Run { words, folder }) => {
+                self.app.hide();
                 let ran = screen.lend(|| self.work.run_command(&words, &folder))?;
                 self.stop.forget();
                 if let Err(error) = ran {
@@ -183,6 +187,7 @@ impl Session {
                 self.work.look_at_setup();
             }
             Some(Effect::Suspend) => {
+                self.app.hide();
                 #[cfg(unix)]
                 screen.lend(terminal::suspend)?;
             }

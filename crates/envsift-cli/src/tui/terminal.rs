@@ -6,6 +6,8 @@ use std::panic;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+#[cfg(unix)]
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -32,6 +34,10 @@ static TAKEN: AtomicBool = AtomicBool::new(false);
 /// What a thread in the background said when it panicked. Printing it at once would land in the
 /// middle of the screen.
 static LAST_WORDS: Mutex<Option<String>> = Mutex::new(None);
+
+/// How long the app gets to end in order after a signal.
+#[cfg(unix)]
+const GRACE: Duration = Duration::from_secs(1);
 
 /// Room for a full redraw of a large window.
 const FRAME_BYTES: usize = 64 * 1024;
@@ -179,16 +185,25 @@ impl Stop {
             ended: Arc::default(),
             interrupted: Arc::default(),
         };
+        // Without these a signal ends the program right away, as always.
         #[cfg(unix)]
         {
             use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-            for (signal, flag) in [
-                (SIGHUP, &stop.ended),
-                (SIGTERM, &stop.ended),
-                (SIGINT, &stop.interrupted),
-            ] {
-                // Without it the signal ends the program right away, as always.
-                let _listening = signal_hook::flag::register(signal, Arc::clone(flag));
+            use signal_hook::iterator::Signals;
+
+            let interrupted = Arc::clone(&stop.interrupted);
+            let _listening = signal_hook::flag::register(SIGINT, interrupted);
+            if let Ok(mut signals) = Signals::new([SIGHUP, SIGTERM]) {
+                let ended = Arc::clone(&stop.ended);
+                thread::spawn(move || {
+                    if signals.forever().next().is_some() {
+                        ended.store(true, Ordering::SeqCst);
+                        // When the terminal is gone, reading a key never returns.
+                        thread::sleep(GRACE);
+                        give_back();
+                        std::process::exit(1);
+                    }
+                });
             }
         }
         // Ctrl-C is a key while the app has the terminal. While another program has it, only

@@ -102,7 +102,7 @@ impl Work {
                 let ignored = gitignore::ensure_ignored(&root, &file);
                 Msg::Done(ignored.map(|_| (format!("git ignores `{file}` now"), true)))
             }),
-            Effect::Browse(url) => self.browse(url),
+            Effect::Browse(url) => self.send(move || Msg::Done(browse(&url))),
             Effect::Answer { id, decision } => {
                 let person = Arc::clone(&self.person);
                 let queue = Approvals::new(&self.state);
@@ -129,19 +129,6 @@ impl Work {
             | Effect::Run { .. }
             | Effect::Suspend => {}
         }
-    }
-
-    fn browse(&self, url: String) {
-        self.send(move || {
-            // Over SSH a browser would open on the other machine, if at all.
-            let is_remote = process_env("SSH_CONNECTION").is_some_and(|it| !it.is_empty());
-            let opened = !is_remote && browser(&url).status().is_ok_and(|it| it.success());
-            Msg::Done(Ok(if opened {
-                (format!("Opened {url}"), false)
-            } else {
-                (format!("Open {url}"), false)
-            }))
-        });
     }
 
     /// Reads which environments agents may use right now.
@@ -248,6 +235,21 @@ fn document(root: &Path, file: &str, names: Vec<String>) -> Report {
     write_public(&path, text.as_bytes())?;
     let count = plural(new.len(), "name");
     Ok((format!("Added {count} to {file}"), true))
+}
+
+/// Opens a web page, or says its address when there is no browser here.
+fn browse(url: &str) -> Report {
+    // Windows opens it through a shell, and other schemes can start programs.
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-._~:/?#=+".contains(c);
+    if !url.starts_with("https://") || !url.chars().all(is_plain) {
+        let error = format!("`{url}` is not a web page to open");
+        return Err(CliError::failed("address", error));
+    }
+    // Over SSH a browser would open on the other machine, if at all.
+    let is_remote = process_env("SSH_CONNECTION").is_some_and(|it| !it.is_empty());
+    let opened = !is_remote && browser(url).status().is_ok_and(|it| it.success());
+    let verb = if opened { "Opened" } else { "Open" };
+    Ok((format!("{verb} {url}"), false))
 }
 
 fn answer(queue: &Approvals, person: &Person, id: &str, decision: Decision) -> Report {
@@ -387,6 +389,18 @@ mod tests {
         assert_eq!(random.len(), 8);
         let random = propose(root, "OTHER_SECRET", None).unwrap();
         assert!(random.len() >= 32, "{}", random.len());
+    }
+
+    #[test]
+    fn opens_web_pages_only() {
+        for url in [
+            "http://a.example",
+            "file:///etc/passwd",
+            "https://a.example/&calc",
+            "https://a.example/%PATH%",
+        ] {
+            assert!(browse(url).is_err(), "{url}");
+        }
     }
 
     #[test]

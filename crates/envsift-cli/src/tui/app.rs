@@ -254,9 +254,17 @@ impl App {
         }
     }
 
+    /// Hides every value on the screen.
+    pub fn hide(&mut self) {
+        self.variables.hide();
+        if let Some(Overlay::Edit(edit)) = &mut self.overlay {
+            edit.hide();
+        }
+    }
+
     /// Whether something moves, so that the screen has to be drawn again soon.
     pub fn is_moving(&self) -> bool {
-        self.is_reading || self.variables.is_revealing() || self.agents.is_counting()
+        self.is_reading
     }
 
     /// Lets time pass. Returns whether something on the screen changed.
@@ -298,7 +306,7 @@ impl App {
             Event::FocusLost => {
                 self.is_focused = false;
                 // Nobody is looking, or somebody else is.
-                self.variables.hide();
+                self.hide();
                 None
             }
             Event::FocusGained => {
@@ -497,6 +505,8 @@ impl App {
     }
 
     fn overlay_key(&mut self, mut overlay: Overlay, key: KeyEvent) -> Option<Effect> {
+        // The box may have covered a question.
+        self.agents.look_again();
         match overlay.key(key) {
             Outcome::Stay => {
                 self.overlay = Some(overlay);
@@ -681,6 +691,7 @@ impl App {
         }
         if self.overlay.is_some() {
             canvas.fade();
+            self.agents.look_again();
         }
         self.draw_bottom(&mut canvas, bottom);
         if let Some(overlay) = &mut self.overlay {

@@ -16,7 +16,7 @@ use crate::tui::fuzzy;
 use crate::tui::input::Input;
 use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
 use crate::tui::overlay::highlighted;
-use crate::tui::project::{Cell, Filter, InApp, Place, Project, Read, Value, Variable};
+use crate::tui::project::{Cell, Filter, Place, Project, Read, Value, Variable};
 use crate::ui::{Block, Pairs, Text, Tone, accent, bad, badge, dim, good, plural, strong, warn};
 
 /// How long a value stays visible.
@@ -75,10 +75,6 @@ struct Row {
 impl Variables {
     pub fn is_typing(&self) -> bool {
         self.is_typing
-    }
-
-    pub fn is_revealing(&self) -> bool {
-        self.revealed.is_some()
     }
 
     /// Hides the value.
@@ -480,7 +476,8 @@ impl Variables {
             PLACES.1
         };
         let width = usize::from(inner.width);
-        canvas.lines(inner, &self.details(view, variable, places, width));
+        let room = usize::from(inner.height);
+        canvas.lines(inner, &self.details(view, variable, places, (width, room)));
     }
 
     /// How long the value stays visible.
@@ -491,20 +488,25 @@ impl Variables {
         warn(format!("hides in {} s", self.left))
     }
 
-    /// `places` is how many places that read it are listed.
+    /// `places` is how many places that read it are listed. There is room for `width` columns
+    /// and `height` lines.
     fn details(
         &self,
         view: &View<'_>,
         variable: &Variable,
         places: usize,
-        width: usize,
+        (width, height): (usize, usize),
     ) -> Vec<Text> {
         let mut pairs = Pairs::new();
         let value = source(variable, view.app);
         let shown = self.revealed.as_ref().map(|(revealed, _)| revealed);
         let mut lines = Vec::new();
         if let Some(revealed) = shown.filter(|it| it.name == variable.name) {
-            let value = chunks(&revealed.value, width.saturating_sub(LABEL));
+            let mut value = chunks(&revealed.value, width.saturating_sub(LABEL));
+            if value.len() > height {
+                value.truncate(height.saturating_sub(1));
+                value.push("…  o opens the file with all of it".to_owned());
+            }
             for (index, line) in value.iter().enumerate() {
                 let label = if index == 0 { "Value" } else { "" };
                 lines.push(dim(format!("{label:<LABEL$}")) + strong(line));
@@ -550,9 +552,10 @@ impl Variables {
         let places = places(view, variable);
         let note = self.countdown();
         let inner = canvas.panel(area, &strong(&variable.name), &note, focus(true));
-        let mut lines = self.details(view, variable, PLACES.1, usize::from(inner.width));
+        let room = (usize::from(inner.width), usize::from(inner.height / 2));
+        let mut lines = self.details(view, variable, PLACES.1, room);
         // The list below says it in full.
-        lines.truncate(usize::from(inner.height / 2));
+        lines.truncate(room.1);
         canvas.lines(inner, &lines);
         let used = cells(lines.len() + 1);
         let list = Rect {

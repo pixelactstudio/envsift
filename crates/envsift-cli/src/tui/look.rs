@@ -187,7 +187,11 @@ impl<'a, 'b> Canvas<'a, 'b> {
             let title = title.shorten(room);
             let left = room.saturating_sub(title.width() + 3);
             if !title.is_empty() {
-                let style = if tone == Tone::Dim { Style::new() } else { style };
+                let style = if tone == Tone::Dim {
+                    Style::new()
+                } else {
+                    style
+                };
                 self.on_border(area, area.x + 2, &title, style);
             }
             if !note.is_empty() && note.width() <= left {

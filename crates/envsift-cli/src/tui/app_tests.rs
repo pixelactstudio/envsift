@@ -226,9 +226,13 @@ fn pictures_at_120_columns() {
 }
 
 #[test]
-fn reasons_fit_at_80_columns() {
-    let screen = driver().screen();
-    assert!(!screen.contains('…'), "{screen}");
+fn nothing_is_cut_at_80_columns() {
+    let mut driver = driver();
+    let home = driver.screen();
+    assert!(!home.contains('…'), "{home}");
+    driver.keys("?");
+    let help = driver.screen();
+    assert!(!help.contains('…'), "{help}");
 }
 
 #[test]
@@ -316,6 +320,9 @@ fn enter_fixes_the_worst_problem() {
     assert!(screen.contains("random, 16 characters"), "{screen}");
     driver.control('r');
     assert!(driver.screen().contains("0123456789abcdef"));
+    driver.event(Event::FocusLost);
+    assert!(!driver.screen().contains("0123456789"));
+    driver.event(Event::FocusGained);
     let file = "apps/web/.env.local".to_owned();
     let saved = driver.press(KeyCode::Enter);
     assert_eq!(
@@ -418,6 +425,25 @@ fn shows_a_value_only_for_a_moment() {
 }
 
 #[test]
+fn says_when_a_value_is_longer_than_the_box() {
+    let mut driver = driver();
+    driver.keys("2/stripe");
+    driver.press(KeyCode::Enter);
+    let revealed = |value: String| {
+        Msg::Revealed(Revealed {
+            name: "STRIPE_SECRET_KEY".to_owned(),
+            value: Zeroizing::new(value),
+        })
+    };
+    let hint = "o opens the file with all of it";
+    driver.receive(revealed("x".repeat(400)));
+    assert!(!driver.screen().contains(hint));
+    driver.receive(revealed("x".repeat(4000)));
+    let screen = driver.screen();
+    assert!(screen.contains(hint), "{screen}");
+}
+
+#[test]
 fn a_late_value_stays_hidden() {
     let mut driver = driver();
     driver.keys("2/stripe");
@@ -517,6 +543,22 @@ fn a_key_meant_for_something_else_is_no_answer() {
     // The next question starts anew.
     assert_eq!(driver.keys("y"), None);
     assert!(driver.screen().contains("two"));
+}
+
+#[test]
+fn a_question_under_a_box_has_to_be_seen_first() {
+    let mut driver = driver();
+    driver.keys("3:");
+    driver.receive(asked("k3f9a", "node app.js"));
+    driver.screen();
+    driver.wait(Duration::from_secs(5));
+    driver.screen();
+    driver.press(KeyCode::Esc);
+    assert_eq!(driver.keys("y"), None);
+    driver.screen();
+    assert_eq!(driver.keys("y"), None);
+    driver.wait(Duration::from_secs(1));
+    assert!(matches!(driver.keys("y"), Some(Effect::Answer { .. })));
 }
 
 #[test]

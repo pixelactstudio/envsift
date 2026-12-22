@@ -272,6 +272,11 @@ impl Edit {
         self.remark = Remark::Random;
     }
 
+    /// Shows dots again instead of the value.
+    pub fn hide(&mut self) {
+        self.is_shown = false;
+    }
+
     fn key(&mut self, key: KeyEvent) -> Outcome {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -690,7 +695,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("/", "search"),
             ("f", "only some of them"),
             ("↵", "every place"),
-            ("r", "show the value for a moment"),
+            ("r", "show the value briefly"),
             ("e", "change the value"),
             ("g", "random value"),
             ("o", "open in your editor"),
@@ -705,7 +710,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("y", "allow once"),
             ("t", "allow for 15 minutes"),
             ("n", "do not allow"),
-            ("x", "take back what was allowed"),
+            ("x", "take back permissions"),
         ],
     ),
     (

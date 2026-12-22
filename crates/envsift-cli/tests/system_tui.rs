@@ -8,6 +8,8 @@ mod broker_common;
 
 use std::fs;
 use std::io::{Read as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,6 +22,9 @@ const ENVSIFT: &str = env!("CARGO_BIN_EXE_envsift");
 const PATIENCE: Duration = Duration::from_secs(30);
 /// Leaves the alternate screen, where the app draws.
 const LEAVE: &str = "\x1b[?1049l";
+
+/// Starts the app and writes its process id down.
+const WITH_PID: [&str; 4] = ["sh", "-c", "echo $$ > ../pid; exec \"$0\"", ENVSIFT];
 
 /// Runs what comes after it, then says whether the terminal is as it was before.
 const CHECKED: &str = "stty cols 80 rows 24; before=$(stty -g); \"$@\"; code=$?; \
@@ -131,7 +136,7 @@ fn screen(output: &str) -> String {
                         let mut place = code.split(';').map(|it| it.parse().unwrap_or(1) - 1);
                         row = place.next().unwrap_or(0);
                         column = place.next().unwrap_or(0);
-                    } else if last == Some('J') {
+                    } else if last == Some('J') || code == "?1049" {
                         cells = vec![vec![' '; COLUMNS]; ROWS];
                     }
                 }
@@ -152,6 +157,14 @@ fn screen(output: &str) -> String {
     }
     let rows = cells.into_iter().map(|row| row.into_iter().collect());
     rows.collect::<Vec<String>>().join("\n")
+}
+
+fn wait_until(is_done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_done() {
+        assert!(start.elapsed() < PATIENCE, "nothing happened");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn project() -> (Project, String) {
@@ -218,8 +231,7 @@ fn writes_a_value_and_sees_changes_on_disk() {
 fn gives_the_terminal_back_when_it_is_told_to_stop() {
     for signal in ["TERM", "HUP", "INT"] {
         let (project, _) = project();
-        let words = ["sh", "-c", "echo $$ > ../pid; exec \"$0\"", ENVSIFT];
-        let session = Session::start(&project, &words, |_| {});
+        let session = Session::start(&project, &WITH_PID, |_| {});
         session.expect("Needs attention");
         let pid = fs::read_to_string(project.root.join("../pid")).unwrap();
         let killed = Command::new("kill")
@@ -229,6 +241,69 @@ fn gives_the_terminal_back_when_it_is_told_to_stop() {
         let (_, shown) = session.end();
         assert_restored(&shown);
     }
+}
+
+#[test]
+fn ends_when_the_terminal_is_gone() {
+    let (project, _) = project();
+    let mut session = Session::start(&project, &WITH_PID, |_| {});
+    session.expect("Needs attention");
+    let pid = fs::read_to_string(project.root.join("../pid")).unwrap();
+    let process = Path::new("/proc").join(pid.trim());
+    assert!(process.exists());
+    session.child.kill().unwrap();
+    session.child.wait().unwrap();
+    // A process that ended stays in the list until somebody asks for its result.
+    let is_running = || {
+        let state = fs::read_to_string(process.join("stat")).unwrap_or_default();
+        state.rsplit_once(") ").is_some_and(|(_, state)| !state.starts_with('Z'))
+    };
+    wait_until(|| !is_running());
+}
+
+#[test]
+fn goes_into_the_background_and_comes_back() {
+    let (project, _) = project();
+    let mut session = Session::start(&project, &["bash", "--norc", "-i"], |_| {});
+    session.expect("$");
+    session.press(&format!("'{ENVSIFT}'\r"), "Needs attention");
+    session.press("\x1a", "Stopped");
+    session.press("echo in the $((1 + 1))nd shell\r", "in the 2nd shell");
+    session.press("fg\r", "Needs attention");
+    session.press("2", "2 names");
+    session.keyboard.write_all(b"q").unwrap();
+    // Leaving the app a second time.
+    wait_until(|| session.output().matches(LEAVE).count() == 2);
+    session.keyboard.write_all(b"exit\r").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(shown.contains("terminal is back"), "{shown}");
+}
+
+#[test]
+fn opens_the_editor_at_the_line() {
+    let (project, _) = project();
+    // Named like an editor that takes the line as `+2`.
+    let editor = project.root.join("../vi");
+    fs::write(&editor, "#!/bin/sh\necho \"$@\" > ../opened\n").unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut session = Session::start(&project, &[ENVSIFT], |command| {
+        command.env_remove("VISUAL").env("EDITOR", &editor);
+    });
+    session.expect("Needs attention");
+    session.press("2", "2 names");
+    session.press("/port\r", "1 of 2");
+    session.keyboard.write_all(b"o").unwrap();
+    let opened = project.root.join("../opened");
+    let read = || fs::read_to_string(&opened).unwrap_or_default();
+    wait_until(|| read().ends_with('\n'));
+    assert!(read().starts_with("+2 /"), "{}", read());
+    assert!(read().ends_with("/project/.env\n"), "{}", read());
+    session.expect("1 of 2");
+    session.keyboard.write_all(b"q").unwrap();
+    let (code, shown) = session.end();
+    assert_eq!(code, Some(0), "{shown}");
+    assert_restored(&shown);
 }
 
 #[test]

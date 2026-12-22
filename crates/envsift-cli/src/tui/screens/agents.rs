@@ -88,14 +88,10 @@ impl Agents {
         Some(self.waiting.first()?.question.caller.as_str())
     }
 
-    /// Whether times on the screen run.
-    pub fn is_counting(&self) -> bool {
-        !self.waiting.is_empty()
-    }
-
     /// The question has to be read again: another screen or window was in front of it.
     pub fn look_again(&mut self) {
         self.since = None;
+        self.is_read = false;
     }
 
     fn next_question(&mut self) {
@@ -330,8 +326,10 @@ impl Agents {
         };
         let inner = canvas.panel(area, &warn("Allow this?"), &note, Tone::Warn);
         let lines = self.question(usize::from(inner.width));
+        // The keys follow the text, so that they are close to it in a high window.
+        let room = inner.height.saturating_sub(2);
         let body = Rect {
-            height: inner.height.saturating_sub(2),
+            height: room.min(cells(lines.len())),
             ..inner
         };
         let shown = usize::from(body.height);
@@ -351,7 +349,7 @@ impl Agents {
         } else {
             strong("↓") + dim(" see all of it   ") + strong("n") + dim(" no")
         };
-        canvas.text(inner, inner.height.saturating_sub(1), &hints);
+        canvas.text(inner, body.height + 1, &hints);
     }
 
     fn draw_log(&mut self, canvas: &mut Canvas<'_, '_>, area: Rect) {
@@ -395,7 +393,8 @@ impl Agents {
             let entry = &self.entries[self.list.at];
             let time = dim(ago(&entry.time, now));
             let inner = canvas.panel(below, &strong(&entry.command), &time, focus(false));
-            canvas.lines(inner, &details(entry, usize::from(inner.width)));
+            let folder = self.folder(&entry.project);
+            canvas.lines(inner, &details(entry, folder, usize::from(inner.width)));
         }
     }
 
@@ -447,7 +446,7 @@ fn log_line(entry: &Entry, root: &Path, now: i64, width: usize) -> Text {
         (Outcome::Denied, _) => bad("denied"),
         (Outcome::NotGranted, _) => bad("refused"),
     };
-    let time = fill(&dim(ago(&entry.time, now)), 11);
+    let time = fill(&dim(ago(&entry.time, now)), 12);
     let line = time + fill(&result, 9) + command(entry);
     let mut notes = Vec::new();
     if entry.hidden > 0 {
@@ -468,7 +467,7 @@ fn command(entry: &Entry) -> &str {
     }
 }
 
-fn details(entry: &Entry, width: usize) -> Vec<Text> {
+fn details(entry: &Entry, folder: Text, width: usize) -> Vec<Text> {
     let mut pairs = Pairs::new();
     pairs.row("Command", command(entry));
     let who = entry.caller.as_deref().unwrap_or("unknown");
@@ -487,7 +486,7 @@ fn details(entry: &Entry, width: usize) -> Vec<Text> {
         "Gave",
         strong(&entry.env) + dim(format!("  {count}: {names}")),
     );
-    pairs.row("In", dim(&entry.project));
+    pairs.row("In", folder);
     pairs.lines(width)
 }
 
