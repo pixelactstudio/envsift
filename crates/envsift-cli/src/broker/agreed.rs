@@ -291,7 +291,13 @@ mod tests {
             let found = whose(&stripe, &[rule]);
             assert_eq!(found.as_deref(), Some("Stripe"), "{rule}");
         }
-        for rule in ["STRIPE_SECRET_KEY", "stripeKey", "STRIPE_*", "*STRIPE*", "*"] {
+        for rule in [
+            "STRIPE_SECRET_KEY",
+            "stripeKey",
+            "STRIPE_*",
+            "*STRIPE*",
+            "*",
+        ] {
             assert_eq!(whose(&stripe, &[rule]), None, "{rule}");
         }
         for rule in ["ACME_API_KEY", "*_TOKEN", "G*"] {
