@@ -19,6 +19,7 @@ name = "envsift"
 path = "src/main.rs"
 
 [dependencies]
+aho-corasick = { workspace = true }
 anstream = { workspace = true }
 anstyle = { workspace = true }
 clap = { workspace = true }
@@ -26,8 +27,10 @@ clap_complete = { workspace = true }
 directories = { workspace = true }
 envsift-core = { workspace = true }
 envsift-crypto = { workspace = true }
+envsift-proxy = { workspace = true }
 hmac = { workspace = true }
 inquire = { workspace = true }
+regex = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

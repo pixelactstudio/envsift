@@ -9,8 +9,14 @@ use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::ops::git::Git;
 use crate::ops::hooks::{self, HOOK_NAMES, Install};
-use crate::ops::staged::{self, Blocked, Problem};
+use crate::ops::staged::{self, Checked, Issue};
 use crate::output::Output;
+use crate::ui::{
+    Callout, Page, Spinner, Text, Tone, dim, location, mark, marked, plural,
+};
+
+/// Findings listed of each kind.
+const LISTED: usize = 20;
 
 /// Lefthook config file names, checked in the repository root.
 const LEFTHOOK_FILES: &[&str] = &[
@@ -45,6 +51,11 @@ pub enum GuardCommand {
     Install,
     /// Remove the hooks envsift installed.
     Uninstall,
+    /// Check every file git tracks or would add for secrets.
+    Scan {
+        /// Folder or file to check (default: the whole repository).
+        path: Option<PathBuf>,
+    },
     /// Run one hook (called by the installed hooks).
     Run {
         /// Hook to run.
@@ -62,6 +73,7 @@ impl GuardCommand {
         match self {
             Self::Install => "guard install",
             Self::Uninstall => "guard uninstall",
+            Self::Scan { .. } => "guard scan",
             Self::Run { .. } => "guard run",
         }
     }
@@ -81,6 +93,7 @@ pub fn run(ctx: &Context, args: &GuardArgs) -> CommandResult {
     match &args.command {
         GuardCommand::Install => install(ctx),
         GuardCommand::Uninstall => uninstall(ctx),
+        GuardCommand::Scan { path } => scan(ctx, path.as_deref()),
         GuardCommand::Run { hook, args } => match hook {
             Hook::PreCommit => pre_commit(ctx),
             // The third argument is 1 for a branch checkout and 0 for a file checkout.
@@ -248,30 +261,130 @@ fn print_lefthook(output: Output, file: &str) {
 
 fn pre_commit(ctx: &Context) -> CommandResult {
     let git = Git::toplevel(&ctx.root)?;
-    let blocked = staged::check_staged(&git)?;
-    if blocked.is_empty() {
-        return Ok(ExitStatus::Success);
+    let checked = staged::check_staged(&git)?;
+    if ctx.output.is_json() {
+        ctx.output.json(&checked)?;
+    } else if !checked.blocked.is_empty() || !checked.warnings.is_empty() {
+        if ctx.output.is_quiet() && !checked.blocked.is_empty() {
+            ctx.output.error("envsift guard blocked this commit");
+        }
+        // Hooks talk on stderr.
+        let mut page = issues(&checked, git.dir());
+        page.add(commit_advice(&checked));
+        ctx.output.aside(&page);
     }
-    ctx.output.error("envsift guard blocked this commit:");
-    for item in &blocked {
-        ctx.output.error(&describe(item));
-    }
-    let output = ctx.output;
-    output.warn("Unstage env files with `git restore --staged <file>` and add them to .gitignore.");
-    output.warn("Move secrets out of code into env files, then rotate any that were shared.");
-    output.warn("A false positive? Add `envsift:allow` to the line, or skip the check once:");
-    output.warn("  git commit --no-verify");
-    Ok(ExitStatus::Findings)
+    Ok(status(&checked))
 }
 
-fn describe(item: &Blocked) -> String {
-    match &item.problem {
-        Problem::EnvFile => format!("  {}: env file with real values", item.path),
-        Problem::Secret {
-            line,
-            label,
-            masked,
-        } => format!("  {}:{line}: {label} ({masked})", item.path),
+fn scan(ctx: &Context, path: Option<&Path>) -> CommandResult {
+    let start = path.map_or_else(|| ctx.root.clone(), |path| ctx.root.join(path));
+    if !start.exists() {
+        let message = format!("{} does not exist", start.display());
+        return Err(CliError::Usage(message));
+    }
+    let folder = if start.is_file() {
+        start.parent().unwrap_or(&ctx.root)
+    } else {
+        &start
+    };
+    let git = Git::toplevel(folder)?;
+    let spinner = Spinner::start(ctx.output, "Checking files");
+    let checked = staged::check_tree(&git, below(&git, &start).as_deref())?;
+    drop(spinner);
+    if ctx.output.is_json() {
+        ctx.output.json(&checked)?;
+    } else {
+        let mut page = issues(&checked, git.dir());
+        page.add(scan_summary(&checked));
+        ctx.output.page(&page);
+    }
+    Ok(status(&checked))
+}
+
+/// `start` relative to the top folder of the repository; `None` for all of it.
+fn below(git: &Git, start: &Path) -> Option<String> {
+    let start = fs::canonicalize(start).ok()?;
+    let top = fs::canonicalize(git.dir()).ok()?;
+    let rest = start.strip_prefix(top).ok()?;
+    let rest = rest.to_string_lossy().replace('\\', "/");
+    (!rest.is_empty()).then_some(rest)
+}
+
+fn status(checked: &Checked) -> ExitStatus {
+    if checked.blocked.is_empty() {
+        ExitStatus::Success
+    } else {
+        ExitStatus::Findings
+    }
+}
+
+/// The blocked and the doubtful places.
+fn issues(checked: &Checked, top: &Path) -> Page {
+    let mut page = Page::new();
+    let lists = [
+        ("Blocked", Tone::Bad, &checked.blocked),
+        ("Worth a look", Tone::Warn, &checked.warnings),
+    ];
+    for (title, tone, issues) in lists {
+        if issues.is_empty() {
+            continue;
+        }
+        page.section(title, &plural(issues.len(), "finding"));
+        for issue in issues.iter().take(LISTED) {
+            page.line(describe(issue, tone, top));
+        }
+        if issues.len() > LISTED {
+            let hidden = issues.len() - LISTED;
+            page.line(dim(format!("and {hidden} more (--json lists all)")));
+        }
+    }
+    page.end_section();
+    page
+}
+
+fn describe(issue: &Issue, tone: Tone, top: &Path) -> Text {
+    let place = match issue.line {
+        Some(line) => location(top, &issue.path, line),
+        None => Text::from(&issue.path),
+    };
+    let mut text = mark(tone) + " " + place + ": " + issue.label.as_str();
+    if let Some(masked) = &issue.masked {
+        text += format!(" ({masked})");
+    }
+    if let Some(used) = &issue.used_in {
+        text += dim(format!("  copy of {used}"));
+    }
+    text
+}
+
+fn commit_advice(checked: &Checked) -> Callout {
+    if checked.blocked.is_empty() {
+        let title = "envsift guard let this commit through";
+        let how = "Check the lines above. `envsift:allow` on a line silences it.";
+        return Callout::new(Tone::Warn, title).detail(marked(how));
+    }
+    let fix = "Unstage env files with `git restore --staged <file>` and add them to \
+               .gitignore. Move secrets into env files, then rotate any that were shared.";
+    let skip = "A false positive? Add `envsift:allow` to the line, or skip the check once: \
+                `git commit --no-verify`.";
+    Callout::new(Tone::Bad, "envsift guard blocked this commit")
+        .detail(marked(fix))
+        .detail(marked(skip))
+}
+
+fn scan_summary(checked: &Checked) -> Callout {
+    let files = plural(checked.files_checked, "file");
+    let read = format!("{files} checked.");
+    if !checked.blocked.is_empty() {
+        let found = plural(checked.blocked.len(), "secret");
+        return Callout::new(Tone::Bad, &format!("{found} to move out of git"))
+            .detail(read)
+            .next_step("envsift panic", "rotate the ones already committed");
+    }
+    if checked.warnings.is_empty() {
+        Callout::new(Tone::Good, "No secrets found").detail(read)
+    } else {
+        Callout::new(Tone::Warn, "Nothing certain, but have a look").detail(read)
     }
 }
 
@@ -298,22 +411,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn describes_blocked_files() {
-        let env = Blocked {
+    fn describes_findings() {
+        let mut issue = Issue {
             path: ".env".to_owned(),
-            problem: Problem::EnvFile,
+            line: None,
+            label: "env file with real values".to_owned(),
+            masked: None,
+            used_in: None,
         };
-        assert_eq!(describe(&env), "  .env: env file with real values");
-        let secret = Blocked {
-            path: "src/a.ts".to_owned(),
-            problem: Problem::Secret {
-                line: 3,
-                label: "Stripe live secret key".to_owned(),
-                masked: "sk_l••••9F2".to_owned(),
-            },
+        let line = |issue: &Issue| {
+            let mut page = Page::new();
+            page.line(describe(issue, Tone::Bad, Path::new("/repo")));
+            page.to_plain(80)
         };
-        let expected = "  src/a.ts:3: Stripe live secret key (sk_l••••9F2)";
-        assert_eq!(describe(&secret), expected);
+        assert_eq!(line(&issue), "✗ .env: env file with real values\n");
+        issue.path = "src/a.ts".to_owned();
+        issue.line = Some(3);
+        issue.label = "Stripe live secret key".to_owned();
+        issue.masked = Some("sk_l••••9F2".to_owned());
+        let expected = "✗ src/a.ts:3: Stripe live secret key (sk_l••••9F2)\n";
+        assert_eq!(line(&issue), expected);
     }
 
     #[test]

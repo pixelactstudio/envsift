@@ -1,11 +1,11 @@
-//! `envsift exposed`: secrets lying around on this machine.
+//! `envsift exposed`: secrets lying around on this machine, and the ones AI tools have seen.
 //!
 //! Everything is read-only and offline. Each secret is fingerprinted with a per-run salt so the
 //! same key found in several places is reported once ("found in 3 places"), and only a masked
 //! form is ever shown.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use envsift_core::findings::{Finding, FindingKind};
@@ -15,7 +15,9 @@ use envsift_core::report::{Machine, MachineFinding, Score};
 use envsift_core::rules::Severity;
 use serde::Serialize;
 
-use super::detect::Detection;
+use super::ai::{self, AiHit, Discovery, How, Overrides, Seen, Tool};
+use super::detect::{self, Detection, EnvUse};
+use super::known::{KnownValues, Searcher};
 use super::sources::Collector;
 
 /// Code folders under the home directory searched for `.env` files when they exist.
@@ -24,30 +26,47 @@ pub const CODE_DIRS: &[&str] = &["code", "projects", "dev", "src", "Developer", 
 /// How deep `.env` files are searched below each root.
 pub const MAX_ROOT_DEPTH: usize = 6;
 
+/// Places named in a report finding.
+const LISTED_PLACES: usize = 10;
+
 /// Where a secret was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     /// A `.env` file under one of the roots.
     EnvFile,
-    /// Shell history (bash, zsh, fish).
+    /// Shell and database client history.
     ShellHistory,
+    /// An exported key in a shell startup file.
+    ShellProfile,
     /// A private key without a passphrase in `~/.ssh`.
     SshKey,
     /// A token in a git remote URL.
     GitRemote,
     /// `~/.git-credentials`.
     GitCredentials,
-    /// Tool config with a token (`~/.npmrc`, `~/.aws/credentials`, gh, yarn).
+    /// Tool config with a token (`~/.npmrc`, `~/.aws/credentials`, gh, cloud CLIs).
     ConfigFile,
+    /// `~/.pgpass` and `~/.my.cnf`.
+    DatabaseLogin,
     /// `~/.docker/config.json` registry logins.
     DockerConfig,
     /// `~/.netrc` passwords.
     Netrc,
     /// `~/.kube/config` tokens and keys.
     KubeConfig,
+    /// Terraform variables and state.
+    Terraform,
     /// A Google service account key in `~/Downloads`.
     ServiceAccount,
+    /// Another downloaded export that holds keys.
+    Download,
+    /// A chat, log or file copy of an AI coding tool.
+    AiChat,
+    /// A config or saved approval of an AI coding tool.
+    AiConfig,
+    /// Clipboard history.
+    Clipboard,
 }
 
 impl Source {
@@ -56,14 +75,21 @@ impl Source {
         match self {
             Self::EnvFile => "env-file",
             Self::ShellHistory => "shell-history",
+            Self::ShellProfile => "shell-profile",
             Self::SshKey => "ssh-key",
             Self::GitRemote => "git-remote",
             Self::GitCredentials => "git-credentials",
             Self::ConfigFile => "config-file",
+            Self::DatabaseLogin => "database-login",
             Self::DockerConfig => "docker-config",
             Self::Netrc => "netrc",
             Self::KubeConfig => "kube-config",
+            Self::Terraform => "terraform",
             Self::ServiceAccount => "service-account",
+            Self::Download => "download",
+            Self::AiChat => "ai-chat",
+            Self::AiConfig => "ai-config",
+            Self::Clipboard => "clipboard",
         }
     }
 
@@ -72,23 +98,41 @@ impl Source {
         match self {
             Self::EnvFile => FIX_ENV_FILE,
             Self::ShellHistory => FIX_SHELL_HISTORY,
+            Self::ShellProfile => FIX_SHELL_PROFILE,
             Self::SshKey => FIX_SSH_KEY,
             Self::GitRemote => FIX_GIT_REMOTE,
             Self::GitCredentials => FIX_GIT_CREDENTIALS,
             Self::ConfigFile => FIX_CONFIG_FILE,
+            Self::DatabaseLogin => FIX_DATABASE_LOGIN,
             Self::DockerConfig => FIX_DOCKER_CONFIG,
             Self::Netrc => FIX_NETRC,
             Self::KubeConfig => FIX_KUBE_CONFIG,
+            Self::Terraform => FIX_TERRAFORM,
             Self::ServiceAccount => FIX_SERVICE_ACCOUNT,
+            Self::Download => FIX_DOWNLOAD,
+            Self::AiChat => FIX_AI_CHAT,
+            Self::AiConfig => FIX_AI_CONFIG,
+            Self::Clipboard => FIX_CLIPBOARD,
         }
     }
 }
 
 const FIX_ENV_FILE: &str = "Delete stale copies and keep one .env per project, or share it \
                             with `envsift team`.";
-const FIX_SHELL_HISTORY: &str = "Delete the line from the history file. Pass secrets via files \
-                                 or `envsift run`, and start sensitive commands with a space \
+const FIX_SHELL_HISTORY: &str = "Delete the line from the history file. Pass secrets with \
+                                 `envsift exec`, and start sensitive commands with a space \
                                  (HISTCONTROL=ignorespace).";
+const FIX_SHELL_PROFILE: &str = "Move it out of the shell profile into the project's .env: every \
+                                 program you start can read it there.";
+const FIX_DATABASE_LOGIN: &str = "Keep database passwords in a password manager, or use \
+                                  short-lived ones.";
+const FIX_TERRAFORM: &str = "Keep state in an encrypted remote backend, and pass secrets as \
+                             TF_VAR_ variables.";
+const FIX_DOWNLOAD: &str = "Delete the downloaded file, or move the key into a password manager.";
+const FIX_AI_CHAT: &str = "Rotate it, then delete the chat: the model provider has received it.";
+const FIX_AI_CONFIG: &str = "Refer to an environment variable in the tool's config instead, or \
+                             delete the saved approval.";
+const FIX_CLIPBOARD: &str = "Clear your clipboard history.";
 const FIX_SSH_KEY: &str = "Add a passphrase: ssh-keygen -p -f <key file>.";
 const FIX_GIT_REMOTE: &str = "Remove the token from the URL (git remote set-url origin <url>) \
                               and use a credential helper.";
@@ -114,6 +158,9 @@ pub struct Location {
     /// 1-based line, for text files.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Which AI tool holds it and how it got there.
+    #[serde(flatten)]
+    pub seen: Option<Seen>,
 }
 
 impl Location {
@@ -148,6 +195,19 @@ pub struct Exposure {
     pub locations: Vec<Location>,
     /// How to clean up, one hint per kind of place.
     pub fixes: Vec<String>,
+    /// Env variables that hold it today: `DATABASE_URL in ~/code/app/.env`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub in_use: Vec<String>,
+    /// The one thing to do about it.
+    pub action: String,
+}
+
+impl Exposure {
+    /// The AI tools that hold it.
+    pub fn seen_by(&self) -> BTreeSet<Tool> {
+        let seen = self.locations.iter().filter_map(|at| at.seen.as_ref());
+        seen.map(|seen| seen.tool).collect()
+    }
 }
 
 /// A secret found in one place, before grouping.
@@ -170,6 +230,10 @@ pub struct ScanOptions {
     pub roots: Vec<PathBuf>,
     /// Whether to read shell history.
     pub history: bool,
+    /// Only look at what AI tools hold.
+    pub ai_only: bool,
+    /// Where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` moved tool folders.
+    pub overrides: Overrides,
 }
 
 /// Result of a scan.
@@ -183,6 +247,23 @@ pub struct Exposed {
     pub files: usize,
     /// Folders searched for `.env` files.
     pub roots: Vec<String>,
+    /// What was read of the AI tools.
+    pub ai: AiSummary,
+    /// Fake keys made by envsift, which are not leaks and were left out.
+    pub fakes: usize,
+}
+
+/// The AI tools found on this machine and how much of them was read.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AiSummary {
+    /// Tools whose files were found.
+    pub tools: Vec<&'static str>,
+    /// Files of theirs that were read.
+    pub files: usize,
+    /// Their size.
+    pub bytes: u64,
+    /// Compressed stores that could not be read.
+    pub unreadable: Vec<String>,
 }
 
 impl Exposed {
@@ -215,11 +296,15 @@ impl Exposed {
             .map(|exposure| {
                 let count = exposure.locations.len();
                 let title = format!("{} found in {}", exposure.label, places(count));
-                let labels: Vec<String> = exposure.locations.iter().map(Location::label).collect();
+                let shown = exposure.locations.iter().take(LISTED_PLACES);
+                let mut labels: Vec<String> = shown.map(Location::label).collect();
+                if count > LISTED_PLACES {
+                    labels.push(format!("and {} more", count - LISTED_PLACES));
+                }
                 let detail = labels.join(", ");
                 let severity = exposure.severity;
                 let finding = Finding::new(FindingKind::Exposed, severity, title, detail);
-                let mut finding = finding.fix(exposure.fixes.join(" "));
+                let mut finding = finding.fix(exposure.action.clone());
                 if let Some(first) = exposure.locations.first() {
                     finding = finding.file(&first.label());
                 }
@@ -240,25 +325,108 @@ pub fn places(count: usize) -> String {
 
 /// Scans the machine.
 pub fn scan(options: &ScanOptions, fingerprinter: &Fingerprinter) -> Exposed {
-    let mut collector = Collector::new(&options.home);
-    collector.home_files(options.history);
+    scan_with(options, fingerprinter, &mut |_, _| {})
+}
+
+/// Scans the machine. `progress` gets the bytes of AI files read so far and in total.
+pub fn scan_with(
+    options: &ScanOptions,
+    fingerprinter: &Fingerprinter,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Exposed {
+    let home = options.home.as_path();
+    let everything = !options.ai_only;
+    let mut collector = Collector::new(home, everything);
+    if everything {
+        collector.home_files(options.history);
+    }
     for root in &options.roots {
         collector.root(root, MAX_ROOT_DEPTH);
     }
+    collector.worktrees(&options.roots, MAX_ROOT_DEPTH);
+    // Projects the tools remember may lie outside the roots. Their env files say which values
+    // are still in use.
+    let referenced = ai::referenced_projects(home, &options.overrides);
+    for project in referenced.iter().filter(|project| *project != home) {
+        collector.survey_folder(project);
+    }
     let files = collector.files();
-    let exposures = group(collector.into_hits(), fingerprinter);
-    let home = options.home.as_path();
+    let (mut hits, survey) = collector.into_parts();
+
+    let env_files: Vec<PathBuf> = survey.env_files.into_iter().collect();
+    let templates: Vec<PathBuf> = survey.templates.into_iter().collect();
+    let searcher = Searcher::new(KnownValues::load(&env_files, &templates));
+    let mut projects = survey.projects;
+    projects.extend(referenced);
+    let projects: Vec<PathBuf> = projects.into_iter().collect();
+    // Clipboard histories belong to no AI tool.
+    let discovery = ai::discover(home, &projects, &options.overrides, everything);
+    let (ai_hits, ai_fakes) = ai::scan(&discovery.files, &searcher, progress);
+    hits.extend(ai_hits.into_iter().map(|hit| ai_hit(hit, home)));
+
+    let mut fakes = HashSet::new();
+    hits.retain(|hit| {
+        let fake = detect::is_harmless(&hit.value);
+        if fake {
+            fakes.insert(hit.value.clone());
+        }
+        !fake
+    });
+    let exposures = group(hits, fingerprinter, &searcher.known, home);
     let roots = options.roots.iter().map(|root| display_path(root, home));
+    let ai = ai_summary(&discovery, home);
     Exposed {
         score: score(&exposures),
         exposures,
-        files,
+        files: files + ai.files,
         roots: roots.collect(),
+        ai,
+        fakes: fakes.len() + ai_fakes,
     }
 }
 
-/// Groups hits by fingerprint, most severe and most widespread first.
-pub fn group(hits: Vec<Hit>, fingerprinter: &Fingerprinter) -> Vec<Exposure> {
+fn ai_hit(hit: AiHit, home: &Path) -> Hit {
+    let source = match &hit.seen {
+        None => Source::Clipboard,
+        Some(seen) if matches!(seen.how, How::Config | How::Approval) => Source::AiConfig,
+        Some(_) => Source::AiChat,
+    };
+    Hit {
+        detection: hit.found.detection,
+        value: hit.found.value,
+        location: Location {
+            source,
+            path: display_path(&hit.path, home),
+            line: hit.line,
+            seen: hit.seen,
+        },
+    }
+}
+
+fn ai_summary(discovery: &Discovery, home: &Path) -> AiSummary {
+    let theirs = || discovery.files.iter().filter(|file| file.tool.is_some());
+    let tools: BTreeSet<Tool> = theirs().filter_map(|file| file.tool).collect();
+    let unreadable = discovery.unreadable.iter();
+    AiSummary {
+        tools: tools.into_iter().map(Tool::name).collect(),
+        files: theirs().count(),
+        bytes: theirs().map(|file| file.bytes).sum(),
+        unreadable: unreadable.map(|path| display_path(path, home)).collect(),
+    }
+}
+
+/// Groups hits by fingerprint. The most severe come first, then what AI tools have seen and is
+/// still in use.
+pub fn group(
+    hits: Vec<Hit>,
+    fingerprinter: &Fingerprinter,
+    known: &KnownValues,
+    home: &Path,
+) -> Vec<Exposure> {
+    let described = |used: &EnvUse| {
+        let file = display_path(&used.file, home);
+        format!("{} in {file}", used.name)
+    };
     let mut groups: BTreeMap<String, Exposure> = BTreeMap::new();
     for hit in hits {
         let fingerprint = fingerprinter.fingerprint(&hit.value);
@@ -273,6 +441,8 @@ pub fn group(hits: Vec<Hit>, fingerprinter: &Fingerprinter) -> Vec<Exposure> {
             revoke_url: detection.revoke_url.clone(),
             locations: Vec::new(),
             fixes: Vec::new(),
+            in_use: known.uses_of(&hit.value).iter().map(&described).collect(),
+            action: String::new(),
         });
         // A provider rule says more than a generic "credential" label.
         if exposure.provider.is_none() && detection.provider.is_some() {
@@ -290,11 +460,31 @@ pub fn group(hits: Vec<Hit>, fingerprinter: &Fingerprinter) -> Vec<Exposure> {
         }
     }
     let mut exposures: Vec<Exposure> = groups.into_values().collect();
+    for exposure in &mut exposures {
+        exposure.action = action(exposure);
+    }
     exposures.sort_by_key(|item| {
+        let seen = !item.seen_by().is_empty();
+        let live = seen && !item.in_use.is_empty();
         let count = Reverse(item.locations.len());
-        (item.severity, count, item.label.clone())
+        (item.severity, !live, !seen, count, item.label.clone())
     });
     exposures
+}
+
+/// The one thing to do about a secret: rotate what a model provider has, else move it.
+fn action(exposure: &Exposure) -> String {
+    let at = |source: Source| exposure.locations.iter().any(|at| at.source == source);
+    if at(Source::AiChat) {
+        let place = exposure.revoke_url.as_ref();
+        let place = place.map_or_else(String::new, |url| format!(" at {url}"));
+        return format!("Rotate it{place}: it is in AI chats, so its provider has received it.");
+    }
+    if at(Source::AiConfig) {
+        return FIX_AI_CONFIG.to_owned();
+    }
+    let first = exposure.locations.first();
+    first.map_or_else(String::new, |at| at.source.fix().to_owned())
 }
 
 /// The masked form of a secret for display. Private keys show no characters at all.
@@ -354,8 +544,14 @@ mod tests {
                 source,
                 path: path.to_owned(),
                 line: Some(1),
+                seen: None,
             },
         }
+    }
+
+    fn grouped(hits: Vec<Hit>, fingerprinter: &Fingerprinter) -> Vec<Exposure> {
+        let known = KnownValues::default();
+        group(hits, fingerprinter, &known, Path::new("/home/me"))
     }
 
     #[test]
@@ -371,7 +567,7 @@ mod tests {
             hit(value, Source::EnvFile, "~/code/a/.env", stripe),
             hit("another-value-123", Source::Netrc, "~/.netrc", cred),
         ];
-        let exposures = group(hits, &fingerprinter);
+        let exposures = grouped(hits, &fingerprinter);
         assert_eq!(exposures.len(), 2);
         let first = &exposures[0];
         assert_eq!(first.label, "Stripe live secret key");
@@ -390,12 +586,14 @@ mod tests {
             hit("long-password-1", Source::Netrc, "~/.netrc", cred.clone()),
             hit("long-password-1", Source::ConfigFile, "~/.npmrc", cred),
         ];
-        let exposures = group(hits, &fingerprinter);
+        let exposures = grouped(hits, &fingerprinter);
         let exposed = Exposed {
             score: score(&exposures),
             exposures,
             files: 2,
             roots: Vec::new(),
+            ai: AiSummary::default(),
+            fakes: 0,
         };
         assert_eq!(exposed.places(), 2);
         let machine = exposed.machine();
@@ -407,6 +605,34 @@ mod tests {
         let findings = exposed.findings();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].title, "Credential (pw) found in 2 places");
+    }
+
+    #[test]
+    fn says_what_ai_saw_and_what_still_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        let password = ["Vd8!pLq2", "+xWm5rTz"].concat();
+        std::fs::write(&env, format!("DB_PASSWORD={password}\n")).unwrap();
+        let known = KnownValues::load(std::slice::from_ref(&env), &[]);
+        let cred = Detection::credential("Credential (DB_PASSWORD)");
+        let mut chat = hit(&password, Source::AiChat, "~/chat.jsonl", cred.clone());
+        chat.location.seen = Some(Seen {
+            tool: Tool::ClaudeCode,
+            project: None,
+            date: None,
+            how: How::Typed,
+            file: None,
+        });
+        let other = hit("another-value-123", Source::Netrc, "~/.netrc", cred);
+        let fingerprinter = Fingerprinter::with_salt(&[5; SALT_LEN]);
+        let exposures = group(vec![other, chat], &fingerprinter, &known, dir.path());
+        assert_eq!(exposures[0].in_use, ["DB_PASSWORD in ~/.env"]);
+        assert!(exposures[0].action.starts_with("Rotate it"));
+        assert_eq!(exposures[0].seen_by().len(), 1);
+        assert_eq!(exposures[1].in_use.len(), 0);
+        let json = serde_json::to_string(&exposures).unwrap();
+        assert!(json.contains(r#""tool":"claude-code""#), "{json}");
+        assert!(!json.contains(&password));
     }
 
     #[test]

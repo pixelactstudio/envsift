@@ -3,12 +3,14 @@
 //! Commands in `commands/` parse arguments and print; the logic lives here so it can be tested
 //! without a terminal.
 
+pub mod ai;
 pub mod checklist;
 pub mod detect;
 pub mod exposed;
 pub mod git;
 pub mod history;
 pub mod hooks;
+pub mod known;
 pub mod sources;
 pub mod sshkey;
 pub mod staged;

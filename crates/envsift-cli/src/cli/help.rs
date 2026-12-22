@@ -140,12 +140,16 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         "exposed",
         &[
             ("envsift exposed", "the usual places on this machine"),
+            ("envsift exposed --ai", "what your AI tools have seen"),
             ("envsift exposed --roots work", "only env files in `work`"),
         ],
     ),
     (
         "guard",
-        &[("envsift guard install", "check every commit from now on")],
+        &[
+            ("envsift guard install", "check every commit from now on"),
+            ("envsift guard scan", "check every file of this repository"),
+        ],
     ),
     (
         "panic",
