@@ -1185,6 +1185,15 @@ reads. Without an example file every name that this code reads counts, and when 
 read at all, every name in the example file of the app. A note says so then, or that nothing is
 known. Names that the platform sets itself never do.
 
+Some apps read their variables through a function of their own, such as `getEnv("JWT_SECRET")`. A
+name from the app's own example file that its code only has as a word counts as missing too. Nobody
+can tell whether it is a read, so the page lists these names in a line of their own: "Named in the
+code, not read in a way EnvSift knows". Comments, docs, tests and config files do not count.
+
+A schema that asks for a name in production only, as in
+`process.env.NODE_ENV === "production" ? z.string() : z.string().optional()`, makes it one that the
+app does not start without.
+
 EnvSift cannot tell which feature an app is used with. When it asks for a name that you do not need,
 write `# optional` above it in the example file.
 
@@ -1212,11 +1221,11 @@ one, or a part of it such as one Worker, gave no answer. The other answers are s
 that is not deployed yet is a note.
 
 `--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
-neededToStart, optional, extra, commands }], notChecked: [{ provider, app, foundIn, reason }],
-errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
+neededToStart, namedInCode, optional, extra, commands }], notChecked: [{ provider, app, foundIn,
+reason }], errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
 `notChecked`. `names` is a count, `neededToStart` lists those of `missing` that the app does not
-start without, and `commands` add what is `missing`. Where a command needs the value, it has
-`<value>`.
+start without, `namedInCode` those that the code only has as a word, and `commands` add what is
+`missing`. Where a command needs the value, it has `<value>`.
 
 ```sh
 VERCEL_TOKEN=<your-token> envsift drift --vercel --env production
