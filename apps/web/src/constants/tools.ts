@@ -5,7 +5,6 @@ import {
   FileSearchIcon,
   GaugeIcon,
   GitCompareArrowsIcon,
-  HandshakeIcon,
   InboxIcon,
   LockKeyholeOpenIcon,
   RefreshCwIcon,
@@ -110,15 +109,6 @@ export const SHARE_TOOLS = [
     description:
       "Send a form link; the answers come back encrypted to your key.",
     icon: InboxIcon,
-  },
-  {
-    id: "handover",
-    to: "/handover",
-    nav: "Handover",
-    title: "Project Handover",
-    description:
-      "Encrypt a project env to a client and generate a handover checklist.",
-    icon: HandshakeIcon,
   },
 ] as const
 

@@ -27,4 +27,5 @@ test("home page groups tools by job", async ({ page }) => {
   }
   await expect(page.locator('main a[href="/report"]').first()).toBeAttached()
   await expect(page.locator('main a[href="/cli"]').first()).toBeAttached()
+  await expect(page.locator('main a[href="/o"]').first()).toBeAttached()
 })

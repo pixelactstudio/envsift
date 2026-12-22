@@ -77,7 +77,7 @@ export function DropZone({
         <UploadIcon className="esr-drop-icon" width="28" height="28" />
         <h2>{title}</h2>
         <p className="esr-muted">
-          Drop a report JSON file here. It stays in this tab.
+          Choose a report JSON file, or drop one here. It stays in this tab.
         </p>
         <div className="esr-actions">
           <label className="esr-button esr-button-primary" htmlFor={inputId}>
