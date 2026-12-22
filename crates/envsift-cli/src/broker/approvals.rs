@@ -18,8 +18,10 @@ use envsift_core::time::{iso_from_unix, now_unix};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::agreed::{Agreed, Destination};
 use super::audit::{self, Entry};
 use super::caller::Person;
+use super::display::names;
 use super::grants::{Grants, MAX_MINUTES, unix_from_iso};
 use super::seal::Seal;
 use crate::error::CliError;
@@ -27,6 +29,8 @@ use crate::share::failed;
 
 /// File extension and kind of the sealed records.
 const KIND: &str = "request";
+/// Kind of the error when a request is not the one that the person saw.
+pub const CHANGED: &str = "request_changed";
 /// How long a question stays open, in seconds.
 const OPEN_FOR: i64 = 15 * 60;
 /// How long an answer counts when the command is not waiting for it any more, in seconds.
@@ -62,8 +66,18 @@ pub struct Question {
     pub names: Vec<String>,
     /// Names of the live keys among them.
     pub live_keys: Vec<String>,
-    /// Environments that need a grant to run this without asking.
+    /// Environments that need a grant to run this without asking. Empty when the command has run,
+    /// and the question is only about `destinations`.
     pub grants: Vec<String>,
+    /// Names of the keys that it gets fakes for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fake: Vec<String>,
+    /// Names of the secrets that it gets as they are, although it gets fakes where that works.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub real: Vec<String>,
+    /// Where real keys may go from now on, when the person agrees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub destinations: Vec<Destination>,
 }
 
 impl Question {
@@ -82,12 +96,36 @@ impl Question {
         reasons
     }
 
+    /// Whether the command has run, and wants to know where it may send keys next time.
+    pub fn is_about_hosts(&self) -> bool {
+        self.grants.is_empty()
+    }
+
     /// The question in words, without the possible answers.
     pub fn text(&self) -> String {
+        let hosts = self.destinations.iter().map(Destination::text);
+        if self.is_about_hosts() {
+            let hosts: Vec<String> = hosts.collect();
+            return format!(
+                "{} ran this:\n\n  {}\n\nin {}\n\nIt wants to {}.",
+                capitalized(&self.caller),
+                self.command,
+                self.folder,
+                hosts.join(",\nand to "),
+            );
+        }
+        let mut lines = self.reasons();
+        if !self.fake.is_empty() {
+            lines.push(format!("fake keys: {}", names(&self.fake)));
+        }
+        if !self.real.is_empty() {
+            lines.push(format!("real values: {}", names(&self.real)));
+        }
+        lines.extend(hosts.map(|host| format!("from now on it may {host}")));
         let mut notes = String::new();
-        for reason in self.reasons() {
+        for line in lines {
             notes.push('\n');
-            notes.push_str(&capitalized(&reason));
+            notes.push_str(&capitalized(&line));
         }
         let plural = if self.variables == 1 { "" } else { "s" };
         format!(
@@ -198,19 +236,33 @@ impl Approvals {
         pending
     }
 
-    /// Answers a request. Only a person can do this.
+    /// Answers the request that was on the person's screen. Only a person can do this.
+    ///
+    /// The answer is for `shown` and nothing else. An error of the kind [`CHANGED`] means that
+    /// another question has its place by now: show that one and ask again.
     pub fn answer(
         &self,
         person: &Person,
-        id: &str,
+        shown: &Request,
         decision: Decision,
     ) -> Result<Request, CliError> {
-        let Some(mut request) = self
+        let id = &shown.id;
+        let waiting = self
             .read(&self.path(id))
-            .filter(|request| request.answer.is_none())
-        else {
-            return Err(CliError::Usage(format!("no request `{id}` is waiting")));
-        };
+            .filter(|request| request.answer.is_none());
+        match waiting {
+            None => return Err(CliError::Usage(format!("no request `{id}` is waiting"))),
+            Some(waiting) if waiting != *shown => {
+                let message = format!("request `{id}` changed after you saw it");
+                return Err(failed(CHANGED, message)
+                    .why("your answer was for another question, so it does not count")
+                    .next_step(format!(
+                        "look at it again with `envsift agent approve {id}`"
+                    )));
+            }
+            Some(_) => {}
+        }
+        let mut request = shown.clone();
         let now = now_unix();
         if let Decision::For { minutes } = decision {
             if minutes == 0 || minutes > MAX_MINUTES {
@@ -222,6 +274,11 @@ impl Approvals {
             for env in &request.question.grants {
                 grants.grant(person, env, minutes, now)?;
             }
+        }
+        let destinations = &request.question.destinations;
+        if decision != Decision::Deny && !destinations.is_empty() {
+            let agreed = Agreed::for_base(&self.state, &request.question.project);
+            agreed.add(person, destinations)?;
         }
         request.answer = Some(match decision {
             Decision::Deny => Answer::Denied,
@@ -293,10 +350,9 @@ impl Approvals {
     /// after it was answered, the existing request is returned.
     pub(super) fn ask(&self, question: Question, fingerprint: &str) -> Result<Request, CliError> {
         let current = self.current();
-        if let Some(known) = current
-            .iter()
-            .find(|request| request.fingerprint == fingerprint)
-        {
+        let is_same =
+            |request: &&Request| request.fingerprint == fingerprint && request.question == question;
+        if let Some(known) = current.iter().find(is_same) {
             return Ok(known.clone());
         }
         let open = current.iter().filter(|request| request.answer.is_none());
@@ -322,11 +378,12 @@ impl Approvals {
         Ok(request)
     }
 
-    /// Waits up to `patience` for an answer. An approval is used up by returning it.
-    pub(super) fn wait(&self, id: &str, patience: Duration) -> Option<Answer> {
+    /// Waits up to `patience` for an answer to exactly the question in `asked`. An approval is
+    /// used up by returning it.
+    pub(super) fn wait(&self, asked: &Request, patience: Duration) -> Option<Answer> {
         let start = Instant::now();
         loop {
-            let answer = self.take_answer(id);
+            let answer = self.take_answer(asked);
             if answer.is_some() || start.elapsed() >= patience {
                 return answer;
             }
@@ -334,9 +391,12 @@ impl Approvals {
         }
     }
 
-    fn take_answer(&self, id: &str) -> Option<Answer> {
-        let path = self.path(id);
-        let answer = self.read(&path)?.answer?;
+    fn take_answer(&self, asked: &Request) -> Option<Answer> {
+        let path = self.path(&asked.id);
+        let is_same = |request: &Request| {
+            request.fingerprint == asked.fingerprint && request.question == asked.question
+        };
+        let answer = self.read(&path).filter(is_same)?.answer?;
         if answer == Answer::Allowed {
             // Renaming works for one process only, so two runs cannot share one approval.
             let used = path.with_extension("used");
@@ -421,6 +481,9 @@ mod tests {
             names: vec!["DATABASE_URL".into(), "STRIPE_SECRET_KEY".into()],
             live_keys: vec!["STRIPE_SECRET_KEY".into()],
             grants: vec!["production".into()],
+            fake: Vec::new(),
+            real: Vec::new(),
+            destinations: Vec::new(),
         }
     }
 
@@ -435,20 +498,20 @@ mod tests {
         let (_state, queue) = queue();
         let person = Person::for_tests();
         let request = queue.ask(question("npm test"), "one").unwrap();
-        assert_eq!(queue.wait(&request.id, NOW), None);
+        assert_eq!(queue.wait(&request, NOW), None);
         assert_eq!(queue.list_pending(), std::slice::from_ref(&request));
         // Asking again does not add a second question.
         assert_eq!(queue.ask(question("npm test"), "one").unwrap(), request);
 
-        queue.answer(&person, &request.id, Decision::Once).unwrap();
+        queue.answer(&person, &request, Decision::Once).unwrap();
         assert_eq!(queue.list_pending(), Vec::<Request>::new());
         let again = queue.ask(question("npm test"), "one").unwrap();
         assert_eq!(again.id, request.id);
-        assert_eq!(queue.wait(&request.id, NOW), Some(Answer::Allowed));
-        assert_eq!(queue.wait(&request.id, NOW), None);
+        assert_eq!(queue.wait(&request, NOW), Some(Answer::Allowed));
+        assert_eq!(queue.wait(&request, NOW), None);
         let next = queue.ask(question("npm test"), "one").unwrap();
         assert_ne!(next.id, request.id);
-        assert_eq!(queue.wait(&next.id, NOW), None);
+        assert_eq!(queue.wait(&next, NOW), None);
     }
 
     #[test]
@@ -456,14 +519,14 @@ mod tests {
         let (_state, queue) = queue();
         let person = Person::for_tests();
         let request = queue.ask(question("npm test"), "one").unwrap();
-        queue.answer(&person, &request.id, Decision::Deny).unwrap();
+        queue.answer(&person, &request, Decision::Deny).unwrap();
         for _ in 0..2 {
             let again = queue.ask(question("npm test"), "one").unwrap();
-            assert_eq!(queue.wait(&again.id, NOW), Some(Answer::Denied));
+            assert_eq!(queue.wait(&again, NOW), Some(Answer::Denied));
         }
         let other = queue.ask(question("npm start"), "two").unwrap();
-        assert_eq!(queue.wait(&other.id, NOW), None);
-        let error = queue.answer(&person, &request.id, Decision::Once);
+        assert_eq!(queue.wait(&other, NOW), None);
+        let error = queue.answer(&person, &request, Decision::Once);
         assert!(error.is_err(), "a denied request was approved later");
     }
 
@@ -473,10 +536,10 @@ mod tests {
         let person = Person::for_tests();
         let request = queue.ask(question("npm test"), "one").unwrap();
         let too_long = Decision::For { minutes: 100_000 };
-        assert!(queue.answer(&person, &request.id, too_long).is_err());
+        assert!(queue.answer(&person, &request, too_long).is_err());
         let decision = Decision::For { minutes: 15 };
-        queue.answer(&person, &request.id, decision).unwrap();
-        assert_eq!(queue.wait(&request.id, NOW), Some(Answer::Allowed));
+        queue.answer(&person, &request, decision).unwrap();
+        assert_eq!(queue.wait(&request, NOW), Some(Answer::Allowed));
         let grants = Grants::for_base(state.path(), "/work/app");
         assert!(grants.active("production", now_unix()).is_some());
     }
@@ -487,7 +550,7 @@ mod tests {
         let person = Person::for_tests();
         let request = queue.ask(question("rm -rf /"), "evil").unwrap();
         let approved = queue.ask(question("npm test"), "good").unwrap();
-        queue.answer(&person, &approved.id, Decision::Once).unwrap();
+        queue.answer(&person, &approved, Decision::Once).unwrap();
 
         let path = queue.path(&request.id);
         let text = fs::read_to_string(&path).unwrap();
@@ -497,10 +560,42 @@ mod tests {
         let copied = fs::read_to_string(queue.path(&approved.id)).unwrap();
         for forged in [harmless, answered, copied] {
             fs::write(&path, &forged).unwrap();
-            assert_eq!(queue.wait(&request.id, NOW), None, "{forged}");
+            assert_eq!(queue.wait(&request, NOW), None, "{forged}");
         }
         assert_eq!(queue.list_pending(), Vec::<Request>::new());
         assert_eq!(queue.path("../../x"), queue.path("x"));
+    }
+
+    #[test]
+    fn an_answer_is_only_for_the_question_that_was_shown() {
+        let (state, queue) = queue();
+        let person = Person::for_tests();
+        let asked = queue.ask(question("rm -rf /"), "evil").unwrap();
+        // Somebody who has the key swaps the question before the person answers.
+        let mut harmless = asked.clone();
+        harmless.question.command = "npm test".into();
+        queue.write(&harmless).unwrap();
+        let shown = queue.list_pending().remove(0);
+        queue.answer(&person, &shown, Decision::Once).unwrap();
+        assert_eq!(queue.wait(&asked, NOW), None);
+
+        // Or while the person reads the question.
+        let shown = queue.ask(question("npm test"), "good").unwrap();
+        let mut changed = shown.clone();
+        changed.question.grants.push("staging".into());
+        queue.write(&changed).unwrap();
+        for decision in [Decision::Once, Decision::For { minutes: 15 }] {
+            let error = queue.answer(&person, &shown, decision).unwrap_err();
+            assert_eq!(error.kind(), CHANGED);
+        }
+        let grants = Grants::for_base(state.path(), "/work/app");
+        assert_eq!(grants.list(now_unix()), []);
+        assert_eq!(queue.wait(&shown, NOW), None);
+        // The new question can be answered once it was shown.
+        let shown = queue.list_pending().remove(0);
+        assert_eq!(shown, changed);
+        queue.answer(&person, &shown, Decision::Once).unwrap();
+        assert_eq!(queue.wait(&changed, NOW), Some(Answer::Allowed));
     }
 
     #[test]
@@ -533,7 +628,7 @@ mod tests {
         let subscription = queue.subscribe();
         let next = || subscription.events.recv_timeout(wait).unwrap();
         assert_eq!(next(), Event::Asked(first.clone()));
-        queue.answer(&person, &first.id, Decision::Deny).unwrap();
+        queue.answer(&person, &first, Decision::Deny).unwrap();
         assert_eq!(next(), Event::Closed(first.id));
         let mut entry = Entry::new("exec", state.path(), "development", "npm", "npm test");
         entry.outcome = Outcome::Ran;

@@ -558,37 +558,45 @@ model are in [agents.md](./agents.md).
 ### `envsift agent`
 
 ```text
+envsift agent status
 envsift agent init [-y]
 envsift agent run -- <COMMAND>...
 envsift agent approve [ID]
 envsift agent grant <ENV> [--minutes <MINUTES>]
 envsift agent trust
 envsift agent revoke [ENV]
+envsift agent pause
+envsift agent resume
 envsift agent unattended <on|off>
 envsift agent log [--limit <N>]
 ```
 
 | Subcommand   | What it does                                                                                                                                                                                            |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`     | What is protected from agents in this project, what is not, and the command that changes it. Names only.                                                                                                |
 | `init`       | Add the `envsift` MCP server to `.mcp.json`, deny rules to `.claude/settings.json` and a block to `AGENTS.md`. Shows a diff and asks first (`-y` skips the question). Running it twice changes nothing. |
 | `run`        | Run an agent, or any command, that cannot open your env files, see [Lock the agent in](./agents.md#lock-the-agent-in). Linux only.                                                                      |
 | `approve`    | Answer commands that wait for your approval: once, for 15 minutes, or no. Without an id it goes through every waiting request.                                                                          |
 | `grant`      | Let agents use a protected environment, and live keys in it, for a limited time (default 15 minutes, at most 1440).                                                                                     |
 | `trust`      | Review rules in `.envsift/agent.toml` that give agents more access, and let them count.                                                                                                                 |
-| `revoke`     | Revoke the grant for one environment, or all grants.                                                                                                                                                    |
+| `revoke`     | Revoke the grant for one environment, or all grants. Without a name it also forgets the hosts you agreed to for [fake keys](./agents.md#fake-keys).                                                     |
+| `pause`      | Keep every agent on this machine from your values. Commands that run already go on.                                                                                                                     |
+| `resume`     | Let agents work again after `pause`.                                                                                                                                                                    |
 | `unattended` | Let commands that set `ENVSIFT_UNATTENDED=1` run without asking on this machine. Only needed on servers that envsift does not recognize, see [CI and servers](./agents.md#ci-and-servers).              |
 | `log`        | Print the audit log of agent runs; `--limit` shows the last N entries, `--verbose` adds the variable names.                                                                                             |
 
-`approve`, `grant`, `trust` and `unattended on` only work for a person: in a terminal, and not when an agent or a
-command run by envsift started them.
+`approve`, `grant`, `trust`, `pause`, `resume` and `unattended on` only work for a person: in a
+terminal, and not when an agent or a command run by envsift started them.
 
 Exit codes: 0; 2 for an invalid environment name, an unknown request, out-of-range `--minutes`, or
 a grant for an environment that the policy denies; 3 when no person is there to answer, or when the
 system has no lock. `run` exits with the code of the command.
 
-`--json`: `init` prints `{ changed }`, `approve` the waiting requests without asking (with an id,
-the answered request), `grant` the grant (`env`, `project`, `grantedAt`, `expiresAt`), `trust`
-`{ trusted }`, `revoke` `{ revoked }`, `unattended` `{ unattended }`, `log` the list of entries.
+`--json`: `status` prints `{ project, paused, insideLock, lock, secretFiles, agents, environments,
+fake, real, hosts, runs, waiting, gaps }`, `init` prints `{ changed }`, `approve` the waiting
+requests without asking (with an id, the answered request), `grant` the grant (`env`, `project`,
+`grantedAt`, `expiresAt`), `trust` `{ trusted }`, `revoke` `{ revoked, hosts }`, `pause` and `resume`
+`{ paused }` (since when, or `null`), `unattended` `{ unattended }`, `log` the list of entries.
 
 ```sh
 envsift agent approve
@@ -597,7 +605,7 @@ envsift agent approve
 ### `envsift exec`
 
 ```text
-envsift exec [--env <NAME>] [-i <FILE>] [--raw] -- <COMMAND>...
+envsift exec [--env <NAME>] [-i <FILE>] [--raw] [--fake-keys] -- <COMMAND>...
 ```
 
 Runs a command with the values of an environment (team mode first, else the project's `.env*`
@@ -610,11 +618,15 @@ started by an agent waits for `envsift agent approve`. Secrets in the command's 
 with `[NAME]`; configuration stays readable. Every run, allowed or refused, is written to the audit
 log (names only).
 
+A command that an agent started gets [fake keys](./agents.md#fake-keys) for every service that
+EnvSift knows. The real key is only put into requests to that service.
+
 | Flag                      | Effect                                                                                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------- |
 | `--env <NAME>`            | Environment to load. Default: `development`, or the only environment of the team.               |
 | `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values.                                             |
 | `--raw`                   | Leave the output alone and connect the command to your terminal. Only for a person, not agents. |
+| `--fake-keys`             | Give the command [fake keys](./agents.md#fake-keys). Always on for agents.                      |
 
 | Variable                | Effect                                                                                                                                   |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

@@ -189,11 +189,12 @@ impl Keyring {
         Rewriter::new(&self.nothing)
     }
 
-    /// Whether a key names exactly this host, not only its parent domain.
+    /// Whether a key names exactly this host, not only its parent domain. A host that nobody has
+    /// approved counts too: what goes there has to be seen, so that somebody can be asked.
     pub fn names(&self, host: &str) -> bool {
         self.keys
             .iter()
-            .flat_map(|key| &key.hosts)
+            .flat_map(|key| key.hosts.iter().chain(&key.asked))
             .any(|known| known.names(host))
     }
 

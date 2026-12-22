@@ -16,6 +16,7 @@ use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent};
 use super::step_for;
 use crate::broker::approvals::{Decision, Event, Question, Request};
 use crate::broker::audit::{Approval, Entry, Outcome};
+use crate::broker::display::names;
 use crate::broker::grants::{Grant, unix_from_iso};
 use crate::ops::home_dir;
 use crate::tui::app::{Action, Effect};
@@ -142,7 +143,9 @@ impl Agents {
         if !self.waiting.is_empty() {
             let decision = match key.code {
                 KeyCode::Char('y') => Some(Decision::Once),
-                KeyCode::Char('t') => Some(Decision::For { minutes: MINUTES }),
+                KeyCode::Char('t') if !self.is_about_hosts() => {
+                    Some(Decision::For { minutes: MINUTES })
+                }
                 KeyCode::Char('n') => Some(Decision::Deny),
                 _ => None,
             };
@@ -170,7 +173,7 @@ impl Agents {
     }
 
     fn answer(&mut self, decision: Decision, now: Instant, is_focused: bool) -> Option<Action> {
-        let id = self.waiting.first()?.id.clone();
+        let request = self.waiting.first()?.clone();
         if !is_focused {
             // The key did not come from the keyboard.
             return Some(Action::Notice("Click into this window, then answer."));
@@ -182,8 +185,16 @@ impl Agents {
         if !self.is_read && decision != Decision::Deny {
             return Some(Action::Notice("Press ↓ to see all of it first."));
         }
-        self.remove(&id);
-        Some(Action::Effect(Effect::Answer { id, decision }))
+        self.remove(&request.id);
+        // The answer is for this question, also when another one has its id by now.
+        let request = Box::new(request);
+        Some(Action::Effect(Effect::Answer { request, decision }))
+    }
+
+    /// Whether the first question is about where keys may go from now on.
+    fn is_about_hosts(&self) -> bool {
+        let first = self.waiting.first();
+        first.is_some_and(|request| request.question.is_about_hosts())
     }
 
     /// Selects what was clicked.
@@ -195,7 +206,12 @@ impl Agents {
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
         let mut keys = Vec::new();
         if !self.waiting.is_empty() {
-            keys.extend([("y", "allow once"), ("t", "allow 15 min"), ("n", "deny")]);
+            if self.is_about_hosts() {
+                keys.push(("y", "allow"));
+            } else {
+                keys.extend([("y", "allow once"), ("t", "allow 15 min")]);
+            }
+            keys.push(("n", "deny"));
         }
         if !self.grants.is_empty() {
             keys.push(("x", "take back"));
@@ -281,17 +297,36 @@ impl Agents {
             return Vec::new();
         };
         let question = &request.question;
-        let who = strong(&question.caller) + " wants to run this with the ";
-        let who = who + strong(&question.env) + " values:";
+        let who = strong(&question.caller);
+        let who = if question.is_about_hosts() {
+            who + " ran this with fake keys:"
+        } else {
+            who + " wants to run this with the " + strong(&question.env) + " values:"
+        };
         let mut lines = who.wrap(width);
         lines.push(Text::new());
         let command = chunks(&question.command, width.saturating_sub(2));
         lines.extend(command.iter().map(|line| warn("┃ ") + strong(line)));
         lines.push(Text::new());
         let mut pairs = Pairs::new();
-        let room = width.saturating_sub(11);
-        // Two lines, so that the question stays short enough to be read.
-        pairs.row("Gets", gets(question, room * 2 - room / 4));
+        let room = width.saturating_sub(13);
+        if question.is_about_hosts() {
+            for destination in &question.destinations {
+                pairs.row("Wants to", warn(destination.text()));
+            }
+        } else {
+            // Two lines, so that the question stays short enough to be read.
+            pairs.row("Gets", gets(question, room * 2 - room / 4));
+            if !question.fake.is_empty() {
+                pairs.row("Fake keys", names(&question.fake));
+            }
+            if !question.real.is_empty() {
+                pairs.row("Real", warn(names(&question.real)));
+            }
+            for destination in &question.destinations {
+                pairs.row("From now on", warn(format!("may {}", destination.text())));
+            }
+        }
         if !question.live_keys.is_empty() {
             pairs.row("Live keys", bad(question.live_keys.join(", ")));
         }
@@ -344,6 +379,8 @@ impl Agents {
             .map(|it| it.question.grants.join(" and "));
         let hints = if !is_focused {
             dim("Click into this window to answer.")
+        } else if self.is_read && self.is_about_hosts() {
+            strong("y") + dim(" yes, from now on   ") + strong("n") + dim(" no")
         } else if self.is_read {
             let longer = format!(" all of {} for {MINUTES} min", grants.unwrap_or_default());
             strong("y") + dim(" once   ") + strong("n") + dim(" no   ") + strong("t") + dim(longer)
@@ -442,11 +479,12 @@ fn remark(title: &str, about: &str, width: usize) -> Vec<Text> {
 }
 
 /// How many variables a command gets, and their names as far as they fit into `width` columns.
-/// The live keys are in a row of their own.
+/// Live, fake and real keys have rows of their own.
 fn gets(question: &Question, width: usize) -> Text {
     let mut text = Text::from(plural(question.variables, "variable"));
     let names = question.names.iter();
-    let mut names = names.filter(|name| !question.live_keys.contains(name));
+    let own_rows = [&question.live_keys, &question.fake, &question.real];
+    let mut names = names.filter(|name| !own_rows.iter().any(|row| row.contains(name)));
     let mut separator = "  ";
     while let Some(name) = names.next() {
         let next = dim(format!("{separator}{name}"));

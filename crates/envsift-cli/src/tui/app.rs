@@ -21,7 +21,7 @@ use super::screens::home::Home;
 use super::screens::leaks::{self, Leaks};
 use super::screens::trace::{self, Trace};
 use super::screens::variables::{Revealed, Variables};
-use crate::broker::approvals::Decision;
+use crate::broker::approvals::{Decision, Request};
 use crate::commands::fix;
 use crate::commands::trace::DEFAULT_ALLOW_FILE;
 use crate::error::CliError;
@@ -128,9 +128,9 @@ pub enum Effect {
         words: Vec<String>,
         folder: String,
     },
-    /// Answer a command that waits.
+    /// Answer the question that was on the screen.
     Answer {
-        id: String,
+        request: Box<Request>,
         decision: Decision,
     },
     /// Take back every grant of this project.
