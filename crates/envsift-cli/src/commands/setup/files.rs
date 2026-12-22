@@ -238,8 +238,10 @@ fn private_over(repository: &Repository<'_>, apps: &[&App], public: &str) -> Opt
         files.iter().map(|it| it.real_path().to_owned()).collect()
     };
     let workspace = &repository.workspace;
-    let mut readers: Vec<(&App, Vec<String>)> =
-        apps.iter().map(|app| (*app, paths(workspace, app))).collect();
+    let mut readers: Vec<(&App, Vec<String>)> = apps
+        .iter()
+        .map(|app| (*app, paths(workspace, app)))
+        .collect();
     readers.retain(|(_, files)| files.iter().any(|file| file == public));
     let (app, files) = readers.first()?;
 
