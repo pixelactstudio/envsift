@@ -6,77 +6,13 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::process::Output;
 
-use common::{TestKey, ed25519_key, envsift, git_repo, mock_user, stdout_of};
+use common::{Setup, TestKey, ed25519_key, envsift, mock_user, stderr, stdout, stdout_of};
 use serde_json::{Value, json};
 use ssh_key::LineEnding;
 use ssh_key::private::Ed25519Keypair;
 
 const ENV_TEXT: &str = "API_URL=https://api.example.test\nTOKEN=not-a-real-token\n";
-
-/// Bob, his key on a mock GitHub, and a git repository to send from and to open in.
-struct Setup {
-    config: tempfile::TempDir,
-    work: tempfile::TempDir,
-    server: mockito::ServerGuard,
-    bob: TestKey,
-    _mocks: Vec<mockito::Mock>,
-}
-
-impl Setup {
-    fn new() -> Self {
-        let config = tempfile::tempdir().unwrap();
-        let mut server = mockito::Server::new();
-        let bob = ed25519_key(2, config.path(), "bob");
-        Self {
-            _mocks: mock_user(&mut server, "bob", &[&bob.public]),
-            work: git_repo(),
-            config,
-            server,
-            bob,
-        }
-    }
-
-    fn write(&self, name: &str, text: &str) {
-        let path = self.work.path().join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
-    fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.work.path().join(name)).unwrap()
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        envsift(self.config.path(), &self.server.url())
-            .args(args)
-            .current_dir(self.work.path())
-            .output()
-            .unwrap()
-    }
-
-    /// `envsift send --to bob` with more arguments. Returns the JSON report.
-    fn send(&self, args: &[&str]) -> Value {
-        let output = self.run(&[&["send", "--to", "bob", "--json"][..], args].concat());
-        assert!(output.status.success(), "{}", stderr(&output));
-        serde_json::from_slice(&output.stdout).unwrap()
-    }
-
-    /// `envsift open` with the key of bob.
-    fn open(&self, args: &[&str]) -> Output {
-        let key = self.bob.private.to_str().unwrap();
-        self.run(&[&["open", "-i", key][..], args].concat())
-    }
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
 
 /// The links that both the command line and the website open, and the key for them.
 fn shared_links(dir: &Path) -> (Value, TestKey) {
@@ -199,6 +135,62 @@ fn several_people_can_open_one_link() {
     let refused = stderr(&refused);
     assert!(refused.contains("bob, carol"), "{refused}");
     assert!(refused.contains("envsift key publish"), "{refused}");
+}
+
+#[test]
+fn a_signed_link_for_two_people_keeps_everything_together() {
+    let mut setup = Setup::new();
+    let alice = ed25519_key(1, setup.config.path(), "alice");
+    let carol = ed25519_key(8, setup.config.path(), "carol");
+    let _alice = mock_user(&mut setup.server, "alice", &[&alice.public]);
+    let _carol = mock_user(&mut setup.server, "carol", &[&carol.public]);
+    let live = ["sk", "live", &"0123456789abcdef".repeat(2)].join("_");
+    let text = format!(
+        "# Shop\nDB_URL=\"postgres://app@db/app\" # local\nSTRIPE_SECRET_KEY={live}\n\
+         PRIVATE=\"one\ntwo\"\nEMPTY=\n"
+    );
+    setup.write(".env", &text);
+    let key = alice.private.to_str().unwrap();
+    let flags = ["--expires", "2h", "--note", "Only for staging", "--sign"];
+    let sender = ["--from", "alice", "-i", key];
+    let sent = setup.run(&[&["send", "--to", "bob,carol"][..], &flags, &sender].concat());
+    let shown = stderr(&sent);
+    assert!(sent.status.success(), "{shown}");
+    assert!(shown.contains("STRIPE_SECRET_KEY works on live data"), "{shown}");
+    assert!(!shown.contains(&live), "{shown}");
+    let sent = stdout(&sent);
+    for private in [setup.bob.private.clone(), carol.private] {
+        setup.bob.private = private;
+        let opened = setup.open(&[sent.trim(), "--print"]);
+        assert_eq!(stdout(&opened), text);
+        let shown = stderr(&opened);
+        for expected in ["Signed by alice", "Only for staging", "Expires"] {
+            assert!(shown.contains(expected), "{expected}: {shown}");
+        }
+    }
+
+    let part = setup.send(&["--only", "DB_*,PRIVATE"]);
+    let merged = setup.open(&[part["link"].as_str().unwrap(), "--write", "part.env"]);
+    assert_eq!(merged.status.code(), Some(0), "{}", stderr(&merged));
+    let expected = "DB_URL=\"postgres://app@db/app\"\nPRIVATE=\"one\ntwo\"\n";
+    assert_eq!(setup.read("part.env"), expected);
+    assert!(setup.read(".gitignore").contains("/part.env\n"));
+}
+
+#[test]
+fn an_unknown_user_gets_no_link() {
+    let mut setup = Setup::new();
+    setup.write(".env", ENV_TEXT);
+    let _nobody = setup
+        .server
+        .mock("GET", "/users/nobody/keys")
+        .with_status(404)
+        .create();
+    let refused = setup.run(&["send", "--to", "bob,nobody"]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert_eq!(stdout(&refused), "");
+    let shown = stderr(&refused);
+    assert!(shown.contains("`nobody` was not found"), "{shown}");
 }
 
 #[test]

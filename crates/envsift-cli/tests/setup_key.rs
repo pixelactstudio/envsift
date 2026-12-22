@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
-use common::{ed25519_key, envsift, mock_user, stdout_of};
+use common::{ed25519_key, envsift, git_repo, mock_user, stdout_of};
 use serde_json::Value;
 
 fn key(config: &Path, args: &[&str]) -> Value {
@@ -113,13 +113,50 @@ fn a_backup_brings_the_key_to_another_machine() {
 }
 
 #[test]
+fn a_backup_stays_out_of_git_and_never_follows_a_link() {
+    let config = tempfile::tempdir().unwrap();
+    let work = git_repo();
+    key(config.path(), &["key"]);
+    let backup = |name: &str| {
+        let file = work.path().join(name);
+        let made = with_passphrase(
+            config.path(),
+            &["backup", file.to_str().unwrap()],
+            "correct horse battery",
+        );
+        let stderr = String::from_utf8_lossy(&made.stderr).into_owned();
+        (made.status.code(), stderr)
+    };
+    let (code, stderr) = backup("key.age");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.contains("Do not commit it"), "{stderr}");
+    fs::write(work.path().join(".gitignore"), "*.age\n").unwrap();
+    let (code, stderr) = backup("ignored.age");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("Do not commit it"), "{stderr}");
+
+    #[cfg(unix)]
+    {
+        let elsewhere = config.path().join("elsewhere");
+        std::os::unix::fs::symlink(&elsewhere, work.path().join("link.age")).unwrap();
+        let (code, stderr) = backup("link.age");
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(stderr.contains("exists already"), "{stderr}");
+        assert!(!elsewhere.exists());
+    }
+}
+
+#[test]
 fn check_says_which_of_your_keys_are_here() {
     let config = tempfile::tempdir().unwrap();
     let mut server = mockito::Server::new();
     fs::create_dir(config.path().join(".ssh")).unwrap();
     let here = ed25519_key(41, &config.path().join(".ssh"), "id_ed25519");
     let elsewhere = ed25519_key(42, config.path(), "elsewhere");
-    let _mocks = mock_user(&mut server, "erin", &[&here.public, &elsewhere.public]);
+    let keys = [here.public.as_str(), elsewhere.public.as_str()];
+    let _mocks = mock_user(&mut server, "erin", &keys);
+    // GitHub does not care about upper and lower case.
+    let _same = mock_user(&mut server, "Erin", &keys);
 
     let unnamed = envsift(config.path(), &server.url())
         .args(["key", "check"])
