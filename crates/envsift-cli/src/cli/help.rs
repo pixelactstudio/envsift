@@ -4,8 +4,9 @@
 //! listed under "More", and names without a command are skipped, so adding or removing a
 //! command never breaks the help.
 
-use std::error::Error as _;
+use std::error::Error;
 use std::ffi::OsString;
+use std::num::{IntErrorKind, ParseIntError};
 
 use clap::builder::Styles;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -194,7 +195,7 @@ pub fn usage_error(error: &clap::Error, args: &[OsString]) -> CliError {
         return explained.why(format!("it can be {}", either(&allowed)));
     }
     match error.source() {
-        Some(reason) => explained.why(reason.to_string()),
+        Some(error) => explained.why(reason(error)),
         None => explained,
     }
 }
@@ -257,7 +258,24 @@ fn mistake(error: &clap::Error, path: &str, usage: &str) -> (String, Vec<String>
             };
             (message, Vec::new())
         }
+        ErrorKind::TooManyValues => (format!("`{argument}` does not take a value"), Vec::new()),
         _ => (first_paragraph(error), Vec::new()),
+    }
+}
+
+/// Why a value was refused. Numbers get our words instead of the ones Rust and clap have:
+/// `invalid digit found in string` and `99999 is not in 0..=65535`.
+fn reason(error: &(dyn Error + 'static)) -> String {
+    let number = error.downcast_ref::<ParseIntError>();
+    let number = number.map(ParseIntError::kind);
+    if let Some(IntErrorKind::InvalidDigit | IntErrorKind::Empty) = number {
+        return "it must be a whole number".to_owned();
+    }
+    let text = error.to_string();
+    let range = text.split_once(" is not in ").map(|(_, range)| range);
+    match range.and_then(|range| range.split_once("..=")) {
+        Some((low, high)) => format!("it must be a whole number from {low} to {high}"),
+        None => text,
     }
 }
 
@@ -525,6 +543,11 @@ mod tests {
                 "run `envsift scan --help`",
             ),
             (
+                "envsift --quiet=1 scan",
+                "`--quiet` does not take a value",
+                "run `envsift scan --help`",
+            ),
+            (
                 "envsift --json",
                 "`envsift` needs a command",
                 "run `envsift --help`",
@@ -544,9 +567,23 @@ mod tests {
         assert_eq!(advice.why.as_deref(), Some(allowed));
         let usage = "envsift completions [OPTIONS] <SHELL>";
         assert_eq!(advice.usage.as_deref(), Some(usage));
-        let (_, advice) = explain("envsift report --port abc");
-        assert!(advice.why.is_some_and(|why| why.contains("invalid digit")));
         let (_, advice) = explain("envsift scn");
         assert_eq!(advice.usage.as_deref(), Some(USAGE));
+    }
+
+    #[test]
+    fn says_what_a_number_must_be() {
+        let whole = "it must be a whole number";
+        let port = "it must be a whole number from 0 to 65535";
+        let cases = [
+            ("envsift report --port abc", whole),
+            ("envsift report --port=", whole),
+            ("envsift report --port 99999", port),
+            ("envsift chaos --jobs abc", whole),
+        ];
+        for (line, why) in cases {
+            let (_, advice) = explain(line);
+            assert_eq!(advice.why.as_deref(), Some(why), "{line}");
+        }
     }
 }
