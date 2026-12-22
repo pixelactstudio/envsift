@@ -2,7 +2,8 @@
 //!
 //! The Node.js hook goes into `NODE_OPTIONS` (`--require <stub>`, a small file that loads it with
 //! the trace file and the root), the Python hook into `PYTHONPATH` (as `sitecustomize.py`) and,
-//! on Linux, the native shim into `LD_PRELOAD`.
+//! on Linux, the native shim into `LD_PRELOAD`. Bun gets a preload that only notes that it ran
+//! code: `Bun.env` cannot be watched. Deno records what it reads itself, see the `deno` module.
 
 use std::ffi::OsString;
 use std::fs;
@@ -41,6 +42,8 @@ pub struct InstalledHooks {
     pub node: PathBuf,
     /// Directory holding the Python `sitecustomize.py`.
     pub python_dir: PathBuf,
+    /// What Bun preloads.
+    pub bun: PathBuf,
 }
 
 /// Where the native shim stands.
@@ -84,7 +87,14 @@ pub fn install(cache_dir: &Path, trace_file: &Path, root: &Path) -> io::Result<I
     write_if_changed(&node, &script)?;
     let python_dir = dir.join("py");
     write_if_changed(&python_dir.join(PYTHON_HOOK_FILE), PYTHON_HOOK_SOURCE)?;
-    Ok(InstalledHooks { node, python_dir })
+    let script = bun_script(trace_file)?;
+    let bun = dir.join(format!("envsift-bun-{:016x}.cjs", fnv([script.as_str()])));
+    write_if_changed(&bun, &script)?;
+    Ok(InstalledHooks {
+        node,
+        python_dir,
+        bun,
+    })
 }
 
 /// The paths are in the stub, not in the environment: Turborepo's strict mode keeps
@@ -94,6 +104,16 @@ fn stub_script(trace_file: &Path, root: &Path) -> io::Result<String> {
     let root = serde_json::to_string(&root.to_string_lossy())?;
     Ok(format!(
         "require(\"./{NODE_HOOK_FILE}\").install({trace_file}, {root}, __filename)\n"
+    ))
+}
+
+/// Notes in the trace that Bun ran code, which is all that can be said about it.
+fn bun_script(trace_file: &Path) -> io::Result<String> {
+    let trace_file = serde_json::to_string(&trace_file.to_string_lossy())?;
+    Ok(format!(
+        "try {{\n  const line = {{ t: \"start\", by: \"bun\", runtime: \"bun\", pid: process.pid }}\n  \
+         require(\"node:fs\").appendFileSync({trace_file}, JSON.stringify(line) + \"\\n\")\n\
+         }} catch {{}}\n"
     ))
 }
 
@@ -197,6 +217,13 @@ where
         (OsString::from("NODE_OPTIONS"), node_options),
         (OsString::from("PYTHONPATH"), python_path),
     ];
+    if let Some(options) = bun_options(lookup("BUN_OPTIONS"), &hooks.bun) {
+        vars.push((OsString::from("BUN_OPTIONS"), options));
+    } else if lookup("BUN_INSPECT_PRELOAD").is_none() {
+        // For a path that `BUN_OPTIONS` cannot hold.
+        let preload = OsString::from(&hooks.bun);
+        vars.push((OsString::from("BUN_INSPECT_PRELOAD"), preload));
+    }
     if let Native::Library(library) = native {
         let preload = ld_preload(lookup("LD_PRELOAD"), library);
         vars.push((OsString::from("LD_PRELOAD"), preload));
@@ -272,6 +299,21 @@ fn option_words(text: &str) -> Vec<&str> {
     }
     words.push(&text[start..]);
     words
+}
+
+/// Appends the preload to `BUN_OPTIONS`, unless its path has what Bun cannot read there: it
+/// knows no quotes.
+fn bun_options(existing: Option<OsString>, preload: &Path) -> Option<OsString> {
+    let preload = preload.to_str()?;
+    if preload.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\')) {
+        return None;
+    }
+    let mut value = existing.unwrap_or_default();
+    if !value.is_empty() {
+        value.push(" ");
+    }
+    value.push(format!("--preload={preload}"));
+    Some(value)
 }
 
 /// Puts the Python hook directory first on `PYTHONPATH`.
@@ -374,6 +416,8 @@ mod tests {
         assert_eq!(stub, call);
         let python = hooks.python_dir.join(PYTHON_HOOK_FILE);
         assert_eq!(fs::read_to_string(&python).unwrap(), PYTHON_HOOK_SOURCE);
+        let bun = fs::read_to_string(&hooks.bun).unwrap();
+        assert!(bun.contains("appendFileSync(\"/p/a \\\"t\\\".jsonl\","), "{bun}");
         assert_eq!(install(cache.path(), trace, root).unwrap(), hooks);
         assert!(hooks.node.is_absolute());
         // Another run gets its own stub.
@@ -394,6 +438,7 @@ mod tests {
         let hooks = InstalledHooks {
             node: PathBuf::from("/cache/envsift-trace-0.cjs"),
             python_dir: PathBuf::from("/cache/py"),
+            bun: PathBuf::from("/cache/envsift-bun-0.cjs"),
         };
         let native = Native::Library(PathBuf::from("/opt/libenvsift_trace.so"));
         let trace = Path::new("/p/trace.jsonl");
@@ -405,11 +450,20 @@ mod tests {
             "ENVSIFT_TRACE_ROOT",
             "NODE_OPTIONS",
             "PYTHONPATH",
+            "BUN_OPTIONS",
             "LD_PRELOAD",
         ];
         assert_eq!(names, expected);
         let vars = child_env(&hooks, trace, root, &Native::Disabled, &no_env);
-        assert_eq!(vars.len(), 4);
+        assert_eq!(vars.len(), 5);
+    }
+
+    #[test]
+    fn tells_bun_where_the_preload_is() {
+        let preload = Path::new("/c/envsift-bun-1.cjs");
+        let joined = bun_options(Some(OsString::from("--smol")), preload).unwrap();
+        assert_eq!(joined, "--smol --preload=/c/envsift-bun-1.cjs");
+        assert_eq!(bun_options(None, Path::new("/my cache/b.cjs")), None);
     }
 
     #[cfg(target_os = "linux")]

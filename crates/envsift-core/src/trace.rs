@@ -54,6 +54,10 @@ pub enum Runtime {
     Python,
     /// The `LD_PRELOAD` getenv shim.
     Native,
+    /// Deno's own permission audit, turned into events.
+    Deno,
+    /// Only marks that Bun ran code: what Bun code reads cannot be seen.
+    Bun,
 }
 
 /// One line of a trace file.
@@ -158,7 +162,9 @@ impl CallerKind {
         match (runtime, by) {
             (Runtime::Native, _) => Self::Program,
             (_, "app") => Self::App,
-            (Runtime::Node, "node") | (Runtime::Python, "python") => Self::Runtime,
+            (Runtime::Node, "node") | (Runtime::Python, "python") | (Runtime::Deno, "deno") => {
+                Self::Runtime
+            }
             _ => Self::Package,
         }
     }
@@ -217,7 +223,7 @@ fn is_package_manager(file: &str) -> bool {
 
 /// Packages that load env files into the environment, and whether they copy the whole
 /// environment while doing so. Reading the variables of those files is their job.
-const LOADERS: [(&str, bool); 18] = [
+const LOADERS: [(&str, bool); 20] = [
     ("dotenv", false),
     // Copies the environment to expand `${NAME}` in every value.
     ("python-dotenv", true),
@@ -233,6 +239,10 @@ const LOADERS: [(&str, bool); 18] = [
     ("env-cmd", true),
     ("@next/env", true),
     ("vite", true),
+    // The Vite inside Vite+.
+    ("@voidzero-dev/vite-plus-core", true),
+    // Deno's standard library, from JSR.
+    ("@std/dotenv", false),
     ("@expo/env", true),
     ("@nestjs/config", true),
     ("pydantic-settings", true),
@@ -437,6 +447,10 @@ pub struct TraceSummary {
     /// empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_all: Option<String>,
+    /// Runtimes that ran code whose reads were not recorded. A run with any proves nothing
+    /// about that code, and leaves `unused` empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unseen: Vec<Runtime>,
 }
 
 /// One thing the app or a package did in a run: a read, a listing, a program it started or an
@@ -468,6 +482,9 @@ pub struct Comparison {
     pub added: Vec<Deed>,
     /// Done only by the older run.
     pub removed: Vec<Deed>,
+    /// Runtimes that either run could not see.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unseen: Vec<Runtime>,
 }
 
 /// What makes two deeds the same, wherever in the code they happened.
@@ -538,9 +555,11 @@ impl TraceSummary {
             let found = one.iter().filter(|(key, _)| !other.contains_key(*key));
             found.map(|(_, deed)| deed.clone()).collect()
         };
+        let unseen: BTreeSet<Runtime> = self.unseen.iter().chain(&newer.unseen).copied().collect();
         Comparison {
             added: only(&new, &old),
             removed: only(&old, &new),
+            unseen: unseen.into_iter().collect(),
         }
     }
 
@@ -663,7 +682,8 @@ pub fn summarize_project(
     own.extend(&loaded);
     let accesses = totals.accesses(&own);
     let read_all = totals.read_all();
-    let unused = if read_all.is_some() {
+    let unseen = unseen(events);
+    let unused = if read_all.is_some() || !unseen.is_empty() {
         Vec::new()
     } else {
         unused_names(defined, &loaded, &reads, scan_mentions)
@@ -686,7 +706,26 @@ pub fn summarize_project(
         reads,
         unused,
         read_all,
+        unseen,
     }
+}
+
+/// The runtimes that ran without telling what they read. Bun cannot, and Deno did not when
+/// something shows that it ran and nothing came from its audit.
+fn unseen(events: &[TraceEvent]) -> Vec<Runtime> {
+    let from = |runtime: Runtime| events.iter().any(|event| event.runtime == runtime);
+    let deno_ran = events.iter().any(|event| match event.runtime {
+        Runtime::Native => event.by == "deno",
+        _ => event.program.as_deref() == Some("deno"),
+    });
+    let mut unseen = Vec::new();
+    if deno_ran && !from(Runtime::Deno) {
+        unseen.push(Runtime::Deno);
+    }
+    if from(Runtime::Bun) {
+        unseen.push(Runtime::Bun);
+    }
+    unseen
 }
 
 /// Env file names that nothing used. Loaders check every name of the files they load, which is
@@ -783,17 +822,22 @@ struct LoadTotal {
     line: Option<u32>,
 }
 
-/// Node.js reads env through libc, so the native shim sees the lookups of a Node.js process a
-/// second time. These are the ones the Node.js hook reported.
+/// Node.js and Deno read env through libc, so the native shim sees their lookups a second time.
+/// These are the ones the Node.js hook and Deno's audit reported.
 #[derive(Default)]
 struct NodeLookups<'a> {
     listed: BTreeSet<u32>,
     read: BTreeSet<(u32, &'a str)>,
+    /// The audit does not say which process read.
+    deno: BTreeSet<&'a str>,
 }
 
 impl<'a> NodeLookups<'a> {
     fn new(events: &'a [TraceEvent]) -> Self {
         let mut found = Self::default();
+        for event in events.iter().filter(|event| event.runtime == Runtime::Deno) {
+            found.deno.extend(event.var.as_deref());
+        }
         for event in events.iter().filter(|event| event.runtime == Runtime::Node) {
             match (event.kind, event.var.as_deref()) {
                 (EventKind::Enumerate | EventKind::Spawn, _) => {
@@ -809,10 +853,16 @@ impl<'a> NodeLookups<'a> {
     }
 
     fn reported(&self, event: &TraceEvent) -> bool {
-        if event.runtime != Runtime::Native || !event.by.starts_with("node") {
+        if event.runtime != Runtime::Native {
             return false;
         }
         let var = event.var.as_deref();
+        if event.by == "deno" {
+            return var.is_some_and(|var| self.deno.contains(var));
+        }
+        if !event.by.starts_with("node") {
+            return false;
+        }
         self.listed.contains(&event.pid)
             || var.is_some_and(|var| self.read.contains(&(event.pid, var)))
     }
@@ -837,6 +887,10 @@ struct Totals {
 
 impl Totals {
     fn add(&mut self, order: usize, event: &TraceEvent, node: &NodeLookups<'_>) {
+        // Bun's mark is no hook: nothing was traced there.
+        if event.runtime == Runtime::Bun {
+            return;
+        }
         self.pids.insert(event.pid);
         self.runtimes.insert(event.runtime);
         if event.runtime != Runtime::Native {
@@ -1762,6 +1816,27 @@ mod tests {
         // A listing sees the variable too.
         assert_eq!(variable.enumerations.len(), 1);
         assert_eq!(variable.callers.len(), 2);
+    }
+
+    #[test]
+    fn says_which_runtimes_ran_unseen() {
+        let bun = event(EventKind::Start, None, "bun", Runtime::Bun);
+        let native = event(EventKind::Read, Some("HOME"), "deno", Runtime::Native);
+        let summary = summarize(&[bun.clone(), native.clone()], ["API_TOKEN"], None);
+        assert_eq!(summary.unseen, [Runtime::Deno, Runtime::Bun]);
+        assert_eq!(summary.hooked, 0);
+        assert_eq!(summary.runtimes, [Runtime::Native]);
+        // Nothing can be called unused when some code was not seen.
+        assert_eq!(summary.unused, [] as [String; 0]);
+        let found = summary.compare(&TraceSummary::default());
+        assert_eq!(found.unseen, [Runtime::Deno, Runtime::Bun]);
+
+        let audit = event(EventKind::Read, Some("HOME"), "app", Runtime::Deno);
+        let seen = summarize(&[native, audit], ["API_TOKEN"], None);
+        assert_eq!(seen.unseen, [] as [Runtime; 0]);
+        assert_eq!(seen.hooked, 1);
+        // The native shim saw the same read a second time.
+        assert_eq!(seen.reads.len(), 1);
     }
 
     #[test]

@@ -638,12 +638,18 @@ envsift trace --compare <OLD> <NEW>
 ```
 
 Runs a command and records which env files load, which variables are read and which programs
-are started, and by whom: your app, a named npm package or Python distribution (with version,
-file and line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`,
+are started, and by whom: your app, a named npm, JSR or Python package (with version, file and
+line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`,
 Node.js 16 and newer), `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so`
 (found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing
 off). The trace holds names, callers, file paths and program names, never values or a program's
 arguments.
+
+Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
+adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
+Bun cannot be traced: `Bun.env` cannot be watched. When Bun runs code (not only a `node` script
+through `bun run`), or Deno records nothing, the result says so, never reports that all is well,
+and `--save` and `--check` fail.
 
 The command reads your secrets itself, so its output is scrubbed like
 [`envsift exec`](#envsift-exec)'s: secrets appear as `[NAME]`, and an agent sees no more than
@@ -689,8 +695,8 @@ trace file. `--compare` reads two trace files (`--out` of earlier runs) and runs
 
 Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
 did something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
-Node.js or Python process besides the package manager could be traced, for example when
-`npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
+Node.js, Python or Deno process besides the package manager could be traced, or when part of the
+run could not be seen, for example when `npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
 its install scripts, so one that runs none passes. Ctrl-C stops a server and the result follows.
 
 `--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
@@ -736,8 +742,9 @@ Not checked: code a bundler copies into your app's own output counts as your app
 does this, `next dev` keeps the package names); Next.js middleware and `runtime = "edge"`
 routes read a copy of the environment that is not watched; printing `process.env` with
 `console.log` or `util.inspect` is not seen; what a started program then does with the
-variables; native programs and package managers are not packages; Bun and Deno are not traced;
-and Turborepo's strict mode drops `PYTHONPATH`, so Python tasks under it are not traced.
+variables; native programs and package managers are not packages; and Turborepo's strict mode
+drops `PYTHONPATH` and `BUN_OPTIONS`, so Python tasks under it are not traced and Bun there goes
+unnoticed (add `BUN_OPTIONS` to `globalPassThroughEnv`).
 `structuredClone(process.env)` fails under the trace.
 
 ## Protect this machine and repository
