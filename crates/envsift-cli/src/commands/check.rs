@@ -86,6 +86,9 @@ pub struct NewVariable {
     pub apps: Vec<String>,
     /// Whether an example file or a team file lists it.
     pub documented: bool,
+    /// Whether the code can do without it. An empty line for it in an env file would take the
+    /// place of its default, so it can stay out of the example file.
+    pub optional: bool,
     /// The example file it belongs in. `None` when the project has none.
     pub example: Option<String>,
     /// Whether the code stops when it is not set.
@@ -135,11 +138,11 @@ pub struct CheckOutcome {
 }
 
 impl CheckOutcome {
-    /// New variables that are not documented.
+    /// New variables that belong in an example file and are in none.
     pub fn missing(&self) -> Vec<&NewVariable> {
         self.variables
             .iter()
-            .filter(|variable| !variable.documented)
+            .filter(|variable| !variable.documented && !variable.optional)
             .collect()
     }
 
@@ -299,6 +302,7 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
                 .map(|reader| label(reader.app).to_owned())
                 .collect(),
             documented: inventory.is_documented(name, &readers),
+            optional: inventory.is_optional(name),
             example: inventory.template_for(name).map(str::to_owned),
             required: false,
             not_in_turbo: not_in_turbo.map(|app| label(app).to_owned()).collect(),

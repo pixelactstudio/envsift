@@ -11,6 +11,7 @@ use crate::inventory::{Inventory, Misspelled, Reader, Status, Unread, label};
 use crate::parser;
 use crate::quote::quote_name;
 use crate::rules::{Severity, rules};
+use crate::scanner::Scope;
 use crate::workspace::App;
 
 /// One name and what [`Facts`] knows about it.
@@ -219,13 +220,16 @@ impl<'a> Facts<'a> {
 
     fn file_findings(&self, file: &EnvFile, findings: &mut Vec<Finding>) {
         let path = file.path.as_str();
+        // Files for tests are broken on purpose.
+        let is_for_tests = Scope::of(path) == Scope::Test;
+        let severity = |usual| if is_for_tests { Severity::Info } else { usual };
         for issue in &file.document.issues {
             if issue.severity != parser::Severity::Error {
                 continue;
             }
             let new = |title: String, fix: &str| {
                 let (kind, detail) = (FindingKind::InvalidLine, issue.message.clone());
-                let finding = Finding::new(kind, Severity::Medium, title, detail);
+                let finding = Finding::new(kind, severity(Severity::Medium), title, detail);
                 finding.file(path).line(issue.line).fix(fix)
             };
             let mut keys = file.document.key_texts.iter();
@@ -248,7 +252,8 @@ impl<'a> Facts<'a> {
             let line = file.document.get(key).map_or(1, |entry| entry.line);
             let title = format!("{key} is set {count} times in {path}");
             let detail = format!("The one on line {line} wins; the others are ignored.");
-            let finding = Finding::new(FindingKind::DuplicateKey, Severity::Low, title, detail);
+            let (kind, severity) = (FindingKind::DuplicateKey, severity(Severity::Low));
+            let finding = Finding::new(kind, severity, title, detail);
             let fix = "Keep one assignment.";
             findings.push(finding.variable(key).file(path).line(line).fix(fix));
         }
@@ -747,6 +752,16 @@ mod tests {
         let (_dir, inventory) = inventory_of(&files);
         let found = Facts::of_env_files(&inventory).findings(NOW);
         assert_eq!(ids(&found), ["duplicate-key:.env:A:2"]);
+        assert_eq!(found[0].severity, Severity::Low);
+    }
+
+    #[test]
+    fn a_broken_file_for_tests_is_no_problem() {
+        let text = "A=1\nA=2\nno assignment\n";
+        let (_dir, inventory) = inventory_of(&[("tests/fixtures/bad.env", text)]);
+        let found = Facts::of_env_files(&inventory).findings(NOW);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|it| it.severity == Severity::Info));
     }
 
     #[test]
