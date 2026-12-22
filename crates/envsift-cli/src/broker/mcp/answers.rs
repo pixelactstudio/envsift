@@ -186,7 +186,8 @@ pub fn described(loaded: &EnvValues, filter: &Filter) -> String {
 fn describe(variable: &Variable, files: usize, filter: &Filter) -> (usize, String) {
     let (name, value) = (&variable.name, &variable.value);
     let shape = variable.shape();
-    let held: Vec<&str> = variable.secrets_from().into_iter().collect();
+    let held = variable.secrets_from().into_iter();
+    let held: Vec<&str> = held.filter(|it| it != name).collect();
     let rules = rules();
     let is_secret = !held.is_empty()
         || shape.kind == ShapeKind::Secret
@@ -502,6 +503,9 @@ mod tests {
         let session = SESSION.concat();
         let text = format!("NOTE=\"key: ${{SESSION_SECRET}}\"\nSESSION_SECRET={session}\n");
         fs::write(dir.path().join(".env"), text).unwrap();
+        // It fills in references.
+        let package = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+        fs::write(dir.path().join("package.json"), package).unwrap();
         let text = describe_in(dir.path(), &Filter::default());
         assert!(text.contains("Secrets (2)\n  NOTE: "), "{text}");
         assert!(text.contains("has the secret of SESSION_SECRET"), "{text}");

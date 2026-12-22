@@ -25,7 +25,6 @@ use super::policy::canonical_env;
 use super::project_base;
 use crate::commands::Context;
 use crate::commands::team::resolve_env;
-use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::{failed, identities, team_env};
 
@@ -76,7 +75,8 @@ pub struct Variable {
 }
 
 impl Variable {
-    /// The variables whose secrets are in the value.
+    /// The variables whose secrets are in the value. The variable itself is one of them when it
+    /// has an older secret of its own, as with `KEY=a${KEY}` in a later file.
     pub fn secrets_from(&self) -> BTreeSet<&str> {
         let holds = self.holds.iter().map(|(name, _)| name);
         holds
@@ -97,6 +97,7 @@ impl Variable {
             .map(|(name, _)| name)
             .chain(&self.holds_changed)
             .map(String::as_str)
+            .filter(|name| *name != self.name)
             .collect();
         if names.is_empty() {
             return self.name.clone();
@@ -363,7 +364,8 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
 fn load_for_command(app: Option<&App>, files: &[(&str, &Document)]) -> Loaded {
     let entries = files.iter().flat_map(|(_, document)| &document.entries);
     let given: BTreeSet<&str> = entries.map(|entry| entry.key.as_str()).collect();
-    let shell = |name: &str| process_env(name).filter(|_| !given.contains(name));
+    let shell = lock::shell();
+    let shell = |name: &str| shell(name).filter(|_| !given.contains(name));
     load_in(app, files, &shell)
 }
 
@@ -390,10 +392,20 @@ fn find_held_secrets(variables: &mut [Variable], known: team_env::Values, loaded
         // secret counts however it got there.
         let is_note = !is_sensitive(own, value);
         let is_here = |secret: &str| value.contains(secret.trim());
+        // Another line for the same variable, but not one that says `KEY=a${KEY}` itself.
+        let refers = [format!("${own}"), format!("${{{own}")];
+        let is_older = |secret: &str| {
+            secret != value.as_str() && !refers.iter().any(|text| secret.contains(text))
+        };
         let (holds, changed): (Vec<_>, Vec<_>) = secrets
             .iter()
             .filter(|(name, secret)| {
-                name != own && (sources.contains(name.as_str()) || is_note && is_here(secret))
+                let is_source = sources.contains(name.as_str());
+                if name == own {
+                    is_older(secret) && (is_source || is_here(secret))
+                } else {
+                    is_source || is_note && is_here(secret)
+                }
             })
             .cloned()
             .partition(|(_, secret)| is_here(secret));
@@ -588,7 +600,7 @@ pub fn scrub_set(
                 pairs.extend(written_values(&String::from_utf8_lossy(&text)));
             }
         }
-        pairs.extend(filled_in(&workspace));
+        pairs.extend(filled_in(workspace));
     }
     let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
     if !folders.contains(&root) {
@@ -618,8 +630,9 @@ fn filled_in(workspace: &Workspace) -> team_env::Values {
     }
     // shortcut: only the default mode. A command that gets values of another one has them in
     // `loaded`; `mask` needs the other modes when it should hide what an app made of them.
+    let shell = lock::shell();
     for app in &workspace.apps {
-        let loaded = workspace.load_of(app, None, &process_env);
+        let loaded = workspace.load_of(app, None, &shell);
         for (name, value) in loaded
             .values
             .iter()
@@ -730,9 +743,9 @@ where
     found
 }
 
-/// Whether `name` is set in envsift's own environment.
+/// Whether `name` is set in the shell that a command is for.
 pub fn in_process_env(name: &str) -> bool {
-    process_env(name).is_some()
+    lock::shell()(name).is_some()
 }
 
 #[cfg(test)]
