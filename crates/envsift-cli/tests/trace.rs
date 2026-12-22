@@ -510,3 +510,26 @@ fn a_run_that_was_not_traced_is_not_checked_or_saved() {
     let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(summary.get("check").is_none(), "{summary:#}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_run_with_code_that_was_not_seen_is_neither_checked_nor_saved() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let events = concat!(
+        "{\"t\":\"start\",\"by\":\"node\",\"runtime\":\"node\",\"pid\":1}\n",
+        "{\"t\":\"start\",\"by\":\"bun\",\"runtime\":\"bun\",\"pid\":2}\n",
+    );
+    fs::write(root.join("events.jsonl"), events).unwrap();
+
+    let saved = replay(&home, root, &["--save"], "events.jsonl");
+    assert_eq!(saved.status.code(), Some(3), "{saved:?}");
+    assert!(!root.join(".envsift").exists());
+
+    fs::write(root.join("allow.toml"), "version = 1\n").unwrap();
+    let checked = replay(&home, root, &["--check", "allow.toml"], "events.jsonl");
+    assert_eq!(checked.status.code(), Some(3), "{checked:?}");
+    let shown = String::from_utf8_lossy(&checked.stderr);
+    assert!(shown.contains("could not be seen"), "{shown}");
+}
