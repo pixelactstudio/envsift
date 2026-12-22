@@ -260,7 +260,9 @@ pub fn missing(
     let place = project.app().filter(|_| project.has_many());
     let place = place.map_or_else(String::new, |app| format!(" for {}", label(app)));
     let counts = parts.each_ref().map(|part| part.items.len());
-    let count = filter.only.map_or(counts[0] + counts[1], |only| counts[only]);
+    let count = filter
+        .only
+        .map_or(counts[0] + counts[1], |only| counts[only]);
     let heading = if count > 0 {
         let count = plural(count, "variable");
         format!("{env}{place}: {count} without a value.")

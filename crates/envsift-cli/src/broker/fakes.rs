@@ -950,7 +950,10 @@ mod tests {
 
         // A service on this computer without `http://` in the policy.
         for (host, next) in [
-            ("127.0.0.1:48400", "write `http://127.0.0.1:48400` in `hosts`"),
+            (
+                "127.0.0.1:48400",
+                "write `http://127.0.0.1:48400` in `hosts`",
+            ),
             ("a.example:80", "Use its `https://` address."),
         ] {
             let plain = seen(host, Action::KeptFake, Some(Reason::NotEncrypted));
