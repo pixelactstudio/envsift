@@ -83,7 +83,11 @@ Set a platform token in the job to include drift in the comment:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
 ```
 
-Tokens are used to list variable names. `envsift check` never reads platform values.
+A checkout has no link to a Vercel or Netlify project, because their files are not in git. Name the
+project with `VERCEL_PROJECT_ID` and `VERCEL_ORG_ID`, or with `NETLIFY_SITE_ID`, in the same place.
+
+Every environment that is deployed is compared, so a variable that is only missing in previews fails
+the step too. Tokens are used to list variable names. Values never appear in the comment.
 
 ## Running it locally
 

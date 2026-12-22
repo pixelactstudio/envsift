@@ -1,28 +1,35 @@
-//! `envsift drift`: compare variable names on hosting platforms with the project.
+//! `envsift drift`: which variables the hosting platforms lack, and which nobody needs any more.
 //!
-//! Only names are compared. A variable is *missing* when `.env.example` needs it (not
-//! `@optional`) but the platform does not have it, and *extra* when the platform has it but
-//! neither `.env.example` nor the code mentions it. GitHub is compared with the `secrets.X` and
-//! `vars.X` references in `.github/workflows`. Exit code 1 means drift was found.
+//! A repository says itself where its apps are deployed (`links`). For each app and each
+//! environment there, names are *missing* when the app needs them (`local`) and *extra* when nothing
+//! in the repository mentions them. GitHub is compared with the `secrets.X` and `vars.X` of the
+//! workflows. Only names are kept. Exit code 1 means drift was found.
 
+mod commands;
 pub mod http;
+mod links;
+mod local;
+mod page;
 pub mod providers;
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fmt;
 use std::path::Path;
 
 use clap::Args;
-use envsift_core::findings::is_builtin;
-use envsift_core::scanner::{ScanOptions, scan};
+use envsift_core::automatic;
 use serde::Serialize;
 
+use self::commands::Place;
 use self::http::Http;
-use self::providers::{Lookup, Platform, Provider};
-use super::{CommandResult, Context, setup};
+use self::links::Link;
+use self::providers::{Lookup, Platform, Provider, Target};
+use super::project::{AppArg, Project};
+use super::{CommandResult, Context};
 use crate::config::process_env;
-use crate::error::{CliError, ExitStatus};
+use crate::error::{CliError, EXIT_RUNTIME, ExitStatus};
 use crate::share::failed;
+use crate::ui::Spinner;
 
 /// Arguments for `envsift drift`.
 #[derive(Debug, Clone, Args)]
@@ -54,6 +61,9 @@ pub struct DriftArgs {
     /// Platform environment to compare, for example production.
     #[arg(long, value_name = "NAME")]
     pub env: Option<String>,
+
+    #[command(flatten)]
+    pub app: AppArg,
 }
 
 impl DriftArgs {
@@ -74,121 +84,53 @@ impl DriftArgs {
     }
 }
 
-/// Names the project knows about.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Local {
-    /// Variables in `.env.example` / `.env.schema`.
-    pub example: BTreeSet<String>,
-    /// Example variables marked `@optional`.
-    pub optional: BTreeSet<String>,
-    /// Variables the code and config mention (GitHub workflows excluded).
-    pub code: BTreeSet<String>,
-    /// `secrets.X` and `vars.X` in GitHub workflows.
-    pub workflows: BTreeSet<String>,
+/// Which platforms to ask, and about what.
+pub struct Request<'a> {
+    /// Platforms that have to answer. Empty for every one that is found and has a token.
+    pub providers: &'a [Provider],
+    /// Platform environment. `None` for all that are deployed.
+    pub environment: Option<&'a str>,
 }
 
-impl Local {
-    /// Reads the example file, scans the code and the workflows.
-    pub fn read(root: &Path) -> Result<Self, CliError> {
-        let mut local = Self::default();
-        if let Some(schema) = setup::read_schema(root)? {
-            for item in &schema.items {
-                local.example.insert(item.name.clone());
-                if !item.required {
-                    local.optional.insert(item.name.clone());
-                }
-            }
-        }
-        let scanned = scan(root, &ScanOptions::default())
-            .map_err(|error| CliError::Usage(error.to_string()))?;
-        local.code = scanned
-            .usages
-            .iter()
-            .filter(|usage| usage.language != "github-actions")
-            .map(|usage| usage.variable.clone())
-            .filter(|name| !is_builtin(name))
-            .collect();
-        local.workflows = workflow_references(root);
-        Ok(local)
-    }
-
-    /// Names a platform must have: required example names, or the code's names when there is
-    /// no example file.
-    fn required(&self) -> BTreeSet<&str> {
-        if self.example.is_empty() {
-            return self.code.iter().map(String::as_str).collect();
-        }
-        self.example
-            .difference(&self.optional)
-            .map(String::as_str)
-            .collect()
-    }
-
-    fn knows(&self, name: &str) -> bool {
-        self.example.contains(name) || self.code.contains(name)
-    }
+/// What the platforms said. This is the `--json` output.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// Whether anything is missing or extra.
+    pub drift: bool,
+    /// One entry for each app, platform and environment.
+    pub providers: Vec<Drift>,
+    /// Platforms that were found but not asked.
+    pub not_checked: Vec<NotChecked>,
+    /// Platforms that were asked without an answer.
+    pub errors: Vec<NotChecked>,
+    /// What people should know about the answers.
+    pub notes: Vec<String>,
 }
 
-/// `secrets.X` and `vars.X` in `.github/workflows/*.yml`.
-pub fn workflow_references(root: &Path) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let Ok(entries) = fs::read_dir(root.join(".github").join("workflows")) else {
-        return names;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_yaml = path
-            .extension()
-            .is_some_and(|extension| extension == "yml" || extension == "yaml");
-        if !is_yaml {
-            continue;
-        }
-        if let Ok(text) = fs::read_to_string(&path) {
-            names.extend(references_in(&text));
-        }
-    }
-    names
-}
-
-/// Names after `secrets.` or `vars.` in workflow text, without `GITHUB_TOKEN`.
-fn references_in(text: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for prefix in ["secrets.", "vars."] {
-        for (start, _) in text.match_indices(prefix) {
-            let before = text[..start].chars().next_back();
-            if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
-                continue;
-            }
-            let rest = &text[start + prefix.len()..];
-            let len = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(rest.len());
-            let name = &rest[..len];
-            if !name.is_empty() && name != "GITHUB_TOKEN" {
-                names.push(name.to_owned());
-            }
-        }
-    }
-    names
-}
-
-/// Drift on one platform.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One environment of an app on a platform.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Drift {
     /// Platform name.
     pub provider: &'static str,
+    /// Folder of the app, `.` for the root or the whole repository.
+    pub app: String,
     /// Project, site, app, Worker or repository.
     pub target: String,
-    /// Platform environment, when limited to one.
+    /// The file or variable that names the target.
+    pub found_in: String,
+    /// Platform environment, when there is more than one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     /// Number of names on the platform.
     pub names: usize,
-    /// Needed by the project, not on the platform.
+    /// Needed by the app, not on the platform.
     pub missing: Vec<String>,
-    /// On the platform, unknown to the project.
+    /// On the platform, unknown to the repository.
     pub extra: Vec<String>,
+    /// The commands that add what is missing.
+    pub commands: Vec<String>,
 }
 
 impl Drift {
@@ -197,283 +139,249 @@ impl Drift {
         !self.missing.is_empty() || !self.extra.is_empty()
     }
 
-    /// `vercel (production)`.
+    /// `vercel (production)`, or `vercel for apps/web (production)`.
     pub fn label(&self) -> String {
+        let mut label = self.provider.to_owned();
+        if self.app != "." {
+            label = format!("{label} for {}", self.app);
+        }
         match &self.environment {
-            Some(environment) => format!("{} ({environment})", self.provider),
-            None => self.provider.to_owned(),
+            Some(environment) => format!("{label} ({environment})"),
+            None => label,
         }
     }
 }
 
-/// Compares one platform with the project.
-pub fn compare(platform: &Platform, local: &Local) -> Drift {
-    let provider = platform.provider;
-    let names = &platform.names;
-    let managed = |name: &str| provider.is_managed(name) || is_builtin(name);
-    let (missing, extra) = if provider == Provider::Github {
-        let missing = local
-            .workflows
-            .iter()
-            .filter(|name| !names.contains(*name))
-            .cloned()
-            .collect();
-        let extra = names
-            .iter()
-            .filter(|name| !local.workflows.contains(*name) && !managed(name.as_str()))
-            .cloned()
-            .collect();
-        (missing, extra)
-    } else {
-        let missing = local
-            .required()
-            .into_iter()
-            .filter(|name| !names.contains(*name) && !managed(name))
-            .map(str::to_owned)
-            .collect();
-        let extra = names
-            .iter()
-            .filter(|name| !local.knows(name.as_str()) && !managed(name.as_str()))
-            .cloned()
-            .collect();
-        (missing, extra)
-    };
-    Drift {
-        provider: provider.as_str(),
-        target: platform.target.clone(),
-        environment: platform.environment.clone(),
-        names: names.len(),
-        missing,
-        extra,
+/// A platform that was not compared, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotChecked {
+    /// The platform.
+    pub provider: Provider,
+    /// Folder of the app, `.` for the root or the whole repository.
+    pub app: String,
+    /// What says that the app is deployed there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found_in: Option<String>,
+    /// What is wrong, or what to do.
+    pub reason: String,
+}
+
+impl fmt::Display for NotChecked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.provider)?;
+        if self.app != "." {
+            write!(f, " for {}", self.app)?;
+        }
+        write!(f, ": {}", self.reason)
     }
 }
 
-/// Which providers to check and what to do when one fails.
-pub struct Request<'a> {
-    /// Providers to check; empty means every provider with a token.
-    pub providers: &'a [Provider],
-    /// Platform environment.
-    pub environment: Option<&'a str>,
-}
-
-/// Fetches and compares the requested providers. Errors name the provider.
-pub fn detect(
-    root: &Path,
+/// Finds the platforms of the project and compares their variables. `folder` is where the user is.
+pub fn collect(
+    project: &Project,
+    folder: &Path,
     request: &Request<'_>,
-    local: &Local,
-) -> Vec<(Provider, Result<Drift, String>)> {
+) -> Result<Report, CliError> {
+    let workspace = &project.inventory.workspace;
+    let here = workspace.relative(folder).unwrap_or_default();
     let http = Http::new();
     let lookup = Lookup {
-        root,
+        root: &workspace.root,
         env: &process_env,
         http: &http,
         environment: request.environment,
     };
-    let providers: Vec<Provider> = if request.providers.is_empty() {
-        Provider::ALL
-            .into_iter()
-            .filter(|provider| lookup.token(*provider).is_some())
-            .collect()
-    } else {
-        request.providers.to_vec()
-    };
-    providers
-        .into_iter()
-        .map(|provider| {
-            let result = providers::fetch(provider, &lookup).map(|found| compare(&found, local));
-            (provider, result)
-        })
-        .collect()
+    let links = links::find(project, &here, &lookup, request.providers);
+    let mut report = Report::default();
+    for &provider in request.providers {
+        if !links.iter().any(|link| link.provider == provider) {
+            report.errors.push(NotChecked {
+                provider,
+                app: ".".to_owned(),
+                found_in: None,
+                reason: provider.no_link().to_owned(),
+            });
+        }
+    }
+    for link in &links {
+        let is_asked = request.providers.contains(&link.provider);
+        if !is_asked && !request.providers.is_empty() {
+            continue;
+        }
+        let problem = |reason: String| NotChecked {
+            provider: link.provider,
+            app: link.label().to_owned(),
+            found_in: Some(link.found_in.clone()),
+            reason,
+        };
+        let has_token = lookup.token(link.provider).is_some();
+        let target = match &link.target {
+            Ok(target) if has_token => target,
+            target => {
+                let mut steps: Vec<String> = target.as_ref().err().cloned().into_iter().collect();
+                if !has_token {
+                    steps.push(link.provider.token_hint());
+                }
+                let problem = problem(steps.join(", and "));
+                if is_asked {
+                    report.errors.push(problem);
+                } else {
+                    report.not_checked.push(problem);
+                }
+                continue;
+            }
+        };
+        let wanted = Wanted::read(project, link)?;
+        match providers::fetch(link, target, &lookup, &wanted.names) {
+            Ok(platform) => {
+                let found = compare(project, link, target, &platform, &wanted, &here);
+                report.providers.extend(found);
+                report.notes.extend(platform.notes);
+            }
+            Err(message) => report.errors.push(problem(message)),
+        }
+    }
+    report.drift = report.providers.iter().any(Drift::has_drift);
+    Ok(report)
 }
 
-#[derive(Serialize)]
-struct DriftReport<'a> {
-    drift: bool,
-    providers: &'a [Drift],
+/// What a link should have.
+struct Wanted {
+    names: BTreeSet<String>,
+    /// Those that GitHub keeps as variables, not as secrets.
+    variables: BTreeSet<String>,
+}
+
+impl Wanted {
+    fn read(project: &Project, link: &Link<'_>) -> Result<Self, CliError> {
+        if link.provider == Provider::Github {
+            let references = local::workflow_references(&project.inventory.workspace.root);
+            return Ok(Self {
+                names: references.names(),
+                variables: references.variables,
+            });
+        }
+        let mut names = local::required(&project.inventory, link.app)?;
+        names.retain(|name| !link.provider.is_managed(name));
+        Ok(Self {
+            names,
+            variables: BTreeSet::new(),
+        })
+    }
+}
+
+fn compare(
+    project: &Project,
+    link: &Link<'_>,
+    target: &Target,
+    platform: &Platform,
+    wanted: &Wanted,
+    here: &str,
+) -> Vec<Drift> {
+    let is_github = link.provider == Provider::Github;
+    let environments = &platform.environments;
+    let names = environments.iter().flat_map(|it| &it.names);
+    let names = names.filter(|name| {
+        !platform.shared.contains(*name)
+            && !link.provider.is_managed(name)
+            && automatic::set_by(name).is_none()
+    });
+    let names: BTreeSet<String> = names.cloned().collect();
+    let unknown = if is_github {
+        names.difference(&wanted.names).cloned().collect()
+    } else {
+        local::unknown(&project.inventory, &names)
+    };
+    let drifts = environments.iter().map(|environment| {
+        let missing = wanted.names.difference(&environment.names);
+        let missing: Vec<String> = missing.cloned().collect();
+        let commands = missing.iter().filter_map(|name| {
+            let place = Place {
+                link,
+                target,
+                service: platform.service.as_deref(),
+                environment: environment.name.as_deref(),
+                is_variable: wanted.variables.contains(name),
+                here,
+            };
+            place.add(name)
+        });
+        Drift {
+            provider: link.provider.as_str(),
+            app: link.label().to_owned(),
+            target: platform.target.clone(),
+            found_in: link.found_in.clone(),
+            environment: environment.name.clone(),
+            names: environment.names.len(),
+            commands: commands.collect(),
+            extra: unknown.intersection(&environment.names).cloned().collect(),
+            missing,
+        }
+    });
+    drifts.collect()
 }
 
 /// Runs `envsift drift`.
 pub fn run(ctx: &Context, args: &DriftArgs) -> CommandResult {
+    let project = Project::read(ctx, &args.app)?;
     let selected = args.selected();
     let request = Request {
         providers: &selected,
         environment: args.env.as_deref(),
     };
-    let local = Local::read(&ctx.root)?;
-    let results = detect(&ctx.root, &request, &local);
-    if results.is_empty() {
-        let tokens: Vec<&str> = Provider::ALL
-            .iter()
-            .map(|provider| provider.token_envs()[0])
-            .collect();
-        return Err(CliError::Usage(format!(
-            "no platform token found; set one of {} or pass a flag such as --vercel",
-            tokens.join(", ")
-        )));
+    let spinner = Spinner::start(ctx.output, "Asking the platforms");
+    let report = collect(&project, &ctx.root, &request)?;
+    drop(spinner);
+    if report.providers.is_empty() {
+        return Err(nothing_compared(&report));
     }
-    let mut drifts = Vec::new();
-    for (provider, result) in results {
-        let drift =
-            result.map_err(|message| failed("drift_provider", format!("{provider}: {message}")))?;
-        drifts.push(drift);
-    }
-    let found = drifts.iter().any(Drift::has_drift);
     if ctx.output.is_json() {
-        ctx.output.json(&DriftReport {
-            drift: found,
-            providers: &drifts,
-        })?;
+        ctx.output.json(&report)?;
     } else {
-        for line in render_table(&drifts) {
-            ctx.output.line(&line);
-        }
-        if found {
-            ctx.output
-                .warn("Drift found between the project and its platforms.");
-        } else {
-            ctx.output.success("Every platform matches the project.");
+        ctx.output.page(&page::page(&report));
+        for error in &report.errors {
+            ctx.output.warn(&error.to_string());
         }
     }
-    Ok(if found {
+    // An incomplete answer is no answer for a script.
+    Ok(if !report.errors.is_empty() {
+        ExitStatus::Code(EXIT_RUNTIME)
+    } else if report.drift {
         ExitStatus::Findings
     } else {
         ExitStatus::Success
     })
 }
 
-/// A table with one row per platform, then the names that differ.
-pub fn render_table(drifts: &[Drift]) -> Vec<String> {
-    let header = ["PLATFORM", "TARGET", "NAMES", "MISSING", "EXTRA"];
-    let rows: Vec<[String; 5]> = drifts
-        .iter()
-        .map(|drift| {
-            [
-                drift.label(),
-                drift.target.clone(),
-                drift.names.to_string(),
-                drift.missing.len().to_string(),
-                drift.extra.len().to_string(),
-            ]
-        })
-        .collect();
-    let mut widths = header.map(str::len);
-    for row in &rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.chars().count());
-        }
+/// Says why there is nothing to compare, and what to do about it.
+fn nothing_compared(report: &Report) -> CliError {
+    if !report.errors.is_empty() {
+        let errors = report.errors.iter().map(NotChecked::to_string);
+        let message = errors.collect::<Vec<_>>().join("; ");
+        return failed("drift_provider", message);
     }
-    let format_row = |cells: [&str; 5]| -> String {
-        let padded: Vec<String> = cells
-            .iter()
-            .zip(widths)
-            .map(|(cell, width)| format!("{cell:<width$}"))
-            .collect();
-        padded.join("  ").trim_end().to_owned()
-    };
-    let mut lines = vec![format_row(header)];
-    for row in &rows {
-        let cells = [
-            row[0].as_str(),
-            row[1].as_str(),
-            row[2].as_str(),
-            row[3].as_str(),
-            row[4].as_str(),
-        ];
-        lines.push(format_row(cells));
+    if report.not_checked.is_empty() {
+        let error = CliError::Usage("nothing here says where it is deployed".to_owned());
+        return error
+            .why(
+                "envsift looks for .vercel/project.json, .netlify/state.json, a wrangler config, \
+                 fly.toml, railway.json and secrets in GitHub workflows",
+            )
+            .next_step(
+                "link the project, for example with `vercel link`, and set the token of the \
+                 platform, such as VERCEL_TOKEN",
+            );
     }
-    for drift in drifts {
-        let label = drift.label();
-        if !drift.missing.is_empty() {
-            lines.push(String::new());
-            lines.push(format!("Missing on {label}: {}", drift.missing.join(", ")));
-        }
-        if !drift.extra.is_empty() {
-            lines.push(String::new());
-            lines.push(format!("Only on {label}: {}", drift.extra.join(", ")));
-        }
-    }
-    lines
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn set(names: &[&str]) -> BTreeSet<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
-    fn local() -> Local {
-        Local {
-            example: set(&["DATABASE_URL", "STRIPE_KEY", "DEBUG"]),
-            optional: set(&["DEBUG"]),
-            code: set(&["DATABASE_URL", "STRIPE_KEY", "SENTRY_DSN"]),
-            workflows: set(&["NPM_TOKEN", "DEPLOY_KEY"]),
-        }
-    }
-
-    fn platform(provider: Provider, names: &[&str]) -> Platform {
-        Platform {
-            provider,
-            target: "shop".into(),
-            environment: Some("production".into()),
-            names: set(names),
-        }
-    }
-
-    #[test]
-    fn compares_names_with_the_example() {
-        let found = platform(
-            Provider::Vercel,
-            &["DATABASE_URL", "OLD_FLAG", "VERCEL_URL", "SENTRY_DSN"],
-        );
-        let drift = compare(&found, &local());
-        assert_eq!(drift.missing, ["STRIPE_KEY"]);
-        assert_eq!(drift.extra, ["OLD_FLAG"]);
-        assert_eq!(drift.names, 4);
-        assert!(drift.has_drift());
-        assert_eq!(drift.label(), "vercel (production)");
-    }
-
-    #[test]
-    fn compares_github_with_workflows() {
-        let found = platform(Provider::Github, &["NPM_TOKEN", "UNUSED", "GITHUB_PAT_X"]);
-        let drift = compare(&found, &local());
-        assert_eq!(drift.missing, ["DEPLOY_KEY"]);
-        assert_eq!(drift.extra, ["UNUSED"]);
-    }
-
-    #[test]
-    fn uses_code_names_without_an_example() {
-        let local = Local {
-            code: set(&["A", "B", "NODE_ENV"]),
-            ..Local::default()
-        };
-        let drift = compare(&platform(Provider::Fly, &["A", "FLY_REGION"]), &local);
-        assert_eq!(drift.missing, ["B"]);
-        assert_eq!(drift.extra, Vec::<String>::new());
-        assert!(drift.has_drift());
-    }
-
-    #[test]
-    fn finds_workflow_references() {
-        let text = "env:\n  TOKEN: ${{ secrets.NPM_TOKEN }}\n  X: ${{ vars.REGION }}\n  \
-                    Y: ${{ secrets.GITHUB_TOKEN }}\n  Z: ${{ github.secrets.NOPE }}\n";
-        assert_eq!(references_in(text), ["NPM_TOKEN", "REGION"]);
-    }
-
-    #[test]
-    fn renders_a_table() {
-        let drift = compare(&platform(Provider::Vercel, &["DATABASE_URL"]), &local());
-        let lines = render_table(&[drift]);
-        assert_eq!(
-            lines,
-            [
-                "PLATFORM             TARGET  NAMES  MISSING  EXTRA",
-                "vercel (production)  shop    1      1        0",
-                "",
-                "Missing on vercel (production): STRIPE_KEY",
-            ]
-        );
-    }
+    let found = report.not_checked.iter().map(|it| {
+        let file = it.found_in.as_deref().unwrap_or_default();
+        format!("{} ({file})", it.provider.title())
+    });
+    let found = found.collect::<Vec<_>>().join(", ");
+    let steps = report.not_checked.iter().map(|it| it.reason.as_str());
+    let steps: BTreeSet<&str> = steps.collect();
+    let steps: Vec<&str> = steps.into_iter().collect();
+    CliError::Usage("no platform could be asked".to_owned())
+        .why(format!("found {found}"))
+        .next_step(steps.join("; "))
 }

@@ -30,7 +30,7 @@ fn reports_missing_and_extra_names_on_vercel() {
     let token = fake_token("vercel_");
     let mut server = Server::new();
     let mock = server
-        .mock("GET", "/v9/projects/prj_shop/env")
+        .mock("GET", "/v10/projects/prj_shop/env")
         .match_query(Matcher::UrlEncoded("teamId".into(), "team_shop".into()))
         .match_header("authorization", format!("Bearer {token}").as_str())
         .with_status(200)
@@ -56,12 +56,154 @@ fn reports_missing_and_extra_names_on_vercel() {
     mock.assert();
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(report["drift"], json!(true));
-    let vercel = &report["providers"][0];
-    assert_eq!(vercel["provider"], json!("vercel"));
-    assert_eq!(vercel["target"], json!("prj_shop"));
-    assert_eq!(vercel["missing"], json!(["STRIPE_KEY"]));
-    assert_eq!(vercel["extra"], json!(["OLD_FEATURE_FLAG"]));
+    let [production, preview] = report["providers"].as_array().unwrap().as_slice() else {
+        panic!("{out}");
+    };
+    assert_eq!(production["provider"], json!("vercel"));
+    assert_eq!(production["target"], json!("prj_shop"));
+    assert_eq!(production["app"], json!("."));
+    assert_eq!(production["foundIn"], json!(".vercel/project.json"));
+    assert_eq!(production["environment"], json!("production"));
+    assert_eq!(production["missing"], json!(["STRIPE_KEY"]));
+    assert_eq!(production["extra"], json!(["OLD_FEATURE_FLAG"]));
+    let command = "vercel env add STRIPE_KEY";
+    assert_eq!(production["commands"], json!([command]));
+    assert_eq!(preview["environment"], json!("preview"));
+    assert_eq!(preview["missing"], json!(["STRIPE_KEY"]));
+    assert_eq!(preview["extra"], json!([]));
+    // The mock has no shared variables of the team.
+    let note = "The shared variables of the Vercel team could not be read";
+    assert_eq!(report["notes"], json!([note]));
     assert!(!out.contains(&token));
+}
+
+#[test]
+fn compares_the_apps_of_a_repository_with_their_projects() {
+    let project = Project::empty();
+    let root = r#"{ "private": true, "workspaces": ["apps/*"] }"#;
+    project.write("package.json", root);
+    for (app, name) in [("web", "WEB_URL"), ("api", "API_KEY")] {
+        let package = format!(r#"{{ "name": "{app}", "scripts": {{ "start": "node ." }} }}"#);
+        project.write(&format!("apps/{app}/package.json"), &package);
+        let code = format!("use(process.env.{name}, process.env.BOTH);\n");
+        project.write(&format!("apps/{app}/index.js"), &code);
+        project.write(&format!("apps/{app}/vercel.json"), "{}");
+    }
+    project.write(".env.example", "WEB_URL=\nAPI_KEY=\nBOTH=\n");
+    project.write("apps/api/fly.toml", "app = \"shop-api\"\n");
+    let repo = json!({
+        "remoteName": "origin",
+        "projects": [
+            { "id": "prj_web", "name": "shop-web", "directory": "apps/web", "orgId": "user_1" },
+        ],
+    });
+    project.write(".vercel/repo.json", &repo.to_string());
+    let mut server = Server::new();
+    let names = json!([
+        { "key": "BOTH", "target": ["production", "preview", "development"] },
+        { "key": "API_KEY", "target": ["production"] },
+        { "key": "ONLY_LOCAL", "target": ["development"] },
+    ]);
+    let mock = server
+        .mock("GET", "/v10/projects/prj_web/env")
+        .with_body(json!({ "envs": names }).to_string())
+        .expect(3)
+        .create();
+    let drift = |args: &[&str], code| {
+        let mut command = project.envsift();
+        command
+            .arg("drift")
+            .args(args)
+            .env("VERCEL_TOKEN", fake_token("vercel_"))
+            .env("ENVSIFT_VERCEL_API", server.url());
+        stdout(&mut command, code)
+    };
+
+    let report: Value = serde_json::from_str(&drift(&["--json"], 1)).unwrap();
+    let web = &report["providers"][0];
+    assert_eq!(web["app"], json!("apps/web"));
+    assert_eq!(web["target"], json!("shop-web"));
+    // Only what `apps/web` reads. `API_KEY` is of no use there, but the repository has it.
+    assert_eq!(web["missing"], json!(["WEB_URL"]));
+    assert_eq!(web["extra"], json!([]));
+    let command = "vercel env add WEB_URL --cwd apps/web";
+    assert_eq!(web["commands"], json!([command]));
+    let skipped = report["notChecked"].as_array().unwrap().iter();
+    let skipped: Vec<String> = skipped
+        .map(|it| {
+            let text = |field: &str| it[field].as_str().unwrap().to_owned();
+            [text("app"), text("provider"), text("reason")].join(" ")
+        })
+        .collect();
+    assert_eq!(skipped[0], "apps/api vercel run `vercel link`");
+    let fly = "apps/api fly set FLY_API_TOKEN";
+    assert!(skipped[1].starts_with(fly), "{skipped:?}");
+
+    // Development is only what people download, so it counts when they ask for it.
+    let args = ["--app", "web", "--env", "development", "--json"];
+    let report: Value = serde_json::from_str(&drift(&args, 1)).unwrap();
+    let providers = report["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0]["environment"], json!("development"));
+    assert_eq!(providers[0]["extra"], json!(["ONLY_LOCAL"]));
+
+    let text = drift(&["--app", "web"], 1);
+    let title = "apps/web on Vercel  shop-web · .vercel/repo.json";
+    assert!(text.contains(title), "{text}");
+    let row = text.lines().find(|line| line.contains("WEB_URL")).unwrap();
+    assert_eq!(row.matches("✗ missing").count(), 2, "{text}");
+    assert!(text.contains(&format!("→ {command}")), "{text}");
+    mock.assert();
+}
+
+#[test]
+fn an_unknown_environment_is_an_error() {
+    let project = project();
+    project.write(".vercel/project.json", r#"{ "projectId": "prj_shop" }"#);
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/v10/projects/prj_shop/env")
+        .with_body(r#"{ "envs": [] }"#)
+        .create();
+    let out = output(
+        project
+            .envsift()
+            .args(["drift", "--env", "prod"])
+            .env("VERCEL_TOKEN", fake_token("vercel_"))
+            .env("ENVSIFT_VERCEL_API", server.url()),
+        3,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no environment `prod`"), "{stderr}");
+}
+
+#[test]
+fn one_platform_that_fails_does_not_hide_the_others() {
+    let project = project();
+    project.write("fly.toml", "app = \"shop\"\n\n[env]\nSTRIPE_KEY = \"x\"\n");
+    project.write(".netlify/state.json", r#"{ "siteId": "site-1" }"#);
+    let mut server = Server::new();
+    let _fly = server
+        .mock("GET", "/v1/apps/shop/secrets")
+        .with_body(r#"{ "secrets": [{ "name": "DATABASE_URL", "digest": "1" }] }"#)
+        .create();
+    let _netlify = server
+        .mock("GET", "/api/v1/sites/site-1")
+        .with_status(401)
+        .create();
+    let mut command = project.envsift();
+    command
+        .args(["drift", "--json"])
+        .env("FLY_API_TOKEN", fake_token("fly_"))
+        .env("ENVSIFT_FLY_API", server.url())
+        .env("NETLIFY_AUTH_TOKEN", fake_token("netlify_"))
+        .env("ENVSIFT_NETLIFY_API", server.url());
+    let report: Value = serde_json::from_str(&stdout(&mut command, 3)).unwrap();
+    assert_eq!(report["drift"], json!(false));
+    assert_eq!(report["providers"][0]["provider"], json!("fly"));
+    assert_eq!(report["errors"][0]["provider"], json!("netlify"));
+    let reason = report["errors"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("HTTP 401"), "{reason}");
 }
 
 #[test]
@@ -72,7 +214,7 @@ fn passes_when_netlify_matches() {
     let site = server
         .mock("GET", "/api/v1/sites/site-1")
         .with_status(200)
-        .with_body(r#"{ "account_id": "acct-1" }"#)
+        .with_body(r#"{ "account_id": "acct-1", "name": "shop" }"#)
         .create();
     let env = server
         .mock("GET", "/api/v1/accounts/acct-1/env")
@@ -81,7 +223,11 @@ fn passes_when_netlify_matches() {
         .with_body(
             json!([
                 { "key": "DATABASE_URL", "values": [{ "context": "all" }] },
-                { "key": "STRIPE_KEY", "values": [{ "context": "production" }] },
+                { "key": "STRIPE_KEY", "values": [
+                    { "context": "production" },
+                    { "context": "deploy-preview" },
+                    { "context": "branch-deploy" },
+                ] },
             ])
             .to_string(),
         )
@@ -97,8 +243,9 @@ fn passes_when_netlify_matches() {
     );
     site.assert();
     env.assert();
-    assert!(out.contains("netlify"), "{out}");
-    assert!(out.contains("site-1"), "{out}");
+    assert!(out.contains("Netlify  shop · .netlify/state.json"), "{out}");
+    assert!(out.contains("Nothing is missing"), "{out}");
+    assert!(out.contains("Every platform matches the project"), "{out}");
 }
 
 #[test]
@@ -143,6 +290,7 @@ fn compares_github_secrets_with_workflows() {
     let github = &report["providers"][0];
     assert_eq!(github["missing"], json!(["DEPLOY_REGION"]));
     assert_eq!(github["extra"], json!(["UNUSED_KEY"]));
+    assert_eq!(github["commands"], json!(["gh variable set DEPLOY_REGION"]));
 }
 
 #[test]
@@ -151,7 +299,7 @@ fn explains_api_errors() {
     project.write(".vercel/project.json", r#"{ "projectId": "prj_shop" }"#);
     let mut server = Server::new();
     let _mock = server
-        .mock("GET", "/v9/projects/prj_shop/env")
+        .mock("GET", "/v10/projects/prj_shop/env")
         .with_status(403)
         .with_body(r#"{ "error": { "message": "forbidden" } }"#)
         .create();
@@ -168,9 +316,28 @@ fn explains_api_errors() {
 }
 
 #[test]
-fn needs_a_token() {
+fn says_which_platforms_it_found_without_a_token() {
     let project = project();
-    let out = output(project.envsift().arg("drift"), 2);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("VERCEL_TOKEN"), "{stderr}");
+    let error = |project: &Project| -> Value {
+        let out = stdout(project.envsift().args(["drift", "--json"]), 2);
+        serde_json::from_str::<Value>(&out).unwrap()["error"].take()
+    };
+    let nothing = error(&project);
+    assert_eq!(nothing["message"], "nothing here says where it is deployed");
+    assert!(nothing["next"].as_str().unwrap().contains("VERCEL_TOKEN"));
+
+    project.write("fly.toml", "app = \"shop\"\n");
+    project.write("netlify.toml", "");
+    let found = error(&project);
+    assert_eq!(found["message"], "no platform could be asked");
+    let why = "found Netlify (netlify.toml), Fly.io (fly.toml)";
+    assert_eq!(found["why"], why);
+    let next = found["next"].as_str().unwrap();
+    for step in [
+        "run `netlify link`",
+        "set NETLIFY_AUTH_TOKEN (from https://",
+        "set FLY_API_TOKEN",
+    ] {
+        assert!(next.contains(step), "{next}");
+    }
 }

@@ -264,10 +264,16 @@ impl Workspace {
             .max_by_key(|app| app.dir.len())
     }
 
+    /// A folder on disk relative to the root, with `/` separators. `None` for the root itself and
+    /// outside of it.
+    pub fn relative(&self, folder: &Path) -> Option<String> {
+        relative_path(&self.root, &canonical(folder))
+    }
+
     /// The app around a folder on disk. `None` at the root of a repository with several apps,
     /// where commands look at all of them.
     pub fn app_at(&self, folder: &Path) -> Option<&App> {
-        match relative_path(&self.root, &canonical(folder)) {
+        match self.relative(folder) {
             Some(path) => self
                 .app_for_path(&path)
                 .filter(|app| !app.dir.is_empty() || app.is_app),

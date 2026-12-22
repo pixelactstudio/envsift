@@ -117,7 +117,7 @@ fn drift_compares_real_names() {
     project.write(".vercel/project.json", settings);
     let mut server = Server::new();
     let _mock = server
-        .mock("GET", "/v9/projects/prj_shop/env")
+        .mock("GET", "/v10/projects/prj_shop/env")
         .match_query(Matcher::Any)
         .with_body(json!({ "envs": [{ "key": "PORT", "target": ["production"] }] }).to_string())
         .create();

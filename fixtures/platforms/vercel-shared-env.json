@@ -1,0 +1,24 @@
+{
+  "data": [
+    {
+      "created": "2025-01-01T00:00:00.000Z",
+      "key": "SENTRY_DSN",
+      "ownerId": "team_sample",
+      "id": "env_sampleShared01",
+      "createdBy": "sample-user",
+      "deletedBy": null,
+      "updatedBy": null,
+      "createdAt": 1735689600000,
+      "deletedAt": null,
+      "updatedAt": 1735689600000,
+      "value": "sample-shared-value",
+      "projectId": ["prj_shop", "prj_docs"],
+      "type": "encrypted",
+      "target": ["production", "preview"],
+      "applyToAllCustomEnvironments": true,
+      "decrypted": false,
+      "comment": ""
+    }
+  ],
+  "pagination": { "count": 1, "next": null, "prev": 1735689600000 }
+}

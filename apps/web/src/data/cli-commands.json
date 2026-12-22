@@ -150,8 +150,8 @@
     },
     {
       "name": "drift",
-      "usage": "envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <name>]",
-      "summary": "Compare variable names on hosting platforms with .env.example and your code. Names only.",
+      "usage": "envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <name>] [--app <name|dir>]",
+      "summary": "Show which variables your hosting platforms lack, per app and environment, with the command that adds them. Names only.",
       "example": "envsift drift --vercel --env production",
       "group": "understand"
     },

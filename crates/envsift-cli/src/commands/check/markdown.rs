@@ -270,7 +270,8 @@ mod tests {
             environment: Some("production".into()),
             names: 2,
             missing: vec!["STRIPE_KEY".into()],
-            extra: vec![],
+            app: ".".into(),
+            ..Drift::default()
         });
         result.drift_errors.push("fly: set FLY_API_TOKEN".into());
         assert!(!result.passed());
