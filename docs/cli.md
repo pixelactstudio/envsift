@@ -890,15 +890,18 @@ sees everything in their own terminal.
 
 **Ignoring.** An id is made from the value with a salt of your machine, so the list in envsift's
 config folder (`ignored-secrets`) does not say what the values are. Delete a line there to see
-that secret again. `report --machine` and the app leave ignored secrets out too.
+that secret again. An ignored secret is listed again when an env file still holds it and an AI
+tool's chat of a later day has it (a chat without dates goes by its file). `report --machine` and
+the app leave ignored secrets out too, and say how many.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
 
 `--json`: `{ score, exposures, files, roots, ai, fakes, ignored, skipped, skippedPaths }`. Each
 exposure has an `id`, `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`,
-`date`, `how`, `file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
-`{ secrets, seenByAi, places, severities, unreadableAiStores, ignored, skipped, note }`.
+`date`, `how`, `file`), `inUse`, `action` and, for one listed although ignored, `ignoredOn`.
+`skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent: `{ secrets, seenByAi, places,
+severities, unreadableAiStores, ignored, skipped, note }`.
 
 ```sh
 envsift exposed --ai

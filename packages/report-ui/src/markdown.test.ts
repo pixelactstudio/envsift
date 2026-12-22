@@ -107,6 +107,13 @@ describe("reportToMarkdown", () => {
     expect(markdown).not.toContain("Not checked")
   })
 
+  it("says how many secrets were ignored", () => {
+    const machine = { findings: [], ignored: 1 }
+    const text = reportToMarkdown({ ...report, machine })
+    expect(text).toContain("Left out on purpose: 1 ignored secret.")
+    expect(markdown).not.toContain("Left out on purpose")
+  })
+
   it("never includes fingerprints", () => {
     for (const variable of report.variables) {
       for (const entry of Object.values(variable.perFile)) {

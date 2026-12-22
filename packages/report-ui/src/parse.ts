@@ -401,6 +401,7 @@ function parseMachine(value: unknown, path: string): Machine {
     },
     {
       skipped: optional(input.skipped, `${path}.skipped`, parseMachineSkipped),
+      ignored: optional(input.ignored, `${path}.ignored`, count),
     }
   )
 }

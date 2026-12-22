@@ -1,7 +1,7 @@
 //! `envsift exposed`: find secrets exposed on this machine.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +23,9 @@ use crate::ops::ignored::IgnoreList;
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
 use crate::share::failed;
-use crate::ui::{Callout, Page, Spinner, Text, Tone, accent, badge, dim, plural, score, strong};
+use crate::ui::{
+    Callout, Page, Spinner, Text, Tone, accent, badge, dim, plural, score, strong, warn,
+};
 
 /// Places shown for one secret.
 const SHOWN_PLACES: usize = 6;
@@ -230,7 +232,7 @@ pub fn scan_options(
         only: Vec::new(),
         since: None,
         ids: None,
-        ignored: HashSet::new(),
+        ignored: HashMap::new(),
     };
     // What a person ignored stays out of every search of their home: the report's too.
     let paths = own.then(|| Paths::resolve(&process_env).ok()).flatten();
@@ -334,7 +336,9 @@ fn nothing_asked_for() -> Callout {
 fn narrowed(page: &mut Page, ignored: usize, asked: Option<&str>) {
     if ignored > 0 {
         let secrets = plural(ignored, "ignored secret");
-        page.line(dim(format!("Left out: {secrets}. --no-ignore shows them too.")));
+        page.line(dim(format!(
+            "Left out: {secrets}. --no-ignore shows them too."
+        )));
     }
     if let Some(asked) = asked {
         page.line(dim(asked));
@@ -528,6 +532,10 @@ fn add_exposure(page: &mut Page, exposure: &Exposure) {
         status += dim(format!("  id {id}"));
     }
     page.line(status);
+    if let Some(day) = &exposure.ignored_on {
+        let seen = exposure.last_chat().unwrap_or_default();
+        page.line(warn(format!("ignored on {day}, seen again on {seen}")));
+    }
     let elsewhere = exposure
         .locations
         .iter()

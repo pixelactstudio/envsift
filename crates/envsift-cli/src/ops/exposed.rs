@@ -234,9 +234,30 @@ pub struct Exposure {
     pub in_use: Vec<String>,
     /// The one thing to do about it.
     pub action: String,
+    /// The day it was ignored, when it is listed all the same: an AI got it since, and it is
+    /// still in use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_on: Option<String>,
 }
 
 impl Exposure {
+    /// The latest day of an AI tool's chat that holds it.
+    pub fn last_chat(&self) -> Option<&str> {
+        let chats = self
+            .locations
+            .iter()
+            .filter(|at| at.source == Source::AiChat);
+        chats
+            .filter_map(|at| at.seen.as_ref()?.date.as_deref())
+            .max()
+    }
+
+    /// Whether it is listed although it was ignored on `day`: a chat got it after that, and an
+    /// env file still holds it.
+    fn is_back(&self, day: &str) -> bool {
+        !self.in_use.is_empty() && self.last_chat().is_some_and(|chat| chat > day)
+    }
+
     /// The AI tools whose chats hold it, so their model providers have received it.
     pub fn seen_by(&self) -> BTreeSet<Tool> {
         let chats = self
@@ -278,8 +299,8 @@ pub struct ScanOptions {
     pub since: Option<String>,
     /// Makes the ids of secrets; none are given without it.
     pub ids: Option<Fingerprinter>,
-    /// Ids of the secrets a person chose to leave out.
-    pub ignored: HashSet<String>,
+    /// Ids of the secrets a person chose to leave out, with the day they were.
+    pub ignored: HashMap<String, Option<String>>,
 }
 
 /// Result of a scan.
@@ -395,6 +416,7 @@ impl Exposed {
         Machine {
             findings,
             skipped: Some(skipped),
+            ignored: (self.ignored > 0).then_some(self.ignored),
         }
     }
 
@@ -496,9 +518,14 @@ pub fn scan_with(
     let ids = options.ids.as_ref();
     let mut exposures = group(hits, fingerprinter, &searcher.known, ids, home);
     let found = exposures.len();
-    exposures.retain(|exposure| {
-        let id = exposure.id.as_ref();
-        !id.is_some_and(|id| options.ignored.contains(id))
+    exposures.retain_mut(|exposure| {
+        let entry = exposure.id.as_ref().and_then(|id| options.ignored.get(id));
+        let Some(day) = entry else {
+            return true;
+        };
+        let back = day.as_ref().filter(|day| exposure.is_back(day));
+        exposure.ignored_on = back.cloned();
+        exposure.ignored_on.is_some()
     });
     let hidden = found - exposures.len();
     let roots = options.roots.iter().map(|root| display_path(root, home));
@@ -608,6 +635,7 @@ pub fn group(
             fixes: Vec::new(),
             in_use: known.uses_of(&hit.value).iter().map(&described).collect(),
             action: String::new(),
+            ignored_on: None,
         });
         // A provider rule says more than a generic "credential" label.
         if exposure.provider.is_none() && detection.provider.is_some() {
@@ -803,6 +831,13 @@ mod tests {
         assert!(exposures[0].action.starts_with("Rotate it"));
         assert_eq!(exposures[0].seen_by().len(), 1);
         assert_eq!(exposures[1].in_use.len(), 0);
+        // Ignored before the chat got it, it is back; ignored since, or unused, it is not.
+        let mut first = exposures[0].clone();
+        first.locations[0].seen.as_mut().unwrap().date = Some("2026-11-03".to_owned());
+        assert!(first.is_back("2026-11-02"));
+        assert!(!first.is_back("2026-11-03"));
+        first.in_use.clear();
+        assert!(!first.is_back("2026-11-02"));
         let json = serde_json::to_string(&exposures).unwrap();
         assert!(json.contains(r#""tool":"claude-code""#), "{json}");
         assert!(!json.contains(&password));

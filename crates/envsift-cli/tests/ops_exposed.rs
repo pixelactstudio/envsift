@@ -295,3 +295,29 @@ fn ignored_secrets_stay_out() {
     assert_eq!(after["ignored"], 1, "{after}");
     assert_eq!(report(&["--json", "--no-ignore"], 1)["ignored"], 0);
 }
+
+#[test]
+fn an_ignored_secret_is_back_when_an_ai_gets_it_again() {
+    let sandbox = Sandbox::new();
+    let password = ["Vd8!pLq2", "+xWm5rTz"].concat();
+    sandbox.home_file("code/shop/.env", &format!("DB_PASSWORD={password}\n"));
+    let chat = |name: &str, day: &str| {
+        let line = serde_json::json!({
+            "type": "user", "timestamp": format!("{day}T10:00:00.000Z"), "cwd": "/w/shop",
+            "message": {"role": "user", "content": format!("connect with {password}")}
+        });
+        let file = format!(".claude/projects/-w-shop/{name}.jsonl");
+        sandbox.home_file(&file, &format!("{line}\n"));
+    };
+    chat("old", "2026-11-03");
+    let (stdout, _) = exposed(&sandbox, &["--ai", "--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    let id = result["exposures"][0]["id"].as_str().unwrap();
+    exposed(&sandbox, &["--ai", "--ignore", id], 0);
+    exposed(&sandbox, &["--ai"], 0);
+
+    chat("new", "2999-01-01");
+    let (stdout, _) = exposed(&sandbox, &["--ai"], 1);
+    assert!(stdout.contains("seen again on 2999-01-01"), "{stdout}");
+    assert!(!stdout.contains(&password), "{stdout}");
+}

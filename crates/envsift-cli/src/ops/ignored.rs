@@ -1,11 +1,12 @@
 //! Secrets a person told `envsift exposed` to leave out. A secret is named by an id made from its
 //! value with a salt of this machine, so the list does not say what the values are.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use envsift_core::fingerprint::{Fingerprinter, SALT_LEN};
+use envsift_core::time::{iso_from_unix, now_unix};
 use uuid::Uuid;
 
 use super::exposed::ScanOptions;
@@ -18,8 +19,8 @@ pub const FILE: &str = "ignored-secrets";
 const HEADER: &str = "# Secrets that `envsift exposed` leaves out. Delete a line to see one \
                       again.\n# Keep this file to yourself: the salt below makes the ids.\n";
 
-/// Characters of an id, enough to tell the secrets of one machine apart.
-const ID_LEN: usize = 8;
+/// Characters of an id. An id hides a secret, so two secrets must practically never share one.
+const ID_LEN: usize = 12;
 
 /// The id of `value`, the same from run to run on this machine.
 pub fn id(ids: &Fingerprinter, value: &str) -> String {
@@ -67,17 +68,27 @@ impl IgnoreList {
         options.ignored = self.ignored();
     }
 
-    fn ignored(&self) -> HashSet<String> {
+    /// The ids on the list, each with the day it was put there.
+    fn ignored(&self) -> HashMap<String, Option<String>> {
         let lines = self.text.lines().filter(|line| !line.starts_with('#'));
-        let entries = lines.filter_map(|line| line.split_once('\t'));
-        entries.map(|(id, _)| id.trim().to_owned()).collect()
+        let entries = lines.filter_map(|line| {
+            let mut fields = line.split('\t');
+            let id = fields.next()?.trim();
+            // The label is for the person who reads the file.
+            fields.next()?;
+            let day = fields.next().map(|day| day.trim().to_owned());
+            Some((id.to_owned(), day))
+        });
+        entries.collect()
     }
 
-    /// Adds secrets by id, with the label that says which each is.
+    /// Adds secrets by id, with the label that says which each is and the day.
     pub fn add<'a>(
         &mut self,
         secrets: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<(), CliError> {
+        let now = iso_from_unix(now_unix());
+        let today = now.get(..10).unwrap_or_default();
         for (id, label) in secrets {
             if !self.text.ends_with('\n') {
                 self.text.push('\n');
@@ -85,6 +96,8 @@ impl IgnoreList {
             self.text.push_str(id);
             self.text.push('\t');
             self.text.push_str(&label.replace(['\t', '\r', '\n'], " "));
+            self.text.push('\t');
+            self.text.push_str(today);
             self.text.push('\n');
         }
         write_private(&self.path, self.text.as_bytes())
@@ -120,7 +133,9 @@ mod tests {
         list.add([(first.as_str(), "a\tlabel")]).unwrap();
         let again = IgnoreList::open(dir.path()).unwrap();
         assert_eq!(id(&again.ids, "a value"), first);
-        assert_eq!(again.ignored(), HashSet::from([first]));
+        let ignored = again.ignored();
+        let day = ignored.get(&first).unwrap().as_deref().unwrap();
+        assert_eq!((ignored.len(), day.len()), (1, 10));
         let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
         assert!(!text.contains("a value"), "{text}");
     }
