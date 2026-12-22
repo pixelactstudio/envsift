@@ -1,0 +1,341 @@
+---
+source: crates/envsift-cli/src/tui/app_tests.rs
+expression: "pictures((80, 24))"
+---
+## home
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Apps ─────────────── 2 ─╮╭─ Needs attention ──────────────────────────── 5 ─╮
+│ ›   All apps             ││ › ✗ SESSION_SECRET                    generate ↵ │
+│   ✓ api                  ││     the app does not start without it            │
+│   ✗ web          Next.js ││   ✗ STRIPE_SECRET_KEY                       look │
+│                          ││     a live key in apps/web/.env.local            │
+│                          ││   ! STRIPE_SECRET_KEY                       open │
+│                          ││     turbo.json hides it from web                 │
+│                          ││   ! NEXT_PUBLIC_API_URL +1 more              add │
+│                          ││     not in apps/web/.env.example                 │
+│                          ││   • OLD_FLAG                                list │
+│                          ││     no code reads it                             │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+│ Names   6  4 set         ││                                                  │
+│ State   1 missing        ││                                                  │
+│ Files   3 env files      ││                                                  │
+│ Agents  ran 2 min ago    ││                                                  │
+│                          ││                                                  │
+│                          ││                                                  │
+╰──────────────────────────╯╰──────────────────────────────────────────────────╯
+↵ fix   tab other box   / search   : more   ? help   q quit
+
+## variables
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Variables ──────────────────────────────────────────────────────── 6 names ─╮
+│   Name                 api        web        example  turbo                  │
+│ › DATABASE_URL         ✓          ✓          ✓        ✓                      │
+│   NEXT_PUBLIC_API_URL             ✓          no       ✓                      │
+│   OLD_FLAG                        ✓                                          │
+│   PORT                 not set                        no                     │
+│   SESSION_SECRET                  missing    no       no                     │
+│   STRIPE_SECRET_KEY               live       ✓        no                     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ DATABASE_URL ───────────────────────────────────────────────────────────────╮
+│ Value    ••••••••  Postgres URL at localhost, 24 characters                  │
+│ From     apps/api/.env:1                                                     │
+│ Apps     api, web                                                            │
+│ Read by  apps/api/index.js:1  +1 more                                        │
+│ Listed   ✓ apps/web/.env.example:1                                           │
+│ Turbo    ✓ turbo.json                                                        │
+│ About    Connection string for the primary database.                         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+/ search   e edit   r reveal   g random   f filter   : more   ? help   q quit
+
+## search
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Variables ───────────────────────────────────────────────────────── 1 of 6 ─╮
+│ / strkey                                                                     │
+│   Name               api        web        example  turbo                    │
+│ › STRIPE_SECRET_KEY             live       ✓        no                       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ STRIPE_SECRET_KEY ──────────────────────────────────────────────────────────╮
+│ Value    ••••••••  [live] Stripe key, 28 characters                          │
+│ From     apps/web/.env.local:1  wins over apps/web/.env                      │
+│ Read by  apps/web/src/env.ts:3                                               │
+│ Listed   ✓ apps/web/.env.example:2                                           │
+│ Turbo    ! turbo.json hides it from web                                      │
+│ About    Stripe secret key for server-side API calls.                        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+↵ keep   esc clear   ↑↓ move
+
+## places
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ STRIPE_SECRET_KEY ──────────────────────────────────────────────────────────╮
+│ Value    ••••••••  [live] Stripe key, 28 characters                          │
+│ From     apps/web/.env.local:1  wins over apps/web/.env                      │
+│ Read by  apps/web/src/env.ts:3                                               │
+│ Listed   ✓ apps/web/.env.example:2                                           │
+│ Turbo    ! turbo.json hides it from web                                      │
+│ About    Stripe secret key for server-side API calls.                        │
+│                                                                              │
+│ › apps/web/.env.local:1                                          used by web │
+│   apps/web/.env:2                                     set, but not used here │
+│   apps/web/src/env.ts:3                                         read, server │
+│   apps/web/.env.example:2                                           template │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+↵ open   esc back   r reveal   e edit   : more   ? help   q quit
+
+## edit
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Variables ───────────────────────────────────────────────────────── 1 of 6 ─╮
+│ / strkey                                                                     │
+│   Name               api        web        example  turbo                    │
+│ › STRIPE_SECRET_KEY             live       ✓        no                       │
+│                                                                              │
+│   ╭─ STRIPE_SECRET_KEY ──────────────────────────────────────────────────╮   │
+│   │ Stripe secret key for server-side API calls.                         │   │
+│   │ https://dashboard.stripe.com/apikeys                                 │   │
+│   │                                                                      │   │
+│   │ Value                                                                │   │
+│   │        the old value stays until you save                            │   │
+│   │                                                                      │   │
+╰───│ File   apps/web/.env.local                                           │───╯
+╭─ S│        only on this machine                                          │───╮
+│ Va│                                                                      │   │
+│ Fr│ ↵ save   tab other file   ^r show   ^g random   esc cancel           │   │
+│ Re╰──────────────────────────────────────────────────────────────────────╯   │
+│ Listed   ✓ apps/web/.env.example:2                                           │
+│ Turbo    ! turbo.json hides it from web                                      │
+│ About    Stripe secret key for server-side API calls.                        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+## send
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Variables ───────────────────────────────────────────────────────── 1 of 6 ─╮
+│ / strkey                                                                     │
+│   Name               api        web        example  turbo                    │
+│ › STRIPE_SECRET_KEY             live       ✓        no                       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│   ╭─ Send apps/web/.env.local ───────────────────────────────────────────╮   │
+│   │ It is encrypted to the SSH keys on their GitHub profile.             │   │
+│   │                                                                      │   │
+│   │ GitHub user                                                          │   │
+│   │                                                                      │   │
+╰───│                                                                      │───╯
+╭─ S│ ↵ send   esc cancel                                                  │───╮
+│ Va╰──────────────────────────────────────────────────────────────────────╯   │
+│ From     apps/web/.env.local:1  wins over apps/web/.env                      │
+│ Read by  apps/web/src/env.ts:3                                               │
+│ Listed   ✓ apps/web/.env.example:2                                           │
+│ Turbo    ! turbo.json hides it from web                                      │
+│ About    Stripe secret key for server-side API calls.                        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+## apps
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Variables ──────────────────────────────────────────────────────── 6 names ─╮
+│   Name                 api        web        example  turbo                  │
+│   DATABASE_URL         ✓          ✓          ✓        ✓                      │
+│   NEXT_PUBLIC_API_URL             ✓          no       ✓                      │
+│   OLD_FLAG                        ✓                                          │
+│   PORT                 not set                        no                     │
+│   SESSION_SECRET                  missing    no       no                     │
+│ › ╭─ Look at ────────────────────────────────────────────────────────────╮   │
+│   │ ›                                                                    │   │
+│   │                                                                      │   │
+│   │ › All apps                                                           │   │
+│   │   api                                                                │   │
+╰───│   web                                                        Next.js │───╯
+╭─ S╰──────────────────────────────────────────────────────────────────────╯───╮
+│ Value    ••••••••  [live] Stripe key, 28 characters                          │
+│ From     apps/web/.env.local:1  wins over apps/web/.env                      │
+│ Read by  apps/web/src/env.ts:3                                               │
+│ Listed   ✓ apps/web/.env.example:2                                           │
+│ Turbo    ! turbo.json hides it from web                                      │
+│ About    Stripe secret key for server-side API calls.                        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+↵ choose   ↑↓ move   esc close
+
+## one-app
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Variables of web ───────────────────────────────────────────────── 5 names ─╮
+│   Name                 Value             From                 example  turbo │
+│   DATABASE_URL         Postgres URL      .env:1               ✓        ✓     │
+│   NEXT_PUBLIC_API_URL  URL               .env.local:2         no       ✓     │
+│   OLD_FLAG             number            .env:3                              │
+│   SESSION_SECRET       missing                                no       no    │
+│ › STRIPE_SECRET_KEY    live key          .env.local:1         ✓        no    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ STRIPE_SECRET_KEY ──────────────────────────────────────────────────────────╮
+│ Value    ••••••••  [live] Stripe key, 28 characters                          │
+│ From     apps/web/.env.local:1  wins over apps/web/.env                      │
+│ Read by  apps/web/src/env.ts:3                                               │
+│ Listed   ✓ apps/web/.env.example:2                                           │
+│ Turbo    ! turbo.json hides it from web                                      │
+│ About    Stripe secret key for server-side API calls.                        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+/ search   e edit   r reveal   g random   f filter   : more   ? help   q quit
+
+## palette
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Variables of web ───────────────────────────────────────────────── 5 names ─╮
+│   ╭─ Do or find ─────────────────────────────────────────────────────────╮bo │
+│   │ ›                                                                    │   │
+│   │                                                                      │   │
+│   │ › Home                                                             1 ┃   │
+│   │   Variables                                                        2 ┃   │
+│ › │   Agents                                                           3 ┃   │
+│   │   Look at one app                                                  a ┃   │
+│   │   Show missing variables                                             ┃   │
+│   │   Show variables not in the example                                  ┃   │
+│   │   Show variables nothing reads                                       ┃   │
+│   │   Show secrets                                                       ┃   │
+╰───│   Read the project again                                           R ┃───╯
+╭─ S│   Set up the env file                                  envsift setup ┃───╮
+│ Va│   Set up AI agents                                envsift agent init ┃   │
+│ Fr│   Review the agent policy                        envsift agent trust ┃   │
+│ Re│   Take back what agents may use                 envsift agent revoke │   │
+│ Li│   Check this branch                                    envsift check │   │
+│ Tu│   Compare with hosting platforms                       envsift drift │   │
+│ Ab│   Open the report                                     envsift report │   │
+│   ╰──────────────────────────────────────────────────────────────────────╯   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+↵ choose   ↑↓ move   esc close
+
+## help
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ V╭─ Keys ───────────────────────────────────────── any key closes this ─╮s ─╮
+│   │ Everywhere                        Variables                          │bo │
+│   │ 1 2 3    screens                  /        search                    │   │
+│   │ :        do or find anything      f        only some of them         │   │
+│   │ ↑ ↓      move, or j and k         ↵        every place               │   │
+│   │ a        look at one app          r        show the value briefly    │   │
+│ › │ R        read the code again      e        change the value          │   │
+│   │ esc      back                     g        random value              │   │
+│   │ q        quit                     o        open in your editor       │   │
+│   │                                   c        copy the name             │   │
+│   │ Agents                            d        open its web page         │   │
+│   │ y        allow once               s        send the file to someone  │   │
+╰───│ t        allow for 15 minutes                                        │───╯
+╭─ S│ n        do not allow             In the table                       │───╮
+│ Va│ x        take back permissions    not set  read, but nothing sets it │   │
+│ Fr│                                   missing  the app stops without it  │   │
+│ Re│                                   auto     the system or your shell  │   │
+│ Li│                                   no       not listed there          │   │
+│ Tu│                                                                      │   │
+│ Ab│                                   Hold shift to select text.         │   │
+│   ╰──────────────────────────────────────────────────────────────────────╯   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+
+## waiting
+[envsift]  1 Home  2 Variables  3 Agents [1]                          shop  main
+╭─ Variables of web ───────────────────────────────────────────────── 5 names ─╮
+│   Name                 Value             From                 example  turbo │
+│   DATABASE_URL         Postgres URL      .env:1               ✓        ✓     │
+│   NEXT_PUBLIC_API_URL  URL               .env.local:2         no       ✓     │
+│   OLD_FLAG             number            .env:3                              │
+│   SESSION_SECRET       missing                                no       no    │
+│ › STRIPE_SECRET_KEY    live key          .env.local:1         ✓        no    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ STRIPE_SECRET_KEY ──────────────────────────────────────────────────────────╮
+│ Value    ••••••••  [live] Stripe key, 28 characters                          │
+│ From     apps/web/.env.local:1  wins over apps/web/.env                      │
+│ Read by  apps/web/src/env.ts:3                                               │
+│ Listed   ✓ apps/web/.env.example:2                                           │
+│ Turbo    ! turbo.json hides it from web                                      │
+│ About    Stripe secret key for server-side API calls.                        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+[waiting] Claude Code needs your answer                                   3 look
+
+## question
+[envsift]  1 Home  2 Variables  3 Agents [1]                          shop  main
+╭─ Allow this? ────────────────────────────────────────────────────────────────╮
+│ Claude Code wants to run this with the production values:                    │
+│                                                                              │
+│ ┃ node scripts/refund.js --dry-run                                           │
+│                                                                              │
+│ Gets       12 variables                                                      │
+│ Live keys  STRIPE_SECRET_KEY                                                 │
+│ In         shop/apps/web                                                     │
+│ Asked      2 min ago                                                         │
+│                                                                              │
+│ y once   n no   t all of production for 15 min                               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ Activity ────────────────────────────────────────────────────────── 3 runs ─╮
+│ › 2 min ago   ran      npm test                                     2 hidden │
+│   11 min ago  exit 1   npm run build                                         │
+│   2 h ago     denied   cat .env                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+y allow once   t allow 15 min   n deny   ↑↓ move   : more   ? help   q quit
+
+## agents
+[envsift]  1 Home  2 Variables  3 Agents                              shop  main
+╭─ Activity ────────────────────────────────────────────────────────── 3 runs ─╮
+│ ! Agents are not set up here  .mcp.json, AGENTS.md                           │
+│ ! Rules that nobody trusted yet  production: grant → auto                    │
+│                                                                              │
+│ › 2 min ago   ran      npm test                                     2 hidden │
+│   11 min ago  exit 1   npm run build                                         │
+│   2 h ago     denied   cat .env                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ npm ──────────────────────────────────────────────────────────── 2 min ago ─╮
+│ Command  npm test                                                            │
+│ By       Claude Code  the policy allows it                                   │
+│ Gave     development  2 variables: DATABASE_URL STRIPE_SECRET_KEY            │
+│ In       shop                                                                │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+i set up   ↑↓ move   : more   ? help   q quit
