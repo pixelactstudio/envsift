@@ -305,13 +305,14 @@ impl SchemaItem {
         if value.is_empty() || is_placeholder(value) {
             return None;
         }
+        // Blanks and line breaks at the ends were in quotes: a private key needs its last one.
         let local_password = LOCAL_PASSWORD_ENDINGS
             .iter()
             .any(|ending| self.name.ends_with(ending));
         let weak = self.sensitive && !local_password && rules().is_weak_value(value);
         let remote_credentials = split_url(value)
             .is_some_and(|url| url.password.is_some() && !is_private_host(url.host));
-        (!weak && !remote_credentials).then_some(value)
+        (!weak && !remote_credentials).then_some(self.example.as_str())
     }
 
     /// Whether the default is a connection URL with stand-in credentials, such as
@@ -1230,6 +1231,10 @@ SESSION=randomHex(32)
         for (name, value) in usable {
             let schema = parse(&format!("{name}={value}\n"));
             assert_eq!(item(&schema, name).default_value(), Some(value), "{name}");
+        }
+        let quoted = parse("KEY=\"one\\ntwo\\n\"\nPREFIX=' > '\nPLAIN= a \n");
+        for (name, value) in [("KEY", "one\ntwo\n"), ("PREFIX", " > "), ("PLAIN", "a")] {
+            assert_eq!(item(&quoted, name).default_value(), Some(value), "{name}");
         }
         let unusable = [
             ("AUTH_SECRET", "secret"),
