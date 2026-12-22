@@ -284,11 +284,11 @@ fn the_ssh_agent_signs() {
     let alice = common::ed25519_key(1, setup.config.path(), "alice");
     fs::set_permissions(&alice.private, fs::Permissions::from_mode(0o600)).unwrap();
     let _alice = common::mock_user(&mut setup.server, "alice", &[&alice.public]);
-    let send = setup.command(&["send", "--to", "bob", "--json", "--from", "alice"]);
+    let command = setup.command(&["send", "--to", "bob", "--json", "--from", "alice"]);
     // The agent ends with the command that it starts.
     let script = "ssh-add -q \"$0\" && exec \"$@\"";
     let key = alice.private.to_str().unwrap();
-    let mut agent = around(&send, &["ssh-agent", "sh", "-c", script, key]);
+    let mut agent = around(&command, &["ssh-agent", "sh", "-c", script, key]);
     let sent = agent.output().unwrap();
     assert!(sent.status.success(), "{}", stderr(&sent));
     let report: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();

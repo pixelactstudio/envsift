@@ -7,6 +7,7 @@ pub mod files;
 pub mod gitignore;
 pub mod hints;
 pub mod identities;
+pub mod line;
 pub mod merge;
 pub mod prompt;
 pub mod select;

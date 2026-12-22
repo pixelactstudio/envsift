@@ -5,21 +5,19 @@
 
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::Arc;
-use std::time::Duration;
 
 use envsift_crypto::identity::PassphrasePrompt;
 use inquire::list_option::ListOption;
 use inquire::validator::Validation;
 use inquire::{CustomUserError, MultiSelect};
 use ratatui_crossterm::crossterm::cursor::MoveToColumn;
-use ratatui_crossterm::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
-};
+use ratatui_crossterm::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui_crossterm::crossterm::execute;
 use ratatui_crossterm::crossterm::style::Print;
 use ratatui_crossterm::crossterm::terminal::{self, Clear, ClearType};
 use zeroize::Zeroizing;
 
+use super::line::{read_line, typed};
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::ui::{Text, Theme, accent, dim, prompt, stderr_width, strong};
@@ -29,9 +27,6 @@ pub const PASSPHRASE_ENV: &str = "ENVSIFT_SSH_PASSPHRASE";
 
 /// Options shown at once.
 const ROWS: usize = 12;
-
-/// The next key of a paste comes sooner than this, one from a person later.
-const PASTE_PAUSE: Duration = Duration::from_millis(50);
 
 /// An answer with more characters than this is a link, of which only the length says something.
 const LONG: usize = 250;
@@ -86,46 +81,11 @@ pub fn pasted(question: &str) -> Result<Zeroizing<String>, CliError> {
     let asked = accent("?") + " " + strong(question);
     writeln!(io::stderr(), "{}", theme.paint(&asked)).map_err(failed)?;
     let raw = RawMode::start().map_err(failed)?;
-    let text = read_line(|text| show_line(theme, text));
+    let text = read_line(typed, |text| show_line(theme, text));
     drop(raw);
     writeln!(io::stderr()).map_err(failed)?;
     text.map_err(failed)?
         .ok_or_else(|| CliError::failed("cancelled", "cancelled"))
-}
-
-/// Reads keys up to Enter, and calls `show` when there is something new to see. `None` when the
-/// person stopped.
-fn read_line(show: impl Fn(&str) -> io::Result<()>) -> io::Result<Option<Zeroizing<String>>> {
-    let mut text = Zeroizing::new(String::new());
-    show(&text)?;
-    loop {
-        match event::read()? {
-            Event::Paste(pasted) => text.push_str(&Zeroizing::new(pasted)),
-            Event::Key(key) if key.kind == KeyEventKind::Press => {
-                let has = |modifier| key.modifiers.contains(modifier);
-                // AltGr is Ctrl and Alt on Windows.
-                let is_control = has(KeyModifiers::CONTROL) && !has(KeyModifiers::ALT);
-                match key.code {
-                    KeyCode::Esc => return Ok(None),
-                    KeyCode::Char('c' | 'd') if is_control => return Ok(None),
-                    KeyCode::Char(c) if !is_control => text.push(c),
-                    KeyCode::Backspace => {
-                        text.pop();
-                    }
-                    // A line break inside of a paste, from a terminal that does not mark pastes.
-                    KeyCode::Enter if event::poll(PASTE_PAUSE)? => {}
-                    KeyCode::Enter if !text.trim().is_empty() => return Ok(Some(text)),
-                    _ => {}
-                }
-            }
-            Event::Resize(..) => {}
-            _ => continue,
-        }
-        // The keys of a paste come one by one from such a terminal.
-        if !event::poll(Duration::ZERO)? {
-            show(&text)?;
-        }
-    }
 }
 
 /// Draws the line with the answer again.
