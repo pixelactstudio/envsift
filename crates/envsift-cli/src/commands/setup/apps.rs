@@ -286,7 +286,6 @@ fn join(folder: &str, name: &str) -> String {
 }
 
 /// Refuses Enter without a pick, which people press to take the highlighted one.
-#[allow(clippy::unnecessary_wraps)] // `inquire` wants a result.
 fn is_picked(picked: &[ListOption<&String>]) -> Result<Validation, CustomUserError> {
     Ok(if picked.is_empty() {
         Validation::Invalid("press space to pick one".into())

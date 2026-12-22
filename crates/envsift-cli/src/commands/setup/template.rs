@@ -229,8 +229,15 @@ mod tests {
             Some(PathBuf::from(".env.appStore"))
         );
         assert_eq!(target(".env.local"), None);
-        assert_eq!(target("env.example"), Some(PathBuf::from(".env")));
-        assert_eq!(target(".example.env"), Some(PathBuf::from(".env")));
+        for name in [
+            "env.example",
+            ".example.env",
+            ".env-template",
+            ".env_example",
+            "env-sample",
+        ] {
+            assert_eq!(target(name), Some(PathBuf::from(".env")), "{name}");
+        }
         assert_eq!(
             target("docker.env.sample"),
             Some(PathBuf::from("docker.env"))

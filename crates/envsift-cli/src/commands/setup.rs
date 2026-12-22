@@ -33,7 +33,6 @@ use crate::share::gitignore;
 use crate::ui::{Page, Spinner, dim, prompt, strong};
 
 /// Arguments for `envsift setup`.
-#[allow(clippy::struct_excessive_bools)] // One per flag.
 #[derive(Debug, Clone, Default, Args)]
 pub struct SetupArgs {
     /// Example file to fill in, such as `.env.dev.example` (default: `.env.example`).
