@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -66,6 +66,8 @@ pub struct Work {
     ctx: Context,
     person: Arc<Person>,
     sender: Sender<Msg>,
+    /// Asks for another look at what keeps the agents of a project from its values.
+    look: Sender<Context>,
     /// Is set when the app has to end at once.
     ended: Arc<AtomicBool>,
     tracing: Option<Tracing>,
@@ -86,6 +88,7 @@ impl Work {
                 ..ctx.clone()
             },
             person,
+            look: start_looking(sender.clone()),
             sender,
             ended,
             tracing: None,
@@ -262,20 +265,19 @@ impl Work {
 
     /// Changes what agents may do, then looks at it again.
     fn change_agents(&self, change: impl FnOnce() -> Report + Send + 'static) {
-        let (here, sender) = (self.here(), self.sender.clone());
+        let (here, look, sender) = (self.here(), self.look.clone(), self.sender.clone());
         thread::spawn(move || {
             let _sent = sender.send(Msg::Done(change()));
             if let Some(ctx) = here {
-                look_at_agents(&ctx, &sender);
+                let _asked = look.send(ctx);
             }
         });
     }
 
     /// Reads what keeps the agents of the project from its values, and what they may use now.
     pub fn look_at_agents(&self) {
-        let sender = self.sender.clone();
         if let Some(ctx) = self.here() {
-            thread::spawn(move || look_at_agents(&ctx, &sender));
+            let _asked = self.look.send(ctx);
         }
     }
 
@@ -518,10 +520,23 @@ fn browse(url: &str) -> Report {
     Ok((format!("{verb} {url}"), false))
 }
 
+/// Looks at the agents of a project in the background each time it is asked.
+fn start_looking(sender: Sender<Msg>) -> Sender<Context> {
+    let (ask, asked) = mpsc::channel();
+    thread::spawn(move || {
+        while let Ok(ctx) = asked.recv() {
+            // One look answers every request so far: an agent can run many commands in a row.
+            let ctx = asked.try_iter().last().unwrap_or(ctx);
+            look_at_agents(&ctx, &sender);
+        }
+    });
+    ask
+}
+
 fn look_at_agents(ctx: &Context, sender: &Sender<Msg>) {
     let grants = Grants::for_project(&ctx.paths.state, &ctx.root).list(now_unix());
     let _sent = sender.send(Msg::News(News::Grants(grants)));
-    let status = status::collect(ctx);
+    let status = caught("look at the agents", || status::collect(ctx));
     let status = status.map(|status| Msg::News(News::Status(Box::new(status))));
     let _sent = sender.send(status.unwrap_or_else(failed));
 }
@@ -591,8 +606,6 @@ fn editor_arguments(program: &str, path: &str, line: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
     use super::*;
     use crate::broker::agreed::Destination;
     use crate::broker::grants::Grant;
@@ -741,6 +754,31 @@ mod tests {
             assert!(matches!(msg, Msg::Done(Ok(_))));
             assert_eq!(pause::since(own.path()).is_some(), is_paused);
         }
+    }
+
+    #[test]
+    fn many_requests_to_look_at_the_agents_share_the_last_look() {
+        let dir = project(&[(".env", "A=1\n")]);
+        let own = tempfile::tempdir().unwrap();
+        let (mut work, inbox) = work(own.path());
+        work.found(dir.path());
+        for _ in 0..50 {
+            work.look_at_agents();
+        }
+        pause::pause(&Person::for_tests(), own.path()).unwrap();
+        work.look_at_agents();
+        // The thread ends with the app, and then so do the messages.
+        drop(work);
+        let mut looks = 0;
+        let mut is_paused = false;
+        for msg in inbox {
+            if let Msg::News(News::Status(status)) = msg {
+                looks += 1;
+                is_paused = status.paused.is_some();
+            }
+        }
+        assert!(is_paused, "the last look was too early");
+        assert!(looks < 52, "{looks}");
     }
 
     #[test]
