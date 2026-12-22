@@ -2,6 +2,7 @@ import { canCopy } from "./command"
 import {
   findingNames,
   groupBySeverity,
+  notChecked,
   reportStats,
   summarizeVariables,
 } from "./derive"
@@ -155,6 +156,8 @@ export function reportToMarkdown(report: Report): string {
     }
   }
 
+  const left = report.machine && notChecked(report.machine)
+  if (left) lines.push("", `This machine was not searched completely. ${left}`)
   if (report.machine && report.machine.findings.length > 0) {
     lines.push(
       "",

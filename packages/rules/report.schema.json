@@ -127,6 +127,7 @@
           "status": {
             "enum": ["set", "partly", "missing", "automatic", "unset", "unused"]
           },
+          "optional": { "type": "boolean" },
           "apps": {
             "type": "array",
             "items": {
@@ -229,6 +230,15 @@
               "fingerprint": { "type": "string" },
               "severity": { "type": "string" }
             }
+          }
+        },
+        "skipped": {
+          "type": "object",
+          "required": ["tooLarge", "unreadable", "cutShort"],
+          "properties": {
+            "tooLarge": { "type": "integer", "minimum": 0 },
+            "unreadable": { "type": "integer", "minimum": 0 },
+            "cutShort": { "type": "boolean" }
           }
         }
       }

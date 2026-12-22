@@ -10,6 +10,7 @@ Cross-language test data. Every value here is fake and exists only for tests.
 | `env-corpus/` | Whole env files we must read like Node's `util.parseEnv`     |
 | `projects/` | Small sample projects for the scanner and framework detection  |
 | `crypto/`   | Interop vectors for send/open and team mode (test-only keys)   |
+| `platforms/` | Answers of hosting platforms for `envsift drift`, after their public API docs |
 
 Add a case once and run it from both languages. Never copy a real key or token
 into this directory.

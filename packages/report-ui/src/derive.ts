@@ -1,8 +1,10 @@
+import { plural } from "./format"
 import { SEVERITIES } from "./report"
 import type {
   EnvFile,
   Finding,
   FindingKind,
+  Machine,
   Report,
   SetupState,
   Severity,
@@ -143,9 +145,12 @@ export function summarizeVariable(
 
   // Version 1 has no status, so it is worked out from the files and reads. In a
   // project that is not set up every name lacks a value, so that is not flagged.
+  // The code can do without an optional name.
   const { status } = variable
   const lacksValue = status
-    ? setup !== "not-set-up" && (status === "missing" || status === "partly")
+    ? setup !== "not-set-up" &&
+      !variable.optional &&
+      (status === "missing" || status === "partly")
     : (used && definedIn.length === 0) || (used && !inExample)
   const neverRead = status ? status === "unused" : !used && definedIn.length > 0
 
@@ -388,4 +393,18 @@ export function groupFindings(findings: readonly Finding[]): FindingGroup[] {
     }
     return group
   })
+}
+
+/** What the search of the machine left out, in one line. */
+export function notChecked({ skipped }: Machine) {
+  if (!skipped) return undefined
+  const left: string[] = []
+  if (skipped.tooLarge > 0) {
+    left.push(`${plural(skipped.tooLarge, "file")} over the size limit`)
+  }
+  if (skipped.unreadable > 0) {
+    left.push(`${plural(skipped.unreadable, "path")} that cannot be read`)
+  }
+  if (skipped.cutShort) left.push("what came after the file limit")
+  return left.length > 0 ? `Not checked: ${left.join(", ")}.` : undefined
 }

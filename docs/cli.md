@@ -23,11 +23,13 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 `envsift` without a command opens the terminal app; `envsift ui` does the same. Without a terminal,
 for example in a script, `envsift` prints its help.
 
-| Screen    | What it shows                                                                        |
-| --------- | ------------------------------------------------------------------------------------ |
-| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing. |
+| Screen    | What it shows                                                                         |
+| --------- | ------------------------------------------------------------------------------------- |
+| Home      | The apps of the repository and what needs attention. Enter fixes the selected thing.  |
 | Variables | Every name, where each app gets its value from, who reads it and which files list it. |
 | Agents    | What AI agents run, live, and the commands that wait for you to allow them.           |
+| Trace     | Runs a command and shows live who reads which variable, and what packages can see.    |
+| Leaks     | Secrets that lie around on this machine, and which of them AI tools have seen.        |
 
 Press `?` for every key, and `:` to find a command, an app or a variable by a few letters. The mouse
 works too; hold Shift to select text. Env files are read again when they change; press `R` after
@@ -36,11 +38,24 @@ changing code. Colors follow `NO_COLOR` and `--no-color`. The window needs 60 co
 The app shows names, files and what values look like. `r` shows the value of the selected variable
 for eight seconds; it is hidden earlier when you move on or when the terminal loses the keyboard.
 New values are written like `envsift setup` writes them: only your user can read the file, and git
-ignores it.
+ignores it. The app does not write through a link that leads out of the repository.
+
+For a name that an example file or `turbo.json` lacks, an env file that git does not ignore, and a
+misspelled name, Enter on Home first shows the lines that `envsift fix` would change. A second Enter
+adds names; a rename needs `y`.
 
 Only a person can open the app. For an AI agent, or a command that an agent runs, it does not start.
 An answer to an agent counts like one in `envsift agent approve`, and only when the whole question
-was on the screen for a moment.
+was on the screen for a moment. Agents also shows what `envsift agent status` prints, next to the log
+or with Tab. `p` pauses every agent at once; pressing it twice lets them work again.
+
+A traced command gets no input. `s` stops it, and it also ends when you quit the app. Afterwards `w`
+saves what packages did in `.envsift/packages.toml`, like `envsift trace --save`. A run with code
+that could not be seen, such as Bun code, is not saved and gets no check mark.
+
+Leaks looks through your home folder only after you press Enter. Secrets are always masked there, and
+the ones that an AI got and that your env files still have come first. When the search left files out,
+for example because they are too large, it gets no check mark and `n` names them.
 
 `o` opens a file with `$VISUAL` or `$EDITOR`.
 
@@ -155,7 +170,7 @@ anything: `envsift scan 'STRIPE_*'`.
 
 | Flag                | Effect                                                                      |
 | ------------------- | --------------------------------------------------------------------------- |
-| `--missing`         | Only what code reads and needs, but nothing sets.                           |
+| `--missing`         | Only what code reads and needs, but nothing sets. Counts the optional ones. |
 | `--unused`          | Only what env files and example files list but nothing reads.               |
 | `--undocumented`    | Only what no example file or team file lists for the apps that read it.     |
 | `--client`          | Only what code in the browser reads.                                        |
@@ -180,12 +195,12 @@ Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
 `--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
 status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, optional,
-neededBy, scope, contexts, usages }], hidden: { tests, ci }, unreadable: [{ file, reason }] }`.
-`status` is `set`, `partly` (not every app that reads it gets a value), `missing`, `automatic`,
-`unset` (only config, scripts, tests or CI mention it) or `unused`. It is about the value only, so
-an `optional` name can be `missing`. `documented` is false when an example file should list the name
-and none does. `app` is a folder, `.` for the root.
-`source`, `setIn`, `documentedIn` and `neededBy` hold `{ file, line }`.
+neededBy, scope, contexts, usages }], hidden: { tests, ci, optional }, unreadable: [{ file, reason
+}] }`. `status` is `set`, `partly` (not every app that reads it gets a value), `missing`,
+`automatic`, `unset` (only config, scripts, tests or CI mention it) or `unused`. It is about the
+value only, so an `optional` name can be `missing`. `documented` is false when an example file
+should list the name and none does. `app` is a folder, `.` for the root. `source`, `setIn`,
+`documentedIn` and `neededBy` hold `{ file, line }`.
 
 ```sh
 envsift scan --missing
@@ -290,7 +305,8 @@ of a local database are normal there. `turbo.json` counts where the project list
 does not run in loose mode.
 
 Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written or the server cannot
-start. `--machine` names the places where secrets lie, so an AI agent is refused it.
+start. `--machine` names the places where secrets lie, so an AI agent is refused it. The report also
+says how many files that search left out, because they are too large or cannot be read.
 
 `--json`: prints the full report (schema in `packages/rules/report.schema.json`, version 2) and
 exits without serving. A JSON file you write with `--json-file` can be opened on
@@ -1101,30 +1117,51 @@ envsift setup --only "STRIPE_*"
 
 ```text
 envsift drift [--vercel] [--netlify] [--cloudflare] [--railway] [--fly] [--github] [--env <NAME>]
+              [--app <NAME|DIR>]
 ```
 
-Compares variable names on hosting platforms with your project. A variable is _missing_ when
-`.env.example` needs it (not `@optional`) and the platform lacks it, and _extra_ when the
-platform has it but neither `.env.example` nor the code mentions it. GitHub is compared with the
-`secrets.X` and `vars.X` references in `.github/workflows`. Only names are requested; Railway's
-API returns values, which envsift drops right away.
+Shows which variables the platforms that run your apps lack, for each app and each environment, with
+the command that adds each one. It only compares names. Some APIs send values along; envsift drops
+them right away and never shows them.
 
-Without flags, every platform whose token is set is checked.
+Your repository says where it is deployed: each app is compared with the project that its own folder
+is linked to, or that the root is linked to when there is one app. Without flags, every platform
+that is found this way and whose token is set is asked. The others are listed with what is missing:
+a token, or a link. A flag says that a platform has to answer.
 
-| Flag           | Platform                    | Token                           | Project from                               |
-| -------------- | --------------------------- | ------------------------------- | ------------------------------------------ |
-| `--vercel`     | Vercel                      | `VERCEL_TOKEN`                  | `.vercel/project.json`                     |
-| `--netlify`    | Netlify                     | `NETLIFY_AUTH_TOKEN`            | `.netlify/state.json` or `NETLIFY_SITE_ID` |
-| `--cloudflare` | Cloudflare Pages or Workers | `CLOUDFLARE_API_TOKEN`          | wrangler config                            |
-| `--railway`    | Railway                     | `RAILWAY_TOKEN` (project token) | the token's project and environment        |
-| `--fly`        | Fly.io                      | `FLY_API_TOKEN`                 | `fly.toml` `app` or `FLY_APP`              |
-| `--github`     | GitHub Actions              | `GITHUB_TOKEN` or `GH_TOKEN`    | `GITHUB_REPOSITORY` or the `origin` remote |
+| Flag           | Platform                    | Token                           | Project from                                                                           |
+| -------------- | --------------------------- | ------------------------------- | -------------------------------------------------------------------------------------- |
+| `--vercel`     | Vercel                      | `VERCEL_TOKEN`                  | `VERCEL_PROJECT_ID` and `VERCEL_ORG_ID`, `.vercel/project.json` or `.vercel/repo.json` |
+| `--netlify`    | Netlify                     | `NETLIFY_AUTH_TOKEN`            | `NETLIFY_SITE_ID` or `.netlify/state.json`                                             |
+| `--cloudflare` | Cloudflare Pages or Workers | `CLOUDFLARE_API_TOKEN`          | wrangler config, and `CLOUDFLARE_ACCOUNT_ID`                                           |
+| `--railway`    | Railway                     | `RAILWAY_TOKEN` (project token) | the token, and `RAILWAY_SERVICE_ID` when no service has the name of the app            |
+| `--fly`        | Fly.io                      | `FLY_API_TOKEN`                 | `FLY_APP` or `fly.toml`                                                                |
+| `--github`     | GitHub Actions              | `GITHUB_TOKEN` or `GH_TOKEN`    | `GITHUB_REPOSITORY` or the `origin` remote                                             |
 
-`--env <NAME>` picks the platform environment to compare, such as `production`.
+A name is _missing_ when the example file lists it and the code of the app reads it, or when the app
+does not start without it. Without an example file every name that the code reads counts. Optional
+names (see [`envsift scan`](#envsift-scan)) and those that the platform sets itself never do. A name
+is _extra_ when the platform has it but nothing in the repository mentions it. GitHub is compared
+with the `secrets.X` and `vars.X` in `.github/workflows`.
 
-Exit codes: 0 when nothing drifted, 1 when something did, 2 when no platform token is set.
+Variables that a team shares (Vercel, Netlify, a GitHub organization) and those that `netlify.toml`,
+`fly.toml` or a wrangler config sets count as present. A value for one git branch only does not. When
+the token cannot read the shared ones, a note says that such a name can be listed as missing.
 
-`--json`: `{ drift, providers }`.
+Every environment that is deployed and has variables is compared: production, preview and your own on
+Vercel, the deploy contexts of Netlify, production and preview of Cloudflare Pages, and one Worker
+per environment of a wrangler config. `development` on Vercel and `dev` on Netlify only feed local
+tools, so they are compared when you ask for them with `--env <NAME>`. `--app` compares one app; in
+the folder of an app this is the default.
+
+Exit codes: 0 when nothing drifted, 1 when something did, 2 when no platform could be asked, 3 when
+one, or a part of it such as one Worker, gave no answer. The other answers are still shown. A Worker
+that is not deployed yet is a note.
+
+`--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
+extra, commands }], notChecked: [{ provider, app, foundIn, reason }], errors, notes }`, with one
+entry in `providers` for each environment. `errors` looks like `notChecked`. `names` is a count, and
+`commands` add what is `missing`. Where a command needs the value, it has `<value>`.
 
 ```sh
 VERCEL_TOKEN=<your-token> envsift drift --vercel --env production
@@ -1147,7 +1184,7 @@ pull request's base branch, or `origin`'s default branch) and reports:
   and do not fail the check.
 - new variables that `turbo.json` does not list for an app that reads them, as a warning.
 - changed files that could not be read.
-- platform drift, when platform tokens are set.
+- platform drift, when platform tokens are set, see [`envsift drift`](#envsift-drift).
 
 | Flag                | Effect                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -1160,12 +1197,13 @@ In GitHub Actions it also adds annotations to the changed lines and writes the m
 summary.
 
 Exit codes: 0 when the check passes, 1 when a new variable is undocumented or a platform drifted, 2
-outside a git repository or when the base is not found.
+outside a git repository or when the base is not found, 3 in a partial clone that lacks files of the
+base. `git fetch --refetch --no-filter` loads them; `check` lets git do that only in a CI job.
 
 `--json`: `{ app, base, baseRef, example, changedFiles, variables: [{ name, file, line, context,
 apps, documented, optional, example, required, notInTurbo }], stale: [{ name, file, line }], drift,
-driftErrors, unreadable: [{ file, reason }], passed }`. A variable is missing when it is neither
-`documented` nor `optional`.
+driftErrors, driftNotes, unreadable: [{ file, reason }], passed }`. A variable is missing when it is
+neither `documented` nor `optional`.
 
 The [GitHub Action](./github-action.md) runs this command on pull requests.
 

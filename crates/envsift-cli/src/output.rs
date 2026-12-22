@@ -54,6 +54,15 @@ impl Output {
         }
     }
 
+    /// The same settings for work behind the screen of the terminal app: only errors.
+    #[must_use]
+    pub fn silent(self) -> Self {
+        Self {
+            quiet: true,
+            ..self
+        }
+    }
+
     /// Whether the user asked for JSON.
     pub fn is_json(self) -> bool {
         self.json

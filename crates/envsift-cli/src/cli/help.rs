@@ -96,6 +96,7 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift drift", "every platform with a token"),
             ("envsift drift --vercel --env production", "one environment"),
+            ("envsift drift --app web", "only where one app is deployed"),
         ],
     ),
     (

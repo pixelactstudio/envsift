@@ -73,7 +73,7 @@ pub fn run(ctx: &Context) -> CommandResult {
     screen.draw(|frame| app.draw(frame))?;
     let (sender, inbox) = mpsc::channel();
     let reader = start_reader(ctx.root.clone(), sender.clone());
-    let work = Work::new(ctx, person, sender.clone());
+    let work = Work::new(ctx, person, sender.clone(), stop.ended());
     watch_agents(ctx, sender);
     let mut session = Session {
         app,
@@ -82,7 +82,11 @@ pub fn run(ctx: &Context) -> CommandResult {
         work,
         stop,
     };
-    session.run(&mut screen)?;
+    let ended = session.run(&mut screen);
+    // The terminal first: a traced command can take a moment to stop.
+    drop(screen);
+    drop(session);
+    ended?;
     Ok(ExitStatus::Success)
 }
 
@@ -139,8 +143,10 @@ impl Session {
                 if let Msg::News(News::Event(event)) = &msg {
                     asked |= matches!(**event, Event::Asked(_));
                 }
-                if let Msg::Project(project) = &msg {
-                    self.work.found(&project.root);
+                match &msg {
+                    Msg::Project(project) => self.work.found(&project.root),
+                    Msg::Read(Err(_)) => self.work.found_none(),
+                    _ => {}
                 }
                 let effect = self.app.receive(msg, Instant::now());
                 if self.carry_out(effect, screen)? {
@@ -161,6 +167,7 @@ impl Session {
             None => {}
             Some(Effect::Quit) => return Ok(true),
             Some(Effect::Refresh) => {
+                self.work.look_at_agents();
                 // Without a reader there is nothing to refresh; its error was shown.
                 let _asked = self.reader.send(());
             }
@@ -184,7 +191,7 @@ impl Session {
                 if let Err(error) = ran {
                     self.app.receive(Msg::Done(Err(error)), Instant::now());
                 }
-                self.work.look_at_setup();
+                self.work.look_at_agents();
             }
             Some(Effect::Suspend) => {
                 self.app.hide();
@@ -199,6 +206,14 @@ impl Session {
 
 fn broken(error: std::io::Error) -> CliError {
     CliError::io("could not read the keyboard", error)
+}
+
+/// Turns a panic of `work` in the background into an error. The panic hook keeps its message.
+fn caught<T>(what: &str, work: impl FnOnce() -> Result<T, CliError>) -> Result<T, CliError> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        Err(CliError::failed("internal", format!("could not {what}"))
+            .next_step("quit to see what went wrong"))
+    })
 }
 
 /// Reads the repository in the background: now, when asked, and when an env file changes.
@@ -219,11 +234,7 @@ fn start_reader(start: PathBuf, sender: Sender<Msg>) -> Sender<()> {
             if sender.send(Msg::Reading).is_err() {
                 return;
             }
-            let read = AssertUnwindSafe(|| project::read(&start, &report));
-            let result = catch_unwind(read).unwrap_or_else(|_| {
-                Err(CliError::failed("internal", "could not read this project")
-                    .next_step("quit to see what went wrong"))
-            });
+            let result = caught("read this project", || project::read(&start, &report));
             if sender.send(Msg::Read(result)).is_err() {
                 return;
             }
