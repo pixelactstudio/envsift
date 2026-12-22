@@ -3,6 +3,7 @@ import Ajv2020 from "ajv/dist/2020"
 import schema from "@envsift/rules/report.schema.json"
 import { describe, expect, it } from "vite-plus/test"
 
+import sampleV2 from "../../../fixtures/reports/sample-v2.json"
 import {
   decodeReportData,
   encodeReportData,
@@ -49,8 +50,29 @@ describe("parseReport", () => {
     expect(loadSampleReport().project.name).toBe("acme-shop")
   })
 
+  it("opens a version 2 file without losing data", () => {
+    expect(parseReport(sampleV2)).toEqual({ ok: true, report: sampleV2 })
+  })
+
+  it("requires nothing that version 2 added", () => {
+    const result = parseReport({
+      ...sampleJson(),
+      schemaVersion: 2,
+      apps: [{ app: "." }],
+      score: { value: 58, grade: "D", losses: [{ title: "x", points: 1 }] },
+    })
+    expect(result.ok).toBe(true)
+  })
+
+  it("names the path of an invalid version 2 field", () => {
+    expect(parseReport({ ...sampleV2, apps: [{ name: "web" }] })).toEqual({
+      ok: false,
+      error: "apps[0].app must be a string.",
+    })
+  })
+
   it("rejects other schema versions", () => {
-    const result = parseReport({ ...sampleJson(), schemaVersion: 2 })
+    const result = parseReport({ ...sampleJson(), schemaVersion: 3 })
     expect(result).toEqual({
       ok: false,
       error: expect.stringContaining("unsupported schema version"),

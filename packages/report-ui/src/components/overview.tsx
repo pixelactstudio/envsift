@@ -1,9 +1,11 @@
 import { groupFindings, isExampleFile, KIND_LABELS } from "../derive"
 import type { ReportStats } from "../derive"
 import type { VariableFilter } from "../filters"
-import { plural } from "../format"
+import { appName, plural, setupCommand } from "../format"
 import { SEVERITIES } from "../report"
 import type { EnvFile, Report, Severity } from "../report"
+import { appReads, GradeBadge } from "./apps-section"
+import { LossList } from "./losses"
 import { ScoreGauge } from "./score-gauge"
 import {
   Badge,
@@ -116,14 +118,32 @@ export function Overview({
   onOpenFindings,
   onOpenVariables,
   onOpenFiles,
+  onOpenApps,
+  onShowFindings,
 }: {
   report: Report
   stats: ReportStats
   onOpenFindings: (severity?: Severity) => void
   onOpenVariables: (filter?: VariableFilter) => void
   onOpenFiles: () => void
+  onOpenApps: () => void
+  onShowFindings: (ids: readonly string[]) => void
 }) {
   const groups = groupFindings(report.findings)
+  const notSetUp = report.setup === "not-set-up"
+  const { losses } = report.score
+  const apps = report.apps ?? []
+  const loads = apps.length === 1 ? (apps[0]!.envFiles ?? []) : []
+  const viewAll =
+    report.findings.length > 0 ? (
+      <button
+        type="button"
+        className="esr-button"
+        onClick={() => onOpenFindings()}
+      >
+        View all {plural(report.findings.length, "finding")}
+      </button>
+    ) : null
 
   return (
     <div className="esr-overview">
@@ -135,46 +155,90 @@ export function Overview({
         </div>
       </section>
 
-      <section className="esr-card esr-span">
-        <SectionHeading
-          title="Fix first"
-          actions={
-            report.findings.length > 0 ? (
-              <button
-                type="button"
-                className="esr-button"
-                onClick={() => onOpenFindings()}
-              >
-                View all {plural(report.findings.length, "finding")}
-              </button>
-            ) : null
-          }
-        />
-        {groups.length > 0 ? (
-          <ol className="esr-top-actions">
-            {groups.slice(0, TOP_GROUPS).map((group) => (
-              <li key={group.id}>
-                <div className="esr-finding-head">
-                  <SeverityBadge severity={group.severity} />
-                  <h3>
-                    {group.findings.length === 1
-                      ? group.findings[0]!.title
-                      : `${KIND_LABELS[group.kind]} (${group.findings.length})`}
-                  </h3>
-                </div>
-                <p>
-                  <RichText text={group.action} />
-                </p>
-                {group.command ? (
-                  <CommandBlock command={group.command} />
-                ) : null}
+      {notSetUp ? (
+        <section className="esr-card esr-span">
+          <SectionHeading
+            title="Not set up yet"
+            description="The code reads variables, but no env file with values exists. This command asks for each one:"
+          />
+          <CommandBlock command={setupCommand()} />
+        </section>
+      ) : losses ? (
+        <section className="esr-card esr-span">
+          <SectionHeading title="Where the points went" actions={viewAll} />
+          <LossList losses={losses} onShowFindings={onShowFindings} />
+        </section>
+      ) : (
+        <section className="esr-card esr-span">
+          <SectionHeading title="Fix first" actions={viewAll} />
+          {groups.length > 0 ? (
+            <ol className="esr-top-actions">
+              {groups.slice(0, TOP_GROUPS).map((group) => (
+                <li key={group.id}>
+                  <div className="esr-finding-head">
+                    <SeverityBadge severity={group.severity} />
+                    <h3>
+                      {group.findings.length === 1
+                        ? group.findings[0]!.title
+                        : `${KIND_LABELS[group.kind]} (${group.findings.length})`}
+                    </h3>
+                  </div>
+                  <p>
+                    <RichText text={group.action} />
+                  </p>
+                  {group.commands.map((command) => (
+                    <CommandBlock key={command} command={command} />
+                  ))}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <EmptyState>Nothing to fix right now.</EmptyState>
+          )}
+        </section>
+      )}
+
+      {report.unreadable?.length ? (
+        <section className="esr-card esr-span">
+          <SectionHeading
+            title="Files that could not be read"
+            description="Variables that only these files read are missing from this report."
+          />
+          <ul className="esr-file-list">
+            {report.unreadable.map(({ file, reason }) => (
+              <li key={file}>
+                <code>{file}</code>
+                {reason ? <span className="esr-muted">{reason}</span> : null}
               </li>
             ))}
-          </ol>
-        ) : (
-          <EmptyState>Nothing to fix right now.</EmptyState>
-        )}
-      </section>
+          </ul>
+        </section>
+      ) : null}
+
+      {apps.length > 1 ? (
+        <section className="esr-card esr-span">
+          <SectionHeading
+            title="Apps"
+            actions={
+              <button type="button" className="esr-button" onClick={onOpenApps}>
+                Open apps
+              </button>
+            }
+          />
+          <ul className="esr-file-list">
+            {apps.map((app) => (
+              <li key={app.app}>
+                <code>{appName(app.app)}</code>
+                {app.score ? <GradeBadge score={app.score} /> : null}
+                {app.setup === "not-set-up" ? (
+                  <Badge tone="medium">not set up</Badge>
+                ) : null}
+                <span className="esr-muted">{appReads(app)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <section className="esr-stats" aria-label="Counts">
         <Stat
@@ -195,13 +259,15 @@ export function Overview({
           hint={`${stats.publicVariables} public`}
           onClick={() => onOpenVariables("secret")}
         />
-        <Stat
-          label="Missing"
-          value={stats.missing}
-          tone={stats.missing > 0 ? "warn" : undefined}
-          hint="not defined or not in the example"
-          onClick={() => onOpenVariables("missing")}
-        />
+        {notSetUp ? null : (
+          <Stat
+            label="Missing"
+            value={stats.missing}
+            tone={stats.missing > 0 ? "warn" : undefined}
+            hint="not defined or not in the example"
+            onClick={() => onOpenVariables("missing")}
+          />
+        )}
         <Stat
           label="Unused"
           value={stats.unused}
@@ -238,7 +304,11 @@ export function Overview({
       <section className="esr-card">
         <SectionHeading
           title="Env files"
-          description="Every env file the report found."
+          description={
+            loads.length > 0
+              ? `Loaded in development, the first one wins: ${loads.join(", ")}`
+              : "Every env file the report found."
+          }
         />
         {report.envFiles.length > 0 ? (
           <ul className="esr-file-list">
