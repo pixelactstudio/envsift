@@ -215,6 +215,36 @@ describe("ENV helpers", () => {
     ])
   })
 
+  it("keeps every line of a private key out of examples", () => {
+    const begin = ["-----BEGIN", "PRIVATE KEY-----"].join(" ")
+    const end = ["-----END", "PRIVATE KEY-----"].join(" ")
+    const body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+    // The end of base64 text, which also reads as `dGFpbA` set to `=`.
+    const tail = "dGFpbA=="
+    const removed = "# (private key removed)"
+    const cases = [
+      // Blank and uncommented lines inside a commented block.
+      [[`# ${begin}`, "", body, "", tail, `# ${end}`], [removed]],
+      [[`  # ${begin}`, `    ${body}`, `\t${tail}`, `  # ${end}`], [removed]],
+      [[`TLS_KEY=${begin}`, body, tail, end], ["TLS_KEY="]],
+      [[`TLS_KEY="${begin}`, body, tail, `${end}"`], ["TLS_KEY="]],
+      [[begin, body, tail, end], ["# Invalid line 1 omitted"]],
+      // Without an END line.
+      [[`# ${begin}`, `# ${body}`, "", tail], [removed]],
+      [[`TLS_KEY=${begin}`, body, tail], ["TLS_KEY="]],
+    ]
+    for (const [block, expected] of cases) {
+      for (const newline of ["\n", "\r\n"]) {
+        const source = [...block, "PORT=3000"].join(newline)
+        expect(generateExample(source).split("\n")).toEqual([
+          ...expected,
+          "PORT=",
+        ])
+        expect(generateExample(source, true)).not.toMatch(/MIIEvQ|dGFpbA/)
+      }
+    }
+  })
+
   it("merges into File A's layout", () => {
     const left = [
       "# Server",

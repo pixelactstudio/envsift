@@ -495,8 +495,14 @@ const COMMENTED_COLON =
   /^(\s*#[#\s-]*(?:[A-Z][A-Z0-9]*_[A-Z0-9_]*|PASSWORD|SECRET|TOKEN):)\s+\S+\s*$/
 /** The password in a URL such as `postgres://user:password@host`. */
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]+@/gi
-const KEY_BLOCK_START = /-----BEGIN [A-Z ]*PRIVATE KEY/
+const KEY_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY/
+/** A BEGIN that its own line does not close. */
+const KEY_BLOCK_OPEN =
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?!.*-----END [A-Z ]*PRIVATE KEY)/
 const KEY_BLOCK_END = /-----END [A-Z ]*PRIVATE KEY/
+/** Without an END line, what may still be key text: no spaces, or a header. */
+const KEY_BLOCK_BODY =
+  /^[#\s]*(?:(?:Proc-Type|DEK-Info|Version|Comment|Charset):.*|[A-Za-z0-9+/\\"'`]*=*["'`]?)\s*$/
 
 /** A comment line without the secrets people leave in comments. */
 function scrubComment(line: string) {
@@ -513,8 +519,32 @@ function scrubComment(line: string) {
   return text
 }
 
+/** Line numbers after a private key's BEGIN, up to and with its END. */
+function keyBlockLines(lines: string[]) {
+  const inside = new Set<number>()
+  lines.forEach((line, start) => {
+    if (!KEY_BLOCK_OPEN.test(line)) return
+    const rest = lines.slice(start + 1)
+    const next = rest.findIndex(
+      (other) => KEY_BLOCK.test(other) || KEY_BLOCK_END.test(other)
+    )
+    let length = next + 1
+    if (next === -1 || !KEY_BLOCK_END.test(rest[next])) {
+      const other = rest.findIndex((text) => !KEY_BLOCK_BODY.test(text))
+      length = other === -1 ? rest.length : other
+    }
+    for (let offset = 0; offset < length; offset += 1) {
+      inside.add(start + 2 + offset)
+    }
+  })
+  return inside
+}
+
 export function generateExample(source: string, sort = false) {
-  const { entries, lines } = parseSource(source)
+  const { entries: parsed, lines } = parseSource(source)
+  // Key text can read as an assignment (`dGFpbA==`): drop it before all else.
+  const inKey = keyBlockLines(lines)
+  const entries = parsed.filter((entry) => !inKey.has(entry.line))
   const assignment = (entry: ParsedEntry) =>
     `${entry.exported ? "export " : ""}${entry.key}=`
   if (sort) {
@@ -527,13 +557,11 @@ export function generateExample(source: string, sort = false) {
   const entriesByLine = new Map(entries.map((entry) => [entry.line, entry]))
   const seen = new Set<string>()
   const output: string[] = []
-  let inKeyBlock = false
   let index = 0
   while (index < lines.length) {
     const line = lines[index]
     const entry = entriesByLine.get(index + 1)
     if (entry) {
-      inKeyBlock = false
       output.push(
         seen.has(entry.key)
           ? `# Duplicate ${entry.key} omitted`
@@ -544,16 +572,10 @@ export function generateExample(source: string, sort = false) {
       continue
     }
     index += 1
+    if (inKey.has(index)) continue
     const comment = line.trim().startsWith("#")
-    // Armored keys have a blank line that editors often leave uncommented.
-    if (inKeyBlock && (comment || !line.trim())) {
-      inKeyBlock = !KEY_BLOCK_END.test(line)
-      continue
-    }
-    inKeyBlock = false
-    if (comment && KEY_BLOCK_START.test(line)) {
+    if (comment && KEY_BLOCK.test(line)) {
       output.push("# (private key removed)")
-      inKeyBlock = !KEY_BLOCK_END.test(line)
     } else if (comment) {
       output.push(scrubComment(line))
     } else {
