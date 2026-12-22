@@ -1358,7 +1358,8 @@ class Other:
         assert_eq!(rust_found.len(), 3);
         let ruby = "ENV['RB_A']\nENV.fetch(\"RB_B\")\nENV.fetch 'RB_C'";
         assert_eq!(names("app/models/x.rb", ruby), ["RB_A", "RB_B", "RB_C"]);
-        let php = "env('PHP_A'); getenv(\"PHP_B\"); $_ENV['PHP_C'];";
+        // `$_SERVER` has the headers of a request.
+        let php = "env('PHP_A'); getenv(\"PHP_B\"); $_ENV['PHP_C']; $_SERVER['REMOTE_ADDR'];";
         assert_eq!(names("app/Http/x.php", php), ["PHP_A", "PHP_B", "PHP_C"]);
         let java = "System.getenv(\"JAVA_A\")";
         assert_eq!(names("src/Main.java", java), ["JAVA_A"]);
