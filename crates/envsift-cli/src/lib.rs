@@ -134,9 +134,11 @@ fn check_folder(folder: Option<&Path>) -> Result<(), CliError> {
     } else {
         "a folder that does not exist"
     };
-    Err(CliError::Usage(format!("cannot run in {}", folder.display()))
-        .why(format!("`-C` points to {what}"))
-        .next_step("check the path after `-C`"))
+    Err(
+        CliError::Usage(format!("cannot run in {}", folder.display()))
+            .why(format!("`-C` points to {what}"))
+            .next_step("check the path after `-C`"),
+    )
 }
 
 /// Whether a global flag is among envsift's own arguments, the ones before `--`.

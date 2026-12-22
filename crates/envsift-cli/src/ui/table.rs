@@ -2,9 +2,9 @@
 
 use std::cmp::Reverse;
 
+use super::Block;
 use super::blocks::spaces;
 use super::text::{Text, dim};
-use super::Block;
 
 /// Columns between two columns.
 const GAP: usize = 2;
@@ -302,7 +302,10 @@ mod tests {
     fn leaves_out_the_last_optional_column_first() {
         let lines = plain(&table(), 50);
         assert_eq!(lines[0], "Variable      Where   First seen");
-        assert_eq!(lines[1], "DATABASE_URL  server  packages/db/src/client.ts:4");
+        assert_eq!(
+            lines[1],
+            "DATABASE_URL  server  packages/db/src/client.ts:4"
+        );
         let lines = plain(&table(), 42);
         assert_eq!(lines[0], "Variable      First seen");
         assert_eq!(lines[1], "DATABASE_URL  packages/db/src/client.ts:4");
