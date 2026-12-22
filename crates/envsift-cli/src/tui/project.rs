@@ -907,11 +907,11 @@ fn from_finding(finding: &Finding, project: &Project, changes: &[fix::Fix]) -> O
         FindingKind::CommittedEnvFile if finding.severity > Severity::High => (
             file.clone(),
             "not ignored by git".to_owned(),
-            // It is about every such file at once.
+            // It can be about several files at once.
             change_or(
                 changes,
                 FixKind::Gitignore,
-                |_| true,
+                |change| change.ignores(&file),
                 Fix::Edit(self::place(".gitignore", 1)),
             ),
         ),

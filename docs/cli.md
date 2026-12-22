@@ -354,6 +354,11 @@ you saw the plan, nothing is written.
 | `--yes`             | Make the changes that only add names. The others still ask. |
 | `--app <NAME\|DIR>` | Look at one app of the repository, by name or folder.       |
 
+A file such as `.env.development` can be in git on purpose. When it holds the key of a provider and
+git does not ignore it, `gitignore` asks about that file by itself, also with `--yes`, and says
+where the key belongs. When git already has the file, `report` says what to do and `fix` leaves it
+alone.
+
 AI agents can run `envsift fix --yes`: it only adds names. Everything else is refused for them, and
 without a terminal it is left for later.
 
