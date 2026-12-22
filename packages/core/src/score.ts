@@ -456,6 +456,17 @@ function checkFormat(
         line: issue.line,
         file: "env",
       })
+    } else if (issue.message.startsWith("Not every tool reads KEY: value")) {
+      findings.add({
+        id: `format:colon:${issue.line}`,
+        category: "format",
+        severity: "low",
+        title: "Written as KEY: value",
+        fix: "Write KEY=value. dotenv reads the colon form, but shells and many other tools do not.",
+        variable: issue.key,
+        line: issue.line,
+        file: "env",
+      })
     } else if (issue.message.startsWith("Leading or trailing whitespace")) {
       findings.add({
         id: `format:whitespace:${issue.line}`,

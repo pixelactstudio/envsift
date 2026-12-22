@@ -1,6 +1,6 @@
 //! Helpers shared by `send`, `open`, `key`, `team`, `run` and the secret broker: prompts,
-//! identities, merging into `.env` files, `.gitignore` upkeep, revoke hints, decrypting team
-//! environments and running child processes.
+//! identities, choosing variables, merging into `.env` files, `.gitignore` upkeep, revoke hints,
+//! decrypting team environments and running child processes.
 
 pub mod child;
 pub mod files;
@@ -9,7 +9,11 @@ pub mod hints;
 pub mod identities;
 pub mod merge;
 pub mod prompt;
+pub mod select;
 pub mod team_env;
+
+use envsift_core::rules::rules;
+use envsift_core::shape::KeyMode;
 
 use crate::config::process_env;
 use crate::error::CliError;
@@ -57,10 +61,45 @@ pub fn github_user() -> Option<String> {
     (!user.is_empty()).then(|| user.to_owned())
 }
 
+/// The names of keys that work on live data, for example at a payment provider.
+pub fn live_keys<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<&'a str> {
+    values
+        .filter(|(name, value)| {
+            rules()
+                .provider_rule(name, value)
+                .is_some_and(|rule| rule.mode == Some(KeyMode::Live))
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// `2026-12-29 10:00 UTC` for `2026-12-29T10:00:00Z`.
+pub fn moment(iso: &str) -> String {
+    let parts = iso.strip_suffix('Z').and_then(|iso| iso.split_once('T'));
+    match parts.and_then(|(day, time)| Some((day, time.get(..5)?))) {
+        Some((day, minute)) => format!("{day} {minute} UTC"),
+        None => iso.to_owned(),
+    }
+}
+
 /// A [`CliError::Failed`] with a kind and message.
 pub fn failed(kind: &'static str, message: impl Into<String>) -> CliError {
     CliError::Failed {
         kind,
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_a_moment_to_the_minute() {
+        assert_eq!(moment("2026-12-29T10:00:59Z"), "2026-12-29 10:00 UTC");
+        assert_eq!(moment("2026-12-29T10:00:59.123Z"), "2026-12-29 10:00 UTC");
+        for other in ["", "yesterday", "2026-12-29", "TZ", "T1234\u{e9}Z"] {
+            assert_eq!(moment(other), other);
+        }
     }
 }

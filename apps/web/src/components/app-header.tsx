@@ -23,6 +23,7 @@ function closeMobileMenu(event: MouseEvent<HTMLAnchorElement>) {
 }
 
 const PAGE_LINKS = [
+  { to: "/agents", label: "AI agents", mobileLabel: "Use with AI agents" },
   { to: "/report", label: "Report", mobileLabel: "Open a report" },
   { to: "/cli", label: "CLI", mobileLabel: "EnvSift CLI" },
   { to: "/guides", label: "Guides", mobileLabel: "ENV guides" },

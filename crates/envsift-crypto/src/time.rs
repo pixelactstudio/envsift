@@ -7,12 +7,24 @@ pub fn now_iso8601() -> String {
     iso8601(SystemTime::now())
 }
 
+/// The current time in seconds since 1970.
+pub fn now_unix() -> u64 {
+    unix(SystemTime::now())
+}
+
+fn unix(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 /// Formats a time as `YYYY-MM-DDTHH:MM:SSZ` (UTC). Times before 1970 print as the epoch.
 pub fn iso8601(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let seconds = i64::try_from(seconds).unwrap_or(0);
+    iso8601_from_unix(unix(time))
+}
+
+/// Formats seconds since 1970 as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
+pub fn iso8601_from_unix(seconds: u64) -> String {
+    let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
     let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
     let rest = seconds.rem_euclid(86_400);
     format!(
@@ -58,5 +70,6 @@ mod tests {
         assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(at(1_709_164_800 + 3661), "2024-02-29T01:01:01Z");
         assert_eq!(at(4_102_444_799), "2099-12-31T23:59:59Z");
+        assert_eq!(iso8601_from_unix(951_782_400), "2000-02-29T00:00:00Z");
     }
 }
