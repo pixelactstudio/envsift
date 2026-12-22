@@ -3,8 +3,18 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::files::{read_optional, write_public};
+use super::files::{is_inside, read_optional, relative, write_public};
 use crate::error::CliError;
+
+/// Makes sure that git ignores a file with secrets, when it is in the project. Returns whether
+/// `.gitignore` changed.
+pub fn keep_out(root: &Path, file: &Path) -> Result<bool, CliError> {
+    if is_inside(root, file) {
+        ensure_ignored(root, &relative(root, file))
+    } else {
+        Ok(false)
+    }
+}
 
 /// Makes sure `name` (a file in `root`) is ignored by git. Returns whether `.gitignore` changed.
 ///

@@ -19,17 +19,16 @@ use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::{ScanError, ScanOptions, Usage, scan, scan_source};
 use envsift_core::schema::{Certainty, Generate, GenerateError, SchemaItem, split_url};
-use envsift_core::suggest::suggestions;
 use zeroize::Zeroizing;
 
 use super::SetupArgs;
 use super::apps::Job;
-use super::template::relative;
 use crate::commands::Context;
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::failed;
-use crate::share::files::{read_optional, resolve};
+use crate::share::files::{read_optional, relative, resolve};
+use crate::share::select::{self, matches};
 use crate::share::team_env;
 use crate::ui::Spinner;
 
@@ -344,42 +343,9 @@ fn keep_only(items: &mut Vec<SchemaItem>, only: &[String]) -> Result<(), CliErro
     if only.is_empty() {
         return Ok(());
     }
-    for pattern in only {
-        if items.iter().any(|item| matches(pattern, &item.name)) {
-            continue;
-        }
-        let names = items.iter().map(|item| item.name.as_str());
-        let close = suggestions(pattern, names, 3);
-        let error = CliError::Usage(format!("the example file has no variable {pattern}"));
-        return Err(if close.is_empty() {
-            error.next_step("`envsift setup --dry-run` lists them")
-        } else {
-            error.next_step(format!("did you mean `{}`?", close.join("` or `")))
-        });
-    }
+    select::check(only, items.iter().map(|item| item.name.as_str()))?;
     items.retain(|item| only.iter().any(|pattern| matches(pattern, &item.name)));
     Ok(())
-}
-
-/// Whether `name` matches a pattern where `*` stands for any text.
-pub fn matches(pattern: &str, name: &str) -> bool {
-    let Some((start, rest)) = pattern.split_once('*') else {
-        return pattern == name;
-    };
-    let Some(mut tail) = name.strip_prefix(start) else {
-        return false;
-    };
-    let mut parts = rest.split('*').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            return tail.ends_with(part);
-        }
-        match tail.split_once(part) {
-            Some((_, after)) => tail = after,
-            None => return false,
-        }
-    }
-    true
 }
 
 /// The env files at `paths` that exist, by their name relative to `base`.
@@ -519,9 +485,8 @@ fn read_code(
     let _spinner = Spinner::start(ctx.output, "Reading what the code needs");
     let mut needs: BTreeMap<String, Need> = BTreeMap::new();
     for folder in &job.code {
-        let found = needs::find(folder, &open, &job.skipped);
-        let found = found.map_err(|error| unreadable(&error))?;
-        for (name, mut need) in found {
+        let report = scan(folder, &ScanOptions::default()).map_err(|error| unreadable(&error))?;
+        for (name, mut need) in needs::find(folder, &report.usages, &open, &job.skipped) {
             need.file = relative(&job.base, &folder.join(&need.file));
             let known = needs.get(&name);
             if known.is_none_or(|known| need.required && !known.required) {
@@ -979,14 +944,6 @@ mod tests {
         assert!(why("A=\n", None, false).is_none());
         assert!(why("A=\n", None, true).is_some());
         assert!(why("A=\n", Some(&no), true).is_none());
-    }
-
-    #[test]
-    fn matches_patterns() {
-        assert!(matches("STRIPE_*", "STRIPE_KEY"));
-        assert!(matches("*_URL", "API_URL") && matches("*", "A"));
-        assert!(matches("NEXT_*_KEY", "NEXT_PUBLIC_KEY"));
-        assert!(!matches("STRIPE", "STRIPE_KEY") && !matches("*_URL", "URL_A"));
     }
 
     #[test]

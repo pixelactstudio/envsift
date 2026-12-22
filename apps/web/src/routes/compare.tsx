@@ -13,6 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
 import {
   Table,
   TableBody,
@@ -145,6 +146,7 @@ function ComparisonTable({
 function ComparePage() {
   const [files, setFiles] = useState<CompareFile[]>(INITIAL_COMPARE_FILES)
   const [showValues, setShowValues] = useState(false)
+  const [filter, setFilter] = useState("")
   const documents = useMemo(
     () => files.map(({ content }) => parseEnv(content)),
     [files]
@@ -153,6 +155,10 @@ function ComparePage() {
     () => compareManyEnvs(files.map(({ content }) => content)),
     [files]
   )
+  // A real project has hundreds of names, so each list can be narrowed.
+  const needle = filter.trim().toUpperCase()
+  const shown = (rows: CompareRow[]) =>
+    needle ? rows.filter(({ key }) => key.toUpperCase().includes(needle)) : rows
   const hasInput = files.some(({ content }) => content.trim())
   const inputCount = files.filter(({ content }) => content.trim()).length
   const hasError = documents.some((document) =>
@@ -264,6 +270,14 @@ function ComparePage() {
             </div>
           ) : (
             <div className="space-y-8">
+              <Input
+                type="search"
+                aria-label="Filter variables by name"
+                placeholder="Filter by name"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                className="max-w-xs font-mono"
+              />
               <section className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-medium">Missing variables</h2>
@@ -282,10 +296,14 @@ function ComparePage() {
                   )}
                 </div>
                 <ComparisonTable
-                  rows={comparison.missing}
+                  rows={shown(comparison.missing)}
                   files={files}
                   showValues={showValues}
-                  empty="No file is missing a variable."
+                  empty={
+                    needle
+                      ? "No missing variable matches."
+                      : "No file is missing a variable."
+                  }
                 />
               </section>
 
@@ -295,10 +313,14 @@ function ComparePage() {
                   <Badge variant="outline">{comparison.different.length}</Badge>
                 </div>
                 <ComparisonTable
-                  rows={comparison.different}
+                  rows={shown(comparison.different)}
                   files={files}
                   showValues={showValues}
-                  empty="No complete variables have different values."
+                  empty={
+                    needle
+                      ? "No different value matches."
+                      : "No complete variables have different values."
+                  }
                 />
               </section>
 
@@ -308,8 +330,12 @@ function ComparePage() {
                   <Badge variant="outline">{comparison.same.length}</Badge>
                 </div>
                 <KeyList
-                  keys={comparison.same.map(({ key }) => key)}
-                  empty="No variables match across every file yet."
+                  keys={shown(comparison.same).map(({ key }) => key)}
+                  empty={
+                    needle
+                      ? "No matching variable is the same everywhere."
+                      : "No variables match across every file yet."
+                  }
                 />
               </section>
             </div>

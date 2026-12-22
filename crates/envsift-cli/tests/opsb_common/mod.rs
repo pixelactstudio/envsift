@@ -1,4 +1,4 @@
-//! Helpers for the setup, drift, check and chaos tests: temporary projects, git repositories
+//! Helpers for the setup, drift and check tests: temporary projects, git repositories
 //! and an isolated `envsift` command.
 
 #![allow(dead_code, clippy::unwrap_used)]
@@ -28,6 +28,7 @@ const CLEARED_ENV: &[&str] = &[
     "GH_TOKEN",
     "GITHUB_REPOSITORY",
     "GITHUB_EVENT_PATH",
+    "GITHUB_ACTIONS",
     "GITHUB_API_URL",
     "GITHUB_BASE_REF",
     "GITHUB_STEP_SUMMARY",

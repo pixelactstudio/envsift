@@ -11,6 +11,8 @@
 //! - [`expand::expand`] expands `$VAR` for the tools that do.
 //! - [`workspace::Workspace::discover`] finds the apps of a repository and the env files each one
 //!   loads.
+//! - [`inventory::Inventory::read`] joins that with the code: who reads, sets and documents each
+//!   variable, app by app.
 //! - [`rules::rules`] returns the compiled secret rules; [`rules::detect_secrets`] finds secrets in
 //!   free text and [`rules::detect_named`] classifies the value of a named variable.
 //! - [`shape::shape`] describes a value (kind, provider, length, host, expiry) without the value.
@@ -32,6 +34,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod automatic;
 mod comments;
 pub mod compose;
 pub mod envfiles;
@@ -39,6 +42,7 @@ pub mod expand;
 pub mod findings;
 pub mod fingerprint;
 pub mod frameworks;
+pub mod inventory;
 pub mod needs;
 pub mod parser;
 pub mod project;

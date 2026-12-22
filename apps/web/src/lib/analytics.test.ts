@@ -175,7 +175,7 @@ it("does not load analytics without a project key", async () => {
 
   function Capture() {
     const track = useAnalytics()
-    useEffect(() => track("tool opened", { tool: "inspect" }), [track])
+    useEffect(() => track("tool opened", { tool: "score" }), [track])
     return null
   }
 

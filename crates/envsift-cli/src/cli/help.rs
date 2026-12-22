@@ -52,13 +52,15 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         "scan",
         &[
             ("envsift scan", "every variable the project reads"),
-            ("envsift scan --details", "every place that reads them"),
+            ("envsift scan --missing", "what is read but not set"),
+            ("envsift scan stripe --details", "every place that reads it"),
         ],
     ),
     (
         "why",
         &[
-            ("envsift why DATABASE_URL", "in development"),
+            ("envsift why DATABASE_URL", "for every app that reads it"),
+            ("envsift why DATABASE_URL --app web", "for one app"),
             (
                 "envsift why DATABASE_URL --mode production",
                 "in a production build",
@@ -74,7 +76,10 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     ),
     (
         "check",
-        &[("envsift check --base main", "what this branch adds")],
+        &[
+            ("envsift check --base main", "what this branch adds"),
+            ("envsift check --app web", "only what one app runs"),
+        ],
     ),
     (
         "drift",
@@ -99,6 +104,10 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift send --to octocat", "a link to your .env"),
             (
+                "envsift send --to octocat --only 'STRIPE_*' --expires 7d",
+                "a few variables, for a week",
+            ),
+            (
                 "envsift send .env.staging --to octocat --out staging.age",
                 "a file instead of a link",
             ),
@@ -106,10 +115,16 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     ),
     (
         "open",
-        &[(
-            "envsift open staging.age --merge .env",
-            "preview, then merge into .env",
-        )],
+        &[
+            (
+                "envsift open staging.age --merge",
+                "preview, then merge into .env",
+            ),
+            (
+                "envsift open staging.age --app web",
+                "the same for an app of a monorepo",
+            ),
+        ],
     ),
     (
         "key",
@@ -529,9 +544,9 @@ mod tests {
                 "did you mean `envsift scan --details`?",
             ),
             (
-                "envsift scan extra",
-                "`envsift scan` does not take `extra`",
-                "run `envsift scan --help`",
+                "envsift report extra",
+                "`envsift report` does not take `extra`",
+                "run `envsift report --help`",
             ),
             (
                 "envsift exec npm test",
@@ -539,9 +554,9 @@ mod tests {
                 "did you mean `envsift exec -- npm`?",
             ),
             (
-                "envsift why",
-                "`envsift why` needs <VAR>",
-                "run `envsift why --help`",
+                "envsift completions",
+                "`envsift completions` needs <SHELL>",
+                "run `envsift completions --help`",
             ),
             (
                 "envsift completions fsh",
@@ -595,7 +610,6 @@ mod tests {
             ("envsift report --port abc", whole),
             ("envsift report --port=", whole),
             ("envsift report --port 99999", port),
-            ("envsift chaos --jobs abc", whole),
         ];
         for (line, why) in cases {
             let (_, advice) = explain(line);
