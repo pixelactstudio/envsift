@@ -153,7 +153,7 @@ pub struct AppSummary {
     pub example: Option<String>,
     /// How many names its code reads.
     pub variables: usize,
-    /// How many of them have no value.
+    /// How many of them have no value, without those that the code can do without.
     pub without_value: usize,
     /// Score from the findings about it.
     pub score: Score,
@@ -541,7 +541,8 @@ fn summary(facts: &Facts<'_>, app: &App, findings: &[Finding], is_only: bool) ->
         let mut readers = fact.readers.iter();
         let reader = readers.find(|reader| reader.app.dir == app.dir);
         let status = |reader| facts.inventory.status(name, &[reader], fact.in_shell);
-        reader.is_some_and(|reader| status(*reader).lacks_a_value())
+        let lacks_a_value = reader.is_some_and(|reader| status(*reader).lacks_a_value());
+        lacks_a_value && !facts.inventory.is_optional(name)
     });
     AppSummary {
         app: name.to_owned(),
@@ -697,7 +698,7 @@ mod tests {
         write(root, ".env.example", "API_TOKEN=\n");
         let package = r#"{"name":"demo","dependencies":{"next":"15"}}"#;
         write(root, "package.json", package);
-        let code = "process.env.API_TOKEN\nprocess.env.UNSET\n";
+        let code = "process.env.API_TOKEN\nprocess.env.UNSET\nprocess.env.LIMIT ?? 5\n";
         write(root, "src/app.ts", code);
 
         let report = sample_report(root);
@@ -712,7 +713,7 @@ mod tests {
         assert_eq!((report.env_files.len(), templates.count()), (3, 1));
 
         let names: Vec<&str> = report.variables.iter().map(|v| v.name.as_str()).collect();
-        assert_eq!(names, ["API_TOKEN", "EMPTY", "SHARED", "UNSET"]);
+        assert_eq!(names, ["API_TOKEN", "EMPTY", "LIMIT", "SHARED", "UNSET"]);
         let token = report.variable("API_TOKEN").unwrap();
         assert!(token.secret_like);
         assert_eq!(token.usages.len(), 1);
@@ -737,6 +738,9 @@ mod tests {
         assert_eq!(unset.status, Some(Status::Missing));
         let id = "missing-in-example:.env.example:UNSET";
         assert!(report.findings.iter().any(|finding| finding.id == id));
+        // The code has a default for this one.
+        let mut about = report.findings.iter().map(|it| it.variable.as_deref());
+        assert!(!about.any(|name| name == Some("LIMIT")));
 
         assert_eq!(report.setup, Some(Setup::Ready));
         let app = &report.apps[0];
@@ -744,7 +748,7 @@ mod tests {
         assert_eq!(app.framework.as_deref(), Some("Next.js"));
         assert_eq!(app.env_files, [".env"]);
         assert_eq!(app.example.as_deref(), Some(".env.example"));
-        assert_eq!((app.variables, app.without_value), (2, 1));
+        assert_eq!((app.variables, app.without_value), (3, 1));
         assert_eq!(app.score, report.score);
     }
 

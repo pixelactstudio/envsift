@@ -328,8 +328,8 @@ impl Inventory {
             .collect()
     }
 
-    /// Whether the code can do without `name`: a schema calls it optional or has a default. An
-    /// empty line for it in an env file would take the place of the default.
+    /// Whether the code can do without `name`: a schema calls it optional, or a schema or every
+    /// read has a default. An empty line for it in an env file would take the place of the default.
     pub fn is_optional(&self, name: &str) -> bool {
         let needs = self.needs.get_or_init(|| {
             let names: BTreeSet<String> = self.by_name.keys().cloned().collect();
@@ -681,7 +681,8 @@ mod tests {
     fn a_name_with_a_default_does_not_belong_in_a_template() {
         let dir = tempfile::tempdir().unwrap();
         let schema = "z.object({\n  API_KEY: z.string(),\n  LIMIT: z.number().default(5),\n})\n\
-                      .parse(process.env);\nuse(process.env.API_KEY, process.env.LIMIT);\n";
+                      .parse(process.env);\nuse(process.env.API_KEY, process.env.LIMIT);\n\
+                      use(process.env.TIMEOUT ?? 5);\n";
         fs::write(dir.path().join("env.ts"), schema).unwrap();
         let inventory = Inventory::read(dir.path()).unwrap();
         let is_undocumented = |name: &str| {
@@ -690,6 +691,7 @@ mod tests {
         };
         assert!(is_undocumented("API_KEY"));
         assert!(!is_undocumented("LIMIT"));
+        assert!(!is_undocumented("TIMEOUT"));
         assert!(inventory.is_optional("LIMIT"));
         // The same answer as without the names that were asked for before.
         let names = BTreeSet::from(["API_KEY".to_owned(), "LIMIT".to_owned()]);

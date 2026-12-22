@@ -73,6 +73,12 @@ pub fn live_keys<'a>(values: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<&'
         .collect()
 }
 
+/// Whether a value is the beginning of a private key or certificate without its end. A file that
+/// has a key over several lines without quotes gives every program only the first one.
+pub fn is_cut_key(value: &str) -> bool {
+    value.trim_start().starts_with("----") && value.contains("BEGIN ") && !value.contains("END ")
+}
+
 /// `2026-12-29 10:00 UTC` for `2026-12-29T10:00:00Z`.
 pub fn moment(iso: &str) -> String {
     let parts = iso.strip_suffix('Z').and_then(|iso| iso.split_once('T'));
@@ -93,6 +99,18 @@ pub fn failed(kind: &'static str, message: impl Into<String>) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_first_line_of_a_key() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        assert!(is_cut_key(&begin));
+        assert!(is_cut_key(&format!("{begin}\nMIIE\n")));
+        assert!(!is_cut_key(&format!("{begin}\nMIIE\n{end}")));
+        assert!(!is_cut_key(&format!("{begin}\\nMIIE\\n{end}\\n")));
+        for other in ["", "----", "BEGIN here", "a -----BEGIN KEY-----"] {
+            assert!(!is_cut_key(other), "{other}");
+        }
+    }
 
     #[test]
     fn shows_a_moment_to_the_minute() {

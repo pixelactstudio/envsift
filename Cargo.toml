@@ -32,6 +32,7 @@ inquire = { version = "0.9", default-features = false, features = [
 libc = "0.2"
 memchr = "2.7"
 nix = { version = "0.30", default-features = false, features = [
+  "fs",
   "process",
   "signal",
 ] }

@@ -25,7 +25,7 @@ use crate::broker::policy::{self, FolderPolicy};
 use crate::broker::setup;
 use crate::commands::Context;
 use crate::commands::report::browser;
-use crate::commands::setup::random_for;
+use crate::commands::setup::random_value;
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::share::files::{read_optional, write_private, write_public};
@@ -205,9 +205,7 @@ fn propose(root: &Path, name: &str, example: Option<&str>) -> Result<Zeroizing<S
     let item = described.get(name).or_else(|| blank.get(name));
     let item =
         item.ok_or_else(|| CliError::Usage(format!("`{name}` cannot be written to an env file")))?;
-    let value = random_for(item).generate();
-    let value = value.map_err(|error| CliError::failed("generate", error.to_string()))?;
-    Ok(Zeroizing::new(value))
+    random_value(item).map_err(|error| CliError::failed("generate", error.to_string()))
 }
 
 /// Writes one value. The rest of the file stays as it is, and git does not get a new file.

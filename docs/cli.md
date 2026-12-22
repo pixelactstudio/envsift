@@ -155,7 +155,7 @@ anything: `envsift scan 'STRIPE_*'`.
 
 | Flag                | Effect                                                                      |
 | ------------------- | --------------------------------------------------------------------------- |
-| `--missing`         | Only what code reads but nothing sets.                                      |
+| `--missing`         | Only what code reads and needs, but nothing sets.                           |
 | `--unused`          | Only what env files and example files list but nothing reads.               |
 | `--undocumented`    | Only what no example file or team file lists for the apps that read it.     |
 | `--client`          | Only what code in the browser reads.                                        |
@@ -164,18 +164,27 @@ anything: `envsift scan 'STRIPE_*'`.
 | `--app <NAME\|DIR>` | Only one app, by package name or folder. Inside an app this is the default. |
 
 Variables that the system, a platform or a tool sets, such as `NODE_ENV` or `VERCEL_URL`, are never
-missing or undocumented. A name that a schema calls optional or gives a default is not undocumented
-either: an empty line for it in an env file would take the place of the default. A name that a
-library may read by itself, such as `AWS_REGION`, that appears anywhere in the code, or whose env
-file only goes to containers (`env_file` in a Compose file) is never unused.
+missing or undocumented. A name that a library may read by itself, such as `AWS_REGION`, that
+appears anywhere in the code, or whose env file only goes to containers (`env_file` in a Compose
+file) is never unused.
+
+A name is optional, and so neither missing nor undocumented, when a schema calls it optional or has a
+default for it, or when every read of it in the app has a default next to it, such as
+`process.env.PORT ?? "3000"`, `os.getenv("PORT", "3000")`, `ENV.fetch("PORT", 3000)`,
+`env::var("PORT").unwrap_or(...)`, `${PORT:-3000}` in a shell script or a Compose file, and the same
+in PHP, Kotlin, C# and Elixir. One read without a default still needs the name, and an empty text,
+`null` or `undefined` is no default. An empty line in an env file would take the place of the
+default, so no command asks for one.
 
 Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
 `--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
-status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, neededBy,
-scope, contexts, usages }], hidden: { tests, ci }, unreadable: [{ file, reason }] }`. `status` is
-`set`, `partly` (not every app that reads it gets a value), `missing`, `automatic`, `unset` (only
-config, scripts, tests or CI mention it) or `unused`. `app` is a folder, `.` for the root.
+status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, optional,
+neededBy, scope, contexts, usages }], hidden: { tests, ci }, unreadable: [{ file, reason }] }`.
+`status` is `set`, `partly` (not every app that reads it gets a value), `missing`, `automatic`,
+`unset` (only config, scripts, tests or CI mention it) or `unused`. It is about the value only, so
+an `optional` name can be `missing`. `documented` is false when an example file should list the name
+and none does. `app` is a folder, `.` for the root.
 `source`, `setIn`, `documentedIn` and `neededBy` hold `{ file, line }`.
 
 ```sh
@@ -201,7 +210,8 @@ Symfony, Rails, Django, Flask, FastAPI and more), files that code or config name
 - what goes wrong: an empty line that hides a value, a shell variable that wins over the file, a
   value cut at `#`, `$NAME` that is not filled in, browser code that cannot see the variable, a
   secret with a prefix that sends it to the browser, a variable that Turborepo does not pass on,
-- where code reads it, where the app stops without it, and similar names for a typing mistake.
+- where code reads it, where the app stops without it or has a default, and similar names for a
+  typing mistake.
 
 Values are never shown, also not in part. You see what they look like, for example
 `Stripe key [test]` or `Postgres URL on localhost`.
@@ -216,11 +226,12 @@ Exit codes: 0 when every app that reads the variable in its own code gets a valu
 not, 2 for a usage error.
 
 `--json`: `{ root, variables: [{ variable, verdict, setBy, suggestions, apps, otherApps, usedIn,
-namedIn, neededBy, documentedIn, publicPrefix, secretLike, known }] }`. `verdict` is `set`,
-`partly`, `missing`, `automatic` or `unknown`. Each entry of `apps` is `{ app, name, framework,
-frameworkName, mode, direct, source, line, shape, shell, files, hints }`. `source` is `shell`, the
-path of a file or `null`. The `status` of a file is `used`, `overridden`, `unset`, `other-mode` (with
-`modes`), `other-app` (with `apps`) or `not-loaded`.
+namedIn, neededBy, optionalBy, documentedIn, publicPrefix, secretLike, known }] }`. `verdict` is
+`set`, `partly`, `missing`, `automatic` or `unknown`. `neededBy` is where the app stops without the
+variable, `optionalBy` is where a schema calls it optional or where the code has a default. Each
+entry of `apps` is `{ app, name, framework, frameworkName, mode, direct, source, line, shape, shell,
+files, hints }`. `source` is `shell`, the path of a file or `null`. The `status` of a file is `used`,
+`overridden`, `unset`, `other-mode` (with `modes`), `other-app` (with `apps`) or `not-loaded`.
 
 ```sh
 envsift why NEXT_PUBLIC_API_URL --mode production
@@ -396,21 +407,32 @@ Decrypts a link, a `.envsift` file or a raw `.age` file. Signed payloads are che
 sender's GitHub keys before anything is decrypted. In a terminal envsift asks what to do with
 variables; otherwise the text is printed to stdout.
 
-`--merge` and `--app` show which variables are new (`+`), change (`~`) or stay the same (`=`), and
-ask whether to take all of them, only the new ones, or some. The rest of the file stays as it is.
-In a git repository, envsift also makes sure that git ignores the file it writes, and warns when
-the file is tracked already.
+`--merge` puts every variable into the env file that your app takes it from: the file that wins in
+the load order, which `envsift why` shows, and `.env` or the file you set up for new ones. It shows,
+per file, which variables are new (`+`), change (`~`) or stay the same (`=`), and asks whether to
+take all of them, only the new ones, or some. The rest of the files stays as it is. `--app` does the
+same for another app of a monorepo. With `--merge <FILE>` everything goes into that file, and
+envsift says when another file wins over it.
 
-| Flag                      | Effect                                                                               |
-| ------------------------- | ------------------------------------------------------------------------------------ |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with.                                         |
-| `--print`                 | Print the decrypted text to stdout (the default without a terminal).                 |
-| `--write <FILE>`          | Write the decrypted text to a file.                                                  |
-| `--merge [FILE]`          | Preview and merge the decrypted values into a file. Default: `.env`.                 |
-| `--app <NAME>`            | The same for the env file that this app of a monorepo loads: its name or its folder. |
-| `--only <NAME>`           | Take only these variables. `*` matches any text.                                     |
-| `--except <NAME>`         | Take all variables but these.                                                        |
-| `-y`, `--yes`             | Do not ask before writing or merging.                                                |
+A file that is in git gets no values. When your framework loads a private file over it, such as
+`.env.local`, the values go there; otherwise envsift asks first. It also asks before it writes
+through a link that leads out of the project, because a cloned repository can contain one. `--yes`
+answers neither question: name the file to write there. In a git repository, envsift also makes sure
+that git ignores the files it writes.
+
+A private key over several lines without quotes gives programs only its first line. `send` refuses
+to send one, and `--merge` leaves it out.
+
+| Flag                      | Effect                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt with.                                              |
+| `--print`                 | Print the decrypted text to stdout (the default without a terminal).                      |
+| `--write <FILE>`          | Write the decrypted text to a file.                                                       |
+| `--merge [FILE]`          | Preview and merge the values, each into the env file that wins, or all of them into FILE. |
+| `--app <NAME>`            | The same for another app of a monorepo: its name or its folder.                           |
+| `--only <NAME>`           | Take only these variables. `*` matches any text.                                          |
+| `--except <NAME>`         | Take all variables but these.                                                             |
+| `-y`, `--yes`             | Do not ask before writing or merging.                                                     |
 
 Without `-i`, envsift tries `ENVSIFT_IDENTITY`, your envsift identity, `~/.ssh/id_ed25519` and
 `~/.ssh/id_rsa`. Passphrase-protected keys are prompted for.
@@ -418,8 +440,9 @@ Without `-i`, envsift tries `ENVSIFT_IDENTITY`, your envsift identity, `~/.ssh/i
 Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or decrypted, or when
 the sender's end date has passed.
 
-`--json`: `{ from, to, kind, signature, note, expiresAt, text, written, merge }`. `signature` is
-`verified`, `unsigned` or `unchecked`; `text` is included only when nothing is written.
+`--json`: `{ from, to, kind, signature, note, expiresAt, text, written, merge, files }`. `signature`
+is `verified`, `unsigned` or `unchecked`; `text` is included only when nothing is written. After a
+merge, `files` has the names per file, `merge` those of all files, and `written` is the first file.
 
 ```sh
 envsift open ./from-octocat.envsift --merge
@@ -638,12 +661,18 @@ envsift trace --compare <OLD> <NEW>
 ```
 
 Runs a command and records which env files load, which variables are read and which programs
-are started, and by whom: your app, a named npm package or Python distribution (with version,
-file and line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`,
+are started, and by whom: your app, a named npm, JSR or Python package (with version, file and
+line), or a native program. It injects hooks through `NODE_OPTIONS` (`--require`,
 Node.js 16 and newer), `PYTHONPATH` and, on Linux, `LD_PRELOAD` with `libenvsift_trace.so`
 (found next to the binary or through `ENVSIFT_TRACE_LIB`; an empty value turns native tracing
 off). The trace holds names, callers, file paths and program names, never values or a program's
 arguments.
+
+Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
+adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
+Bun cannot be traced: `Bun.env` cannot be watched. When Bun runs code (not only a `node` script
+through `bun run`), or Deno records nothing, the result says so, never reports that all is well,
+and `--save` and `--check` fail.
 
 The command reads your secrets itself, so its output is scrubbed like
 [`envsift exec`](#envsift-exec)'s: secrets appear as `[NAME]`, and an agent sees no more than
@@ -689,8 +718,8 @@ trace file. `--compare` reads two trace files (`--out` of earlier runs) and runs
 
 Exit codes: the command's exit code. With `--check`, 1 when the command succeeded but a package
 did something new, and 2 when there is no allow file. With `--save` or `--check`, 3 when no
-Node.js or Python process besides the package manager could be traced, for example when
-`npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
+Node.js, Python or Deno process besides the package manager could be traced, or when part of the
+run could not be seen, for example when `npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
 its install scripts, so one that runs none passes. Ctrl-C stops a server and the result follows.
 
 `--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
@@ -736,8 +765,9 @@ Not checked: code a bundler copies into your app's own output counts as your app
 does this, `next dev` keeps the package names); Next.js middleware and `runtime = "edge"`
 routes read a copy of the environment that is not watched; printing `process.env` with
 `console.log` or `util.inspect` is not seen; what a started program then does with the
-variables; native programs and package managers are not packages; Bun and Deno are not traced;
-and Turborepo's strict mode drops `PYTHONPATH`, so Python tasks under it are not traced.
+variables; native programs and package managers are not packages; and Turborepo's strict mode
+drops `PYTHONPATH` and `BUN_OPTIONS`, so Python tasks under it are not traced and Bun there goes
+unnoticed (add `BUN_OPTIONS` to `globalPassThroughEnv`).
 `structuredClone(process.env)` fails under the trace.
 
 ## Protect this machine and repository
@@ -895,8 +925,9 @@ value anyway. At the end it offers to check that the local databases and service
 Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
 value in the file while `setup` asks for it, that value stays and the question comes again. The file
 is replaced in one step, so a full disk or a crash leaves the old one. `.env` is kept out of git,
-and values in `.env.local`, `.env.development` and `.env.development.local` count as set.
-Passwords and other secrets are never printed.
+and values in `.env.local`, `.env.development` and `.env.development.local` count as set. When the
+file is a link that leads out of the project, `setup` asks before it writes there; with `--yes` it
+stops, unless `--out` names the file. Passwords and other secrets are never printed.
 
 **In a repository with several apps**, `envsift setup` fills in the example file of the folder you
 are in. At the root of a repository where each app has its own, it asks which ones to set up.
@@ -914,7 +945,8 @@ example file, except tests and examples.
 
 **What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
 check at the top of a file that stops the app, zod, valibot, envalid, yup, Joi and pydantic
-schemas, `ENV.fetch`, `${NAME:?}` in a Compose file); and the words in the example file ("optional",
+schemas, `ENV.fetch`, `${NAME:?}` in a Compose file, or a default next to every read, which makes a
+variable optional); and the words in the example file ("optional",
 a heading such as "REQUIRED"). If nothing says so and only a few variables are blank, it asks for
 all of them.
 
@@ -1042,7 +1074,7 @@ pull request's base branch, or `origin`'s default branch) and reports:
 - variables that code starts to read and that no example file (`.env.example`, `.env.schema`) or
   team file lists, with the example file they belong in and whether the app stops without them. In a
   repository with several apps that is the file of the app that reads them. A variable that moved
-  to another file is not new, and one that a schema calls optional or gives a default can stay out.
+  to another file is not new, and an optional one (see [`envsift scan`](#envsift-scan)) can stay out.
 - names in example files that lost their last reader, or were added without one. They are a warning
   and do not fail the check.
 - new variables that `turbo.json` does not list for an app that reads them, as a warning.

@@ -128,11 +128,13 @@ impl AllowFile {
     /// Entries that none of `accesses` used: stale, or a part of the run that was not traced.
     pub fn unused_entries(&self, accesses: &[Access]) -> usize {
         let mut unused = 0;
-        for (runtime, packages) in [(Runtime::Node, &self.npm), (Runtime::Python, &self.python)] {
+        for (python, packages) in [(false, &self.npm), (true, &self.python)] {
             for (package, names) in packages {
+                // `[npm]` covers what Node.js and Deno run.
                 let seen: BTreeSet<String> = accesses
                     .iter()
-                    .filter(|access| access.runtime == runtime && &access.package == package)
+                    .filter(|access| (access.runtime == Runtime::Python) == python)
+                    .filter(|access| &access.package == package)
                     .map(entry_for)
                     .collect();
                 unused += names.difference(&seen).count();
