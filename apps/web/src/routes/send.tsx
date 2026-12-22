@@ -56,7 +56,7 @@ function cutKeyMessage(keys: Array<[string, number]>, canSkip: boolean) {
     .map(([name, line]) => `${name} on line ${line}`)
     .join(" and ")
   const them = many ? "them" : "it"
-  const skip = canSkip ? `, or leave ${them} out above` : ""
+  const skip = canSkip ? `, or untick ${them} above` : ""
   return [
     `${where}: ${many ? "keys" : "a key"} without quotes.`,
     "The recipient would get only the first line.",
