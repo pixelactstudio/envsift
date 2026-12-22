@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react"
 import type { ReactNode } from "react"
 
 import { copyText } from "../clipboard"
+import { canCopy } from "../command"
 import { appName } from "../format"
 import { SEVERITY_LABELS } from "../markdown"
 import type { App, Severity } from "../report"
@@ -53,7 +54,9 @@ export function CommandBlock({ command }: { command: string }) {
   return (
     <div className="esr-command">
       <code>{command}</code>
-      <CopyButton text={command} label="Copy command" compact />
+      {canCopy(command) ? (
+        <CopyButton text={command} label="Copy command" compact />
+      ) : null}
     </div>
   )
 }
