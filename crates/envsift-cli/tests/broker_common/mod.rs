@@ -4,8 +4,9 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand_chacha::ChaCha20Rng;
@@ -61,13 +62,100 @@ impl Project {
         fs::read_dir(grants)
             .ok()?
             .filter_map(Result::ok)
-            .map(|entry| entry.path().join(format!("{env}.json")))
+            .map(|entry| entry.path().join(format!("{env}.grant")))
             .find(|path| path.is_file())
     }
 
     /// `envsift` running in the project with isolated directories, telemetry off and no colors.
+    /// It has no terminal, no sign of an agent and does not wait for approvals.
     pub fn envsift(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_envsift"));
+        self.command(env!("CARGO_BIN_EXE_envsift"))
+    }
+
+    /// Any program, with the same environment.
+    pub fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        self.isolate(&mut command);
+        command
+    }
+
+    /// `envsift` as an agent runs it.
+    pub fn agent(&self) -> Command {
+        let mut command = self.envsift();
+        mark_as_agent(&mut command);
+        command
+    }
+
+    /// `envsift` in a terminal of its own, with `input` typed into it. Returns the exit code and
+    /// everything the terminal showed.
+    #[cfg(target_os = "linux")]
+    pub fn in_terminal(&self, args: &[&str], input: &str) -> (Option<i32>, String) {
+        let mut words = vec![env!("CARGO_BIN_EXE_envsift")];
+        words.extend(args);
+        self.shell_in_terminal(&shell_line(&words), input, |_| {})
+    }
+
+    /// Runs a shell line in a terminal of its own. `prepare` can change the environment.
+    #[cfg(target_os = "linux")]
+    pub fn shell_in_terminal(
+        &self,
+        line: &str,
+        input: &str,
+        prepare: impl FnOnce(&mut Command),
+    ) -> (Option<i32>, String) {
+        let mut command = self.command("script");
+        command
+            .args(["-qec", line, "/dev/null"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        prepare(&mut command);
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.code(), shown)
+    }
+
+    /// Runs `envsift mcp` as an agent with these tool calls, one after the other. Returns the
+    /// result of each call and everything the server wrote.
+    pub fn mcp(&self, calls: &[(&str, serde_json::Value)]) -> (Vec<serde_json::Value>, String) {
+        let mut lines = vec![serde_json::json!({
+            "jsonrpc": "2.0", "id": "init", "method": "initialize",
+            "params": { "capabilities": {} },
+        })];
+        for (id, (tool, arguments)) in calls.iter().enumerate() {
+            let params = serde_json::json!({ "name": tool, "arguments": arguments });
+            lines.push(serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params,
+            }));
+        }
+        let mut child = self
+            .agent()
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for line in &lines {
+            writeln!(stdin, "{line}").unwrap();
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let results: Vec<serde_json::Value> = text
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["result"].clone())
+            .collect();
+        assert_eq!(results.len(), calls.len(), "{text}");
+        (results, text)
+    }
+
+    /// Moves `command` into the project and away from the real user and CI environment.
+    fn isolate(&self, command: &mut Command) {
         command
             .current_dir(&self.root)
             .env("ENVSIFT_CONFIG_DIR", self.config())
@@ -76,10 +164,31 @@ impl Project {
             .env("NO_COLOR", "1")
             .env("HOME", self.dir.path())
             .env("USERPROFILE", self.dir.path())
+            .env("ENVSIFT_APPROVAL_WAIT", "0")
             .env_remove("ENVSIFT_IDENTITY")
-            .env_remove("ENVSIFT_SSH_PASSPHRASE");
-        command
+            .env_remove("ENVSIFT_SSH_PASSPHRASE")
+            .env_remove("ENVSIFT_UNATTENDED")
+            // Otherwise the tests would run as a CI job, where nobody is asked.
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_CODE_CHILD_SESSION");
     }
+}
+
+/// Sets what Claude Code sets for the commands it runs.
+pub fn mark_as_agent(command: &mut Command) {
+    command
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+}
+
+/// Words quoted for `sh`.
+pub fn shell_line(words: &[&str]) -> String {
+    words
+        .iter()
+        .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Letters and digits that are easy to tell apart.

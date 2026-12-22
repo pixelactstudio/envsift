@@ -1,15 +1,16 @@
 //! Running a child process with its stdout and stderr piped through a [`Scrubber`].
 //!
 //! [`run_streaming`] (exec, mask) copies scrubbed output to envsift's own stdout and stderr as
-//! it arrives and forwards signals like `envsift run`. [`run_captured`] (MCP) collects scrubbed
+//! it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed
 //! output up to a limit, gives the child no stdin and stops it after a timeout.
 //!
-//! The scrubber holds back fewer bytes than its longest pattern, so a prompt without a line
-//! break may show up a little late.
+//! The scrubber holds back bytes that may be the start of a secret. When a command pauses, for
+//! example at a prompt, a few held-back bytes are shown after [`PAUSE`].
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,14 +27,26 @@ const READ_BUFFER: usize = 64 * 1024;
 /// pipes open).
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(20);
+/// How long a command has to be silent before it counts as waiting.
+const PAUSE: Duration = Duration::from_millis(40);
+/// Reads that can wait for the scrubber before the command has to wait.
+const READS_IN_FLIGHT: usize = 4;
 
-/// Runs `command` with stdin inherited and stdout/stderr scrubbed into envsift's own. Returns
-/// the child's exit code.
+/// How a command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Finished {
+    /// Exit code (128 + signal when a signal stopped it on Unix).
+    pub exit_code: u8,
+    /// How many secrets were replaced in its output.
+    pub hidden: usize,
+}
+
+/// Runs `command` with stdin inherited and stdout/stderr scrubbed into envsift's own.
 pub fn run_streaming(
     command: &mut Command,
     program: &str,
     scrubber: &Scrubber,
-) -> Result<u8, CliError> {
+) -> Result<Finished, CliError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = child::spawn(command, program)?;
     let stdout = child.stdout.take();
@@ -42,10 +55,12 @@ pub fn run_streaming(
         let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, io::stdout(), scrubber)));
         let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, io::stderr(), scrubber)));
         let code = child::wait_for(&mut child, program);
-        for handle in [out, err].into_iter().flatten() {
-            let _joined = handle.join();
-        }
-        code
+        let pumps = [out, err].into_iter().flatten();
+        let hidden = pumps.filter_map(|pump| pump.join().ok()).sum();
+        Ok(Finished {
+            exit_code: code?,
+            hidden,
+        })
     })
 }
 
@@ -62,6 +77,8 @@ pub struct Captured {
     pub truncated: bool,
     /// Whether the child was stopped because it ran too long.
     pub timed_out: bool,
+    /// How many secrets were replaced in the output.
+    pub hidden: usize,
 }
 
 /// Runs `command` without stdin, collects scrubbed output (at most `limit` bytes per stream,
@@ -110,6 +127,11 @@ pub fn run_captured(
         stop(&mut child);
     }
 
+    let hidden = pumps
+        .into_iter()
+        .filter(thread::JoinHandle::is_finished)
+        .filter_map(|pump| pump.join().ok())
+        .sum();
     let (stdout, stdout_cut) = take_text(&stdout);
     let (stderr, stderr_cut) = take_text(&stderr);
     Ok(Captured {
@@ -118,6 +140,7 @@ pub fn run_captured(
         stderr,
         truncated: stdout_cut || stderr_cut,
         timed_out,
+        hidden,
     })
 }
 
@@ -125,7 +148,7 @@ fn spawn_capture<R>(
     pipe: R,
     sink: &Arc<Mutex<Capped>>,
     scrubber: &Arc<Scrubber>,
-) -> thread::JoinHandle<()>
+) -> thread::JoinHandle<usize>
 where
     R: Read + Send + 'static,
 {
@@ -139,14 +162,20 @@ fn take_text(capped: &Arc<Mutex<Capped>>) -> (String, bool) {
     capped.text()
 }
 
-/// Copies `reader` to `writer` through the scrubber until end of file. Write errors (a closed
-/// stdout, for example) stop the copying but not the reading, so the child never blocks on a
-/// full pipe.
-fn pump<R: Read, W: Write>(mut reader: R, mut writer: W, scrubber: &Scrubber) {
-    let mut stream = scrubber.stream();
+/// Copies `reader` to `writer` through the scrubber until end of file and returns how many
+/// secrets it replaced. Write errors (a closed stdout, for example) stop the copying but not the
+/// reading, so the child never blocks on a full pipe.
+fn pump<R: Read + Send, W: Write>(reader: R, writer: W, scrubber: &Scrubber) -> usize {
+    let (sender, chunks) = mpsc::sync_channel(READS_IN_FLIGHT);
+    thread::scope(|scope| {
+        // Reading blocks, so it gets its own thread: that is how pauses are noticed.
+        scope.spawn(move || read_chunks(reader, &sender));
+        write_scrubbed(&chunks, writer, scrubber)
+    })
+}
+
+fn read_chunks<R: Read>(mut reader: R, sender: &SyncSender<Vec<u8>>) {
     let mut buffer = vec![0u8; READ_BUFFER];
-    let mut output = Vec::with_capacity(READ_BUFFER);
-    let mut writable = true;
     loop {
         let read = match reader.read(&mut buffer) {
             Ok(0) => break,
@@ -154,19 +183,47 @@ fn pump<R: Read, W: Write>(mut reader: R, mut writer: W, scrubber: &Scrubber) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        stream.push(&buffer[..read], &mut output);
+        if sender.send(buffer[..read].to_vec()).is_err() {
+            break;
+        }
+    }
+}
+
+fn write_scrubbed<W: Write>(
+    chunks: &Receiver<Vec<u8>>,
+    mut writer: W,
+    scrubber: &Scrubber,
+) -> usize {
+    let mut stream = scrubber.stream();
+    let mut output = Vec::with_capacity(READ_BUFFER);
+    let mut writable = true;
+    let mut write = |output: &mut Vec<u8>| {
         if writable && !output.is_empty() {
             writable = writer
-                .write_all(&output)
+                .write_all(output)
                 .and_then(|()| writer.flush())
                 .is_ok();
         }
         output.clear();
+    };
+    let mut paused = false;
+    loop {
+        let next = if paused || stream.held_back() == 0 {
+            chunks.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            chunks.recv_timeout(PAUSE)
+        };
+        match &next {
+            Ok(chunk) => stream.push(chunk, &mut output),
+            Err(RecvTimeoutError::Timeout) => stream.pause(&mut output),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        paused = matches!(next, Err(RecvTimeoutError::Timeout));
+        write(&mut output);
     }
-    stream.finish(&mut output);
-    if writable && !output.is_empty() {
-        let _written = writer.write_all(&output).and_then(|()| writer.flush());
-    }
+    let hidden = stream.finish(&mut output);
+    write(&mut output);
+    hidden
 }
 
 fn wait_until(
@@ -286,8 +343,29 @@ mod tests {
     fn pumps_through_the_scrubber() {
         let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
         let mut output = Vec::new();
-        pump(&b"a value-that-is-secret b"[..], &mut output, &scrubber);
+        let hidden = pump(&b"a value-that-is-secret b"[..], &mut output, &scrubber);
         assert_eq!(output, b"a [TOKEN] b");
+        assert_eq!(hidden, 1);
+    }
+
+    #[test]
+    fn shows_prompts_while_the_command_waits() {
+        // Ends with the first letter of the secret, so the scrubber holds it back.
+        let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
+        let (sender, chunks) = mpsc::sync_channel(1);
+        let shown = Arc::new(Mutex::new(Capped::new(1024)));
+        let sink = SharedCapped(Arc::clone(&shown));
+        thread::scope(|scope| {
+            let writer = scope.spawn(move || write_scrubbed(&chunks, sink, &scrubber));
+            sender.send(b"Name of v".to_vec()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while take_text(&shown).0 != "Name of v" && Instant::now() < deadline {
+                thread::sleep(POLL);
+            }
+            assert_eq!(take_text(&shown).0, "Name of v");
+            drop(sender);
+            assert_eq!(writer.join().unwrap(), 0);
+        });
     }
 
     #[cfg(unix)]
@@ -302,6 +380,7 @@ mod tests {
         assert_eq!(captured.stdout, "[TOKEN]\n");
         assert_eq!(captured.stderr, "oops\n");
         assert!(!captured.truncated && !captured.timed_out);
+        assert_eq!(captured.hidden, 1);
     }
 
     #[cfg(unix)]

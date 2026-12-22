@@ -3,26 +3,28 @@
 //! Every result holds names, shapes, file names and scrubbed command output, never a value.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use envsift_core::envfiles;
+use envsift_core::envfiles::{self, environment_of, is_env_file_name};
 use envsift_core::parser::is_env_name;
 use envsift_core::rules;
 use envsift_core::scanner::{self, ScanOptions};
 use envsift_core::shape::{ShapeKind, shape};
-use envsift_core::time::now_unix;
 use envsift_crypto::team::{self, Team};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use super::{Elicited, INVALID_PARAMS, RpcError, Server};
-use crate::broker::audit::{Entry, Outcome};
-use crate::broker::grants::Grants;
-use crate::broker::policy::{Allow, Policy, Refusal, authorize};
-use crate::broker::{log_run, process, values};
+use crate::broker::approvals::Question;
+use crate::broker::caller::client_can_answer;
+use crate::broker::display::{printable, shorten};
+use crate::broker::gate::{self, refuse_if_denied};
+use crate::broker::{process, values};
 use crate::commands::Context;
 use crate::commands::team::resolve_env;
 use crate::error::CliError;
@@ -36,6 +38,8 @@ const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
 const MAX_TIMEOUT_SECONDS: u64 = 600;
 /// Usages listed per missing variable.
 const USAGES_SHOWN: usize = 5;
+/// Longest reason an agent can give when it asks for a value.
+const MAX_REASON: usize = 200;
 
 const COMMAND_USAGE: &str =
     "`command` must be a non-empty list of strings, for example [\"npm\", \"test\"]";
@@ -172,9 +176,9 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
     }
 
     fn env_describe(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
-        let env = values::env_name(string_arg(arguments, "env")?)?;
+        let env = values::env_name(&self.ctx.root, string_arg(arguments, "env")?)?;
         refuse_if_denied(self.ctx, &env)?;
-        let loaded = values::load(self.ctx, &env, None)?;
+        let (loaded, _) = values::load(self.ctx, &env, None)?;
         let rules = rules::rules();
         let variables: Vec<Value> = loaded
             .variables
@@ -200,9 +204,9 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
     }
 
     fn env_missing(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
-        let env = values::env_name(string_arg(arguments, "env")?)?;
-        refuse_if_denied(self.ctx, &env)?;
         let root = &self.ctx.root;
+        let env = values::env_name(root, string_arg(arguments, "env")?)?;
+        refuse_if_denied(self.ctx, &env)?;
         let (source, defined) = values::defined_names(root, &env)?;
         let scan = scanner::scan(root, &ScanOptions::default())
             .map_err(|error| failed("scan", error.to_string()))?;
@@ -236,50 +240,31 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
     }
 
     fn run_with_env(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
-        let env = values::env_name(string_arg(arguments, "env")?)?;
-        let request = CommandRequest::parse(arguments.get("command"))?;
+        let ctx = self.ctx;
+        let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
+        let argv = command_arg(arguments.get("command"))?;
         let timeout = timeout_arg(arguments)?;
-        let policy = Policy::load(&self.ctx.root)?;
-        let grants = Grants::for_project(&self.ctx.paths.state, &self.ctx.root);
-        match authorize(&policy, &grants, &env, now_unix()) {
-            Ok(_) => {}
-            Err(Refusal::NeedsGrant) if self.elicitation => {
-                if !self.approve(&env, &request.display)? {
-                    self.log(&env, &request.program, Outcome::NotGranted);
-                    return Err(failed(
-                        "agent_not_granted",
-                        format!("the user did not approve running this with {env} values"),
-                    ));
-                }
-            }
-            Err(refusal) => {
-                let outcome = match refusal {
-                    Refusal::Denied => Outcome::Denied,
-                    Refusal::NeedsGrant => Outcome::NotGranted,
-                };
-                self.log(&env, &request.program, outcome);
-                return Err(refusal.into_error(&env));
-            }
-        }
+        let request = gate::Request {
+            via: "mcp",
+            env: &env,
+            argv: &argv,
+            identity: None,
+        };
+        let mut ask = |question: &Question| self.approve(question);
+        let release = gate::release(ctx, &request, Some(&mut ask))?;
 
-        let loaded = values::load(self.ctx, &env, None)?;
-        let scrubber = loaded.scrubber()?;
-        let mut command = request.command();
-        command.current_dir(&self.ctx.root);
-        for variable in &loaded.variables {
-            command.env(&variable.name, variable.value.as_str());
-        }
+        let program = &argv[0];
+        let mut command = Command::new(program);
+        command.args(&argv[1..]).current_dir(&ctx.root);
+        release.apply(&mut command);
         let captured = process::run_captured(
             &mut command,
-            &request.program,
-            &scrubber,
+            program,
+            &release.scrubber,
             OUTPUT_LIMIT,
             timeout,
         )?;
-        let mut entry = Entry::new("mcp", &self.ctx.root, &env, &request.program, Outcome::Ran);
-        entry.variables = loaded.names();
-        entry.exit_code = Some(captured.exit_code);
-        log_run(self.ctx, &entry);
+        release.finish(ctx, captured.exit_code, captured.hidden);
 
         let note = if captured.timed_out {
             " (stopped after the timeout)"
@@ -315,8 +300,8 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             )));
         }
         let env = string_arg(arguments, "env")?;
-        if let Some(env) = env {
-            let env = values::env_name(Some(env))?;
+        if env.is_some() {
+            let env = values::env_name(&self.ctx.root, env)?;
             refuse_if_denied(self.ctx, &env)?;
         }
         if !self.elicitation {
@@ -330,7 +315,8 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         }
         let destination = destination(&self.ctx.root, env)?;
         let reason = string_arg(arguments, "reason")?
-            .map(|reason| format!(" Reason given: {reason}"))
+            .map(|reason| shorten(&printable(reason), MAX_REASON))
+            .map(|reason| format!(" Reason the agent gives: {reason}"))
             .unwrap_or_default();
         let message = format!(
             "An agent asks for the value of {name}. It is saved to {destination} and is not \
@@ -373,11 +359,15 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
         }
     }
 
-    /// Asks the user to approve one run with a protected environment.
-    fn approve(&mut self, env: &str, command: &str) -> Result<bool, CliError> {
+    /// Asks the user, through the client, to approve one run. `None` when the client cannot ask,
+    /// or when something else than the user could answer.
+    fn approve(&mut self, question: &Question) -> Result<Option<bool>, CliError> {
+        if !self.elicitation || !client_can_answer(&self.ctx.root) {
+            return Ok(None);
+        }
         let message = format!(
-            "An agent wants to run `{command}` with the values of the {env} environment. \
-             Secret values are hidden in its output. Allow this run?"
+            "{}\n\nSecrets are hidden in its output. Allow this run?",
+            question.text()
         );
         let schema = json!({
             "type": "object",
@@ -387,76 +377,38 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
             "required": ["approve"],
         });
         let answer = self.elicit(&message, &schema)?;
-        Ok(match answer {
+        Ok(Some(match answer {
             Elicited::Accepted(content) => content
                 .get("approve")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             Elicited::Declined | Elicited::Cancelled => false,
-        })
-    }
-
-    fn log(&self, env: &str, program: &str, outcome: Outcome) {
-        let entry = Entry::new("mcp", &self.ctx.root, env, program, outcome);
-        log_run(self.ctx, &entry);
+        }))
     }
 }
 
-/// The command of a `run_with_env` call.
-struct CommandRequest {
-    /// argv\[0\], or the shell for a command line.
-    program: String,
-    arguments: Vec<String>,
-    /// The command as the user should see it when asked to approve it.
-    display: String,
-}
-
-impl CommandRequest {
-    fn parse(value: Option<&Value>) -> Result<Self, CliError> {
-        let usage = || CliError::Usage(COMMAND_USAGE.into());
-        match value {
-            Some(Value::Array(items)) => {
-                let words: Vec<String> = items
-                    .iter()
-                    .map(|item| item.as_str().map(str::to_owned))
-                    .collect::<Option<_>>()
-                    .ok_or_else(usage)?;
-                let Some((program, arguments)) = words.split_first() else {
-                    return Err(usage());
-                };
-                Ok(Self {
-                    program: program.clone(),
-                    arguments: arguments.to_vec(),
-                    display: words.join(" "),
-                })
-            }
-            Some(Value::String(line)) if !line.trim().is_empty() => Ok(Self::shell(line)),
-            _ => Err(usage()),
+/// Program and arguments of a `run_with_env` call. A single string runs in the shell.
+fn command_arg(value: Option<&Value>) -> Result<Vec<String>, CliError> {
+    let usage = || CliError::Usage(COMMAND_USAGE.into());
+    match value {
+        Some(Value::Array(items)) if !items.is_empty() => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<_>>()
+            .ok_or_else(usage),
+        Some(Value::String(line)) if !line.trim().is_empty() => {
+            let shell = if cfg!(windows) {
+                ["cmd", "/C"]
+            } else {
+                ["sh", "-c"]
+            };
+            Ok(shell
+                .into_iter()
+                .chain([line.as_str()])
+                .map(str::to_owned)
+                .collect())
         }
-    }
-
-    #[cfg(windows)]
-    fn shell(line: &str) -> Self {
-        Self {
-            program: "cmd".into(),
-            arguments: vec!["/C".into(), line.to_owned()],
-            display: line.to_owned(),
-        }
-    }
-
-    #[cfg(not(windows))]
-    fn shell(line: &str) -> Self {
-        Self {
-            program: "sh".into(),
-            arguments: vec!["-c".into(), line.to_owned()],
-            display: line.to_owned(),
-        }
-    }
-
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.program);
-        command.args(&self.arguments);
-        command
+        _ => Err(usage()),
     }
 }
 
@@ -480,13 +432,6 @@ fn timeout_arg(arguments: &Map<String, Value>) -> Result<Duration, CliError> {
             .ok_or_else(|| CliError::Usage(TIMEOUT_USAGE.into()))?,
     };
     Ok(Duration::from_secs(seconds.min(MAX_TIMEOUT_SECONDS)))
-}
-
-fn refuse_if_denied(ctx: &Context, env: &str) -> Result<(), CliError> {
-    if Policy::load(&ctx.root)?.allow(env) == Allow::Deny {
-        return Err(Refusal::Denied.into_error(env));
-    }
-    Ok(())
 }
 
 /// Names listed in the `.env.example` style templates at the project root.
@@ -539,11 +484,36 @@ fn store_value(
     let file_name = plain_file(env);
     gitignore::ensure_ignored(&ctx.root, &file_name)?;
     let path = ctx.root.join(&file_name);
+    refuse_strange_link(&path)?;
     let existing = read_optional(&path)?.unwrap_or_default();
     let incoming: team_env::Values = vec![(name.to_owned(), value.clone())];
     let merged = merge::apply(&existing, &incoming)?;
     write_private(&path, merged.as_bytes())?;
     Ok(file_name)
+}
+
+/// An env file may be a link to another env file. A link to anything else would put the value in
+/// a file that agents can read.
+fn refuse_strange_link(path: &Path) -> Result<(), CliError> {
+    let link = fs::symlink_metadata(path).is_ok_and(|file| file.is_symlink());
+    if !link {
+        return Ok(());
+    }
+    let target = fs::canonicalize(path).ok();
+    let name = target
+        .as_deref()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str);
+    if name.is_some_and(|name| is_env_file_name(name) && environment_of(name) != "example") {
+        return Ok(());
+    }
+    Err(failed(
+        "strange_link",
+        format!(
+            "{} is a link to something else than an env file",
+            path.display()
+        ),
+    ))
 }
 
 /// A result whose text is the pretty-printed structured content.
@@ -570,17 +540,32 @@ mod tests {
     #[test]
     fn parses_commands() {
         let list = json!(["npm", "run", "test"]);
-        let request = CommandRequest::parse(Some(&list)).unwrap();
-        assert_eq!(request.program, "npm");
-        assert_eq!(request.arguments, ["run", "test"]);
-        assert_eq!(request.display, "npm run test");
-        let line = json!("echo hi");
-        let shell = CommandRequest::parse(Some(&line)).unwrap();
-        assert_eq!(shell.display, "echo hi");
+        assert_eq!(command_arg(Some(&list)).unwrap(), ["npm", "run", "test"]);
+        let line = command_arg(Some(&json!("echo hi"))).unwrap();
+        assert_eq!((line.len(), line[2].as_str()), (3, "echo hi"));
         for bad in [json!([]), json!([1]), json!(""), json!({})] {
-            assert!(CommandRequest::parse(Some(&bad)).is_err(), "{bad}");
+            assert!(command_arg(Some(&bad)).is_err(), "{bad}");
         }
-        assert!(CommandRequest::parse(None).is_err());
+        assert!(command_arg(None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn values_only_go_to_env_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = |name: &str, target: &str| {
+            let path = dir.path().join(name);
+            std::os::unix::fs::symlink(dir.path().join(target), &path).unwrap();
+            path
+        };
+        for target in ["notes.txt", ".env.shared", ".env.example"] {
+            fs::write(dir.path().join(target), "").unwrap();
+        }
+        assert!(refuse_strange_link(&dir.path().join(".env")).is_ok());
+        assert!(refuse_strange_link(&link("a", ".env.shared")).is_ok());
+        assert!(refuse_strange_link(&link("b", "notes.txt")).is_err());
+        assert!(refuse_strange_link(&link("c", ".env.example")).is_err());
+        assert!(refuse_strange_link(&link("d", "missing")).is_err());
     }
 
     #[test]

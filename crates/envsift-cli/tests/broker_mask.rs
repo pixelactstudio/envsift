@@ -41,6 +41,19 @@ fn mask_hides_env_file_and_process_values() {
 }
 
 #[test]
+fn mask_keeps_configuration_readable() {
+    let project = Project::empty();
+    project.write(
+        ".env",
+        "NODE_ENV=development\nREGION=us-east-1\nAPP_URL=http://localhost:3000\n\
+         DATABASE_URL=postgres://postgres:postgres@localhost:5432/app\n",
+    );
+    let line = "development us-east-1 http://localhost:3000 connecting to postgres";
+    let (stdout, _) = run_expecting(project.envsift().args(["mask", "--", "echo", line]), 0);
+    assert_eq!(stdout.trim_end(), line);
+}
+
+#[test]
 fn mask_preserves_the_exit_code() {
     let project = Project::empty();
     let token = secret("exit", 24);

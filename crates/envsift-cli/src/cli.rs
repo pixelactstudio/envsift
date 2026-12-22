@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::commands::{
     agent, chaos, check, completions, drift, exec, exposed, guard, init, mask, mcp, open, panic,
-    report, run, scan, send, setup, team, telemetry, trace, why,
+    report, scan, send, setup, team, telemetry, trace, why,
 };
 
 /// Understand, share and protect your env, without trusting a server.
@@ -64,11 +64,10 @@ pub enum Command {
     Init(init::InitArgs),
     /// Share encrypted env files with your team in the repository.
     Team(team::TeamArgs),
-    /// Run a command with decrypted team values in its environment.
-    Run(run::RunArgs),
     /// Let AI agents use secrets without reading them.
     Agent(agent::AgentArgs),
-    /// Run a command with values from the secret broker.
+    /// Run a command with your env values and hide secrets in its output.
+    #[command(visible_alias = "run")]
     Exec(exec::ExecArgs),
     /// Serve the secret broker over MCP (stdio).
     Mcp(mcp::McpArgs),
@@ -107,7 +106,6 @@ impl Command {
             Self::Open(_) => "open",
             Self::Init(_) => "init",
             Self::Team(args) => args.command.name(),
-            Self::Run(_) => "run",
             Self::Agent(args) => args.command.name(),
             Self::Exec(_) => "exec",
             Self::Mcp(_) => "mcp",
@@ -142,5 +140,12 @@ mod tests {
         let args = ["envsift", "team", "add", "octocat"];
         let cli = Cli::try_parse_from(args).unwrap();
         assert_eq!(cli.command.name(), "team add");
+    }
+
+    #[test]
+    fn run_is_another_name_for_exec() {
+        let args = ["envsift", "run", "--env", "staging", "--", "npm", "test"];
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(cli.command.name(), "exec");
     }
 }
