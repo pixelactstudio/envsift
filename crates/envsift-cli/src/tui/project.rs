@@ -987,9 +987,9 @@ pub mod tests {
         let fixes: Vec<&Fix> = project.problems.iter().map(|it| &it.fix).collect();
         assert_eq!(fixes, [&Fix::SetUp { app: None }]);
 
-        let mut files = WEB.to_vec();
-        files.push(("tools/test/.env.test", "ONE=1\n"));
-        assert!(read_files(&files).1.is_new);
+        let mut with_tests = WEB.to_vec();
+        with_tests.push(("tools/test/.env.test", "ONE=1\n"));
+        assert!(read_files(&with_tests).1.is_new);
     }
 
     #[test]
