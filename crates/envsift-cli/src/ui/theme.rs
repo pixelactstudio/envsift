@@ -6,7 +6,7 @@ use std::io::{self, IsTerminal};
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{Ansi256Color, AnsiColor, Color, RgbColor, Style};
 
-use super::text::{Text, Tone};
+use super::text::{Span, Text, Tone};
 use crate::config::process_env;
 
 /// How many colors the terminal shows.
@@ -63,7 +63,7 @@ impl Theme {
         self.depth != Depth::None
     }
 
-    pub(super) fn detect(
+    pub(crate) fn detect(
         color: bool,
         terminal: bool,
         env: &dyn Fn(&str) -> Option<String>,
@@ -146,17 +146,62 @@ impl Theme {
         }
     }
 
+    /// The colors of a selected row, text and background. They are readable on every terminal,
+    /// because the row brings its own background. `None` with 16 colors or fewer: reverse the
+    /// row there.
+    pub(crate) fn selection(self) -> Option<(Color, Color)> {
+        // The cube has no green as quiet as these; the numbers are the closest ones.
+        let (indexed, colors) = if self.background == Background::Light {
+            ((16, 194), [(0x10, 0x20, 0x18), (0xd3, 0xef, 0xe0)])
+        } else {
+            ((231, 23), [(0xff, 0xff, 0xff), (0x17, 0x3a, 0x2d)])
+        };
+        match self.depth {
+            Depth::None | Depth::Basic => None,
+            Depth::Indexed => Some((
+                Color::Ansi256(Ansi256Color(indexed.0)),
+                Color::Ansi256(Ansi256Color(indexed.1)),
+            )),
+            Depth::True => {
+                let [text, row] = colors.map(|it| Color::Rgb(RgbColor(it.0, it.1, it.2)));
+                Some((text, row))
+            }
+        }
+    }
+
+    /// The colors for words in a selected row, see [`Theme::selection`].
+    pub(crate) fn on_selection(self) -> Self {
+        let background = match self.background {
+            Background::Light => Background::Light,
+            Background::Unknown | Background::Dark => Background::Dark,
+        };
+        Self { background, ..self }
+    }
+
+    /// The pieces of a text as this terminal shows them: a badge is a colored chip, or
+    /// `[live]` without color.
+    pub(crate) fn pieces(self, text: &Text) -> Vec<(String, Style)> {
+        let spans = text.spans.iter().filter(|span| !span.text.is_empty());
+        spans.map(|span| self.piece(span)).collect()
+    }
+
+    fn piece(self, span: &Span) -> (String, Style) {
+        let style = self.style(span.tone);
+        let shown = &span.text;
+        if span.badge && self.has_color() {
+            (shown.clone(), style.bold().invert())
+        } else if span.badge && shown.len() > 1 && shown.ends_with(' ') {
+            (format!("[{}]", shown.trim()), style)
+        } else {
+            (shown.clone(), style)
+        }
+    }
+
     /// The text with escape codes for this terminal.
     pub fn paint(self, text: &Text) -> String {
         let mut painted = String::new();
         for span in text.spans.iter().filter(|span| !span.text.is_empty()) {
-            let mut style = self.style(span.tone);
-            let mut shown = span.text.clone();
-            if span.badge && self.has_color() {
-                style = style.bold().invert();
-            } else if span.badge && shown.len() > 1 && shown.ends_with(' ') {
-                shown = format!("[{}]", shown.trim());
-            }
+            let (shown, style) = self.piece(span);
             let link = span.link.as_deref().filter(|_| self.links);
             if let Some(url) = link {
                 let _ = write!(painted, "\x1b]8;;{url}\x1b\\");
@@ -227,6 +272,18 @@ mod tests {
         assert_eq!(shade("15;0"), rgb(0x3d, 0xdc, 0x97));
         assert_eq!(shade("0;default;15"), rgb(0x0f, 0x7a, 0x4d));
         assert_eq!(shade("default"), rgb(0x22, 0xa0, 0x6b));
+    }
+
+    #[test]
+    fn selects_rows_in_every_terminal() {
+        let true_color = |background: &str| {
+            theme(&[("COLORTERM", "truecolor"), ("COLORFGBG", background)]).selection()
+        };
+        assert_ne!(true_color("0;15"), true_color("15;0"));
+        assert_eq!(true_color("default"), true_color("15;0"));
+        assert!(theme(&[("TERM", "xterm-256color")]).selection().is_some());
+        // Reversed there.
+        assert_eq!(theme(&[("TERM", "xterm")]).selection(), None);
     }
 
     #[test]

@@ -23,6 +23,7 @@ const USAGE: &str = "envsift <command> [options]";
 
 /// Commands by purpose, in the order people need them.
 const GROUPS: &[(&str, &[&str])] = &[
+    ("Start here", &["ui"]),
     (
         "Understand",
         &["scan", "why", "report", "check", "drift", "fix", "trace"],
@@ -334,6 +335,13 @@ fn values(error: &clap::Error, kind: ContextKind) -> Vec<String> {
         Some(ContextValue::Strings(values)) => values.clone(),
         _ => Vec::new(),
     }
+}
+
+/// Whether `args` name a command.
+pub fn names_a_command(args: &[OsString]) -> bool {
+    let mut tree = Cli::command();
+    tree.build();
+    asked(&tree, args).get_name() != NAME
 }
 
 /// The command named in `args`, as far as the names are right.
