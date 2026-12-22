@@ -533,7 +533,7 @@ fn revoke(state: &Path, root: &Path) -> Report {
     let project = project_base(root).to_string_lossy().into_owned();
     let mut allowed = Grants::for_base(state, &project).revoke(None)?;
     let hosts = Agreed::for_base(state, &project).forget()?;
-    allowed.extend(hosts.into_iter().map(|destination| destination.host));
+    allowed.extend(hosts.iter().map(|host| host.target().to_owned()));
     let text = if allowed.is_empty() {
         "Nothing was allowed".to_owned()
     } else {
@@ -759,6 +759,7 @@ mod tests {
             key: Some("A".into()),
             host: "a.example".into(),
             from: "A_URL".into(),
+            other: None,
         };
         Agreed::for_base(state, &base)
             .add(&person, &[host])

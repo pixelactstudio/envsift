@@ -163,7 +163,7 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
         Workspace::discover(&base).map_err(|error| failed("env_files", error.to_string()))?;
     let folders = policy::folders(state, &ctx.root)?;
     let loose_rules: usize = folders.iter().map(|folder| folder.untrusted().len()).sum();
-    let policy = FolderPolicy::combine(folders);
+    let policy = FolderPolicy::combine(folders.clone());
     let hosts = Agreed::for_base(state, &project).list();
     let since = iso_from_unix(now_unix() - RECENT);
     let mut status = Status {
@@ -180,9 +180,19 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
     // Team values need the person's key, and reading a page must not ask for it.
     if !Team::exists(&ctx.root) && policy.allow(DEFAULT_ENV) != Allow::Deny {
         let loaded = values::from_files(&ctx.root, DEFAULT_ENV)?;
-        let fakes = Fakes::plan(&loaded.variables, &policy, &hosts);
-        status.fake = fakes.names();
-        status.real = fakes.real;
+        // As for a command: a file of another folder brings the rules of that folder.
+        let others = policy::folders_beside(state, &folders, &loaded.real_files)?;
+        let policy = FolderPolicy::combine([folders, others].concat());
+        let allow = policy.allow(DEFAULT_ENV);
+        let mut environments = status.environments.iter_mut();
+        if let Some(environment) = environments.find(|it| it.name == DEFAULT_ENV) {
+            environment.allow = allow;
+        }
+        if allow != Allow::Deny {
+            let fakes = Fakes::plan(&loaded.variables, &policy, &hosts);
+            status.fake = fakes.names();
+            status.real = fakes.real;
+        }
     }
     status.hosts = hosts;
     status.gaps = gaps(&status, loose_rules, unattended::is_on(state));
