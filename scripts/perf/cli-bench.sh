@@ -78,3 +78,18 @@ if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
   cat "$out/report.md" >> "$summary"
   echo "" >> "$summary"
 fi
+
+# The pre-commit hook: a normal commit and a large one, in a repository of 3,000 files.
+for staged in 5 500; do
+  bash "$script_dir/generate-hook-fixture.sh" "$out/hook-$staged" "$staged"
+done
+echo "### Pre-commit hook (3000 tracked files)" >> "$summary"
+echo "" >> "$summary"
+hyperfine --shell=none --warmup 3 --runs 20 \
+  --command-name "guard pre-commit, 5 staged files" \
+  --command-name "guard pre-commit, 500 staged files" \
+  --export-markdown "$out/hook.md" --export-json "$out/hook.json" \
+  "$binary -C $out/hook-5 guard run pre-commit" \
+  "$binary -C $out/hook-500 guard run pre-commit"
+cat "$out/hook.md" >> "$summary"
+echo "" >> "$summary"
