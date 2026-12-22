@@ -648,7 +648,9 @@ arguments.
 Deno 2.5 and newer records what its code reads itself (`DENO_AUDIT_PERMISSIONS`), and envsift
 adds that to the trace; this needs Linux or macOS. Programs that Deno code starts are not seen.
 While it records, Deno takes a stack trace at every permission check, which adds about 0.1 ms to
-each: unnoticed in most programs, about a second for ten thousand of them.
+each: unnoticed in most programs, about a second for ten thousand of them. A file that Deno loads
+itself (`--env-file`) is not listed under the env files loaded. While the output is scrubbed, Deno
+cannot ask for a permission: give it the `--allow-*` flags, or use `--raw`.
 Bun cannot be traced: `Bun.env` cannot be watched. When Bun runs code (not only a `node` script
 through `bun run`), or Deno records nothing, the result says so, never reports that all is well,
 and `--save` and `--check` fail.
