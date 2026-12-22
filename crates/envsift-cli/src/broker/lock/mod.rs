@@ -51,13 +51,13 @@ use std::process::Command;
 use linux::{HELPER, LOCK_ENV, Spec, own_program};
 #[cfg(target_os = "linux")]
 pub use linux::{
-    command_in, exec_outside, helper, is_inside, locked, mcp_outside, run, start_work, works_for,
-    write_env_file,
+    change_env_file, command_in, exec_outside, helper, is_inside, locked, mcp_outside,
+    read_env_file, run, start_work, works_for,
 };
 #[cfg(not(target_os = "linux"))]
 pub use unavailable::{
-    command_in, exec_outside, helper, is_inside, locked, mcp_outside, run, start_work, works_for,
-    write_env_file,
+    change_env_file, command_in, exec_outside, helper, is_inside, locked, mcp_outside,
+    read_env_file, run, start_work, works_for,
 };
 
 use crate::error::CliError;

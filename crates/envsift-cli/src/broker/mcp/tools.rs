@@ -27,7 +27,6 @@ use crate::broker::{lock, process, values};
 use crate::commands::Context;
 use crate::commands::team::resolve_env;
 use crate::error::CliError;
-use crate::share::files::read_optional;
 use crate::share::{failed, gitignore, merge, team_env};
 
 /// Most output kept per stream of `run_with_env`.
@@ -480,13 +479,15 @@ fn store_value(
         return Ok(format!("{}/{env}.env", team::DIR));
     }
     let file_name = plain_file(env);
+    if ctx.root.join(".gitignore").is_symlink() {
+        // Git does not read it then, and envsift would write into the file behind it.
+        return Err(failed("strange_link", "`.gitignore` is a link"));
+    }
     gitignore::ensure_ignored(&ctx.root, &file_name)?;
     let path = ctx.root.join(&file_name);
     refuse_strange_link(&path)?;
-    let existing = read_optional(&path)?.unwrap_or_default();
     let incoming: team_env::Values = vec![(name.to_owned(), value.clone())];
-    let merged = merge::apply(&existing, &incoming)?;
-    lock::write_env_file(&path, merged.as_bytes())?;
+    lock::change_env_file(&path, |text| Ok(merge::apply(text, &incoming)?))?;
     Ok(file_name)
 }
 

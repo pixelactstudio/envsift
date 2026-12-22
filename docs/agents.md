@@ -60,7 +60,8 @@ What the inside looks like:
   appear or change later are hidden too. So are other ways to a file: links, a second mount, other
   names (hard links), and files that your shell has open.
 - **EnvSift's own files** (keys, approvals, the log) do not exist, whatever `HOME` or
-  `XDG_STATE_HOME` say. The SSH keys that open your team's env files cannot be read either.
+  `XDG_STATE_HOME` say. A program that moves them away is stopped, with everything in the lock. The
+  SSH keys that open your team's env files cannot be read either.
 - **Other processes** do not exist, so nobody can read their environment or memory. The terminals
   you have open cannot be written to.
 - **Docker, D-Bus, tmux, X11 and Wayland** cannot be reached, because what they start runs outside.

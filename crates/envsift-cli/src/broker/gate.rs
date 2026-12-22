@@ -401,7 +401,7 @@ mod tests {
                 })
                 .collect(),
             files: Vec::new(),
-            root: ".".into(),
+            real_files: Vec::new(),
         }
     }
 
@@ -467,16 +467,11 @@ mod tests {
         assert_eq!(needs(auto, "production", &[("A", "1")]), Needs::default());
     }
 
-    #[cfg(unix)]
     #[test]
     fn links_need_the_approval_of_their_target() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(".env.production"), "A=1\n").unwrap();
-        let link = dir.path().join(".env.local");
-        std::os::unix::fs::symlink(".env.production", link).unwrap();
         let mut loaded = values("development", &[("A", "1")]);
         loaded.files = vec![".env.local".into()];
-        loaded.root = dir.path().into();
+        loaded.real_files = vec!["/app/.env.production".into()];
         let found = Needs::new(&Policy::default(), "development", &loaded);
         assert_eq!(found.grants, ["production"]);
     }
