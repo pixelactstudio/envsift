@@ -487,7 +487,8 @@ mod tests {
         let found = plan(&[file(&chat, How::History)], &held, &finder);
         fs::write(&chat, format!("password: {password}\nand more\n")).unwrap();
         let done = apply(&found.changes, &backups).unwrap();
-        assert!(done.changed.is_empty() && done.backup.is_none());
+        let changed = (done.changed.len(), done.backup.as_deref());
+        assert_eq!(changed, (0, None));
         assert_eq!(done.skipped[0].1, "changed since it was read");
 
         let found = plan(&[file(&chat, How::History)], &held, &finder);
@@ -510,7 +511,7 @@ mod tests {
         let finder = Finder::new(["48151623"]).unwrap();
         let held = HashSet::from([chat.clone()]);
         let found = plan(&[file(&chat, How::History)], &held, &finder);
-        assert!(found.changes.is_empty());
+        assert_eq!(found.changes.len(), 0);
         assert!(found.kept[0].1.contains("JSON"));
     }
 }
