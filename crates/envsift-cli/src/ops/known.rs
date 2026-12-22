@@ -68,10 +68,10 @@ impl KnownValues {
                 continue;
             };
             let name = file.file_name().map(|name| name.to_string_lossy());
-            let test = name.is_some_and(|name| environment_of(&name) == "test");
+            let testing = name.is_some_and(|name| environment_of(&name) == "test");
             for entry in parse(&text).entries {
                 for reading in entry.readings() {
-                    for value in secrets(&entry.key, reading, test) {
+                    for value in secrets(&entry.key, reading, testing) {
                         if documented.contains(value) {
                             continue;
                         }
@@ -165,7 +165,10 @@ fn read(file: &Path) -> Option<Zeroizing<String>> {
 /// default or public.
 fn secrets<'a>(name: &str, value: &'a str, test_file: bool) -> Vec<&'a str> {
     let value = value.trim();
-    if value.len() < MIN_TRACKED
+    // Values that were encrypted to be committed are no secrets.
+    let encrypted = value.starts_with("enc:v1:") || value.starts_with("encrypted:");
+    if encrypted
+        || value.len() < MIN_TRACKED
         || detect::is_placeholder(value)
         || detect::is_harmless(value)
         || rules().is_weak_value(value)
@@ -237,11 +240,9 @@ impl Searcher {
 
     /// Whether `bytes` can hold a secret. Cheap, to skip most of a large file.
     pub fn might_hold(&self, bytes: &[u8]) -> bool {
-        let any = |words: &Option<AhoCorasick>| {
-            let words = words.as_ref();
-            words.is_some_and(|words| words.is_match(bytes))
-        };
-        any(&self.rule_words) || any(&self.name_words) || self.known.is_match(bytes)
+        let words = [&self.rule_words, &self.name_words];
+        let worded = words.into_iter().flatten().any(|words| words.is_match(bytes));
+        worded || self.known.is_match(bytes)
     }
 
     /// Secrets in `text`: what the rules and names find line by line, and every copy of an env
