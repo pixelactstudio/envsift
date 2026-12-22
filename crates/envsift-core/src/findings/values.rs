@@ -70,8 +70,10 @@ pub fn is_shared_by_design(file: &EnvFile) -> bool {
 /// Where the secrets of a shared file belong, for a sentence: next to `.env.development` that is
 /// `.env.development.local`.
 pub fn place_for_secrets(file: &EnvFile) -> String {
+    let name = file.file_name();
     let place = "a file that git ignores";
-    if file.is_example() || !file.file_name().starts_with(".env.") {
+    // Nothing loads `.env.defaults.local`.
+    if file.is_example() || !name.starts_with(".env.") || name.contains("default") {
         return place.to_owned();
     }
     format!("{place}, such as {}.local", file.path)
