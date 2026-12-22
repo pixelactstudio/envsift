@@ -93,7 +93,7 @@ pub struct SendArgs {
     pub print_link: bool,
 
     /// Your GitHub username, shown to recipients (default: ENVSIFT_GITHUB_USER,
-    /// `git config github.user`, or the account of the GitHub CLI).
+    /// `git config --global github.user`, or the account of the GitHub CLI).
     #[arg(long, value_name = "USER")]
     pub from: Option<String>,
 
@@ -529,7 +529,7 @@ fn encrypt(
     header.vars = Some(content.names.len()).filter(|count| *count > 0);
     header.from.clone_from(&sender.from);
     if let Some(signer) = &sender.signer {
-        match signer.sign(&payload.age) {
+        match signer.sign(ctx.output, &payload.age) {
             Ok(signature) => header.set_signature(&signature),
             Err(error) if args.sign => return Err(error),
             Err(error) => {

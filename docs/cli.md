@@ -288,20 +288,20 @@ envsift offers to write `env.envsift` instead, a file to attach.
 This command talks to the GitHub API to fetch public keys. The plaintext never leaves your
 machine.
 
-| Flag                      | Effect                                                                                                                       |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients, or separate them with commas.                       |
-| `--only <NAME>`           | Send only these variables, without the comments around them. `*` matches any text (`STRIPE_*`).                              |
-| `--except <NAME>`         | Send all variables but these, without the comments around them.                                                              |
-| `--expires <TIME>`        | Stop showing the values after this time: `30m`, `12h`, `7d` or `2w`.                                                         |
-| `--note <TEXT>`           | A message for the recipients, encrypted like the values.                                                                     |
-| `--sign`                  | Sign, also when the SSH key needs its passphrase.                                                                            |
-| `--no-sign`               | Do not sign.                                                                                                                 |
-| `-i`, `--identity <FILE>` | SSH key to sign with. Default: the one in `~/.ssh` or in the ssh agent that is on your GitHub profile.                       |
-| `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                      |
-| `--print-link`            | Print the link even when writing a file.                                                                                     |
-| `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER`, `git config github.user`, or the account of `gh`. |
-| `-y`, `--yes`             | Send every variable without asking.                                                                                          |
+| Flag                      | Effect                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `--to <USER>`             | GitHub username of a recipient. Required; repeat it for more recipients, or separate them with commas.                                |
+| `--only <NAME>`           | Send only these variables, without the comments around them. `*` matches any text (`STRIPE_*`).                                       |
+| `--except <NAME>`         | Send all variables but these, without the comments around them.                                                                       |
+| `--expires <TIME>`        | Stop showing the values after this time: `30m`, `12h`, `7d` or `2w`.                                                                  |
+| `--note <TEXT>`           | A message for the recipients, encrypted like the values.                                                                              |
+| `--sign`                  | Sign, also when the SSH key needs its passphrase.                                                                                     |
+| `--no-sign`               | Do not sign.                                                                                                                          |
+| `-i`, `--identity <FILE>` | SSH key to sign with. Default: the one in `~/.ssh` or in the ssh agent that is on your GitHub profile.                                |
+| `--out <FILE>`            | Write the payload to a file instead of printing a link.                                                                               |
+| `--print-link`            | Print the link even when writing a file.                                                                                              |
+| `--from <USER>`           | Your GitHub username, shown to recipients. Default: `ENVSIFT_GITHUB_USER`, `git config --global github.user`, or the account of `gh`. |
+| `-y`, `--yes`             | Send every variable without asking.                                                                                                   |
 
 There is no server that could delete a link, so `--expires` is a request and not a lock: from that
 time on, `envsift open` and the website refuse to show the values, but whoever has a key and kept
@@ -456,7 +456,7 @@ stay readable in diffs; values are encrypted (XChaCha20-Poly1305).
 | `rotate-key [--env <NAME>]`                                           | New data key and re-encryption for one environment, or all of them.                                               |
 
 `--env` defaults to `development`, or to the only environment there is. `--user` defaults to
-`ENVSIFT_GITHUB_USER` or `git config github.user`; without one, your local public keys are used.
+`ENVSIFT_GITHUB_USER` or `git config --global github.user`; without one, your local public keys are used.
 
 Exit codes: 0; `team status` exits 1 when a pinned key changed or a member has no key for an
 environment; 2 for bad input; 3 for decryption and I/O errors.

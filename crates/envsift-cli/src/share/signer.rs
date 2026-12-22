@@ -19,6 +19,7 @@ use super::tools::{agent_keys, agent_signature};
 use crate::commands::Context;
 use crate::config::process_env;
 use crate::error::CliError;
+use crate::output::Output;
 
 /// An SSH key that signs.
 pub struct Signer {
@@ -44,11 +45,14 @@ impl Signer {
     }
 
     /// Signs `message` and returns the armored signature.
-    pub fn sign(&self, message: &[u8]) -> Result<String, CliError> {
+    pub fn sign(&self, output: Output, message: &[u8]) -> Result<String, CliError> {
         match &self.private {
             Some(private) => Ok(private.sign(message)?),
-            None => agent_signature(&self.public, message)
-                .ok_or_else(|| CliError::failed("sign", "the ssh agent did not sign")),
+            None => {
+                let on_wait = || output.note("Waiting for your ssh agent to sign.");
+                agent_signature(&self.public, message, on_wait)
+                    .ok_or_else(|| CliError::failed("sign", "the ssh agent did not sign"))
+            }
         }
     }
 }

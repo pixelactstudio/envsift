@@ -185,9 +185,19 @@ fn takes_the_name_of_the_sender_from_the_github_cli() {
     };
     let asks = "[ \"$*\" = 'config get user --host github.com' ] && echo carol";
     assert_eq!(send(asks)["from"], json!("carol"));
+    // Whoever made the repository does not decide who the sender is.
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let git = git.args(args).current_dir(setup.work.path());
+        assert!(git.status().unwrap().success());
+    };
+    git(&["config", "github.user", "mallory"]);
     // Signed out, or something else than a name.
     assert_eq!(send("exit 1")["from"], Value::Null);
     assert_eq!(send("echo 'no such key'")["from"], Value::Null);
+    let own = setup.config.path().join(".gitconfig");
+    git(&["config", "--file", own.to_str().unwrap(), "github.user", "alice"]);
+    assert_eq!(send(asks)["from"], json!("alice"));
 }
 
 #[test]
