@@ -1,14 +1,14 @@
 //! `envsift scan`: every env variable the code and config mention, app by app, with the file that
 //! sets it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::Args;
 use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
-use envsift_core::inventory::{Inventory, Mention, Place};
+use envsift_core::inventory::{AppSource, Inventory, Mention, Place, Status};
 use envsift_core::scanner::{Scope, Unreadable, Usage, UsageContext};
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::App;
@@ -24,16 +24,8 @@ use crate::ui::{
     strong, warn,
 };
 
-/// Languages whose files configure or start things. A name in them does not have to be set.
-const CONFIG_LANGUAGES: &[&str] = &[
-    "compose",
-    "dockerfile",
-    "github-actions",
-    "kubernetes",
-    "shell",
-    "toml",
-    "vercel",
-];
+/// What `envsift setup` does in a repository without env files.
+pub(super) const FRESH_CLONE: &str = "there is no env file here yet, this makes one";
 
 /// Files that could not be read and are listed by name.
 const UNREADABLE: usize = 5;
@@ -87,31 +79,6 @@ impl ScanArgs {
         (!self.missing || variable.status.lacks_a_value())
             && (!self.undocumented || !variable.documented)
             && (!self.client || variable.contexts.contains(&UsageContext::Client))
-    }
-}
-
-/// Whether a variable has a value where it is needed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Status {
-    /// Every app whose own code reads it gets a value.
-    Set,
-    /// Some apps get a value, but not every app whose own code reads it.
-    Partly,
-    /// Code reads it, and no app gets a value.
-    Missing,
-    /// The system, a platform or a tool sets it.
-    Automatic,
-    /// Nothing sets it, but only config files, scripts, tests or CI mention it.
-    Unset,
-    /// An env file or a template lists it, but nothing reads it.
-    Unused,
-}
-
-impl Status {
-    /// Whether an app that reads the variable goes without a value.
-    pub fn lacks_a_value(self) -> bool {
-        matches!(self, Self::Missing | Self::Partly)
     }
 }
 
@@ -190,17 +157,6 @@ pub struct ScannedVariable {
     pub usages: Vec<Usage>,
 }
 
-/// Where one app gets a variable from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AppSource {
-    /// Folder of the app, `.` for the root.
-    pub app: String,
-    /// Whether the app's own code reads it, not only a package it depends on.
-    pub direct: bool,
-    /// The assignment it gets. `None` when no env file it loads has one.
-    pub source: Option<Place>,
-}
-
 /// Runs `envsift scan`.
 pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
     let project = Project::read(ctx, &args.app)?;
@@ -222,6 +178,12 @@ pub fn run(ctx: &Context, args: &ScanArgs) -> CommandResult {
     if is_empty {
         return Ok(ExitStatus::Success);
     }
+    let mut variables = scan.variables.iter();
+    let lacks_values = variables.any(|variable| variable.status.lacks_a_value());
+    if lacks_values && project.inventory.is_fresh_clone() {
+        ctx.output.next_step("envsift setup", FRESH_CLONE);
+        return Ok(ExitStatus::Success);
+    }
     let variables = scan.variables.iter();
     let most_used = variables.max_by_key(|variable| variable.usages.len());
     if let Some(variable) = most_used.filter(|_| !args.unused) {
@@ -241,9 +203,8 @@ pub fn collect(project: &Project, args: &ScanArgs, in_shell: &dyn Fn(&str) -> bo
     if args.unused {
         variables.extend(unused(project, args));
     } else {
-        let mut sources = Sources::new(inventory);
         for name in inventory.names().filter(|name| args.matches(name)) {
-            let Some(variable) = describe(project, &mut sources, name, in_shell(name)) else {
+            let Some(variable) = describe(project, name, in_shell(name)) else {
                 continue;
             };
             if !args.keeps(&variable) {
@@ -303,50 +264,9 @@ fn add_needs(inventory: &Inventory, variables: &mut [ScannedVariable]) {
     }
 }
 
-/// Which assignment each app gets, read once per app.
-struct Sources<'a> {
-    inventory: &'a Inventory,
-    by_app: BTreeMap<&'a str, BTreeMap<&'a str, Place>>,
-}
-
-impl<'a> Sources<'a> {
-    fn new(inventory: &'a Inventory) -> Self {
-        Self {
-            inventory,
-            by_app: BTreeMap::new(),
-        }
-    }
-
-    fn get(&mut self, app: &'a App, name: &str) -> Option<Place> {
-        let inventory = self.inventory;
-        let known = self.by_app.entry(app.dir.as_str()).or_insert_with(|| {
-            let variables = inventory.workspace.variables_of(app, None);
-            let places = variables.into_iter().map(|variable| {
-                let place = Place {
-                    file: real_path(variable.file.link_to.as_ref(), &variable.file.path),
-                    line: variable.entry.line,
-                };
-                (variable.entry.key.as_str(), place)
-            });
-            places.collect()
-        });
-        known.get(name).cloned()
-    }
-}
-
-/// The file with the values: what a link leads to, else the file itself.
-fn real_path(link_to: Option<&String>, path: &str) -> String {
-    link_to.cloned().unwrap_or_else(|| path.to_owned())
-}
-
 /// Everything known about one name. `None` when the app that is looked at does not run any code
 /// that mentions it.
-fn describe<'a>(
-    project: &'a Project,
-    sources: &mut Sources<'a>,
-    name: &str,
-    in_shell: bool,
-) -> Option<ScannedVariable> {
+fn describe(project: &Project, name: &str, in_shell: bool) -> Option<ScannedVariable> {
     let inventory = &project.inventory;
     let is_wanted = |package: &App| match project.app() {
         Some(app) => inventory.runs(app, package),
@@ -366,55 +286,24 @@ fn describe<'a>(
         .map(|reader| AppSource {
             app: label(reader.app).to_owned(),
             direct: reader.direct,
-            source: sources.get(reader.app, name),
+            source: inventory.source(reader.app, name).cloned(),
         })
         .collect();
-    let set_in = inventory.set_in(name);
-
-    let set_by = automatic::set_by(name);
-    let is_read = mentions.iter().any(|mention| {
-        mention.scope == Scope::App && !CONFIG_LANGUAGES.contains(&mention.usage.language.as_str())
-    });
-    let has_value = if apps.is_empty() {
-        // Only tests or CI mention it, and nobody knows which files they load.
-        !set_in.is_empty()
-    } else {
-        apps.iter().any(|reader| reader.source.is_some())
-    };
-    let is_lacking = apps
-        .iter()
-        .any(|reader| reader.direct && reader.source.is_none());
-    let status = if has_value && is_read && is_lacking && !in_shell {
-        Status::Partly
-    } else if has_value {
-        Status::Set
-    } else if set_by.is_some() {
-        Status::Automatic
-    } else if in_shell {
-        Status::Set
-    } else if is_read {
-        Status::Missing
-    } else {
-        Status::Unset
-    };
-
     let mut contexts: Vec<_> = mentions
         .iter()
         .map(|mention| mention.usage.context)
         .collect();
     contexts.sort_unstable();
     contexts.dedup();
-    let needs_no_entry = matches!(status, Status::Automatic | Status::Unset);
-    let documented = needs_no_entry || inventory.is_documented(name, &readers);
     Some(ScannedVariable {
         name: name.to_owned(),
-        status,
-        set_by,
+        status: inventory.status(name, &readers, in_shell),
+        set_by: automatic::set_by(name),
         in_shell,
         apps,
-        set_in,
-        documented_in: templates_with(inventory, name),
-        documented,
+        set_in: inventory.set_in(name),
+        documented_in: inventory.listed_in(name),
+        documented: !inventory.is_undocumented(name, &readers),
         needed_by: None,
         scope: Some(scope),
         contexts,
@@ -423,18 +312,6 @@ fn describe<'a>(
             .map(|mention| mention.usage.clone())
             .collect(),
     })
-}
-
-fn templates_with(inventory: &Inventory, name: &str) -> Vec<Place> {
-    let files = inventory.workspace.env_files.iter();
-    files
-        .filter(|file| file.is_example() && !file.is_link())
-        .filter_map(|file| {
-            let line = file.document.get(name)?.line;
-            let file = file.path.clone();
-            Some(Place { file, line })
-        })
-        .collect()
 }
 
 /// What env files and templates list although nothing reads it.
@@ -446,14 +323,8 @@ fn unused(project: &Project, args: &ScanArgs) -> Vec<ScannedVariable> {
         file.is_some_and(EnvFile::is_example)
     };
     let belongs_here = |place: &Place| {
-        project.app().is_none_or(|app| {
-            // Files in the app's folder count in every mode, not only those it loads now.
-            let owner = workspace.app_for_path(&place.file);
-            let mut loaded = app.env_files.iter();
-            owner.is_some_and(|owner| owner.dir == app.dir)
-                || loaded.any(|file| file.real_path() == place.file)
-                || app.example.as_ref() == Some(&place.file)
-        })
+        let app = project.app();
+        app.is_none_or(|app| inventory.concerns(app, &place.file))
     };
     let mut found = Vec::new();
     for (name, places) in inventory.unread() {
@@ -482,7 +353,7 @@ fn unused(project: &Project, args: &ScanArgs) -> Vec<ScannedVariable> {
 
 /// Whether `name` has the pattern in it, or matches all of it when there is a `*`. Upper and
 /// lower case are the same.
-fn matches(pattern: &str, name: &str) -> bool {
+pub(super) fn matches(pattern: &str, name: &str) -> bool {
     let pattern = pattern.to_ascii_uppercase();
     let name = name.to_ascii_uppercase();
     let Some((start, rest)) = pattern.split_once('*') else {

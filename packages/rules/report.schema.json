@@ -47,8 +47,7 @@
           "setup",
           "envFiles",
           "variables",
-          "withoutValue",
-          "score"
+          "withoutValue"
         ],
         "properties": {
           "app": { "type": "string" },

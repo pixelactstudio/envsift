@@ -18,7 +18,7 @@ use std::io::Write as _;
 use clap::Args;
 use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
-use envsift_core::inventory::{Inventory, Place, Reader};
+use envsift_core::inventory::{Inventory, Place};
 use envsift_core::parser::parse;
 use envsift_core::scanner::{Scope, Unreadable, scan_source};
 use envsift_core::workspace::App;
@@ -288,6 +288,7 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
             continue;
         };
         let readers = inventory.readers(name);
+        let not_in_turbo = inventory.not_in_turbo(name, &readers).into_iter();
         found.push(NewVariable {
             name: name.to_owned(),
             file: first.usage.file.clone(),
@@ -300,7 +301,7 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
             documented: inventory.is_documented(name, &readers),
             example: inventory.template_for(name).map(str::to_owned),
             required: false,
-            not_in_turbo: not_in_turbo(inventory, name, &readers),
+            not_in_turbo: not_in_turbo.map(|app| label(app).to_owned()).collect(),
         });
     }
     let names = found.iter().map(|variable| variable.name.clone());
@@ -311,17 +312,6 @@ fn new_variables(project: &Project, before: &Before) -> Vec<NewVariable> {
         variable.required = need.is_some_and(|need| need.required);
     }
     found
-}
-
-/// The apps that read `name` without a line in `turbo.json`. Apps that only run a shared package
-/// count when no app reads it in its own code.
-fn not_in_turbo(inventory: &Inventory, name: &str, readers: &[Reader<'_>]) -> Vec<String> {
-    let is_direct = readers.iter().any(|reader| reader.direct);
-    let readers = readers.iter().filter(|reader| reader.direct == is_direct);
-    readers
-        .filter(|reader| inventory.is_missing_in_turbo(reader.app, name))
-        .map(|reader| label(reader.app).to_owned())
-        .collect()
 }
 
 /// Whether a compose file takes the value from outside (`${NAME}`). A name under `environment:`

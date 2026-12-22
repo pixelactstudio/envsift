@@ -327,7 +327,11 @@ impl<'a> Facts<'a> {
             let finding = Finding::new(kind, Severity::Medium, title, detail);
             let finding = finding.variable(name).file(&place.file).line(place.line);
             let finding = finding.fix(format!("Rename it to {meant}."));
-            findings.push(finding.command("envsift fix --only rename"));
+            let mut finding = finding.command("envsift fix --only rename");
+            // It is about both names.
+            finding.variable = None;
+            finding.variables = vec![(*name).to_owned(), (*meant).to_owned()];
+            findings.push(finding);
         }
     }
 
@@ -705,6 +709,7 @@ mod tests {
         assert_eq!(ids(&found), ["misspelled:.env.example:DATABSE_URL:1"]);
         let fix = Some("Rename it to DATABASE_URL.");
         assert_eq!(found[0].fix.as_deref(), fix);
+        assert_eq!(found[0].variables, ["DATABSE_URL", "DATABASE_URL"]);
     }
 
     const NEEDS_KEY: &str = "z.object({\n  API_KEY: z.string(),\n}).parse(process.env);\n";

@@ -18,13 +18,13 @@ use envsift_core::parser::{Entry, is_env_name};
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::{Scope, UsageContext};
 use envsift_core::shape::{KeyMode, Shape, ShapeKind, shape};
-use envsift_core::suggest::{levenshtein, suggestions};
+use envsift_core::suggest::{is_misspelling, suggestions};
 use envsift_core::workspace::{App, AppEnvFile, LoadReason};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::project::{AppArg, Project, label};
-use super::scan::context;
+use super::scan::{FRESH_CLONE, context};
 use super::{CommandResult, Context};
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
@@ -401,7 +401,7 @@ fn explain(
         other_apps(inventory, &asked, name)
     };
     let set_in = inventory.set_in(name);
-    let documented_in = templates_with(inventory, name);
+    let documented_in = inventory.listed_in(name);
     let is_known_here =
         inventory.mentions_name(name) || !set_in.is_empty() || !documented_in.is_empty();
     let named_in = (!inventory.mentions_name(name))
@@ -469,18 +469,6 @@ fn assignment<'a>(inventory: &'a Inventory, path: &str, name: &str) -> Option<&'
     inventory.workspace.env_file(path)?.document.get(name)
 }
 
-fn templates_with(inventory: &Inventory, name: &str) -> Vec<Place> {
-    let files = inventory.workspace.env_files.iter();
-    files
-        .filter(|file| file.is_example() && !file.is_link())
-        .filter_map(|file| {
-            let line = file.document.get(name)?.line;
-            let file = file.path.clone();
-            Some(Place { file, line })
-        })
-        .collect()
-}
-
 /// Apps outside the answer that get a value.
 fn other_apps(inventory: &Inventory, asked: &[(&App, Option<bool>)], name: &str) -> Vec<AppPlace> {
     let is_asked = |app: &App| asked.iter().any(|(it, _)| it.dir == app.dir);
@@ -508,9 +496,8 @@ fn similar_names(inventory: &Inventory, name: &str) -> Vec<String> {
     let files = inventory.workspace.env_files.iter();
     let set = files.flat_map(|file| file.document.keys());
     let similar: Vec<&str> = if inventory.mentions_name(name) {
-        let most = (name.len() / 8).clamp(1, 2);
         let is_read = |it: &str| inventory.mentions_name(it) || automatic::is_read_by_libraries(it);
-        set.filter(|it| !is_read(it) && levenshtein(it, name) <= most)
+        set.filter(|it| !is_read(it) && is_misspelling(it, name))
             .collect()
     } else {
         suggestions(name, set.chain(inventory.names()), 6)
@@ -1078,7 +1065,9 @@ impl View<'_> {
                 let file = first_place.map_or("an env file", |place| place.file.as_str());
                 let text =
                     format!("`{file}` has `{first}`, which nothing reads. A typing mistake?");
-                return callout.detail(marked(&text));
+                let command = format!("envsift fix {first}");
+                callout = callout.detail(marked(&text));
+                return callout.next_step(&command, "renames it");
             }
             let mut question = Text::from("Did you mean ") + strong(first);
             for other in others {
@@ -1117,6 +1106,9 @@ impl View<'_> {
             let listed = Text::from("Described in ");
             callout = callout.detail(listed + location(self.root, &place.file, place.line));
         }
+        if self.project.inventory.is_fresh_clone() {
+            callout = callout.next_step("envsift setup", FRESH_CLONE);
+        }
         callout
     }
 
@@ -1132,7 +1124,9 @@ impl View<'_> {
     fn facts(&self, app: &AppAnswer) -> Text {
         let mut facts = Vec::new();
         if self.project.has_many() {
-            facts.push(app.app.clone());
+            let is_root = app.app == ".";
+            let name = if is_root { &app.name } else { &app.app };
+            facts.push(name.clone());
         }
         facts.extend(app.framework_name.clone());
         facts.extend(app.mode.as_ref().map(|mode| format!("{mode} mode")));

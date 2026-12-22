@@ -2,6 +2,7 @@
 
 use clap::Args;
 use envsift_core::envfiles::EnvFilesError;
+pub use envsift_core::inventory::label;
 use envsift_core::inventory::{Inventory, InventoryError, Reader};
 use envsift_core::scanner::ScanError;
 use envsift_core::suggest::suggestions;
@@ -56,13 +57,7 @@ impl Project {
     /// The apps that read `name`, or the one to look at. A library counts only when no app reads
     /// the name, because nobody runs it by itself.
     pub fn readers(&self, name: &str) -> Vec<Reader<'_>> {
-        let mut readers = self.inventory.readers(name);
-        if let Some(app) = self.app() {
-            readers.retain(|reader| reader.app.dir == app.dir);
-        } else if readers.iter().any(|reader| reader.app.is_app) {
-            readers.retain(|reader| reader.app.is_app);
-        }
-        readers
+        self.inventory.readers_in(self.app(), name)
     }
 
     /// Whether the app to look at runs the code in `file`. Always true for all of them.
@@ -79,11 +74,6 @@ impl Project {
     pub fn has_many(&self) -> bool {
         self.inventory.workspace.apps.len() > 1
     }
-}
-
-/// How an app is written in output and after `--app`: its folder, `.` for the root.
-pub fn label(app: &App) -> &str {
-    if app.dir.is_empty() { "." } else { &app.dir }
 }
 
 fn unknown_app(name: &str, inventory: &Inventory) -> CliError {
