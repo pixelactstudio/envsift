@@ -68,9 +68,10 @@ describe("ENV helpers", () => {
     expect(formatEnvFile("B='two words'\nA=one", "always").output).toBe(
       'A="one"\nB="two words"'
     )
+    // The comment right above B moves with it.
     expect(
       formatEnvFile("# Service\nB=two\nA=one", "smart", true, true).output
-    ).toBe("# Service\n\nA=one\nB=two")
+    ).toBe("A=one\n\n# Service\nB=two")
     expect(formatEnvFile("# Service\nB=two", "smart", true, false).output).toBe(
       "B=two"
     )
@@ -137,7 +138,7 @@ describe("ENV helpers", () => {
       { key: "LAST", value: "1", line: 3 },
     ])
     expect(formatEnvFile(source, "smart", false).output).toBe(
-      "FLAG=false\nKEY=a\nLAST=1"
+      'FLAG=false # set to "true" to enable\nKEY=a # it\'s here\nLAST=1'
     )
   })
 
@@ -152,6 +153,105 @@ describe("ENV helpers", () => {
       comments: 1,
       output: 'A="x\\n#y"\n# note\nB=1',
     })
+  })
+
+  it("keeps inline comments and export when formatting", () => {
+    const source = "export B='two words' # second\nA=abc#def\nC= # none"
+    expect(formatEnvFile(source, "smart", false).output).toBe(
+      'export B="two words" # second\nA=abc#def\nC= # none'
+    )
+    expect(formatEnvFile(source, "smart", false, false).output).toBe(
+      'export B="two words"\nA=abc\nC='
+    )
+  })
+
+  it("keeps comment blocks with their variables when sorting", () => {
+    const source = "# header\n\n# about B\nB=1\n\n# about A\nA=2\n# end"
+    expect(formatEnvFile(source).output).toBe(
+      "# header\n\n# about A\nA=2\n\n# about B\nB=1\n\n# end"
+    )
+  })
+
+  it("removes secrets that comments carry from examples", () => {
+    const live = ["sk", "live", "a".repeat(24)].join("_")
+    const begin = ["-----BEGIN", "PRIVATE KEY-----"].join(" ")
+    const end = ["-----END", "PRIVATE KEY-----"].join(" ")
+    const source = [
+      "# OLD_DATABASE_URL=postgres://app:hunter22@db/app",
+      `#export OLD_KEY="${live}"`,
+      `# rotated ${live} in June`,
+      "# docs: https://user:pa55word@example.com/setup",
+      `# ${begin}`,
+      "# MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+      `# ${end}`,
+      "# postgres://app:p@ssw0rd@db/app",
+      "# SERVICE_TOKEN: abc123def",
+      "# API_KEY: where to get it",
+      `# ${begin}`,
+      "",
+      "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+      `# ${end}`,
+      "# Set PORT below",
+      "export PORT=3000 # default",
+    ].join("\n")
+    const example = generateExample(source)
+
+    const passwords = ["hunter22", "pa55word", "ssw0rd", "abc123def"]
+    for (const secret of [live, ...passwords, "MIIEvQ"]) {
+      expect(example).not.toContain(secret)
+    }
+    expect(example.split("\n")).toEqual([
+      "# OLD_DATABASE_URL=",
+      "#export OLD_KEY=",
+      "# rotated (removed) in June",
+      "# docs: https://user:@example.com/setup",
+      "# (private key removed)",
+      "# postgres://app:@db/app",
+      "# SERVICE_TOKEN:",
+      "# API_KEY: where to get it",
+      "# (private key removed)",
+      "# Set PORT below",
+      "export PORT=",
+    ])
+  })
+
+  it("merges into File A's layout", () => {
+    const left = [
+      "# Server",
+      "export PORT=3000 # local",
+      "",
+      "# Unused",
+      'NAME="app"',
+      "DUP=1",
+      "DUP=2",
+      "",
+    ].join("\n")
+    const right = "PORT=8080\nDUP=2\n\n# Where the API is\nAPI_URL=http://x\n"
+
+    expect(mergeEnvs(left, right, "right", {}, "left").output).toBe(
+      [
+        "# Server",
+        "export PORT=8080 # local",
+        "",
+        "# Unused",
+        'NAME="app"',
+        "DUP=2",
+        "",
+        "# Where the API is",
+        "API_URL=http://x",
+      ].join("\n")
+    )
+    expect(mergeEnvs(left, right, "left", {}, "left").output).toContain(
+      "export PORT=3000 # local"
+    )
+  })
+
+  it("never glues an old comment onto a new value", () => {
+    const merge = (left: string) =>
+      mergeEnvs(left, "A=new", "right", {}, "left").output
+    // To a shell `abc#old` is all value, so it goes with it.
+    expect(merge("A=abc#old")).toBe("A=new")
+    expect(merge("A= # hint")).toBe("A=new # hint")
   })
 
   it("writes values that dotenv reads back unchanged", () => {

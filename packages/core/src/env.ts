@@ -1,4 +1,5 @@
 import { ENV_KEY_PATTERN, UNQUOTED_ENV_VALUE_PATTERN } from "./constants"
+import { DEFAULT_SECRET_RULES } from "./default-rules"
 
 export type EnvEntry = {
   key: string
@@ -23,9 +24,16 @@ export type EnvFormat = "env" | "json" | "shell" | "docker"
 export type EnvQuoteMode = "smart" | "always" | "never"
 export type MergeWinner = "left" | "right" | "manual"
 export type MergeResolution = "left" | "right"
+/** `left` keeps File A's lines and adds what only File B has. */
+export type MergeLayout = "sorted" | "left"
 export type DockerValueMode = "values" | "references"
 
-type ParsedEntry = EnvEntry & { lastLine: number }
+type ParsedEntry = EnvEntry & {
+  lastLine: number
+  exported: boolean
+  /** What follows the value on its last line: spacing and a comment, or "". */
+  comment: string
+}
 
 const INVALID_LINE = "Expected a KEY=value assignment."
 const WHITESPACE =
@@ -40,7 +48,7 @@ const DUPLICATE_KEY = "Duplicate key; the last value usually wins."
 const EMPTY_VALUE = "This variable has an empty value."
 
 /** `KEY=value` or `KEY: value` up to the value, with an optional `export` in front. */
-const ASSIGNMENT = /^\s*(?:export\s+)?([\w.-]+)(?:\s*=|(:)\s)\s*/
+const ASSIGNMENT = /^\s*(export\s+)?([\w.-]+)(?:\s*=|(:)\s)\s*/
 
 const QUOTES = ['"', "'", "`"]
 
@@ -72,7 +80,13 @@ function readValue(
   text: string,
   start: number,
   end: number
-): { value: string; end: number; hashCuts?: boolean; error?: string } {
+): {
+  value: string
+  end: number
+  comment?: string
+  hashCuts?: boolean
+  error?: string
+} {
   const raw = text.slice(start, end)
   const quote = QUOTES.find((candidate) => raw.startsWith(candidate))
   const decode = (value: string) =>
@@ -83,14 +97,24 @@ function readValue(
   const closing = quote ? closingQuote(text, start) : -1
   if (closing !== -1) {
     const value = decode(text.slice(start + 1, closing))
-    return { value, end: lineEnd(text, closing) }
+    const lastEnd = lineEnd(text, closing)
+    const rest = text.slice(closing + 1, lastEnd).trimEnd()
+    // `encodeEntry` ends a value with a backslash like this; it is not a comment.
+    const comment =
+      value.endsWith("\\") && rest.startsWith(` #${quote}.`)
+        ? rest.slice(4)
+        : rest
+    return { value, end: lastEnd, comment }
   }
 
   const hash = raw.indexOf("#")
   const cut = (hash === -1 ? raw : raw.slice(0, hash)).trimEnd()
   if (!quote) {
     const hashCuts = hash !== -1 && !/\s/.test(text[start + hash - 1])
-    return { value: cut, end, hashCuts }
+    // Without a value, `# note` needs its space back: `A=# note` reads as text elsewhere.
+    const comment =
+      hash === -1 ? "" : (cut ? "" : " ") + raw.slice(cut.length).trimEnd()
+    return { value: cut, end, comment, hashCuts }
   }
 
   // The quotes do not add up. Like dotenv: take the line, without the quotes when the same
@@ -145,7 +169,7 @@ function parseSource(source: string) {
       continue
     }
 
-    const key = match[1]
+    const key = match[2]
     const read = readValue(text, start + match[0].length, firstEnd)
     const lastLine = line + text.slice(start, read.end).split("\n").length - 1
     const count = (counts.get(key) ?? 0) + 1
@@ -156,7 +180,7 @@ function parseSource(source: string) {
     }
     const warnings: Array<[boolean, string]> = [
       [rawLine !== trimmed, WHITESPACE],
-      [match[2] === ":", COLON],
+      [match[3] === ":", COLON],
       [!ENV_KEY_PATTERN.test(key), NOT_PORTABLE],
       [read.hashCuts === true, HASH_CUTS],
       [count > 1, DUPLICATE_KEY],
@@ -166,7 +190,14 @@ function parseSource(source: string) {
       if (applies) issues.push({ severity: "warning", line, key, message })
     }
 
-    entries.push({ key, value: read.value, line, lastLine })
+    entries.push({
+      key,
+      value: read.value,
+      line,
+      lastLine,
+      exported: Boolean(match[1]),
+      comment: read.comment ?? "",
+    })
     start = read.end + 1
     line = lastLine + 1
   }
@@ -310,6 +341,55 @@ function encodeEntry(
   return `${key}=${text}`
 }
 
+/** The line of an entry as the formatter writes it, with `export` and `comment`. */
+function writeEntry(
+  entry: ParsedEntry,
+  quotes: EnvQuoteMode,
+  comment: string
+): string {
+  const assignment =
+    quotes === "never"
+      ? `${entry.key}=${entry.value}`
+      : encodeEntry(entry, quotes === "always")
+  const line = `${entry.exported ? "export " : ""}${assignment}`
+  if (!comment) return line
+  const [read] = parseSource(line + comment).entries
+  // A comment that would change how the value reads goes on its own line.
+  return read?.value === entry.value
+    ? line + comment
+    : `${comment.trim()}\n${line}`
+}
+
+/**
+ * The comment lines right above each assignment, the comments a blank line
+ * separates from one, and those at the end of the file.
+ */
+function commentBlocks(entries: ParsedEntry[], lines: string[]) {
+  const starts = new Map(entries.map((entry) => [entry.line, entry]))
+  const attached = new Map<string, string[]>()
+  const loose: string[] = []
+  let pending: string[] = []
+  let index = 0
+  while (index < lines.length) {
+    const entry = starts.get(index + 1)
+    if (entry) {
+      attached.set(entry.key, [...(attached.get(entry.key) ?? []), ...pending])
+      pending = []
+      index = entry.lastLine
+      continue
+    }
+    const line = lines[index].trimEnd()
+    if (line.trimStart().startsWith("#")) {
+      pending.push(line)
+    } else {
+      loose.push(...pending)
+      pending = []
+    }
+    index += 1
+  }
+  return { attached, loose, trailing: pending }
+}
+
 export function formatEnvFile(
   source: string,
   quotes: EnvQuoteMode = "smart",
@@ -338,9 +418,9 @@ export function formatEnvFile(
   const lines = document.lines.flatMap((text, index) =>
     inValue.has(index + 1) ? [] : [{ text, number: index + 1 }]
   )
-  const comments = lines
-    .map(({ text }) => text)
-    .filter((text) => text.trim().startsWith("#"))
+  const comments =
+    lines.filter(({ text }) => text.trim().startsWith("#")).length +
+    entries.filter(({ comment }) => comment.trim().startsWith("#")).length
 
   const unsafe =
     quotes === "never"
@@ -357,41 +437,46 @@ export function formatEnvFile(
     }
   }
 
-  const formatEntry = (entry: EnvEntry) =>
-    quotes === "never"
-      ? `${entry.key}=${entry.value}`
-      : encodeEntry(entry, quotes === "always")
-  const assignments = entries.map(formatEntry)
-  const output = keepComments
-    ? sort
-      ? [
-          ...comments,
-          ...(comments.length && assignments.length ? [""] : []),
-          ...assignments,
-        ].join("\n")
-      : (() => {
-          const entriesByLine = new Map(
-            entries.map((entry) => [entry.line, entry])
-          )
-          return lines
-            .flatMap(({ text, number }) => {
-              if (!text.trim() || text.trimStart().startsWith("#")) {
-                return [text.trimEnd()]
-              }
-              const entry = entriesByLine.get(number)
-              return entry ? [formatEntry(entry)] : []
-            })
-            .join("\n")
-            .replace(/\n{3,}/g, "\n\n")
-            .trim()
-        })()
-    : assignments.join("\n")
+  const write = (entry: ParsedEntry) =>
+    writeEntry(entry, quotes, keepComments ? entry.comment : "")
+  let output: string
+  if (!keepComments) {
+    output = entries.map(write).join("\n")
+  } else if (sort) {
+    const { attached, loose, trailing } = commentBlocks(
+      document.entries,
+      document.lines
+    )
+    const blocks = entries.flatMap((entry, index) => {
+      const above = attached.get(entry.key) ?? []
+      const gap = above.length && index ? [""] : []
+      return [...gap, ...above, write(entry)]
+    })
+    output = [loose, blocks, trailing]
+      .filter((part) => part.length)
+      .map((part) => part.join("\n"))
+      .join("\n\n")
+  } else {
+    const entriesByLine = new Map(entries.map((entry) => [entry.line, entry]))
+    output = lines
+      .flatMap(({ text, number }) => {
+        if (!text.trim() || text.trimStart().startsWith("#")) {
+          return [text.trimEnd()]
+        }
+        const entry = entriesByLine.get(number)
+        return entry ? [write(entry)] : []
+      })
+      // Dropped duplicates must not leave two blank lines. Values are left alone.
+      .filter((line, index, all) => line || all[index - 1] !== "")
+      .join("\n")
+      .trim()
+  }
 
   return {
     output,
     error: "",
     duplicates: document.duplicateKeys.length,
-    comments: comments.length,
+    comments,
   }
 }
 
@@ -402,45 +487,144 @@ export function formatEnv(entries: Array<Pick<EnvEntry, "key" | "value">>) {
     .join("\n")
 }
 
+/** `# KEY=value`: a commented-out value is as secret as any other. */
+const COMMENTED_ASSIGNMENT =
+  /^(\s*#[#\s-]*(?:export\s+)?[A-Za-z_][\w.-]*\s*=)\s*\S.*$/
+/** `# API_KEY: value`. One word only, so that `# API_KEY: where to get it` stays. */
+const COMMENTED_COLON =
+  /^(\s*#[#\s-]*(?:[A-Z][A-Z0-9]*_[A-Z0-9_]*|PASSWORD|SECRET|TOKEN):)\s+\S+\s*$/
+/** The password in a URL such as `postgres://user:password@host`. */
+const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s/]+@/gi
+const KEY_BLOCK_START = /-----BEGIN [A-Z ]*PRIVATE KEY/
+const KEY_BLOCK_END = /-----END [A-Z ]*PRIVATE KEY/
+
+/** A comment line without the secrets people leave in comments. */
+function scrubComment(line: string) {
+  let text = line
+    .replace(COMMENTED_ASSIGNMENT, "$1")
+    .replace(COMMENTED_COLON, "$1")
+    .replace(URL_PASSWORD, "$1@")
+  for (const { regex } of DEFAULT_SECRET_RULES.rules) {
+    text = text.replace(
+      new RegExp(regex.source, `${regex.flags}g`),
+      "(removed)"
+    )
+  }
+  return text
+}
+
 export function generateExample(source: string, sort = false) {
+  const { entries, lines } = parseSource(source)
+  const assignment = (entry: ParsedEntry) =>
+    `${entry.exported ? "export " : ""}${entry.key}=`
   if (sort) {
-    return uniqueEntries(parseEnv(source).entries)
+    return uniqueEntries(entries)
       .sort((a, b) => a.key.localeCompare(b.key))
-      .map(({ key }) => `${key}=`)
+      .map(assignment)
       .join("\n")
   }
 
-  const { entries, lines } = parseSource(source)
   const entriesByLine = new Map(entries.map((entry) => [entry.line, entry]))
   const seen = new Set<string>()
   const output: string[] = []
+  let inKeyBlock = false
   let index = 0
   while (index < lines.length) {
     const line = lines[index]
     const entry = entriesByLine.get(index + 1)
+    if (entry) {
+      inKeyBlock = false
+      output.push(
+        seen.has(entry.key)
+          ? `# Duplicate ${entry.key} omitted`
+          : assignment(entry)
+      )
+      seen.add(entry.key)
+      index = entry.lastLine
+      continue
+    }
+    index += 1
+    const comment = line.trim().startsWith("#")
+    // Armored keys have a blank line that editors often leave uncommented.
+    if (inKeyBlock && (comment || !line.trim())) {
+      inKeyBlock = !KEY_BLOCK_END.test(line)
+      continue
+    }
+    inKeyBlock = false
+    if (comment && KEY_BLOCK_START.test(line)) {
+      output.push("# (private key removed)")
+      inKeyBlock = !KEY_BLOCK_END.test(line)
+    } else if (comment) {
+      output.push(scrubComment(line))
+    } else {
+      output.push(line.trim() ? `# Invalid line ${index} omitted` : line)
+    }
+  }
+  return output.join("\n")
+}
+
+/**
+ * File A's lines, with the chosen values and without repeated assignments, then what
+ * only File B has, with its comments. Lines whose value stays are not touched.
+ */
+function mergeIntoLeft(
+  left: ReturnType<typeof parseSource>,
+  right: ReturnType<typeof parseSource>,
+  merged: Map<string, EnvEntry>
+) {
+  const starts = new Map(left.entries.map((entry) => [entry.line, entry]))
+  const last = new Map(
+    uniqueEntries(left.entries).map((entry) => [entry.key, entry])
+  )
+  const output: string[] = []
+  let index = 0
+  while (index < left.lines.length) {
+    const entry = starts.get(index + 1)
     if (!entry) {
-      const kept = !line.trim() || line.trim().startsWith("#")
-      output.push(kept ? line : `# Invalid line ${index + 1} omitted`)
+      output.push(left.lines[index])
       index += 1
       continue
     }
-    output.push(
-      seen.has(entry.key) ? `# Duplicate ${entry.key} omitted` : `${entry.key}=`
-    )
-    seen.add(entry.key)
+    if (last.get(entry.key) === entry) {
+      const value = merged.get(entry.key)!.value
+      output.push(
+        ...(value === entry.value
+          ? left.lines.slice(index, entry.lastLine)
+          : // `abc#old` is all value to a shell: a glued comment goes with the old one.
+            [
+              writeEntry(
+                { ...entry, value },
+                "smart",
+                /^\s/.test(entry.comment) ? entry.comment : ""
+              ),
+            ])
+      )
+    }
     index = entry.lastLine
   }
-  return output.join("\n")
+
+  const { attached } = commentBlocks(right.entries, right.lines)
+  const added = uniqueEntries(right.entries)
+    .filter((entry) => !last.has(entry.key))
+    .flatMap((entry) => [
+      ...(attached.get(entry.key) ?? []),
+      ...right.lines.slice(entry.line - 1, entry.lastLine),
+    ])
+  const kept = output.join("\n").trimEnd()
+  return [kept, ...(added.length ? [added.join("\n")] : [])]
+    .filter(Boolean)
+    .join("\n\n")
 }
 
 export function mergeEnvs(
   left: string,
   right: string,
   winner: MergeWinner = "right",
-  resolutions: Partial<Record<string, MergeResolution>> = {}
+  resolutions: Partial<Record<string, MergeResolution>> = {},
+  layout: MergeLayout = "sorted"
 ) {
-  const leftDocument = parseEnv(left)
-  const rightDocument = parseEnv(right)
+  const leftDocument = parseSource(left)
+  const rightDocument = parseSource(right)
   const leftError = leftDocument.issues.find(
     ({ severity }) => severity === "error"
   )
@@ -493,8 +677,16 @@ export function mergeEnvs(
     merged.set(key, choice === "left" ? leftEntry : rightEntry)
   })
 
+  let output = ""
+  if (!unresolved) {
+    output =
+      layout === "left"
+        ? mergeIntoLeft(leftDocument, rightDocument, merged)
+        : formatEnv([...merged.values()])
+  }
+
   return {
-    output: unresolved ? "" : formatEnv([...merged.values()]),
+    output,
     conflicts: conflictEntries.length,
     conflictEntries,
     unresolved,
