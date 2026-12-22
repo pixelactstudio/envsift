@@ -1,7 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { TerminalIcon } from "lucide-react"
 
+import { AppScreen } from "@/components/app-screen"
 import { InstallRow } from "@/components/install-row"
+import { APP_SCREENS } from "@/data/app-screens"
 import {
   CLI_GROUPS,
   commandAnchor,
@@ -25,12 +27,16 @@ export const Route = createFileRoute("/cli")({
 })
 
 const APP_KEYS = [
-  { key: "1 2 3", does: "Home, Variables, Agents" },
+  { key: "1 to 5", does: "Home, Variables, Agents, Trace, Leaks" },
   { key: "↵", does: "open or fix what is selected" },
-  { key: "/", does: "search the names" },
-  { key: ":", does: "find a command, an app or a variable" },
+  { key: "/", does: "search" },
+  { key: ":", does: "do or find anything" },
+  { key: "a", does: "look at one app" },
   { key: "r", does: "show a value for eight seconds" },
   { key: "y t n", does: "answer an agent: once, for 15 minutes, no" },
+  { key: "p", does: "pause every agent" },
+  { key: "s", does: "on Trace, stop the command" },
+  { key: "d", does: "on Leaks, where to rotate a secret" },
   { key: "?", does: "every key" },
   { key: "q", does: "quit" },
 ]
@@ -107,8 +113,9 @@ function CliPage() {
           <p className="mt-3 text-sm/relaxed text-muted-foreground">
             Run <code className="text-foreground">envsift</code> with no
             command, or <code className="text-foreground">envsift ui</code>, in
-            your project. It shows what needs attention, every variable and what
-            AI agents run. Only a person can open it.
+            your project. It shows what needs attention, every variable, what AI
+            agents run, which packages read your secrets and where secrets lie
+            around. Only a person can open it.
           </p>
           <dl className="mt-3 grid gap-2 text-sm/relaxed sm:grid-cols-2">
             {APP_KEYS.map((item) => (
@@ -118,6 +125,16 @@ function CliPage() {
               </div>
             ))}
           </dl>
+          <div className="mt-6 grid gap-6 lg:grid-cols-2">
+            {APP_SCREENS.map((screen) => (
+              <figure key={screen.name} className="min-w-0">
+                <AppScreen name={screen.name} alt={screen.alt} />
+                <figcaption className="mt-2 text-xs text-muted-foreground">
+                  {screen.caption}
+                </figcaption>
+              </figure>
+            ))}
+          </div>
         </section>
 
         <section id="telemetry" className="scroll-mt-20">
