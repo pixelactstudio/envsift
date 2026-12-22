@@ -81,7 +81,11 @@ fn a_backup_brings_the_key_to_another_machine() {
     assert!(text.starts_with("-----BEGIN AGE ENCRYPTED FILE-----"));
     assert!(!text.contains("AGE-SECRET-KEY"));
     let again = with_passphrase(old.path(), &["backup", file], passphrase);
-    assert_eq!(again.status.code(), Some(2), "a backup is never overwritten");
+    assert_eq!(
+        again.status.code(),
+        Some(2),
+        "a backup is never overwritten"
+    );
 
     let wrong = with_passphrase(new.path(), &["restore", file], "another passphrase");
     assert_eq!(wrong.status.code(), Some(3));

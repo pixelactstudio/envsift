@@ -321,7 +321,10 @@ mod tests {
         let key = |start: &str| format!("{start}{}", "0123456789abcdef".repeat(2));
         let doubt = |name: &str, value: &str| doubt(name, value).unwrap_or_default();
         let publishable = doubt("STRIPE_SECRET_KEY", &key("pk_test_"));
-        assert!(publishable.contains("test publishable key"), "{publishable}");
+        assert!(
+            publishable.contains("test publishable key"),
+            "{publishable}"
+        );
         assert!(doubt("STRIPE_SECRET_KEY", &key("sk_live_")).contains("live data"));
         assert_eq!(doubt("STRIPE_SECRET_KEY", &key("sk_test_")), "");
         assert!(doubt("ANTHROPIC_API_KEY", "abc").contains("sk-ant-"));

@@ -439,8 +439,10 @@ fn check(ctx: &Context, user: Option<&str>) -> CommandResult {
     if is_me && !report.keys.iter().any(|key| key.on_this_machine) {
         ctx.output
             .warn("Nothing on this machine opens what people send you.");
-        ctx.output
-            .next_step("envsift key restore <file>", "brings your key from a backup");
+        ctx.output.next_step(
+            "envsift key restore <file>",
+            "brings your key from a backup",
+        );
         ctx.output
             .next_step("envsift key publish", "publishes the key of this machine");
     }
@@ -501,8 +503,9 @@ fn new_passphrase(ctx: &Context) -> Result<Zeroizing<String>, CliError> {
     };
     if passphrase.chars().count() < MIN_PASSPHRASE {
         let message = format!("the passphrase needs at least {MIN_PASSPHRASE} characters");
-        return Err(CliError::Usage(message)
-            .why("whoever finds the file can try as many as they like"));
+        return Err(
+            CliError::Usage(message).why("whoever finds the file can try as many as they like")
+        );
     }
     Ok(passphrase)
 }

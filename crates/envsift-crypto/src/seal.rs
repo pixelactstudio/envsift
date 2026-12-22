@@ -87,8 +87,7 @@ pub fn decrypt(identities: &Identities, ciphertext: &[u8]) -> Result<Zeroizing<V
 pub fn encrypt_with_passphrase(passphrase: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
     let failed = |error: std::io::Error| Error::Encrypt(error.to_string());
     let encryptor = age::Encryptor::with_user_passphrase(SecretString::from(passphrase.to_owned()));
-    let armored =
-        ArmoredWriter::wrap_output(Vec::new(), Format::AsciiArmor).map_err(failed)?;
+    let armored = ArmoredWriter::wrap_output(Vec::new(), Format::AsciiArmor).map_err(failed)?;
     let mut writer = encryptor.wrap_output(armored).map_err(failed)?;
     writer.write_all(plaintext).map_err(failed)?;
     writer

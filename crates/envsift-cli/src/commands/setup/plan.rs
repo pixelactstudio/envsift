@@ -893,12 +893,24 @@ mod tests {
             let schema = schema::parse(&format!("# {comment}\n{name}=\n"));
             random_for(&schema.items[0])
         };
-        assert_eq!(spec("Must be 32 characters long", "ENCRYPTION_KEY"), Generate::Hex(16));
-        assert_eq!(spec("A 64-character key", "ENCRYPTION_KEY"), Generate::Hex(32));
-        assert_eq!(spec("At least 32 characters", "JWT_SECRET"), Generate::Base64(32));
+        assert_eq!(
+            spec("Must be 32 characters long", "ENCRYPTION_KEY"),
+            Generate::Hex(16)
+        );
+        assert_eq!(
+            spec("A 64-character key", "ENCRYPTION_KEY"),
+            Generate::Hex(32)
+        );
+        assert_eq!(
+            spec("At least 32 characters", "JWT_SECRET"),
+            Generate::Base64(32)
+        );
         assert_eq!(spec("Minimum of 96 chars", "JWT_SECRET"), Generate::Hex(48));
         assert_eq!(spec("min 10 characters", "APP_TOKEN"), Generate::Hex(32));
-        assert_eq!(spec("openssl rand -base64 24, 40 characters", "A"), Generate::Base64(24));
+        assert_eq!(
+            spec("openssl rand -base64 24, 40 characters", "A"),
+            Generate::Base64(24)
+        );
         assert_eq!(spec("Signs cookies", "APP_TOKEN"), Generate::Hex(32));
     }
 
