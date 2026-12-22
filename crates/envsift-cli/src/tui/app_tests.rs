@@ -505,10 +505,123 @@ fn draws_at_every_size_and_with_every_theme() {
 }
 
 #[test]
+fn draws_only_ascii_where_nothing_else_arrives() {
+    let look = Look::new(Theme::plain());
+    let look = look.for_locale(&|name| (name == "LANG").then(|| "C".to_owned()));
+    every_picture(&shop(), Theme::plain(), &mut |name, driver| {
+        driver.app.look = look;
+        let screen = driver.screen();
+        assert!(screen.is_ascii(), "{name}: {screen}");
+    });
+}
+
+#[test]
+fn an_empty_folder_says_what_to_do_next() {
+    let (_dir, project) = read_files(&[("notes.txt", "hello\n")]);
+    let mut driver = Driver::with(&Arc::new(project), Theme::plain());
+    let home = driver.screen();
+    assert!(home.contains("press 5 to look for"), "{home}");
+    assert!(!home.contains("↵ fix"), "{home}");
+    driver.keys("2");
+    let variables = driver.screen();
+    assert!(variables.contains("there is no env file"), "{variables}");
+    assert!(!variables.contains("e edit"), "{variables}");
+    driver.keys("a");
+    assert!(driver.app.overlay.is_none());
+    assert!(driver.screen().contains("There is only one app here"));
+}
+
+#[test]
+fn a_filter_without_a_match_says_how_to_go_on() {
+    let mut driver = driver();
+    let mut project = Project::clone(&shop());
+    for variable in &mut project.variables {
+        variable.needed_by = None;
+    }
+    driver.receive(Msg::Project(Arc::new(project)));
+    driver.keys("2f");
+    let screen = driver.screen();
+    assert!(screen.contains("Press esc to see the others"), "{screen}");
+    driver.press(KeyCode::Esc);
+    assert!(driver.screen().contains("DATABASE_URL"));
+}
+
+#[test]
+fn a_hint_goes_with_the_next_key_and_news_stay() {
+    let mut driver = driver();
+    driver.keys("2/session");
+    driver.press(KeyCode::Enter);
+    driver.keys("r");
+    assert!(driver.screen().contains("It has no value to show"));
+    driver.press(KeyCode::Down);
+    assert!(!driver.screen().contains("It has no value to show"));
+    driver.receive(Msg::Done(Ok(("Saved".to_owned(), false))));
+    driver.press(KeyCode::Down);
+    assert!(driver.screen().contains("✓ Saved"));
+}
+
+#[test]
+fn a_long_message_is_shown_completely() {
+    let mut driver = driver();
+    let error = CliError::failed("editor", "could not open `vi`")
+        .why("there is no such program on this machine")
+        .next_step("set `EDITOR` to the editor you use, and start envsift again afterwards");
+    driver.receive(Msg::Done(Err(error)));
+    let screen = driver.screen();
+    for shown in ["could not open", "no such program", "afterwards"] {
+        assert!(screen.contains(shown), "{shown}: {screen}");
+    }
+    driver.press(KeyCode::Down);
+    assert!(!driver.screen().contains("could not open"));
+}
+
+#[test]
+fn offers_a_random_value_only_where_it_can_work() {
+    let mut driver = driver();
+    driver.keys("2/strkey");
+    driver.press(KeyCode::Enter);
+    assert_eq!(driver.keys("g"), None);
+    assert!(driver.app.overlay.is_none());
+    assert!(driver.screen().contains("d opens the page to get one"));
+    driver.keys("e");
+    assert_eq!(driver.control('g'), None);
+}
+
+#[test]
+fn a_random_value_is_hidden_whatever_its_name() {
+    let mut driver = driver();
+    driver.keys("2/old_flag");
+    driver.press(KeyCode::Enter);
+    assert!(matches!(driver.keys("g"), Some(Effect::Propose { .. })));
+    driver.receive(Msg::Proposed {
+        name: "OLD_FLAG".to_owned(),
+        value: Zeroizing::new("0123456789abcdef".to_owned()),
+    });
+    let screen = driver.screen();
+    assert!(!screen.contains("0123456789"), "{screen}");
+    driver.control('r');
+    assert!(driver.screen().contains("0123456789abcdef"));
+}
+
+#[test]
+fn says_when_a_command_printed_nothing() {
+    let mut driver = driver();
+    driver.keys("4");
+    driver.press(KeyCode::Enter);
+    driver.keys("true");
+    driver.press(KeyCode::Enter);
+    assert!(driver.screen().contains("Nothing printed yet"));
+    driver.receive(Msg::Trace(trace::News::Ended(Ok(traced()))));
+    assert!(driver.screen().contains("It printed nothing"));
+}
+
+#[test]
 fn opens_before_anything_was_read() {
     let mut driver = Driver::opened(Theme::plain());
     let screen = driver.screen();
     assert!(screen.contains("Reading the code"), "{screen}");
+    assert!(!screen.contains("0 env files"), "{screen}");
+    assert!(!screen.contains("0 set"), "{screen}");
     assert!(driver.app.is_moving());
     // Keys work already.
     driver.keys("2");

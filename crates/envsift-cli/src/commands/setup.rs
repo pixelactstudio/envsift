@@ -30,7 +30,7 @@ use serde_json::json;
 use self::apps::{Job, Picked};
 use self::ask::Terminal;
 pub use self::files::{AppFiles, Place, in_git};
-pub(crate) use self::plan::random_value;
+pub(crate) use self::plan::{can_be_random, random_value};
 use self::plan::{Entry, Plan, State};
 use self::print::SetupReport;
 use self::session::Session;
