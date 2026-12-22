@@ -687,6 +687,10 @@ your hooks. `uninstall` removes only what envsift installed.
   not. Commit the file. `envsift:allow` on a line works too, also in env files. `git commit
   --no-verify` skips the check once. An AI agent cannot run `guard allow`, and when its commit is
   blocked it is told to ask the person instead.
+- `guard allow` is for values that are not secrets: `.guard-allow` is committed and its salt is
+  public, so a weak value in it can be guessed. Change a real secret instead of allowing it.
+- Guard is a safety net, not a barrier against AI agents: one can still use `git commit
+  --no-verify` or edit `.guard-allow` by hand.
 - `post-merge` and `post-checkout` print variables that `.env.example` or the team files gained
   and your local `.env` lacks.
 

@@ -244,6 +244,24 @@ fn pre_commit_blocks_a_value_pasted_from_a_local_env_file() {
     assert!(!stderr.contains(&password));
 }
 
+/// A provider key in a test only warns, unless it is the real one from an env file.
+#[test]
+fn pre_commit_blocks_a_local_key_copied_into_a_test() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let key = stripe_live();
+    let env = format!("STRIPE_SECRET_KEY={key}\n");
+    let code = format!("const key = \"{key}\";\n");
+    write(&repo.join(".gitignore"), ".env\n");
+    write(&repo.join(".env"), &env);
+    write(&repo.join("test").join("pay.ts"), &code);
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains("test/pay.ts:1:"), "{stderr}");
+    assert!(stderr.contains("copy of STRIPE_SECRET_KEY in .env"), "{stderr}");
+    assert!(!stderr.contains(&key), "{stderr}");
+}
+
 #[test]
 fn pre_commit_warns_about_what_it_is_not_sure_of() {
     let sandbox = Sandbox::new();
