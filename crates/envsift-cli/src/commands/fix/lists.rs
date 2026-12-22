@@ -140,16 +140,25 @@ impl<'a> Json<'a> {
                 self.at += end + 2;
             }
             '[' | '{' => {
-                self.at += 1;
+                // Counted, because a call for each level could use up the stack.
+                let mut depth = 0_usize;
                 loop {
-                    self.skip_space();
                     match self.rest().chars().next()? {
-                        ']' | '}' => break,
-                        ',' | ':' => self.at += 1,
-                        _ => self.skip_value()?,
+                        '[' | '{' => depth += 1,
+                        ']' | '}' => depth -= 1,
+                        ',' | ':' => {}
+                        _ => {
+                            self.skip_value()?;
+                            self.skip_space();
+                            continue;
+                        }
                     }
+                    self.at += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    self.skip_space();
                 }
-                self.at += 1;
             }
             _ => {
                 let is_end = |c: char| c.is_whitespace() || ",:]}/".contains(c);
@@ -231,6 +240,17 @@ mod tests {
         assert_eq!(length(text, &place), Some(0));
         let added = add(text, &place, &names(&["B", "A"])).unwrap();
         assert_eq!(added, text.replace("[ ]", r#"["A", "B"]"#));
+    }
+
+    #[test]
+    fn reads_past_very_deep_values() {
+        let deep = 200_000;
+        let (open, close) = ("[".repeat(deep), "]".repeat(deep));
+        let text = format!(r#"{{ "a": {open}{close}, "globalEnv": ["A"] }}"#);
+        assert_eq!(length(&text, &["globalEnv"]), Some(1));
+        assert_eq!(length(&open, &["globalEnv"]), None);
+        let unclosed = format!(r#"{{ "a": {open}"#);
+        assert_eq!(length(&unclosed, &["globalEnv"]), None);
     }
 
     #[test]

@@ -292,11 +292,13 @@ you saw the plan, nothing is written.
 AI agents can run `envsift fix --yes`: it only adds names. Everything else is refused for them, and
 without a terminal it is left for later.
 
-Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written.
+A file that a link leads out of the repository is never changed.
+
+Exit codes: 0, 1 when a change could not be made (the others still are), 2 for a bad project root.
 
 `--json`: `{"root", "fixes": [{"kind", "title", "file", "names", "isSafe", "warning"?, "command"?,
-"changedFile", "changes": [{"line", "before"?, "after"?}], "done"}]}`. Without `--yes` nothing is
-changed.
+"changedFile", "changes": [{"line", "before"?, "after"?}], "done", "error"?: {"kind", "message",
+"why", "next"}}]}`. Without `--yes` nothing is changed.
 
 ```sh
 envsift fix --only example,turbo --yes

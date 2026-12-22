@@ -50,6 +50,23 @@ pub fn is_inside(root: &Path, path: &Path) -> bool {
     })
 }
 
+/// Whether writing to `path` changes a file of the project in `root`. A repository can have links
+/// that lead to other files of the person who cloned it, or into the folder of git.
+pub fn is_in_project(root: &Path, path: &Path) -> bool {
+    let target = follow_links(path);
+    let (Ok(root), Ok(folder), Some(name)) = (
+        root.canonicalize(),
+        folder_of(&target).canonicalize(),
+        target.file_name(),
+    ) else {
+        return false;
+    };
+    let is_git = |part: Component<'_>| part.as_os_str().eq_ignore_ascii_case(".git");
+    let target = folder.join(name);
+    let inside = target.strip_prefix(root);
+    inside.is_ok_and(|inside| !inside.components().any(is_git))
+}
+
 /// A path as people see it: relative to the folder the command runs in.
 pub fn shown(path: &Path) -> String {
     let path = path.strip_prefix(".").unwrap_or(path);
@@ -83,10 +100,7 @@ fn replace(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         return OpenOptions::new().write(true).open(path)?.write_all(bytes);
     }
     let target = follow_links(path);
-    let folder = target
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let folder = folder_of(&target);
     fs::create_dir_all(folder)?;
     match rename_over(&target, folder, existing.as_ref(), bytes, private) {
         Err(error) if existing.is_some() && forbids_renaming(&error) => {
@@ -106,6 +120,13 @@ fn follow_links(path: &Path) -> PathBuf {
         target = target.parent().unwrap_or(Path::new("")).join(link);
     }
     target
+}
+
+/// The folder a file is in, `.` for a bare name.
+fn folder_of(file: &Path) -> &Path {
+    let folder = file.parent();
+    let folder = folder.filter(|folder| !folder.as_os_str().is_empty());
+    folder.unwrap_or(Path::new("."))
 }
 
 /// Writes a new file next to `target` and moves it over `target`. Its name starts with the name
@@ -326,6 +347,35 @@ mod tests {
         write_private(&app.join(".env"), b"AGAIN=1\n").unwrap();
         assert!(app.join(".env").is_symlink());
         assert_eq!(read(&shared), "AGAIN=1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn knows_which_links_lead_out_of_the_project() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir(dir.path().join("home")).unwrap();
+        fs::write(dir.path().join("home/notes"), "").unwrap();
+        for (name, target) in [
+            ("own", "shared.env"),
+            ("out", "../home/notes"),
+            ("absent", "../home/new"),
+            ("twice", "out"),
+            ("hook", ".git/config"),
+            ("folder", "../home"),
+        ] {
+            symlink(target, root.join(name)).unwrap();
+        }
+        for name in ["new", ".gitignore", "own"] {
+            assert!(is_in_project(&root, &root.join(name)), "{name}");
+        }
+        let outside = ["out", "absent", "twice", "hook", "folder/new", "missing/new"];
+        for name in outside {
+            assert!(!is_in_project(&root, &root.join(name)), "{name}");
+        }
     }
 
     #[cfg(unix)]

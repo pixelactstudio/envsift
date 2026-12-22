@@ -29,9 +29,9 @@ use super::scan::matches;
 use super::setup::EXAMPLE_FILE;
 use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
-use crate::error::{CliError, ExitStatus};
+use crate::error::{Advice, CliError, ExitStatus};
 use crate::ops::git::Git;
-use crate::share::files::{read_optional, write_private, write_public};
+use crate::share::files::{is_in_project, read_optional, write_private, write_public};
 use crate::share::gitignore::{git_ignores, is_tracked};
 use crate::ui::{Callout, Page, Tone, plural, prompt};
 
@@ -169,9 +169,19 @@ impl Fix {
     }
 
     /// Adds the change to the file. `None` when the file has nothing to change, or when the
-    /// change does not fit it.
+    /// change does not fit it. A file outside of the repository is not read.
     fn with(mut self, root: &Path, edit: Edit) -> Result<Option<Self>, CliError> {
-        let text = read_optional(&root.join(&self.changed_file))?;
+        let path = root.join(&self.changed_file);
+        if !is_in_project(root, &path) {
+            let file = &self.changed_file;
+            self.warning = Some(format!(
+                "A link leads from {file} to a file that is not part of the repository, so \
+                 EnvSift does not change it."
+            ));
+            self.edit = Some(edit);
+            return Ok(Some(self));
+        }
+        let text = read_optional(&path)?;
         let diff = edit.diff(&text.unwrap_or_default());
         let Some(diff) = diff.filter(|diff| !diff.changes.is_empty()) else {
             return Ok(None);
@@ -192,19 +202,28 @@ pub fn run(ctx: &Context, args: &FixArgs) -> CommandResult {
     };
     let fixes = plan(&project, &filter)?;
     let root = &project.inventory.workspace.root;
+    // One change that fails does not hide that others were made.
+    let mut status = ExitStatus::Success;
     if ctx.output.is_json() {
         let mut list = Vec::new();
         for fix in &fixes {
-            let is_done = args.yes && fix.is_safe;
-            if is_done {
-                apply(root, fix)?;
-            }
+            let result = (args.yes && fix.is_safe).then(|| apply(root, fix));
             let mut value = serde_json::to_value(fix)?;
-            value["done"] = json!(is_done);
+            value["done"] = json!(matches!(result, Some(Ok(()))));
+            if let Some(Err(error)) = result {
+                let Advice { why, next, .. } = error.advice();
+                value["error"] = json!({
+                    "kind": error.kind(),
+                    "message": error.message(),
+                    "why": why,
+                    "next": next,
+                });
+                status = ExitStatus::Findings;
+            }
             list.push(value);
         }
         ctx.output.json(&json!({ "root": root, "fixes": list }))?;
-        return Ok(ExitStatus::Success);
+        return Ok(status);
     }
     if fixes.is_empty() {
         let mut page = Page::new();
@@ -225,15 +244,20 @@ pub fn run(ctx: &Context, args: &FixArgs) -> CommandResult {
         } else {
             false
         };
-        if is_wanted {
-            apply(root, fix)?;
-            ctx.output.success(&format!("Done: {}", fix.title));
-        } else {
+        if !is_wanted {
             left.push(fix);
+            continue;
+        }
+        match apply(root, fix) {
+            Ok(()) => ctx.output.success(&format!("Done: {}", fix.title)),
+            Err(error) => {
+                ctx.output.failure(&error);
+                status = ExitStatus::Findings;
+            }
         }
     }
     say_what_is_left(ctx, args, &left, can_ask);
-    Ok(ExitStatus::Success)
+    Ok(status)
 }
 
 /// The next step for changes that were not made.
@@ -282,8 +306,8 @@ pub fn plan(project: &Project, filter: &Filter) -> Result<Vec<Fix>, CliError> {
     Ok(fixes)
 }
 
-/// Makes one change. Refuses when the lines are not what the plan saw, and refuses agents
-/// everything that is not safe.
+/// Makes one change. Refuses when the lines are not what the plan saw or when the file is not in
+/// the repository, and refuses agents everything that is not safe.
 pub fn apply(root: &Path, fix: &Fix) -> Result<(), CliError> {
     if !fix.is_safe {
         refuse_agents(match fix.kind {
@@ -295,9 +319,13 @@ pub fn apply(root: &Path, fix: &Fix) -> Result<(), CliError> {
     if fix.kind == FixKind::Git && !is_tracked(root, &fix.file) {
         return Err(outdated(&fix.file));
     }
+    let path = root.join(&fix.changed_file);
     let mut changed = None;
     if let Some(edit) = &fix.edit {
-        let text = read_optional(&root.join(&fix.changed_file))?.unwrap_or_default();
+        if !is_in_project(root, &path) {
+            return Err(outside(&fix.changed_file));
+        }
+        let text = read_optional(&path)?.unwrap_or_default();
         let seen = edit.diff(&text).map(|diff| diff.seen);
         changed = edit.apply(&text).filter(|_| seen == fix.seen);
         if changed.is_none() {
@@ -313,7 +341,6 @@ pub fn apply(root: &Path, fix: &Fix) -> Result<(), CliError> {
     let Some(text) = changed else {
         return Ok(());
     };
-    let path = root.join(&fix.changed_file);
     if fix.is_private {
         write_private(&path, text.as_bytes())
     } else {
@@ -325,6 +352,12 @@ fn outdated(file: &str) -> CliError {
     CliError::failed("changed", format!("{file} has changed since the plan"))
         .why("the lines to change are not the same, so nothing was written")
         .next_step("run `envsift fix` again to see the change as it is now")
+}
+
+fn outside(file: &str) -> CliError {
+    CliError::failed("outside", format!("{file} is not part of the repository"))
+        .why("a link leads to a file somewhere else, so nothing was written")
+        .next_step("put a real file in its place, or change the other file yourself")
 }
 
 /// Turns findings into changes.
@@ -373,7 +406,7 @@ impl Planner<'_> {
             };
             if git_ignores(self.root(), &file) == Some(true) && !is_tracked(self.root(), &file) {
                 let name = file.rsplit('/').next().unwrap_or(&file);
-                fix.warning = Some(format!(
+                fix.warning.get_or_insert(format!(
                     "Git ignores {file}, so nobody else gets it. Add `!{name}` to .gitignore."
                 ));
             }
@@ -471,7 +504,7 @@ impl Planner<'_> {
             let quoted = quote_name(file);
             let option = quoted.as_ref().map(|file| format!(" --file {file}"));
             fix.command = quoted.map(|file| format!("git rm --cached -- {file}"));
-            fix.warning = Some(format!(
+            fix.warning.get_or_insert(format!(
                 "Other people lose their copy when they pull this. The secrets stay in the \
                  history, so replace them: `envsift panic{}` helps.",
                 option.unwrap_or_default()

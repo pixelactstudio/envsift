@@ -251,6 +251,70 @@ fn leaves_a_file_alone_that_changed_since_the_plan() {
     assert_eq!(project.read("apps/web/.env"), expected);
 }
 
+/// Moves a file out of the project and leaves a link to it. Returns where it is now.
+#[cfg(unix)]
+fn link_out(project: &Project, file: &str) -> PathBuf {
+    let path = project.root.join(file);
+    let outside = project.outside(&file.replace('/', "-"));
+    fs::rename(&path, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &path).unwrap();
+    outside
+}
+
+/// The fixes of `fix --yes --json` when some of them fail.
+#[cfg(unix)]
+fn made_with_errors(project: &Project) -> Vec<Value> {
+    let text = stdout(project.envsift().args(["fix", "--yes", "--json"]), 1);
+    let mut output: Value = serde_json::from_str(&text).unwrap();
+    let fixes = output["fixes"].as_array_mut().unwrap();
+    fixes.retain(|fix| fix["isSafe"] == true);
+    std::mem::take(fixes)
+}
+
+#[cfg(unix)]
+#[test]
+fn never_writes_through_a_link_out_of_the_repository() {
+    let (project, _) = broken();
+    let files = ["apps/web/.env.example", ".gitignore", "turbo.json"];
+    let files = files.map(|file| link_out(&project, file));
+    let read = |file: &PathBuf| fs::read_to_string(file).unwrap();
+    let before = files.each_ref().map(read);
+    let fixes = made_with_errors(&project);
+    assert_eq!(fixes.len(), 3, "{fixes:?}");
+    for fix in &fixes {
+        assert_eq!(fix["done"], false, "{fix}");
+        assert_eq!(fix["error"]["kind"], "outside", "{fix}");
+        assert_eq!(fix["changes"], serde_json::json!([]), "{fix}");
+    }
+    assert_eq!(files.each_ref().map(read), before);
+
+    // The link can also name a file that does not exist yet.
+    fs::remove_file(&files[0]).unwrap();
+    made_with_errors(&project);
+    assert!(!files[0].exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_that_fails_does_not_hide_the_others() {
+    let (project, _) = broken();
+    link_out(&project, ".gitignore");
+    let fixes = made_with_errors(&project);
+    let made: Vec<(&Value, &Value)> = fixes.iter().map(|it| (&it["kind"], &it["done"])).collect();
+    let made = serde_json::to_string(&made).unwrap();
+    let expected = r#"[["example",true],["gitignore",false],["turbo",true]]"#;
+    assert_eq!(made, expected);
+    let message = ".gitignore is not part of the repository";
+    assert_eq!(fixes[1]["error"]["message"], message);
+    assert_eq!(fixes[0].get("error"), None);
+    assert!(project.read("turbo.json").contains("STRIPE_SECRET_KEY"));
+
+    let output = project.envsift().args(["fix", "--yes"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.contains(message), "{text}");
+}
+
 #[test]
 fn makes_the_first_example_file() {
     let project = Project::empty();
