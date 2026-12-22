@@ -15,6 +15,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use envsift_core::envfiles::{self, environment_of, is_env_file_name};
@@ -969,7 +970,7 @@ enum Looked {
 }
 
 /// Checks every file git tracks or would add, in `below` or in the whole repository, several at a
-/// time. `progress` gets the number of files looked at so far and in total.
+/// time. `progress` gets the number of files that are done, which only goes up, and of all files.
 pub fn check_tree(
     git: &Git,
     below: Option<&str>,
@@ -989,6 +990,8 @@ pub fn check_tree(
         ..Checked::default()
     };
     let next = AtomicUsize::new(0);
+    // Locked while it is told, so that no thread tells an older number after a newer one.
+    let done = Mutex::new(0);
     let work = || {
         let mut looked = Vec::new();
         loop {
@@ -997,7 +1000,9 @@ pub fn check_tree(
                 return looked;
             };
             looked.extend(look_at(git.dir(), path, &searcher).map(|found| (at, found)));
-            progress(at + 1, paths.len());
+            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+            *done += 1;
+            progress(*done, paths.len());
         }
     };
     let workers = thread::available_parallelism().map_or(4, NonZeroUsize::get);
@@ -1149,6 +1154,24 @@ mod tests {
     /// Made up, and nothing a provider rule knows.
     fn random() -> String {
         ["q7Rk2mXw", "9PzL4vNs", "T6hYb3Jd"].concat()
+    }
+
+    #[test]
+    fn counts_the_files_that_are_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(dir.path());
+        git.bytes(&["init", "-q"]).unwrap();
+        for at in 0..200 {
+            // The first ones take longer than those after them.
+            let text = "nothing to see\n".repeat(if at < 8 { 20_000 } else { 1 });
+            fs::write(dir.path().join(format!("{at:03}.txt")), text).unwrap();
+        }
+        let told = Mutex::new(Vec::new());
+        let progress = |done: usize, total: usize| told.lock().unwrap().push((done, total));
+        let checked = check_tree(&git, None, &progress).unwrap();
+        assert_eq!(checked.files_checked, 200);
+        let expected: Vec<(usize, usize)> = (1..=200).map(|done| (done, 200)).collect();
+        assert_eq!(told.into_inner().unwrap(), expected);
     }
 
     #[test]

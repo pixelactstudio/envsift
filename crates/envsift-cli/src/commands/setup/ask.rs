@@ -36,9 +36,6 @@ const GROUP_ROWS: usize = 12;
 /// Longest list of names next to a group, in characters.
 const MAX_GROUP_NAMES: usize = 48;
 
-/// Fewest characters worth showing of that list.
-const MIN_GROUP_NAMES: usize = 12;
-
 /// Columns that `inquire` puts in front of an option, and the last one, which stays free.
 const OPTION_MARKS: usize = 6;
 
@@ -321,7 +318,8 @@ fn clean<'a>(name: &str, input: &'a str) -> &'a str {
         .unwrap_or(value)
 }
 
-/// `Stripe (12)  STRIPE_CLIENT_ID, STRIPE_PRIVATE_KEY, ...` in at most `width` characters.
+/// `Stripe (12)  STRIPE_CLIENT_ID, STRIPE_PRIVATE_KEY …` in at most `width` characters. Without
+/// names when the first one does not fit: a part of a name looks like another name.
 fn group_line(plan: &Plan, group: &Group, width: usize) -> String {
     let names = group.entries.iter();
     let names: Vec<&str> = names
@@ -336,10 +334,12 @@ fn option_line(title: &str, names: &[&str], width: usize) -> String {
     let title = shorten(title, width.saturating_sub(count.len() + 2));
     let start = format!("{title}{count}");
     let room = width.saturating_sub(start.chars().count() + 4);
-    if room < MIN_GROUP_NAMES {
+    let room = room.min(MAX_GROUP_NAMES);
+    let first = names.first().map_or(0, |name| name.chars().count());
+    if first > room {
         return start;
     }
-    let names = shorten(&names.join(", "), room.min(MAX_GROUP_NAMES));
+    let names = shorten(&names.join(", "), room);
     format!("{start}  {names}")
 }
 
@@ -430,6 +430,16 @@ mod tests {
             assert!(line.chars().count() <= width, "{line}");
             assert!(line.contains("(3)"), "{line}");
         }
+    }
+
+    #[test]
+    fn an_option_shows_no_part_of_a_name() {
+        let names = ["NEXT_PUBLIC_FORMBRICKS_ENVIRONMENT_ID", "FORMBRICKS_URL"];
+        let line = |width: usize| option_line("Formbricks", &names, width);
+        let first = "Formbricks (2)  NEXT_PUBLIC_FORMBRICKS_ENVIRONMENT_ID …";
+        assert_eq!(line(first.chars().count()), first);
+        assert_eq!(line(first.chars().count() - 1), "Formbricks (2)");
+        assert_eq!(line(20), "Formbricks (2)");
     }
 
     #[test]
