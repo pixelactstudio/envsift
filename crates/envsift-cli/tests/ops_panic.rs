@@ -127,7 +127,10 @@ fn finds_env_files_that_only_a_merged_branch_or_a_stash_holds() {
     let expected = [".env", ".env.local", ".env.production", "config.env"];
     assert_eq!(paths, expected, "{stdout}");
     for file in files {
-        assert_eq!(file["leaks"][0]["variable"], "STRIPE_SECRET_KEY", "{stdout}");
+        assert_eq!(
+            file["leaks"][0]["variable"], "STRIPE_SECRET_KEY",
+            "{stdout}"
+        );
     }
 }
 

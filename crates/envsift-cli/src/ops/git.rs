@@ -93,8 +93,7 @@ impl Git {
         let warnings = String::from_utf8_lossy(&output.stderr);
         let unopened = warnings.lines().filter_map(|line| {
             let rest = line.strip_prefix("warning: could not open directory '")?;
-            rest.rsplit_once("': ")
-                .map(|(folder, _)| folder.to_owned())
+            rest.rsplit_once("': ").map(|(folder, _)| folder.to_owned())
         });
         let unopened = unopened.collect();
         Ok((output.stdout, unopened))
