@@ -1,5 +1,5 @@
 //! Finding the private keys that decrypt: `-i`, `ENVSIFT_IDENTITY`, or the defaults (the envsift
-//! identity from `envsift init`, `~/.ssh/id_ed25519` and `~/.ssh/id_rsa`).
+//! identity from `envsift key`, `~/.ssh/id_ed25519` and `~/.ssh/id_rsa`).
 
 use std::path::{Path, PathBuf};
 
@@ -70,8 +70,9 @@ pub fn load(ctx: &Context, flag: Option<&Path>) -> Result<Identities, CliError> 
     if identities.is_empty() {
         return Err(super::failed(
             "no_identity",
-            "no key to decrypt with: pass -i <private key>, set ENVSIFT_IDENTITY, or run \
-             `envsift init`",
+            "no key to decrypt with. Pass the key it was sent to with -i <private key>, or set \
+             ENVSIFT_IDENTITY. If you have none, run `envsift key publish` and ask for it to be \
+             sent again",
         ));
     }
     Ok(identities)
