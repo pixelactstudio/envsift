@@ -4,7 +4,7 @@
 //! set a variable, an agent too, so something else has to agree that an ordinary program of this
 //! user cannot arrange for itself:
 //!
-//! - a CI runner started the command;
+//! - a CI runner started the command, on a machine of the CI service or as a system service;
 //! - the container was started with the variable, so its first process has it;
 //! - a system service was started with it (systemd);
 //! - or a person switched it on for this machine with `envsift agent unattended on`.
@@ -12,6 +12,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use envsift_core::time::{iso_from_unix, now_unix};
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,8 @@ const CI_RUNNERS: &[&str] = &[
     "buildkite-agent",
     "gitlab-runner",
 ];
+/// Accounts on the machines that GitHub Actions and Azure Pipelines rent out, in lower case.
+const CI_ACCOUNTS: &[&str] = &["runner", "runneradmin", "vsts", "vssadministrator"];
 /// Starts of the names of system services that run whatever a user gives them.
 const USER_COMMAND_SERVICES: &[&str] = &["cron", "atd", "ssh"];
 
@@ -57,6 +60,8 @@ pub(super) struct Place {
     control_group: String,
     /// `/proc/self/uid_map`: which users the container or sandbox has.
     user_map: String,
+    /// Name of the user, in lower case.
+    account: String,
     /// Whether a person allowed it for this machine.
     switched_on: bool,
 }
@@ -74,6 +79,11 @@ impl Place {
             first_name: read("/proc/1/comm"),
             control_group: read("/proc/self/cgroup"),
             user_map: read("/proc/self/uid_map"),
+            account: if is_requested() {
+                account()
+            } else {
+                String::new()
+            },
             switched_on: is_on(state),
         }
     }
@@ -90,16 +100,37 @@ impl Place {
     /// Everything that a person starts belongs to their session instead. Containers can be
     /// services too, but there [`Place::first`] tells how they were started.
     fn is_service(&self) -> bool {
-        let mut groups = self.control_group.lines();
         self.first_name.trim_end() == "systemd"
-            && groups.any(|group| service_of(group).is_some_and(runs_one_program))
+            && self
+                .groups()
+                .any(|group| service_of(group).is_some_and(runs_one_program))
+    }
+
+    /// Whether this is a machine that a CI service rents out for one job.
+    fn is_hosted(&self) -> bool {
+        let in_session = self.groups().any(|group| group.starts_with("/user.slice/"));
+        !in_session && CI_ACCOUNTS.contains(&self.account.as_str())
+    }
+
+    fn groups(&self) -> impl Iterator<Item = &str> {
+        // `0::/system.slice/shop.service`
+        let lines = self.control_group.lines();
+        lines.filter_map(|line| line.splitn(3, ':').nth(2))
+    }
+
+    /// What a job on a machine of GitHub Actions sees.
+    #[cfg(test)]
+    pub(super) fn of_ci_job() -> Self {
+        Self {
+            account: "runner".to_owned(),
+            ..Self::default()
+        }
     }
 }
 
-/// The system service in a line of `/proc/self/cgroup`: `shop` in `0::/system.slice/shop.service`.
+/// The system service of a control group: `shop` for `/system.slice/shop.service`.
 fn service_of(group: &str) -> Option<&str> {
-    let path = group.splitn(3, ':').nth(2)?;
-    let mut parts = path.strip_prefix("/system.slice/")?.split('/');
+    let mut parts = group.strip_prefix("/system.slice/")?.split('/');
     parts.find_map(|part| part.strip_suffix(".service"))
 }
 
@@ -118,7 +149,25 @@ pub(super) fn is_unattended(own: &Process, ancestors: &[Process], place: &Place)
     let top = ancestors.iter().rfind(|process| process.pid != 1);
     let service = place.is_service() && says_so(top.unwrap_or(own));
     let container = !place.is_sandbox() && says_so(&place.first);
-    place.switched_on || service || container || ancestors.iter().any(is_ci_runner)
+    // Anybody can give a program the name of a runner, so the place has to fit too.
+    let job = ancestors.iter().any(is_ci_runner) && (place.is_service() || place.is_hosted());
+    place.switched_on || service || container || job
+}
+
+/// Name of the user in lower case. Asks the system, because variables can say anything.
+fn account() -> String {
+    let (program, arguments): (&str, &[&str]) = if cfg!(windows) {
+        (r"C:\Windows\System32\whoami.exe", &[])
+    } else {
+        ("/usr/bin/id", &["-un"])
+    };
+    let Ok(output) = Command::new(program).args(arguments).output() else {
+        return String::new();
+    };
+    let name = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    // Windows puts the name of the computer in front.
+    let name = name.trim().rsplit('\\').next();
+    name.unwrap_or_default().to_owned()
 }
 
 /// Whether this process was told that nobody is there, whether or not that counts.
@@ -131,8 +180,8 @@ fn says_so(process: &Process) -> bool {
 }
 
 fn is_ci_runner(process: &Process) -> bool {
-    // A program can choose its first argument, but not its executable. Executables of other users
-    // cannot be read; this user cannot start those either.
+    // The first argument can be anything, also without a file of that name. Executables of other
+    // users cannot be read; this user cannot start those either.
     let program = process.executable.as_ref().or(process.arguments.first());
     program.is_some_and(|path| CI_RUNNERS.contains(&program_name(path).as_str()))
 }
@@ -151,8 +200,7 @@ fn record(state: &Path) -> PathBuf {
 fn is_on(state: &Path) -> bool {
     let path = record(state);
     path.is_file()
-        && Seal::open(state)
-            .is_ok_and(|seal| seal.read::<SwitchedOn>(&path, RECORD).is_some())
+        && Seal::open(state).is_ok_and(|seal| seal.read::<SwitchedOn>(&path, RECORD).is_some())
 }
 
 /// Lets commands that say so run unattended on this machine. Only a person can do this.
@@ -199,6 +247,7 @@ mod tests {
             first_name: "systemd\n".to_owned(),
             control_group: control_group.to_owned(),
             user_map: user_map.to_owned(),
+            account: "me".to_owned(),
             switched_on: false,
         }
     }
@@ -230,15 +279,32 @@ mod tests {
     #[test]
     fn ci_jobs_count() {
         let own = process(90, "envsift", Some("GITHUB_ACTIONS"));
-        let desk = place(SESSION, EVERY_USER, None);
         let runner = "/home/runner/2.330.0/bin/Runner.Worker";
         let job = [process(80, "bash", None), process(70, runner, None)];
-        assert!(is_unattended(&own, &job, &desk));
-        assert!(!is_unattended(&process(90, "envsift", None), &job, &desk));
-        // A shell that only calls itself a runner.
-        let mut pretender = process(70, "Runner.Worker", None);
-        pretender.executable = Some("/usr/bin/bash".into());
-        assert!(!is_unattended(&own, &[pretender], &desk));
+        let service = place(SERVICE, EVERY_USER, None);
+        for machine in [&service, &Place::of_ci_job()] {
+            assert!(is_unattended(&own, &job, machine));
+            assert!(!is_unattended(&process(90, "envsift", None), &job, machine));
+            // A shell that only calls itself a runner.
+            let mut pretender = process(70, "Runner.Worker", None);
+            pretender.executable = Some("/usr/bin/bash".into());
+            assert!(!is_unattended(&own, &[pretender], machine));
+        }
+        // A program with the name of a runner on somebody's computer.
+        let desk = place(SESSION, EVERY_USER, None);
+        assert!(!is_unattended(&own, &job, &desk));
+        let named_runner = Place {
+            account: "runner".to_owned(),
+            ..desk
+        };
+        assert!(!is_unattended(&own, &job, &named_runner));
+        assert!(!is_unattended(&own, &job, &Place::default()));
+    }
+
+    #[test]
+    fn knows_the_account() {
+        let name = account();
+        assert!(!name.is_empty() && !name.contains(['\\', '\n']), "{name}");
     }
 
     #[test]

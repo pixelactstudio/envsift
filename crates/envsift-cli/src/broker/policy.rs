@@ -108,13 +108,8 @@ impl Policy {
     }
 
     /// Parses the policy file. Unknown keys are errors: a typo must not switch a rule off.
-    pub fn parse(text: &str) -> Result<Self, CliError> {
-        let file: PolicyFile = toml::from_str(text).map_err(|error| {
-            failed(
-                "agent_policy",
-                format!("{}/{FILE} is not valid: {error}", team::DIR),
-            )
-        })?;
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        let file: PolicyFile = toml::from_str(text)?;
         let environments = file
             .environments
             .into_iter()
@@ -255,7 +250,14 @@ impl FolderPolicy {
         let exists = text.is_some();
         let file = text
             .as_deref()
-            .map_or(Ok(Policy::default()), Policy::parse)?;
+            .map_or(Ok(Policy::default()), Policy::parse)
+            .map_err(|error| {
+                let path = Policy::path(folder);
+                failed(
+                    "agent_policy",
+                    format!("{} is not valid: {error}", path.display()),
+                )
+            })?;
         let in_force = file.stricter(&trusted);
         // Remember rules that got stricter, so an agent cannot take them back.
         if !in_force.changes_from(&trusted).is_empty() {

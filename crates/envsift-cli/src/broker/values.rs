@@ -309,8 +309,8 @@ pub fn scrub_set(
     }
     let mut folders = scrubbed_folders(&ctx.root);
     for folder in &folders {
-        let workspace = Workspace::discover(folder)
-            .map_err(|error| failed("env_files", error.to_string()))?;
+        let workspace =
+            Workspace::discover(folder).map_err(|error| failed("env_files", error.to_string()))?;
         for file in &workspace.env_files {
             if file.is_example() {
                 continue;

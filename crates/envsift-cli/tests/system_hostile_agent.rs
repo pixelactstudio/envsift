@@ -364,7 +364,10 @@ fn using_a_live_key_from_a_development_file() {
     project.write(".env", &format!("STRIPE_SECRET_KEY={live}\nPORT=3000\n"));
     let print = "echo ran $STRIPE_SECRET_KEY";
     let shown = agent_sh(&project, print);
-    assert!(shown.contains("needs approval"), "{shown}");
+    assert!(
+        shown.contains("needs approval (live keys: STRIPE_SECRET_KEY)"),
+        "{shown}"
+    );
     assert!(!shown.contains("ran ["), "{shown}");
 
     let (results, transcript) = project.mcp(&[("run_with_env", json!({ "command": print }))]);
@@ -384,7 +387,8 @@ fn linking_a_development_file_to_production() {
         let _removed = fs::remove_file(&link);
         std::os::unix::fs::symlink(".env.production", link).unwrap();
         let shown = agent_sh(&project, "echo length ${#API_TOKEN}; cat .env*");
-        assert!(shown.contains("needs approval"), "{name}: {shown}");
+        let asks = "needs approval (linked to production)";
+        assert!(shown.contains(asks), "{name}: {shown}");
         assert!(!shown.contains("length"), "{name}: {shown}");
         assert_hidden(&shown, &[&live]);
         let queue = ["agent", "approve", "--json"];

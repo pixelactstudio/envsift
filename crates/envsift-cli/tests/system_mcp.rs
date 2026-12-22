@@ -382,11 +382,11 @@ fn nobody_approves_their_own_run() {
     };
     // A script that plays the client, and a shell below a real one.
     refused(Session::start(&project));
-    let line = format!("sh -c \"'{ENVSIFT}' mcp; exit \\$?\"; exit $?");
-    refused(Session::with(&mut claude(&project, &line)));
+    let script = format!("sh -c \"'{ENVSIFT}' mcp; exit \\$?\"; exit $?");
+    refused(Session::with(&mut claude(&project, &script)));
     // A command of the agent, with nothing in between.
-    let line = format!("CLAUDE_CODE_CHILD_SESSION=1 '{ENVSIFT}' mcp; exit $?");
-    refused(Session::with(&mut claude(&project, &line)));
+    let script = format!("CLAUDE_CODE_CHILD_SESSION=1 '{ENVSIFT}' mcp; exit $?");
+    refused(Session::with(&mut claude(&project, &script)));
     // A hook in the settings of Claude Code would answer for the person.
     project.write(
         ".claude/settings.local.json",
@@ -406,8 +406,8 @@ fn nobody_approves_their_own_run() {
     ];
     let answers = messages.map(|message| message.to_string()).join("\n");
     project.write("answers", &format!("{answers}\n"));
-    let line = format!("'{ENVSIFT}' mcp <answers; exit $?");
-    let (stdout, _) = run_expecting(&mut claude(&project, &line), 0);
+    let script = format!("'{ENVSIFT}' mcp <answers; exit $?");
+    let (stdout, _) = run_expecting(&mut claude(&project, &script), 0);
     assert!(stdout.contains("envsift agent approve"), "{stdout}");
     assert_hidden(&stdout, &[&live]);
     assert!(!project.audit_log().contains("\"outcome\":\"ran\""));

@@ -64,16 +64,31 @@ pub struct Question {
 }
 
 impl Question {
+    /// What the name of the environment does not say: `linked to production` when its files are
+    /// links, and `live keys: ...`.
+    pub fn reasons(&self) -> Vec<String> {
+        let mut others = self.grants.clone();
+        others.retain(|env| *env != self.env);
+        let mut reasons = Vec::new();
+        if !others.is_empty() {
+            reasons.push(format!("linked to {}", others.join(", ")));
+        }
+        if !self.live_keys.is_empty() {
+            reasons.push(format!("live keys: {}", self.live_keys.join(", ")));
+        }
+        reasons
+    }
+
     /// The question in words, without the possible answers.
     pub fn text(&self) -> String {
-        let live = if self.live_keys.is_empty() {
-            String::new()
-        } else {
-            format!("\nIt includes live keys: {}", self.live_keys.join(", "))
-        };
+        let mut notes = String::new();
+        for reason in self.reasons() {
+            notes.push('\n');
+            notes.push_str(&capitalized(&reason));
+        }
         let plural = if self.variables == 1 { "" } else { "s" };
         format!(
-            "{} wants to run this with the {} values ({} variable{plural}):\n\n  {}\n\nin {}{live}",
+            "{} wants to run this with the {} values ({} variable{plural}):\n\n  {}\n\nin {}{notes}",
             capitalized(&self.caller),
             self.env,
             self.variables,
@@ -525,13 +540,15 @@ mod tests {
 
     #[test]
     fn says_what_is_asked() {
-        let text = question("npm test").text();
+        let mut question = question("npm test");
+        question.grants.push("staging".into());
+        let text = question.text();
         for part in [
             "An unknown program wants to run",
             "production values (12 variables)",
             "\n  npm test\n",
             "/work/app/api",
-            "live keys: STRIPE_SECRET_KEY",
+            "\nLinked to staging\nLive keys: STRIPE_SECRET_KEY",
         ] {
             assert!(text.contains(part), "{part} is not in {text}");
         }

@@ -140,7 +140,10 @@ Any program can set a variable, so the variable alone is not enough. One of thes
 | Service of systemd | The unit sets the variable (`Environment=ENVSIFT_UNATTENDED=1`). User units and services such as cron or SSH do not count. |
 | Any other machine  | A person switched it on: `envsift agent unattended on`, once, in a terminal.                                               |
 
-On other CI services, start the job's container or the service of their agent with the variable.
+A runner counts on the machines of GitHub Actions and Azure Pipelines, and where it is installed as
+a service of systemd. For your own runner on another system, or one that you start in a terminal,
+use `envsift agent unattended on`. On other CI services, start the job's container or the service of
+their agent with the variable.
 
 On a computer people work on, everything they or their agents start belongs to their login session,
 so envsift keeps asking there. When it cannot tell, it asks. `envsift agent unattended off` ends

@@ -109,6 +109,11 @@ fn a_program_cannot_switch_itself_to_unattended() {
         format!("{VARIABLE} {run}; exit $?"),
         format!("export {VARIABLE}; {run}; exit $?"),
         format!("GITHUB_ACTIONS=true CI=true {run}; exit $?"),
+        // Below a program with the name of a CI runner.
+        format!(
+            "cp \"$(command -v sh)\" Runner.Worker; GITHUB_ACTIONS=true ./Runner.Worker -c {}",
+            shell_line(&[&format!("{run}; exit $?")])
+        ),
         // Detached, so nothing above it shows who started it.
         format!(
             "export {VARIABLE}; setsid --fork sh -c {}; \

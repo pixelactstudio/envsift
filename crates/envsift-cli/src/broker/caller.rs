@@ -648,18 +648,22 @@ mod tests {
 
     #[test]
     fn a_ci_job_has_nobody_to_ask() {
+        let machine = Place::of_ci_job();
+        let identify = |own: &Process, ancestors: &[Process]| {
+            super::identify(own, ancestors, false, &machine)
+        };
         let own = process(&[], &[("GITHUB_ACTIONS", "true")]);
         let runner = process(&["/actions-runner/bin/Runner.Worker"], &[]);
         let job = [process(&["bash"], &[]), runner.clone()];
-        assert_eq!(identify(&own, &job, false), Caller::Unattended);
+        assert_eq!(identify(&own, &job), Caller::Unattended);
         // Also for commands that envsift runs there.
         let exec = process(&["envsift", "exec", "--", "sh"], &[]);
         let nested = [exec, runner.clone()];
-        assert_eq!(identify(&own, &nested, false), Caller::Unattended);
+        assert_eq!(identify(&own, &nested), Caller::Unattended);
         // The variable alone says nothing, and an agent in CI is still an agent.
-        assert_eq!(identify(&own, &[], false), Caller::Unknown);
+        assert_eq!(identify(&own, &[]), Caller::Unknown);
         let codex = [process(&["codex"], &[]), runner];
-        assert_eq!(identify(&own, &codex, false), agent("Codex"));
+        assert_eq!(identify(&own, &codex), agent("Codex"));
     }
 
     /// The environment of an MCP server that Claude Code started.

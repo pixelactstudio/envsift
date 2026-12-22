@@ -43,6 +43,8 @@ const NOT_A_SERVER: &str = ". The environment says that nobody is here to ask, b
     `envsift agent unattended on` there once";
 /// Longest command line in a question. The person is told when something is cut off.
 const MAX_SHOWN: usize = 2000;
+/// Longest reason in an error; it lists the live keys.
+const MAX_REASON: usize = 160;
 
 /// A command that wants the values of an environment.
 #[derive(Debug, Clone, Copy)]
@@ -316,6 +318,12 @@ fn ask_in_queue(
     question: Question,
 ) -> Result<Approval, CliError> {
     let env = question.env.clone();
+    let reasons = question.reasons().join("; ");
+    let reason = if reasons.is_empty() {
+        reasons
+    } else {
+        format!(" ({})", shorten(&reasons, MAX_REASON))
+    };
     let queue = Approvals::new(&ctx.paths.state);
     let asked = queue.ask(question, &fingerprint(ctx, request))?;
     let patience = process_env(WAIT_ENV)
@@ -337,9 +345,9 @@ fn ask_in_queue(
             Err(failed(
                 "agent_not_granted",
                 format!(
-                    "using the {env} values needs approval. Ask the person you work for to run \
-                     `envsift agent approve {}` in their own terminal, then run the same command \
-                     again{}",
+                    "using the {env} values needs approval{reason}. Ask the person you work for \
+                     to run `envsift agent approve {}` in their own terminal, then run the same \
+                     command again{}",
                     asked.id,
                     if unconfirmed { NOT_A_SERVER } else { "" }
                 ),
