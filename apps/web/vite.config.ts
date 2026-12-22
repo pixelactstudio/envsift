@@ -7,6 +7,9 @@ import { SITE_CONFIG } from "./src/constants/site"
 
 const config = defineConfig({
   resolve: { tsconfigPaths: true },
+  // Prerendering fetches each page from the preview server. One fixed address,
+  // because "localhost" can listen on ::1 and time out on a slow builder.
+  preview: { host: "127.0.0.1" },
   plugins: [
     tailwindcss(),
     tanstackStart({
