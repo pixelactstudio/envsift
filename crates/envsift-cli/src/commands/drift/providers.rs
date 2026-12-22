@@ -336,7 +336,9 @@ fn select(
     });
     if let (true, Some(wanted)) = (platform.environments.is_empty(), wanted) {
         let title = provider.title();
-        return Err(format!("{title} has no environment `{wanted}`, only {names}"));
+        return Err(format!(
+            "{title} has no environment `{wanted}`, only {names}"
+        ));
     }
     if !unused.is_empty() {
         let (title, unused) = (provider.title(), unused.join(" and "));
@@ -1154,7 +1156,7 @@ mod tests {
     fn a_name_stays_one_part_of_a_url() {
         assert_eq!(segment("prj_a-1.b"), "prj_a-1.b");
         assert_eq!(segment("../x?y=1#z"), "..%2Fx%3Fy%3D1%23z");
-        assert_eq!((segment(".."), segment("")), ("_".into(), "_".into()));
+        assert_eq!([segment(".."), segment("")], ["_", "_"]);
     }
 
     #[test]

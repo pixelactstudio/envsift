@@ -190,6 +190,7 @@ impl Folder<'_> {
         let hint = || format!("set CLOUDFLARE_ACCOUNT_ID, or `account_id` in {path}");
         let target = account.ok_or_else(hint).map(|account| Target {
             account: Some(account),
+            is_pages: wrangler.is_pages,
             ..Target::new(id)
         });
         Some((path, target))
@@ -225,6 +226,7 @@ fn vercel_project(text: &str) -> Option<Target> {
         id: project["projectId"].as_str()?.to_owned(),
         name: project["projectName"].as_str().map(str::to_owned),
         account: project["orgId"].as_str().map(str::to_owned),
+        ..Target::default()
     })
 }
 
@@ -243,5 +245,6 @@ fn vercel_repo_project(text: &str, dir: &str) -> Option<Target> {
         id: project["id"].as_str()?.to_owned(),
         name: project["name"].as_str().map(str::to_owned),
         account: account.map(str::to_owned),
+        ..Target::default()
     })
 }

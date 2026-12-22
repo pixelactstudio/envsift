@@ -249,6 +249,30 @@ fn passes_when_netlify_matches() {
 }
 
 #[test]
+fn compares_a_cloudflare_pages_project() {
+    let project = project();
+    let config = "name = \"shop\"\naccount_id = \"acct\"\npages_build_output_dir = \"dist\"\n";
+    project.write("wrangler.toml", config);
+    let live = json!({ "production": { "env_vars": { "DATABASE_URL": {} } } });
+    let body = json!({ "success": true, "result": { "deployment_configs": live } });
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/client/v4/accounts/acct/pages/projects/shop")
+        .with_body(body.to_string())
+        .create();
+    let mut command = project.envsift();
+    command
+        .args(["drift", "--json"])
+        .env("CLOUDFLARE_API_TOKEN", fake_token("cf_"))
+        .env("ENVSIFT_CLOUDFLARE_API", server.url());
+    let report: Value = serde_json::from_str(&stdout(&mut command, 1)).unwrap();
+    let live = &report["providers"][0];
+    assert_eq!(live["missing"], json!(["STRIPE_KEY"]));
+    let add = "wrangler pages secret put STRIPE_KEY --project-name shop --env production";
+    assert_eq!(live["commands"], json!([add]));
+}
+
+#[test]
 fn compares_github_secrets_with_workflows() {
     let project = project();
     project.write(

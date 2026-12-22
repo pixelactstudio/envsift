@@ -14,9 +14,8 @@ const LISTED: usize = 8;
 /// The page for people.
 pub fn page(report: &Report) -> Page {
     let mut page = Page::new();
-    let is_same = |a: &Drift, b: &Drift| {
-        (a.provider, &a.app, &a.target) == (b.provider, &b.app, &b.target)
-    };
+    let is_same =
+        |a: &Drift, b: &Drift| (a.provider, &a.app, &a.target) == (b.provider, &b.app, &b.target);
     for environments in report.providers.chunk_by(is_same) {
         platform(environments, &mut page);
     }
