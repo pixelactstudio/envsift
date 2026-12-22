@@ -239,7 +239,7 @@ fn on_every_list(ours: &BTreeSet<Patterns>, theirs: &BTreeSet<Patterns>) -> BTre
 }
 
 /// Whether `text` fits a pattern where `*` stands for any text.
-fn matches(pattern: &str, text: &str) -> bool {
+pub(super) fn matches(pattern: &str, text: &str) -> bool {
     let Some((start, rest)) = pattern.split_once('*') else {
         return pattern == text;
     };
@@ -328,6 +328,19 @@ impl Policy {
             }
         }
         rule
+    }
+
+    /// The names in the policy, with `*` for any text, whose rules send the variable `name` to
+    /// `host`. When `host` is empty, those that give the real value to commands.
+    pub fn rules_that_give(&self, name: &str, host: &str) -> impl Iterator<Item = &str> {
+        let found = self.variables.iter().filter(move |(pattern, rule)| {
+            let gives = match host {
+                "" => rule.real,
+                _ => rule.hosts.contains(host),
+            };
+            gives && matches(pattern, name)
+        });
+        found.map(|(pattern, _)| pattern.as_str())
     }
 
     /// What the policy says about a variable and the ones whose secrets it holds. A person wrote
