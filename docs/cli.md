@@ -990,7 +990,8 @@ it.
 
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
-random secret, as long as the comment above the variable asks for (`must be 32 characters`).
+random secret where one works, as long as the comment above the variable asks for (`must be 32
+characters`).
 
 A value is checked when you enter it. One that does not have the declared type is refused. When a
 well known variable gets something that does not look like its usual value, such as a publishable

@@ -22,7 +22,9 @@ use envsift_core::needs::Need;
 use envsift_core::parser::parse;
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::scan_source;
-use envsift_core::schema::{self, Certainty, Generate, GenerateError, SchemaItem, split_url};
+use envsift_core::schema::{
+    self, Certainty, Generate, GenerateError, SchemaItem, ValueType, split_url,
+};
 use regex::Regex;
 use zeroize::Zeroizing;
 
@@ -795,6 +797,15 @@ pub fn random_value(item: &SchemaItem) -> Result<Zeroizing<String>, GenerateErro
     Ok(with_prefix(prefix, spec.generate()?))
 }
 
+/// Whether a random value can be the right one. Nobody can make up the key of a provider or the
+/// address of a database.
+pub fn can_be_random(item: &SchemaItem) -> bool {
+    let is_handed_out = known_var(&item.name)
+        .is_some_and(|known| known.format.is_some() && known.generate.is_none());
+    item.generate.or(item.generate_hint).is_some()
+        || (item.value_type == ValueType::String && !is_handed_out)
+}
+
 fn random_for(item: &SchemaItem) -> (Generate, &'static str) {
     let wanted = item.generate.or(item.generate_hint);
     wanted
@@ -1051,6 +1062,16 @@ mod tests {
             Generate::Base64(24)
         );
         assert_eq!(spec("Signs cookies", "APP_TOKEN"), Generate::Hex(32));
+    }
+
+    #[test]
+    fn a_random_value_is_only_offered_where_it_works() {
+        let text = "SESSION_SECRET=\nPAY_TOKEN=\n# @generate hex:8\nRESEND_API_KEY=\n\
+                    DATABASE_URL=\nSTRIPE_SECRET_KEY=\n# @type=url\nHOOK_SECRET=\n";
+        let items = schema::parse(text).items;
+        let fitting = items.iter().filter(|item| can_be_random(item));
+        let names: Vec<&str> = fitting.map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["SESSION_SECRET", "PAY_TOKEN", "RESEND_API_KEY"]);
     }
 
     #[test]
