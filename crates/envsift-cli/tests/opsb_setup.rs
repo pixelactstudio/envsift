@@ -250,6 +250,34 @@ fn starts_from_the_code_without_an_example_file() {
 }
 
 #[test]
+fn what_a_person_emptied_stays_empty() {
+    let project = Project::empty();
+    project.write(
+        ".env.example",
+        "PORT=3000\nTRACKING=on\nMAIL_KEY=\nAUTH_URL=http://localhost:3000\nSESSION_SECRET=\n",
+    );
+    project.write(
+        "server.js",
+        "if (!process.env.AUTH_URL) throw new Error('AUTH_URL');\n\
+         start(process.env.PORT, process.env.TRACKING, process.env.MAIL_KEY);\n\
+         sign(process.env.SESSION_SECRET);\n",
+    );
+    let emptied = "PORT=4000\nTRACKING=\nMAIL_KEY=\n";
+    project.write(".env", &format!("{emptied}AUTH_URL=\nSESSION_SECRET=\n"));
+    let left = report(&project, &["--yes"], 0);
+    // The app stops without the first one, and a copy of the example has no secret yet.
+    assert_eq!(names(&left["filled"]), ["AUTH_URL", "SESSION_SECRET"]);
+    assert_eq!(left["skipped"], json!(["TRACKING", "MAIL_KEY"]));
+    assert_eq!(left["missing"], json!([]));
+    let env = project.read(".env");
+    let kept = format!("{emptied}AUTH_URL=http://localhost:3000\n");
+    assert!(env.starts_with(&kept), "{env}");
+    // Whoever names it wants the value.
+    report(&project, &["--yes", "--only", "TRACKING"], 0);
+    assert!(project.read(".env").contains("\nTRACKING=on\n"));
+}
+
+#[test]
 fn asks_for_what_the_example_forgot() {
     let project = Project::empty();
     project.write(".env.example", "PORT=3000\n");

@@ -1015,7 +1015,8 @@ it.
 
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
-random secret, as long as the comment above the variable asks for (`must be 32 characters`).
+random secret where one works, as long as the comment above the variable asks for (`must be 32
+characters`).
 
 A value is checked when you enter it. One that does not have the declared type is refused. When a
 well known variable gets something that does not look like its usual value, such as a publishable
@@ -1065,6 +1066,8 @@ secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRE
 random value comes first. Placeholders such as `your-api-key` are not used; a secret with a
 placeholder gets a random value when the comment or its name says how to make one. For a blank
 variable the app does not need, guesses are only suggested, because a value can switch a feature on.
+For the same reason, a variable that is in the env file without a value counts as left blank when
+nothing says that the app needs it, and a value in the example file does not come back.
 
 `.env.example` comments can carry decorators:
 
