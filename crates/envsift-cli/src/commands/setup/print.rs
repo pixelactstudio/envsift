@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use envsift_core::quote::quote_name;
 use envsift_core::schema::service_word;
 use serde::Serialize;
 
@@ -237,12 +238,15 @@ impl SetupReport {
         if self.filled.iter().any(|value| value.source == "generated") {
             out.hint("Random secrets are for this machine, never for production.");
         }
+        let Some(command) = &plan.command else {
+            return;
+        };
         if session.stopped {
-            out.next_step(&plan.command, "goes on where you stopped");
+            out.next_step(command, "goes on where you stopped");
         } else if self.dry_run && !self.filled.is_empty() {
-            out.next_step(&plan.command, "writes these and asks for the rest");
+            out.next_step(command, "writes these and asks for the rest");
         } else if !self.missing.is_empty() {
-            out.next_step(&plan.command, "asks for what is still needed");
+            out.next_step(command, "asks for what is still needed");
         }
         let first = groups(plan)
             .into_iter()
@@ -251,8 +255,10 @@ impl SetupReport {
         let many = self.skipped.len() > MAX_LISTED && !session.stopped;
         if let Some(first) = first.filter(|_| many) {
             let word = service_word(&plan.entries[first].item.name);
-            let command = format!("{} --only \"*{word}*\"", plan.command);
-            out.next_step(&command, "asks for blank ones by name");
+            if let Some(pattern) = quote_name(&format!("*{word}*")) {
+                let command = format!("{command} --only {pattern}");
+                out.next_step(&command, "asks for blank ones by name");
+            }
         }
     }
 }

@@ -166,8 +166,8 @@ pub struct ComposeFile {
 
 /// Everything `setup` found out. Holds values, so it is never serialized.
 pub struct Plan {
-    /// The command that runs this setup again.
-    pub command: String,
+    /// The command that runs this setup again, when it is safe to copy.
+    pub command: Option<String>,
     /// The app, when `--app` or `--all` picked it.
     pub app: Option<String>,
     /// The example file, for example `.env.example`.

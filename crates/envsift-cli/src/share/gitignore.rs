@@ -23,9 +23,12 @@ pub fn keep_out(root: &Path, file: &Path) -> Result<bool, CliError> {
 /// Otherwise it looks for the exact name in `.gitignore`.
 pub fn ensure_ignored(root: &Path, name: &str) -> Result<bool, CliError> {
     let refused = |why: &str| {
-        CliError::failed("gitignore", format!("could not tell git to ignore {name:?}"))
-            .why(why)
-            .next_step("add it to `.git/info/exclude` yourself, then run this again")
+        CliError::failed(
+            "gitignore",
+            format!("could not tell git to ignore {name:?}"),
+        )
+        .why(why)
+        .next_step("add it to `.git/info/exclude` yourself, then run this again")
     };
     if git_ignores(root, name) == Some(true) {
         return Ok(false);
@@ -87,7 +90,7 @@ pub fn is_exposed(file: &Path) -> bool {
 
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or
 /// outside a repository.
-fn git_ignores(root: &Path, name: &str) -> Option<bool> {
+pub(crate) fn git_ignores(root: &Path, name: &str) -> Option<bool> {
     match git(root, &["check-ignore", "-q", "--no-index", "--", name]) {
         Some(0) => Some(true),
         Some(1) => Some(false),

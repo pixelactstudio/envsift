@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use clap::{Args, Subcommand};
+use envsift_core::quote::quote_name;
 use envsift_core::schema::Generate;
 use envsift_crypto::github::{GIST_FILE, GitHub, KeySource, lookup_user};
 use envsift_crypto::identity::{generate, identity_file_text, public_key_of_file_text};
@@ -507,10 +508,12 @@ fn backup(ctx: &Context, file: &Path) -> CommandResult {
         ));
     }
     out.hint("Keep the passphrase somewhere else. Without it nobody can open the backup.");
-    out.next_step(
-        &format!("envsift key restore {name}"),
-        "brings the key back, also on another machine",
-    );
+    if let Some(name) = quote_name(&name) {
+        out.next_step(
+            &format!("envsift key restore {name}"),
+            "brings the key back, also on another machine",
+        );
+    }
     Ok(ExitStatus::Success)
 }
 

@@ -73,6 +73,15 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift report", "open it in the browser"),
             ("envsift report --html report.html", "one file to share"),
+            ("envsift report --app web", "only one app"),
+        ],
+    ),
+    (
+        "fix",
+        &[
+            ("envsift fix", "shows each change and asks"),
+            ("envsift fix --yes", "makes the ones that only add names"),
+            ("envsift fix --only example,turbo", "only these kinds"),
         ],
     ),
     (

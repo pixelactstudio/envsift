@@ -110,7 +110,9 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
         let rest = more.len().saturating_sub(MAX_NAMED);
         let rest = (rest > 0).then(|| format!(" and {rest} more"));
         let what = format!("sets up {names}{} too", rest.unwrap_or_default());
-        ctx.output.next_step(&apps::all_command(ctx), &what);
+        if let Some(command) = apps::all_command(ctx) {
+            ctx.output.next_step(&command, &what);
+        }
     }
     if ctx.output.is_json() {
         // The shape follows from the flags, not from what is in the repository.

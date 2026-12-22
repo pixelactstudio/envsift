@@ -14,6 +14,7 @@ pub mod completions;
 pub mod drift;
 pub mod exec;
 pub mod exposed;
+pub mod fix;
 pub mod guard;
 pub mod key;
 pub mod mask;
@@ -51,6 +52,7 @@ pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
         Command::Scan(args) => scan::run(ctx, args),
         Command::Why(args) => why::run(ctx, args),
         Command::Report(args) => report::run(ctx, args),
+        Command::Fix(args) => fix::run(ctx, args),
         Command::Send(args) => send::run(ctx, args),
         Command::Open(args) => open::run(ctx, args),
         Command::Key(args) => key::run(ctx, args),
