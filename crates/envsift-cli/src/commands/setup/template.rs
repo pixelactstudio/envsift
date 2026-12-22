@@ -58,15 +58,15 @@ pub fn load(ctx: &Context, args: &SetupArgs) -> Result<Template, CliError> {
     };
     let target = args.out.as_deref().map(|path| resolve(ctx, path));
     let target = target.or(default_target).ok_or_else(|| {
-        CliError::Usage(format!(
-            "{name} does not end in .example; say which file to write with --out"
-        ))
+        CliError::Usage(format!("{name} does not end in .example"))
+            .next_step("say which file to write with `--out`")
     })?;
     if without_ending(&target).is_some() {
         return Err(CliError::Usage(format!(
-            "{} is an example file that people commit; write the values to another file",
+            "{} is an example file that people commit",
             relative(&ctx.root, &target)
-        )));
+        ))
+        .next_step("write the values to another file"));
     }
 
     let mut warnings = Vec::new();
@@ -178,7 +178,6 @@ fn no_example(ctx: &Context) -> CliError {
     } else {
         ctx.root.display().to_string()
     };
-    let mut message = format!("no {} in {place}", EXAMPLE_FILES[0]);
     let mut files = envfiles::discover(&ctx.root).unwrap_or_default();
     // The nearest folders first, and `.env.dev.example` before `.env.dev-azure.example`.
     files.sort_by_key(|file| {
@@ -189,24 +188,21 @@ fn no_example(ctx: &Context) -> CliError {
         .iter()
         .filter(|file| without_ending(Path::new(file.file_name())).is_some())
         .map(|file| match (file.directory(), file.file_name()) {
-            ("", name) => format!("envsift setup {name} --out {TARGET_FILE}"),
+            ("", name) => format!("`envsift setup {name} --out {TARGET_FILE}`"),
             (folder, name) if EXAMPLE_FILES.contains(&name) => {
-                format!("envsift -C {folder} setup")
+                format!("`envsift -C {folder} setup`")
             }
-            (folder, name) => format!("envsift -C {folder} setup {name}"),
+            (folder, name) => format!("`envsift -C {folder} setup {name}`"),
         })
         .take(MAX_LISTED)
         .collect();
+    let error = CliError::Usage(format!("there is no {} in {place}", EXAMPLE_FILES[0]));
     if commands.is_empty() {
-        message.push_str("; create one that lists every variable");
-    } else {
-        message.push_str(". These are in the project:");
-        for command in commands {
-            message.push_str("\n  ");
-            message.push_str(&command);
-        }
+        return error.next_step("create one that lists every variable");
     }
-    CliError::Usage(message)
+    error
+        .why("the example files of this project have other names or are in other folders")
+        .next_step(format!("run one of these:\n{}", commands.join("\n")))
 }
 
 #[cfg(test)]

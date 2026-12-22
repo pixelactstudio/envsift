@@ -220,6 +220,11 @@ impl<'a> Session<'a> {
         self.found.get(&at).or_else(|| self.filled.get(&at))
     }
 
+    /// Whether nobody has written a value for a variable during this run.
+    pub fn is_blank(&self, at: usize) -> bool {
+        self.latest(at).is_none()
+    }
+
     /// Writes values to the env file, and returns whether all of them were written. The file is
     /// read again every time, because it may be open in an editor. A value that was not there
     /// when the person was asked stays, and is kept in `found`. Git is told to ignore the file

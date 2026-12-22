@@ -29,6 +29,7 @@ use crate::error::CliError;
 use crate::share::failed;
 use crate::share::files::{read_optional, resolve};
 use crate::share::team_env;
+use crate::ui::Spinner;
 
 /// With at most this many undecided blank variables, `setup` asks for all of them. Larger files
 /// list every feature of the app, so it only asks for what something says is needed.
@@ -303,14 +304,12 @@ fn keep_only(items: &mut Vec<SchemaItem>, only: &[String]) -> Result<(), CliErro
         }
         let names = items.iter().map(|item| item.name.as_str());
         let close = suggestions(pattern, names, 3);
-        let hint = if close.is_empty() {
-            String::new()
+        let error = CliError::Usage(format!("the example file has no variable {pattern}"));
+        return Err(if close.is_empty() {
+            error.next_step("`envsift setup --dry-run` lists them")
         } else {
-            format!("; did you mean {}?", close.join(", "))
-        };
-        return Err(CliError::Usage(format!(
-            "--only {pattern}: the example file has no such variable{hint}"
-        )));
+            error.next_step(format!("did you mean `{}`?", close.join("` or `")))
+        });
     }
     items.retain(|item| only.iter().any(|pattern| matches(pattern, &item.name)));
     Ok(())
@@ -447,6 +446,7 @@ fn read_code(
     if open.is_empty() {
         return Ok(BTreeMap::new());
     }
+    let _spinner = Spinner::start(ctx.output, "Reading what the code needs");
     needs::find(&ctx.root, &open).map_err(|error| CliError::Usage(error.to_string()))
 }
 

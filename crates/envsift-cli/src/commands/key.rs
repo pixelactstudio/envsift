@@ -22,7 +22,7 @@ use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, write_private};
 use crate::share::identities::identity_path;
 use crate::share::prompt::confirm;
-use crate::share::{failed, hint, note};
+use crate::ui::{Column, Page, Pairs, Table, Text, Tone, dim, link, mark, strong};
 
 /// Most old keys kept next to the current one.
 const MAX_OLD_KEYS: u32 = 1000;
@@ -120,9 +120,8 @@ struct CheckedKey {
 /// Runs `envsift key`.
 pub fn run(ctx: &Context, args: &KeyArgs) -> CommandResult {
     if args.force && args.command.is_some() {
-        return Err(CliError::Usage(
-            "--force makes a new key; run `envsift key --force` on its own".into(),
-        ));
+        return Err(CliError::Usage("--force makes a new key".into())
+            .next_step("run `envsift key --force` on its own"));
     }
     match &args.command {
         None => create(ctx, args.force),
@@ -135,16 +134,13 @@ pub fn run(ctx: &Context, args: &KeyArgs) -> CommandResult {
 /// Runs `envsift init`, which people also type to set a project up.
 pub fn run_init(ctx: &Context, args: &InitArgs) -> CommandResult {
     let status = create(ctx, args.force)?;
-    note(ctx.output, "");
-    note(ctx.output, "`envsift init` is now called `envsift key`.");
+    let out = ctx.output;
+    out.note("\n`envsift init` is now called `envsift key`.");
     if EXAMPLE_FILES
         .iter()
         .any(|name| ctx.root.join(name).is_file())
     {
-        note(
-            ctx.output,
-            "To set this project up, run `envsift setup`: it fills in .env from the example file.",
-        );
+        out.next_step("envsift setup", "fills in .env from the example file");
     }
     Ok(status)
 }
@@ -156,35 +152,29 @@ fn create(ctx: &Context, force: bool) -> CommandResult {
         ctx.output.json(&report)?;
         return Ok(ExitStatus::Success);
     }
-    if report.created {
-        ctx.output
-            .success(&format!("Created your envsift key in {}", report.path));
+    let mut page = Page::new();
+    page.line(if report.created {
+        mark(Tone::Good) + " Created your envsift key"
     } else {
-        note(
-            ctx.output,
-            &format!("You already have an envsift key in {}", report.path),
-        );
-    }
+        Text::from("You already have an envsift key")
+    });
+    let mut rows = Pairs::new();
+    rows.row("Public key", strong(&report.public_key));
+    rows.row("Private key", &report.path);
     if let Some(previous) = &report.previous {
-        note(
-            ctx.output,
-            &format!(
-                "Your old key is in {previous}. Open what was sent to it with `envsift open -i \
-                 {previous} <link>`."
-            ),
-        );
+        rows.row("Old key", previous);
     }
-    ctx.output
-        .line(&format!("Public key: {}", report.public_key));
-    note(ctx.output, "");
-    note(
-        ctx.output,
-        "Next: `envsift key publish` puts the public key on GitHub, so people can run\n\
-         `envsift send --to <your GitHub username>`.",
-    );
-    hint(
-        ctx.output,
-        "Keep the key file private. Anyone with it can open what is sent to you.",
+    page.add(rows);
+    let out = ctx.output;
+    out.page(&page);
+    out.hint("Keep the private key to yourself. Anyone with it can open what is sent to you.");
+    if let Some(previous) = &report.previous {
+        let open = format!("envsift open -i {previous} <link>");
+        out.next_step(&open, "opens what was sent to the old key");
+    }
+    out.next_step(
+        "envsift key publish",
+        "puts the public key on GitHub, so that people can send to you",
     );
     Ok(ExitStatus::Success)
 }
@@ -193,10 +183,8 @@ fn create(ctx: &Context, force: bool) -> CommandResult {
 fn show(ctx: &Context) -> CommandResult {
     let path = identity_path(&ctx.paths.config);
     let Some(public_key) = existing_key(&path)? else {
-        return Err(failed(
-            "no_identity",
-            "you have no envsift key yet; run `envsift key` to create one",
-        ));
+        return Err(CliError::failed("no_identity", "you have no envsift key yet")
+            .next_step("run `envsift key` to create one"));
     };
     let path = path.display().to_string();
     if ctx.output.is_json() {
@@ -208,7 +196,7 @@ fn show(ctx: &Context) -> CommandResult {
         })?;
     } else {
         ctx.output.line(&public_key);
-        hint(ctx.output, &format!("The private key is in {path}"));
+        ctx.output.hint(&format!("The private key is in {path}"));
     }
     Ok(ExitStatus::Success)
 }
@@ -217,10 +205,8 @@ fn show(ctx: &Context) -> CommandResult {
 fn publish(ctx: &Context, yes: bool) -> CommandResult {
     let key = ensure_key(ctx, false)?;
     if key.created {
-        note(
-            ctx.output,
-            &format!("Created your envsift key in {}", key.path),
-        );
+        let path = &key.path;
+        ctx.output.note(&format!("Created your envsift key in {path}"));
     }
     let public_key = key.public_key;
     let user = gh(&["api", "user", "--jq", ".login"], None, &public_key)?;
@@ -252,7 +238,7 @@ fn publish(ctx: &Context, yes: bool) -> CommandResult {
             report.user
         );
         if !confirm(&question, yes)? {
-            note(ctx.output, "Nothing published.");
+            ctx.output.note("Nothing published.");
             if ctx.output.is_json() {
                 ctx.output.json(&report)?;
             }
@@ -277,11 +263,16 @@ fn publish(ctx: &Context, yes: bool) -> CommandResult {
         ctx.output.json(&report)?;
         return Ok(ExitStatus::Success);
     }
-    if let Some(url) = &report.url {
-        ctx.output.success(&format!("Published your key: {url}"));
-        note(ctx.output, "GitHub can take a minute to list it.");
-    } else {
-        ctx.output.success("Your key is already published.");
+    let mut page = Page::new();
+    page.line(match &report.url {
+        Some(url) => mark(Tone::Good) + " Published your key: " + link(url, url),
+        None => mark(Tone::Good) + " Your key is already published",
+    });
+    let send = format!("envsift send --to {}", report.user);
+    page.line(Text::from("People can now run ") + strong(send));
+    ctx.output.page(&page);
+    if report.url.is_some() {
+        ctx.output.note("GitHub can take a minute to list it.");
     }
     if !report.other_keys.is_empty() {
         ctx.output.warn(&format!(
@@ -291,10 +282,6 @@ fn publish(ctx: &Context, yes: bool) -> CommandResult {
             report.user
         ));
     }
-    ctx.output.line(&format!(
-        "People can now run: envsift send --to {}",
-        report.user
-    ));
     Ok(ExitStatus::Success)
 }
 
@@ -323,21 +310,23 @@ fn check(ctx: &Context, user: &str) -> CommandResult {
     for warning in &report.warnings {
         ctx.output.warn(warning);
     }
-    ctx.output.success(&format!(
-        "{} can open what you send. It would be encrypted to:",
-        report.user
-    ));
+    let mut page = Page::new();
+    page.line(mark(Tone::Good) + format!(" {} can open what you send", report.user));
+    let mut table = Table::new([
+        Column::new("Key"),
+        Column::new("Fingerprint"),
+        Column::new("Found in").shorten().optional(),
+    ]);
     for key in &report.keys {
         let source = if key.source == "gist" {
-            "envsift key, from their gist"
+            "their public gist"
         } else {
-            "SSH key, from their GitHub profile"
+            "their GitHub profile"
         };
-        ctx.output.line(&format!(
-            "  {}  {}  ({source})",
-            key.key_type, key.fingerprint
-        ));
+        table.row([strong(key.key_type), (&key.fingerprint).into(), dim(source)]);
     }
+    page.add(table);
+    ctx.output.page(&page);
     Ok(ExitStatus::Success)
 }
 
@@ -382,13 +371,8 @@ fn existing_key(path: &Path) -> Result<Option<String>, CliError> {
         return Ok(None);
     };
     let public_key = public_key_of_file_text(&text).ok_or_else(|| {
-        failed(
-            "identity",
-            format!(
-                "{} holds no envsift key; run `envsift key --force` to replace it",
-                path.display()
-            ),
-        )
+        CliError::failed("identity", format!("{} holds no envsift key", path.display()))
+            .next_step("run `envsift key --force` to replace it")
     })?;
     Ok(Some(public_key))
 }
@@ -399,21 +383,16 @@ fn free_backup_path(path: &Path) -> Result<PathBuf, CliError> {
         .map(|number| path.with_extension(format!("old-{number}.txt")))
         .find(|backup| !backup.exists())
         .ok_or_else(|| {
-            failed(
-                "identity",
-                format!(
-                    "there are {MAX_OLD_KEYS} old keys next to {}; move some of them away first",
-                    path.display()
-                ),
-            )
+            let message = format!("there are {MAX_OLD_KEYS} old keys next to {}", path.display());
+            CliError::failed("identity", message).next_step("move some of them away first")
         })
 }
 
 /// Runs the GitHub CLI and returns its trimmed output.
 fn gh(args: &[&str], input: Option<&str>, public_key: &str) -> Result<String, CliError> {
     let by_hand = format!(
-        "Or create a public gist on https://gist.github.com with a file named {GIST_FILE} that \
-         holds this line:\n  {public_key}"
+        "or create a public gist on https://gist.github.com with a file named {GIST_FILE} that \
+         holds this line:\n{public_key}"
     );
     let mut child = Command::new("gh")
         .args(args)
@@ -427,12 +406,8 @@ fn gh(args: &[&str], input: Option<&str>, public_key: &str) -> Result<String, Cl
         .spawn()
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
-                failed(
-                    "gh_missing",
-                    format!(
-                        "publishing needs the GitHub CLI (`gh`): https://cli.github.com\n{by_hand}"
-                    ),
-                )
+                CliError::failed("gh_missing", "publishing needs the GitHub CLI (`gh`)")
+                    .next_step(format!("install it from https://cli.github.com, {by_hand}"))
             } else {
                 CliError::io("starting gh", error)
             }
@@ -447,14 +422,9 @@ fn gh(args: &[&str], input: Option<&str>, public_key: &str) -> Result<String, Cl
         .map_err(|error| CliError::io("waiting for gh", error))?;
     if !output.status.success() {
         let reason = String::from_utf8_lossy(&output.stderr);
-        return Err(failed(
-            "gh",
-            format!(
-                "the GitHub CLI failed: {}\nIf you are not signed in, run `gh auth login`. \
-                 {by_hand}",
-                reason.trim()
-            ),
-        ));
+        return Err(CliError::failed("gh", "the GitHub CLI failed")
+            .why(reason.trim())
+            .next_step(format!("run `gh auth login` if you are not signed in, {by_hand}")));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }

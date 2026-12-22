@@ -149,7 +149,7 @@ fn writes_what_it_can_and_lists_the_rest() {
     );
     let out = stdout(project.envsift().args(["setup", "--yes"]), 1);
     assert!(out.contains("Wrote 1 value to .env"), "{out}");
-    assert!(out.contains("1 value still needed"), "{out}");
+    assert!(out.contains("Still needed  1 value"), "{out}");
     assert!(out.contains("PAYMENT_API_KEY"), "{out}");
     assert!(out.contains("https://example.com/keys"), "{out}");
     assert_eq!(project.read(".env"), "PORT=8080\n");
@@ -201,9 +201,9 @@ fn a_dry_run_shows_the_plan_and_writes_nothing() {
     let project = large_project();
     let run = output(project.envsift().args(["setup", "--dry-run"]), 0);
     let out = String::from_utf8(run.stdout).unwrap();
-    assert!(out.contains("Would write to .env:"), "{out}");
+    assert!(out.contains("Would write to .env  2 values"), "{out}");
     assert!(out.contains("postgresql://localhost:5450/app"), "{out}");
-    assert!(out.contains("a random value"), "{out}");
+    assert!(out.contains("random"), "{out}");
     assert!(out.contains("MAIL_KEY"), "{out}");
     assert!(out.contains("Stripe 2"), "{out}");
     let stderr = String::from_utf8(run.stderr).unwrap();
@@ -284,7 +284,7 @@ fn only_limits_the_run_to_some_variables() {
         2,
     );
     let stderr = String::from_utf8_lossy(&typo.stderr);
-    assert!(stderr.contains("did you mean APP_PORT"), "{stderr}");
+    assert!(stderr.contains("did you mean `APP_PORT`"), "{stderr}");
 }
 
 #[test]
@@ -325,7 +325,7 @@ fn fills_in_other_example_files() {
     let args = ["-C", "web", "setup", "--yes", "--out", ".env.local"];
     let run = output(project.envsift().args(args), 1);
     assert!(
-        describe(&run).contains("`envsift -C web setup --out .env.local`"),
+        describe(&run).contains("envsift -C web setup --out .env.local"),
         "{}",
         describe(&run)
     );
@@ -368,7 +368,7 @@ fn a_failed_write_leaves_the_old_file() {
         let run = output(&mut shell, 3);
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
         let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(stderr.contains("writing"), "{stderr}");
+        assert!(stderr.contains("could not write .env"), "{stderr}");
         assert_eq!(project.read("app/.env"), "KEEP=1\n");
         assert_eq!(fs::read_dir(&app).unwrap().count(), 3);
     }

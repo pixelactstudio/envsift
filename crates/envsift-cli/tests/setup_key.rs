@@ -56,9 +56,9 @@ fn init_still_works_and_points_at_setup() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Public key: age1"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Public key   age1"));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("`envsift setup`"), "{stderr}");
+    assert!(stderr.contains("envsift setup"), "{stderr}");
     assert!(!project.path().join(".env").exists());
 
     // Scripts still get one JSON document, and the hints stay out of it.
@@ -70,7 +70,7 @@ fn init_still_works_and_points_at_setup() {
     let report: Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(report["created"], false);
     let stderr = String::from_utf8_lossy(&json.stderr);
-    for hint in ["`envsift key`", "`envsift setup`"] {
+    for hint in ["now called `envsift key`", "envsift setup"] {
         assert_eq!(stderr.matches(hint).count(), 1, "{stderr}");
     }
 }

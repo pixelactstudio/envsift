@@ -2,11 +2,9 @@
 //! on stdout stays clean.
 
 use envsift_core::schema::ValueType;
+use inquire::ui::RenderConfig;
 use inquire::validator::Validation;
-use inquire::{
-    CustomUserError, InquireError, MultiSelect, Password, PasswordDisplayMode, Select, Text,
-};
-use owo_colors::OwoColorize;
+use inquire::{CustomUserError, InquireError, MultiSelect, Password, PasswordDisplayMode, Select};
 use zeroize::Zeroizing;
 
 use super::plan::{Entry, Plan, State, description_for, docs_for};
@@ -14,7 +12,7 @@ use super::print;
 use super::session::{Group, Prompter, Question, ReadyChoice, Reply};
 use crate::error::CliError;
 use crate::output::Output;
-use crate::share::{failed, note};
+use crate::ui::{Page, Pairs, accent, dim, link, plural, prompt};
 
 /// Typed instead of a value to go back one question.
 const BACK: &str = "<";
@@ -37,8 +35,19 @@ const STOP: &str = "Stop and write nothing";
 
 /// Asks with `inquire` prompts.
 pub struct Terminal {
-    /// Where the text around the prompts goes.
-    pub output: Output,
+    output: Output,
+    /// Whether the person knows that they can stop at any time.
+    told: bool,
+}
+
+impl Terminal {
+    /// `output` gets the text around the prompts.
+    pub fn new(output: Output) -> Self {
+        Self {
+            output,
+            told: false,
+        }
+    }
 }
 
 /// What a prompt returned.
@@ -52,11 +61,12 @@ enum Answer<T> {
 
 impl Prompter for Terminal {
     fn ready(&mut self, plan: &Plan, ready: &[usize]) -> Result<ReadyChoice, CliError> {
-        note(self.output, "");
-        for line in print::ready_lines(plan, ready, false) {
-            note(self.output, &line);
-        }
-        note(self.output, "");
+        let mut page = Page::new();
+        let title = format!("Ready to write to {}", plan.file);
+        page.section(&title, &plural(ready.len(), "value"));
+        page.add(print::overview(plan, ready));
+        self.output.aside(&page);
+        self.output.note("");
         let question = format!("Write these to {}?", plan.file);
         let answer = Select::new(&question, vec![WRITE, REVIEW, STOP])
             .without_filtering()
@@ -86,17 +96,19 @@ impl Prompter for Terminal {
         };
 
         let answer = if hidden {
-            Password::new(&message)
+            let mut prompt = Password::new(&message)
                 .without_confirmation()
                 .with_display_mode(PasswordDisplayMode::Masked)
                 .with_validator(validator)
-                .with_help_message(&help)
-                .prompt_skippable()
+                .with_help_message(&help);
+            call_it_skipped(&mut prompt.render_config);
+            prompt.prompt_skippable()
         } else {
-            Text::new(&message)
+            let mut prompt = inquire::Text::new(&message)
                 .with_validator(validator)
-                .with_help_message(&help)
-                .prompt_skippable()
+                .with_help_message(&help);
+            call_it_skipped(&mut prompt.render_config);
+            prompt.prompt_skippable()
         };
         let answer = match read(answer)? {
             Answer::Given(answer) => Zeroizing::new(answer),
@@ -114,16 +126,17 @@ impl Prompter for Terminal {
 
     fn groups(&mut self, plan: &Plan, groups: &[Group]) -> Result<Vec<usize>, CliError> {
         let count: usize = groups.iter().map(|group| group.entries.len()).sum();
-        note(self.output, "");
-        note(
-            self.output,
-            &format!("{count} more are blank, and nothing says that the app needs them."),
-        );
+        self.output.note("");
+        self.output.note(&format!(
+            "{count} more are blank, and nothing says that the app needs them."
+        ));
         let options: Vec<String> = groups.iter().map(|group| group_line(plan, group)).collect();
-        let answer = MultiSelect::new("Fill in any of these now?", options)
+        let mut prompt = MultiSelect::new("Fill in any of these now?", options)
             .with_page_size(GROUP_ROWS)
+            .with_help_message("space: pick · enter: go on · type to search");
+        call_it_skipped(&mut prompt.render_config);
+        let answer = prompt
             .with_formatter(&|picked| format!("{} picked", picked.len()))
-            .with_help_message("space: pick · enter: go on · type to search")
             .raw_prompt_skippable();
         Ok(match read(answer)? {
             Answer::Given(picked) => picked.into_iter().map(|option| option.index).collect(),
@@ -135,54 +148,62 @@ impl Prompter for Terminal {
 impl Terminal {
     /// What to know before answering: the group, what the variable is for, why the app needs it,
     /// where to get a value and which one is suggested.
-    fn introduce(&self, question: &Question<'_>) {
+    fn introduce(&mut self, question: &Question<'_>) {
         let entry = question.entry;
-        note(self.output, "");
-        if let Some(heading) = question.heading {
-            note(self.output, &heading.bold().to_string());
+        if !self.told {
+            self.told = true;
+            self.output.note("");
+            self.output
+                .hint("Every answer is saved right away. Ctrl-C stops; the next run goes on.");
         }
+        self.output.note("");
+        if let Some(heading) = question.heading {
+            let mut page = Page::new();
+            page.line(accent(heading));
+            self.output.aside(&page);
+        }
+        let mut rows = Pairs::new();
         let heading = entry.item.section.as_deref();
         let description = description_for(&entry.item);
         if let Some(description) = description.filter(|text| Some(*text) != heading) {
-            let text = shorten(description, MAX_DESCRIPTION);
-            note(self.output, &text.dimmed().to_string());
+            rows.row("About", shorten(description, MAX_DESCRIPTION));
         }
         match &entry.state {
-            State::Needed(reason) => {
-                note(self.output, &format!("{} {reason}", "needed:".yellow()));
-            }
+            State::Needed(reason) => rows.row("Needed", reason),
             // The file itself offers its value as the suggestion.
             State::Set(file) if entry.proposal.is_none() => {
-                note(
-                    self.output,
-                    &format!("set in {file}, which is loaded over this file"),
-                );
+                rows.row("Set in", format!("{file}, which is loaded over this file"));
             }
             _ => {}
         }
         if let Some(docs) = docs_for(&entry.item) {
-            note(self.output, &format!("get it: {}", docs.cyan()));
+            rows.row("Get it", link(docs, docs));
         }
-        if let Some(suggestion) = print::suggestion(entry) {
-            note(
-                self.output,
-                &format!("{} {suggestion}", "suggested:".green()),
-            );
+        if let Some((value, source)) = print::suggestion(entry) {
+            rows.row("Suggested", value + dim(format!("  {source}")));
         }
+        let mut page = Page::new();
+        page.add(rows);
+        self.output.aside(&page);
     }
+}
+
+/// Esc leaves one question out here, which is not the same as cancelling.
+fn call_it_skipped(look: &mut RenderConfig<'_>) {
+    look.canceled_prompt_indicator.content = "skipped";
 }
 
 fn read<T>(answer: Result<Option<T>, InquireError>) -> Result<Answer<T>, CliError> {
     match answer {
-        Ok(Some(answer)) => Ok(Answer::Given(answer)),
-        Ok(None) => Ok(Answer::Skipped),
         Err(InquireError::OperationInterrupted) => Ok(Answer::Stopped),
-        Err(InquireError::IO(source)) => Err(CliError::io("reading the answer", source)),
-        Err(other) => Err(failed("prompt", other.to_string())),
+        answer => Ok(match prompt::answer(answer)? {
+            Some(answer) => Answer::Given(answer),
+            None => Answer::Skipped,
+        }),
     }
 }
 
-/// The keys that work, and what the value has to look like.
+/// What the value has to look like, and the keys that work.
 fn help_text(entry: &Entry, hidden: bool) -> String {
     let mut parts = Vec::new();
     let item = &entry.item;
@@ -192,16 +213,16 @@ fn help_text(entry: &Entry, hidden: bool) -> String {
         parts.push(item.value_type.to_string());
     }
     if entry.proposal.is_some() {
-        parts.push("enter: use it".to_owned());
+        parts.push("enter: use".to_owned());
         parts.push("esc: skip".to_owned());
     } else {
         parts.push("enter: skip".to_owned());
     }
     if hidden {
-        parts.push(format!("{RANDOM}: random value"));
+        parts.push(format!("{RANDOM}: random"));
     }
     parts.push(format!("{BACK}: back"));
-    parts.push("ctrl-c: stop, answers are saved".to_owned());
+    parts.push("ctrl-c: stop".to_owned());
     parts.join(" · ")
 }
 

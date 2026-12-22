@@ -26,7 +26,8 @@ use self::session::Session;
 pub use self::template::{EXAMPLE_FILES, read_schema};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
-use crate::share::{gitignore, prompt};
+use crate::share::gitignore;
+use crate::ui::{Spinner, prompt};
 
 /// Arguments for `envsift setup`.
 #[derive(Debug, Clone, Default, Args)]
@@ -74,11 +75,10 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
     let to_do = plan.positions(|entry| matches!(entry.state, State::Ready(_) | State::Needed(_)));
     let interactive = !args.yes && !args.dry_run && prompt::interactive();
     if !args.yes && !args.dry_run && !interactive && !to_do.is_empty() {
-        return Err(CliError::Usage(
-            "no terminal to ask questions; pass --yes to write what needs no answer, or \
-             --dry-run to look first"
-                .into(),
-        ));
+        return Err(CliError::Usage("there is no terminal to ask questions in".into())
+            .next_step(
+                "pass `--yes` to write what needs no answer, or `--dry-run` to look first",
+            ));
     }
     for warning in &plan.warnings {
         ctx.output.warn(warning);
@@ -94,7 +94,7 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
             ));
         }
         if interactive {
-            let mut terminal = Terminal { output: ctx.output };
+            let mut terminal = Terminal::new(ctx.output);
             session.run(&mut terminal, !args.only.is_empty())?;
         } else {
             session.write_ready()?;
@@ -104,12 +104,18 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
         }
     }
 
-    let checks = args.check.then(|| probe::check(&plan)).transpose()?;
+    let checks = if args.check {
+        let _spinner = Spinner::start(ctx.output, "Checking the services");
+        Some(probe::check(&plan)?)
+    } else {
+        None
+    };
     let report = SetupReport::new(&session, &plan, checks, args.dry_run);
     if ctx.output.is_json() {
         ctx.output.json(&report)?;
     } else {
-        report.print(ctx, &plan, &session);
+        ctx.output.page(&report.page(&plan, &session));
+        report.print_notes(ctx.output, &plan, &session);
     }
     Ok(if report.has_problems() {
         ExitStatus::Findings
