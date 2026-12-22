@@ -40,8 +40,12 @@ export function generateTestKey(comment = "e2e@envsift"): TestKey {
  * can be decrypted without committing a private key.
  */
 export function testKeyFrom(text: string): TestKey {
+  return testKeyFromSeed(createHash("sha256").update(text).digest())
+}
+
+/** The ed25519 key with these 32 secret bytes. */
+export function testKeyFromSeed(seed: Buffer): TestKey {
   const prefix = Buffer.from("302e020100300506032b657004220420", "hex")
-  const seed = createHash("sha256").update(text).digest()
   const privateKey = createPrivateKey({
     key: Buffer.concat([prefix, seed]),
     format: "der",

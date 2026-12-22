@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs"
 
 import { expect, test } from "@playwright/test"
 import type { Page } from "@playwright/test"
-import { generateTestKey, mockGitHub, testKeyFrom } from "./support/keys"
+import {
+  generateTestKey,
+  mockGitHub,
+  testKeyFrom,
+  testKeyFromSeed,
+} from "./support/keys"
 import type { TestKey } from "./support/keys"
 
 const USER = "octocat"
@@ -11,6 +16,18 @@ const OLD_LINK = readFileSync(
   new URL("../fixtures/handover-link.txt", import.meta.url),
   "utf8"
 ).trim()
+
+/** Links that the command line opens, too. */
+const SHARED = JSON.parse(
+  readFileSync(
+    new URL("../../../fixtures/crypto/links.json", import.meta.url),
+    "utf8"
+  )
+) as {
+  seed: number
+  text: string
+  links: { link: string; expires?: number; note?: string }[]
+}
 
 async function addRecipient(page: Page, tool: string) {
   await page.locator(`#${tool}-recipient`).fill(USER)
@@ -21,7 +38,7 @@ async function addRecipient(page: Page, tool: string) {
 
 async function fragmentOf(page: Page, selector: string): Promise<string> {
   const field = page.locator(selector)
-  await expect(field).toHaveValue(/#v1\./)
+  await expect(field).toHaveValue(/#v2\./)
   const link = await field.inputValue()
   return link.slice(link.indexOf("#"))
 }
@@ -103,6 +120,32 @@ test("a link made with the removed handover page still opens", async ({
   await expect(plaintext).toHaveValue(
     'API_URL=https://api.example.test\nGREETING="hello from an old link"'
   )
+})
+
+test("shows the note of a link and refuses one that expired", async ({
+  page,
+}) => {
+  const key = testKeyFromSeed(Buffer.alloc(32, SHARED.seed))
+  const fragment = (link: string) => link.slice(link.indexOf("#"))
+  const noted = SHARED.links.find(({ note }) => note !== undefined)
+  const expired = SHARED.links.find(
+    ({ expires }) => expires !== undefined && expires * 1000 < Date.now()
+  )
+
+  const plaintext = await openAndDecrypt(
+    page,
+    fragment(noted?.link ?? ""),
+    key
+  )
+  await expect(plaintext).toHaveValue(SHARED.text)
+  await expect(page.getByText(noted?.note ?? "missing")).toBeVisible()
+
+  const reader = await page.context().newPage()
+  await reader.goto(`/o${fragment(expired?.link ?? "")}`)
+  await reader.locator("#open-key").fill(key.privateKey)
+  await reader.getByRole("button", { name: "Decrypt here" }).click()
+  await expect(reader.getByRole("alert")).toContainText("2001-09-09")
+  await expect(reader.locator("#open-plaintext")).toHaveCount(0)
 })
 
 test("an old link can also be pasted", async ({ page }) => {

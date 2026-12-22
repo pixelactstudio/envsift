@@ -25,8 +25,16 @@ export type DecryptionIdentity =
   | { kind: "age"; secret: string; recipient: string; fingerprint: string }
 
 /** Encrypts UTF-8 text to every recipient as a binary age file. */
-export async function encryptText(
+export function encryptText(
   plaintext: string,
+  recipients: readonly Recipient[]
+): Promise<Uint8Array> {
+  return encryptBytes(utf8(plaintext), recipients)
+}
+
+/** Encrypts bytes to every recipient as a binary age file. */
+export async function encryptBytes(
+  plaintext: Uint8Array<ArrayBuffer>,
   recipients: readonly Recipient[]
 ): Promise<Uint8Array> {
   if (!recipients.length) {
@@ -45,7 +53,7 @@ export async function encryptText(
       encrypter.addRecipient(new SshRsaRecipient(recipient.key))
     }
   }
-  return encrypter.encrypt(utf8(plaintext))
+  return encrypter.encrypt(plaintext)
 }
 
 /**
@@ -105,6 +113,22 @@ export async function decryptText(
   file: Uint8Array,
   identity: DecryptionIdentity
 ): Promise<string> {
+  const plaintext = await decryptBytes(file, identity)
+  try {
+    return fromUtf8(plaintext)
+  } catch {
+    throw new EnvsiftCryptoError(
+      "decrypt_failed",
+      "The decrypted payload is not UTF-8 text."
+    )
+  }
+}
+
+/** Decrypts an age file with the given identity. */
+export async function decryptBytes(
+  file: Uint8Array,
+  identity: DecryptionIdentity
+): Promise<Uint8Array> {
   const decrypter = new Decrypter()
   if (identity.kind === "age") {
     decrypter.addIdentity(identity.secret)
@@ -114,9 +138,8 @@ export async function decryptText(
     decrypter.addIdentity(new SshRsaIdentity(identity.key))
   }
 
-  let plaintext: Uint8Array
   try {
-    plaintext = await decrypter.decrypt(file)
+    return await decrypter.decrypt(file)
   } catch (error) {
     if (isEnvsiftCryptoError(error)) throw error
     const message = error instanceof Error ? error.message : ""
@@ -129,14 +152,6 @@ export async function decryptText(
     throw new EnvsiftCryptoError(
       "decrypt_failed",
       "The payload could not be decrypted. It may be damaged."
-    )
-  }
-  try {
-    return fromUtf8(plaintext)
-  } catch {
-    throw new EnvsiftCryptoError(
-      "decrypt_failed",
-      "The decrypted payload is not UTF-8 text."
     )
   }
 }

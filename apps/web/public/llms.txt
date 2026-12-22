@@ -22,7 +22,7 @@ EnvSift processes all pasted and local file content inside the user's browser. I
 - [Open](https://envsift.damnlabs.com/o): Decrypt an EnvSift link, .envsift file, or .age file locally with an OpenSSH ed25519/RSA key or an age identity, then merge it into an existing .env.
 - [Request keys](https://envsift.damnlabs.com/request): Turn an .env.example into a form link; answers are encrypted in the filler's browser to the requester's key.
 
-Encrypted payloads travel in the URL fragment (after #), which browsers never send to a server. Links use the format `/o#v1.<base64url header JSON>.<base64url age file>`; the age file also decrypts with `age -d -i ~/.ssh/id_ed25519`.
+Encrypted payloads travel in the URL fragment (after #), which browsers never send to a server. Links use the format `/o#v2.<base64url header JSON>.<base64url age file>`. The age file holds one line of JSON (an optional end date and note) and the text, compressed with raw deflate. Links that start with `v1` hold only the text and still open. A `.age` file is plain text inside and also decrypts with `age -d -i ~/.ssh/id_ed25519`.
 
 ## Project
 
