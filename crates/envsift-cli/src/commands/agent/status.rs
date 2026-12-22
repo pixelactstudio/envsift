@@ -187,7 +187,11 @@ fn except(apps: &[AsksIn]) -> String {
         [first, second] => format!(", except in {} and {}", name(first), name(second)),
         [first, second, others @ ..] => {
             let count = others.len();
-            format!(", except in {}, {} and {count} more", name(first), name(second))
+            format!(
+                ", except in {}, {} and {count} more",
+                name(first),
+                name(second)
+            )
         }
     }
 }
