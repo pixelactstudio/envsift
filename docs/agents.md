@@ -458,9 +458,10 @@ time-limited human decision.
   your secrets.
 - **A command written to exfiltrate.** API keys are fake, but `run_with_env` and `exec` give the
   command the values that [cannot be](#fake-keys), such as a database address. A command that sends
-  them over the network, writes them to a file the agent then reads, or transforms them in a way the
-  scrubber does not know (encrypted, compressed, one character at a time) gets past the scrubber.
-  Review what agents run, especially with production values.
+  them over the network, writes them to a file the agent then reads or prints them to the terminal
+  itself (`/dev/tty`), or transforms them in a way the scrubber does not know (encrypted,
+  compressed, one character at a time) gets past the scrubber. Review what agents run, especially
+  with production values.
 - **Agents with full shell access, without a lock.** An agent that can run arbitrary shell commands
   can read files by other means, such as a script. Deny rules are only written for Claude Code.
 - **Your own approvals.** An approval is only as good as the look you take at the command.
