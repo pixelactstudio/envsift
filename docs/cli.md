@@ -850,6 +850,7 @@ envsift guard scan
 
 ```text
 envsift panic [--file <PATH>] [-y]
+envsift panic done <VARIABLE>...
 ```
 
 For when an `.env` file was committed. Finds every env file (`.env*`, `*.env`, `.dev.vars*`) ever
@@ -859,6 +860,13 @@ the commits, authors and dates and the secrets in those blobs, prints the comman
 checklist with revoke links. Progress is saved in `.envsift/panic-state.json` (gitignored). A
 shallow clone lacks older commits: `panic` says so instead of calling the history clean.
 
+For each file it also says, from this clone alone, which remote branches (as of the last fetch),
+tags and local branches still lead to it, which of them still have a secret in their files, and
+which leaked values an env file of yours still holds.
+
+`panic done <VARIABLE>` ticks a secret off the checklist, or `path:VARIABLE` for one file only,
+and warns when an env file still holds the committed value. An AI agent cannot run it.
+
 | Flag            | Effect                                                         |
 | --------------- | -------------------------------------------------------------- |
 | `--file <PATH>` | Look for one committed file. Default: every env file.          |
@@ -866,7 +874,9 @@ shallow clone lacks older commits: `panic` says so instead of calling the histor
 
 Exit codes: 0 when no env file with real values is in history, 1 when one is.
 
-`--json`: `{ files, commands, checklist, shallow }`.
+`--json`: `{ files, commands, checklist, shallow }`. Each file has `reach`
+(`{ pushed, tags, local, holding }`), and each of its `leaks` has `inUse`, the env file, when the
+value is still there.
 
 ```sh
 envsift panic --file .env.production

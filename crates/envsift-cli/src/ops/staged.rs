@@ -138,7 +138,7 @@ pub fn is_blocked_env_path(path: &str) -> bool {
     !is_team_path(path) && is_secret_env_file(file_name(path))
 }
 
-fn is_team_path(path: &str) -> bool {
+pub fn is_team_path(path: &str) -> bool {
     path.starts_with(".envsift/") || path.contains("/.envsift/")
 }
 
@@ -210,7 +210,7 @@ fn unread_env_file(path: String) -> Issue {
 
 /// The work tree, and the main one when this is a linked worktree: env files often live only
 /// there.
-fn worktrees(git: &Git) -> Vec<PathBuf> {
+pub fn worktrees(git: &Git) -> Vec<PathBuf> {
     let mut roots = vec![git.dir().to_path_buf()];
     let Some(common) = git.optional(&["rev-parse", "--git-common-dir"]) else {
         return roots;

@@ -3,14 +3,15 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use super::{CommandResult, Context};
+use crate::broker::caller::refuse_agents;
 use crate::error::{CliError, ExitStatus};
 use crate::ops::checklist::{Checklist, Item, STATE_PATH};
 use crate::ops::git::Git;
-use crate::ops::history::{self, CommittedFile};
+use crate::ops::history::{self, CommittedFile, Reach};
 use crate::output::Output;
 use crate::share::prompt::interactive;
 use crate::ui::{Page, Text, dim, plural, strong};
@@ -18,9 +19,15 @@ use crate::ui::{Page, Text, dim, plural, strong};
 /// Commits listed for one file.
 const LISTED_COMMITS: usize = 10;
 
+/// Branches and tags named before the rest are only counted.
+const LISTED_REFS: usize = 3;
+
 /// Arguments for `envsift panic`.
 #[derive(Debug, Clone, Args)]
 pub struct PanicArgs {
+    #[command(subcommand)]
+    pub command: Option<PanicCommand>,
+
     /// Committed file to look for (default: every `.env*` file in history).
     #[arg(long, value_name = "PATH")]
     pub file: Option<PathBuf>,
@@ -28,6 +35,27 @@ pub struct PanicArgs {
     /// Do not ask about each secret; print the checklist and save it.
     #[arg(long, short = 'y')]
     pub yes: bool,
+}
+
+/// `envsift panic` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum PanicCommand {
+    /// Tick off secrets that are rotated.
+    Done {
+        /// A variable of the checklist, or `path:VARIABLE` for one file.
+        #[arg(required = true, value_name = "VARIABLE")]
+        variables: Vec<String>,
+    },
+}
+
+impl PanicArgs {
+    /// Full command name, for example `panic done`.
+    pub fn name(&self) -> &'static str {
+        match self.command {
+            Some(PanicCommand::Done { .. }) => "panic done",
+            None => "panic",
+        }
+    }
 }
 
 /// Everything `panic` found, for `--json`.
@@ -45,6 +73,9 @@ const SHALLOW: &str = "This clone is shallow, so older commits were not searched
 
 /// Runs `envsift panic`.
 pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
+    if let Some(PanicCommand::Done { variables }) = &args.command {
+        return done(ctx, variables);
+    }
     let git = Git::toplevel(&ctx.root)?;
     let file = args
         .file
@@ -91,6 +122,52 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
     }
     print_checklist(ctx.output, &checklist);
     Ok(status(&files))
+}
+
+/// Marks secrets of the saved checklist as rotated.
+fn done(ctx: &Context, variables: &[String]) -> CommandResult {
+    // Only the person who rotated a secret can say so.
+    refuse_agents("mark secrets as rotated")?;
+    let git = Git::toplevel(&ctx.root)?;
+    let Some(mut checklist) = Checklist::load(git.dir()) else {
+        let error = CliError::Usage("there is no rotation checklist yet".to_owned());
+        return Err(error.next_step("Run `envsift panic` to make it."));
+    };
+    let mut marked = Vec::new();
+    for variable in variables {
+        let before = marked.len();
+        for item in &mut checklist.items {
+            if item.variable == *variable || item.id == *variable {
+                item.mark_rotated();
+                marked.push(item.id.clone());
+            }
+        }
+        if marked.len() == before {
+            let error = CliError::Usage(format!("{variable} is not on the checklist"));
+            return Err(error.next_step("`envsift panic --yes` prints the checklist."));
+        }
+    }
+    checklist.save(git.dir())?;
+    if ctx.output.is_json() {
+        ctx.output.json(&checklist)?;
+    } else {
+        let secrets = plural(marked.len(), "secret");
+        ctx.output.success(&format!("Marked {secrets} as rotated."));
+        print_checklist(ctx.output, &checklist);
+    }
+    // A rotated secret has a new value, so the old one should be gone from the env files.
+    for file in history::committed_env_files(&git, None)? {
+        for leak in file.leaks {
+            let id = format!("{}:{}", file.path, leak.variable);
+            if let Some(held) = leak.in_use.filter(|_| marked.contains(&id)) {
+                ctx.output.warn(&format!(
+                    "{held} still holds the committed value of {}. Put the new one there.",
+                    leak.variable
+                ));
+            }
+        }
+    }
+    Ok(ExitStatus::Success)
 }
 
 fn status(files: &[CommittedFile]) -> ExitStatus {
@@ -170,12 +247,50 @@ fn file_page(files: &[CommittedFile]) -> Page {
             for leak in &file.leaks {
                 let masked = leak.masked.join(", ");
                 let variable = strong(&leak.variable);
-                page.line(Text::from("  ") + variable + format!("  {}  {masked}", leak.label));
+                let used = match &leak.in_use {
+                    Some(file) => format!(", still used in {file}"),
+                    None => String::new(),
+                };
+                let what = format!("  {}  {masked}{used}", leak.label);
+                page.line(Text::from("  ") + variable + what);
             }
+        }
+        for line in whereabouts(&file.reach) {
+            page.line(line);
         }
     }
     page.end_section();
     page
+}
+
+/// Where the committed versions still are, one fact per line.
+fn whereabouts(reach: &Reach) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !reach.pushed.is_empty() {
+        let names = names(&reach.pushed);
+        lines.push(format!("Pushed, so others can have it: {names}."));
+    }
+    if !reach.tags.is_empty() {
+        let names = names(&reach.tags);
+        lines.push(format!("In tags, which releases are made from: {names}."));
+    }
+    if reach.pushed.is_empty() && reach.tags.is_empty() {
+        lines.push("On no remote branch and in no tag, as of your last fetch.".to_owned());
+    }
+    if !reach.holding.is_empty() {
+        let names = names(&reach.holding);
+        lines.push(format!("Still in the files, not only the history, of: {names}."));
+    }
+    lines
+}
+
+/// The first few names, then how many more there are.
+fn names(all: &[String]) -> String {
+    let shown = all[..all.len().min(LISTED_REFS)].join(", ");
+    match all.len().saturating_sub(LISTED_REFS) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 fn print_purge(output: Output, commands: &[String], bfg: Option<&str>) {
@@ -198,7 +313,8 @@ fn print_purge(output: Output, commands: &[String], bfg: Option<&str>) {
     }
     output.warn(
         "History rewrites change commit IDs: collaborators must re-clone or reset to it. \
-         Forks, open pull requests and caches can keep old copies.",
+         Forks keep their own copies, and GitHub keeps pull requests and cached pages until \
+         GitHub Support removes them.",
     );
     output.warn("Purging only hides the values: rotate every secret below first.");
 }
@@ -214,6 +330,10 @@ fn print_checklist(output: Output, checklist: &Checklist) {
     for item in &checklist.items {
         page.line(checklist_line(item));
     }
+    if pending > 0 {
+        let how = "Tick one off once it is rotated: envsift panic done <VARIABLE>";
+        page.line(dim(how));
+    }
     output.page(&page);
 }
 
@@ -223,11 +343,11 @@ fn checklist_line(item: &Item) -> String {
         .provider
         .as_deref()
         .map_or_else(String::new, |provider| format!(" ({provider})"));
-    let url = item
-        .revoke_url
-        .as_deref()
-        .map_or_else(String::new, |url| format!(" -> {url}"));
-    format!("{mark} {} in {}{provider}{url}", item.variable, item.path)
+    let action = item.revoke_url.as_deref().map_or_else(
+        || " -> change it where it was made".to_owned(),
+        |url| format!(" -> {url}"),
+    );
+    format!("{mark} {} in {}{provider}{action}", item.variable, item.path)
 }
 
 /// Asks about each pending item and saves after every answer. `q` stops early.
@@ -280,6 +400,17 @@ mod tests {
         assert_eq!(line, expected);
         item.mark_rotated();
         assert!(checklist_line(&item).starts_with("[x]"));
+    }
+
+    #[test]
+    fn says_where_a_file_still_is() {
+        let mut reach = Reach::default();
+        let lines = whereabouts(&reach);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("On no remote branch"), "{lines:?}");
+        reach.pushed = ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec();
+        let lines = whereabouts(&reach);
+        assert_eq!(lines, ["Pushed, so others can have it: a, b, c and 2 more."]);
     }
 
     #[test]

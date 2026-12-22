@@ -3,8 +3,10 @@
 //! Every call goes through the `git` binary so it honours the user's config, worktrees and the
 //! index a hook runs against (`GIT_INDEX_FILE`). Output that holds paths is read with `-z`.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
 
 use crate::error::CliError;
 use crate::share::failed;
@@ -47,6 +49,29 @@ impl Git {
             .stdin(Stdio::null())
             .output()
             .map_err(|error| CliError::io("could not run git", error))?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        Err(failure(args, &output.stderr))
+    }
+
+    /// Stdout of a command that is given `input`.
+    pub fn fed(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CliError> {
+        let not_run = |error| CliError::io("could not run git", error);
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(not_run)?;
+        let stdin = child.stdin.take();
+        let output = thread::scope(|scope| {
+            // Written from a second thread: git answers while it still reads. When it stops
+            // early, the write fails and its status says why.
+            scope.spawn(move || stdin.map(|mut stdin| stdin.write_all(input)));
+            child.wait_with_output()
+        });
+        let output = output.map_err(not_run)?;
         if output.status.success() {
             return Ok(output.stdout);
         }

@@ -148,7 +148,7 @@ mod tests {
     use envsift_core::rules::Severity;
 
     use super::*;
-    use crate::ops::history::Leak;
+    use crate::ops::history::{Leak, Reach};
 
     fn file(path: &str, variable: &str) -> CommittedFile {
         CommittedFile {
@@ -162,7 +162,9 @@ mod tests {
                 severity: Severity::Critical,
                 revoke_url: Some("https://dashboard.stripe.com/apikeys".to_owned()),
                 masked: vec!["sk_l••••dc".to_owned()],
+                in_use: None,
             }],
+            reach: Reach::default(),
         }
     }
 

@@ -4,8 +4,9 @@
 //! file contents come from blobs. Only names, masked values and rule metadata leave this
 //! module.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
+use envsift_core::envfiles;
 use envsift_core::parser::parse;
 use envsift_core::quote::quote_name;
 use envsift_core::rules::{Severity, rules};
@@ -15,7 +16,7 @@ use zeroize::Zeroizing;
 use super::detect::{Detection, classify_entry, plausible_credential};
 use super::exposed::masked;
 use super::git::Git;
-use super::staged::is_blocked_env_path;
+use super::staged::{is_blocked_env_path, is_team_path, worktrees};
 use crate::error::CliError;
 
 /// Pathspecs for every env file at any depth: `.env.local`, `docker.env`, `.dev.vars`.
@@ -59,6 +60,22 @@ pub struct Leak {
     pub revoke_url: Option<String>,
     /// Masked values, one per distinct committed value.
     pub masked: Vec<String>,
+    /// An env file that holds one of these values today.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_use: Option<String>,
+}
+
+/// Where the committed versions of a file can still be got from, as far as this clone knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Reach {
+    /// Branches of remotes, as of the last fetch: others can have the file.
+    pub pushed: Vec<String>,
+    /// Tags, which releases are made from.
+    pub tags: Vec<String>,
+    /// Branches that are only here, and the stash.
+    pub local: Vec<String>,
+    /// Those of the refs above whose files still hold it, not only their history.
+    pub holding: Vec<String>,
 }
 
 /// An env file found in history.
@@ -73,6 +90,8 @@ pub struct CommittedFile {
     pub tracked: bool,
     /// Secrets in its committed versions.
     pub leaks: Vec<Leak>,
+    /// Where those versions still are.
+    pub reach: Reach,
 }
 
 /// Commit metadata from `git log`.
@@ -130,7 +149,8 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
     args.extend(&pathspecs);
     let log = git.piped(&revisions, &args)?;
     let mut files: BTreeMap<String, CommittedFile> = BTreeMap::new();
-    let mut blobs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    // For each path the versions committed: (commit, blob).
+    let mut versions: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for (commit, changes) in parse_log(&log) {
         for Changed { change, path, blob } in changes {
             if file.is_none() && !is_blocked_env_path(&path) {
@@ -142,6 +162,7 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
                 commits: Vec::new(),
                 tracked: false,
                 leaks: Vec::new(),
+                reach: Reach::default(),
             });
             entry.commits.push(FileCommit {
                 sha: commit.sha.clone(),
@@ -151,13 +172,24 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
                 change,
             });
             if let Some(blob) = blob {
-                blobs.entry(path).or_default().insert(blob);
+                let version = (commit.sha.clone(), blob);
+                versions.entry(path).or_default().push(version);
             }
         }
     }
+    let current = current_values(git);
     for (path, committed) in &mut files {
-        let blob_ids = blobs.get(path.as_str()).cloned().unwrap_or_default();
-        committed.leaks = leaks_in(git, &blob_ids)?;
+        let versions = versions.get(path.as_str()).map_or(&[][..], Vec::as_slice);
+        let ids: BTreeSet<&str> = versions.iter().map(|(_, blob)| blob.as_str()).collect();
+        let (leaks, secret) = leaks_in(git, &ids, &current)?;
+        committed.leaks = leaks;
+        // Without a known secret, any version may be the one that matters.
+        let wanted = if secret.is_empty() { ids } else { secret };
+        let commits = versions
+            .iter()
+            .filter(|(_, blob)| wanted.contains(blob.as_str()));
+        let commits: BTreeSet<&str> = commits.map(|(commit, _)| commit.as_str()).collect();
+        committed.reach = reach(git, path, &commits, &wanted)?;
         let literal = format!(":(literal){path}");
         let tracked = git.bytes(&["ls-files", "-z", "--", &literal])?;
         committed.tracked = !tracked.is_empty();
@@ -165,16 +197,47 @@ pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<Committe
     Ok(files.into_values().collect())
 }
 
-/// Secrets in a set of blobs, merged by variable name.
-fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError> {
-    let mut ids: Vec<&String> = blob_ids.iter().collect();
-    ids.sort();
+/// Each value that an env file of this repository holds today, with the file.
+fn current_values(git: &Git) -> Vec<(Zeroizing<String>, String)> {
+    let mut values = Vec::new();
+    for (index, root) in worktrees(git).into_iter().enumerate() {
+        for file in envfiles::discover(&root).unwrap_or_default() {
+            if file.is_example() || is_team_path(&file.path) {
+                continue;
+            }
+            // The first folder is the one `panic` runs in.
+            let shown = if index == 0 {
+                file.path.clone()
+            } else {
+                root.join(&file.path).display().to_string()
+            };
+            for entry in &file.document.entries {
+                for reading in entry.readings() {
+                    values.push((Zeroizing::new(reading.to_owned()), shown.clone()));
+                }
+            }
+        }
+    }
+    values
+}
+
+/// Secrets in a set of blobs, merged by variable name, and the blobs that hold one.
+fn leaks_in<'a>(
+    git: &Git,
+    blob_ids: &BTreeSet<&'a str>,
+    current: &[(Zeroizing<String>, String)],
+) -> Result<(Vec<Leak>, BTreeSet<&'a str>), CliError> {
     let mut leaks: BTreeMap<String, Leak> = BTreeMap::new();
-    for id in ids {
+    let mut secret = BTreeSet::new();
+    for &id in blob_ids {
         let bytes = git.bytes(&["cat-file", "blob", id])?;
         let text = String::from_utf8_lossy(&bytes);
         for (variable, detection, value) in secrets_in_env(&text) {
+            secret.insert(id);
             let shown = masked(&detection, &value);
+            let held = current
+                .iter()
+                .find(|(held, _)| held.as_str() == value.as_str());
             let entry = leaks.entry(variable.clone());
             let leak = entry.or_insert_with(|| Leak {
                 variable,
@@ -183,15 +246,81 @@ fn leaks_in(git: &Git, blob_ids: &HashSet<String>) -> Result<Vec<Leak>, CliError
                 severity: detection.severity,
                 revoke_url: detection.revoke_url.clone(),
                 masked: Vec::new(),
+                in_use: None,
             });
             if !leak.masked.contains(&shown) {
                 leak.masked.push(shown);
+            }
+            if leak.in_use.is_none() {
+                leak.in_use = held.map(|(_, file)| file.clone());
             }
         }
     }
     let mut leaks: Vec<Leak> = leaks.into_values().collect();
     leaks.sort_by_key(|leak| (leak.severity, leak.variable.clone()));
-    Ok(leaks)
+    Ok((leaks, secret))
+}
+
+/// The refs that lead to one of `commits`, and those of them where `path` is one of `blobs`.
+fn reach(
+    git: &Git,
+    path: &str,
+    commits: &BTreeSet<&str>,
+    blobs: &BTreeSet<&str>,
+) -> Result<Reach, CliError> {
+    let commits: Vec<&str> = commits.iter().copied().collect();
+    let mut refs = BTreeSet::new();
+    // In batches, as a command line has a limit.
+    for batch in commits.chunks(200) {
+        let mut args = vec!["for-each-ref", "--format=%(refname)"];
+        for &commit in batch {
+            args.extend(["--contains", commit]);
+        }
+        refs.extend(git.text(&args)?.lines().map(str::to_owned));
+    }
+    // `origin/HEAD` only points at a branch that is listed by its own name.
+    refs.retain(|name| !(name.starts_with("refs/remotes/") && name.ends_with("/HEAD")));
+    let mut wanted = String::new();
+    for name in &refs {
+        wanted.push_str(name);
+        wanted.push(':');
+        wanted.push_str(path);
+        wanted.push('\n');
+    }
+    // One line per ref: the blob at `path` in its files, or that there is none. A path with a
+    // line break cannot be asked for.
+    let found = if path.contains('\n') {
+        Vec::new()
+    } else {
+        git.fed(&["cat-file", "--batch-check=%(objectname)"], wanted.as_bytes())?
+    };
+    let found = String::from_utf8_lossy(&found);
+    let mut reach = Reach::default();
+    for (name, blob) in refs.iter().zip(found.lines()) {
+        if blobs.contains(blob) {
+            reach.holding.push(short_ref(name).to_owned());
+        }
+    }
+    for name in &refs {
+        let short = short_ref(name).to_owned();
+        if name.starts_with("refs/remotes/") || name.starts_with("refs/pull/") {
+            reach.pushed.push(short);
+        } else if name.starts_with("refs/tags/") {
+            reach.tags.push(short);
+        } else if name.starts_with("refs/heads/") {
+            reach.local.push(short);
+        } else if name == "refs/stash" {
+            reach.local.push("the stash".to_owned());
+        }
+    }
+    Ok(reach)
+}
+
+/// A ref as people write it.
+fn short_ref(name: &str) -> &str {
+    let prefixes = ["refs/heads/", "refs/remotes/", "refs/tags/"];
+    let short = prefixes.iter().find_map(|prefix| name.strip_prefix(prefix));
+    short.unwrap_or(name)
 }
 
 /// `(variable, detection, value)` for each secret in env file text: rule matches, plus values

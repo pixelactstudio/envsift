@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ops_common::{Sandbox, run, stripe_live, write};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn panic_json(sandbox: &Sandbox, repo: &Path, code: i32) -> (Value, String) {
     let mut command = sandbox.envsift(repo);
@@ -147,6 +147,64 @@ fn says_when_a_shallow_clone_hides_history() {
     command.arg("panic");
     let (_, stderr) = run(&mut command, 0);
     assert!(stderr.contains("git fetch --unshallow"), "{stderr}");
+}
+
+#[test]
+fn says_where_a_leaked_value_still_is() {
+    let sandbox = Sandbox::new();
+    let key = stripe_live();
+    // `.env` stays behind as an untracked file, with the same key.
+    let repo = leaked_on_a_branch(&sandbox, &key);
+    sandbox.git(&repo, &["tag", "v1", "leak~1"]);
+    sandbox.git(&repo, &["update-ref", "refs/remotes/origin/leak", "leak"]);
+
+    let (report, stdout) = panic_json(&sandbox, &repo, 1);
+    assert!(!stdout.contains(&key), "{stdout}");
+    let file = &report["files"][0];
+    assert_eq!(file["leaks"][0]["inUse"], ".env", "{stdout}");
+    let reach = json!({
+        "pushed": ["origin/leak"],
+        "tags": ["v1"],
+        "local": ["leak"],
+        "holding": ["v1"],
+    });
+    assert_eq!(file["reach"], reach, "{stdout}");
+
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (stdout, _) = run(&mut command, 1);
+    assert!(stdout.contains("still used in .env"), "{stdout}");
+    let pushed = "Pushed, so others can have it: origin/leak.";
+    assert!(stdout.contains(pushed), "{stdout}");
+}
+
+#[test]
+fn ticks_rotated_secrets_off_the_checklist() {
+    let sandbox = Sandbox::new();
+    let repo = leaked_on_a_branch(&sandbox, &stripe_live());
+    let recover = |args: &[&str], code: i32| {
+        let mut command = sandbox.envsift(&repo);
+        command.arg("panic").args(args);
+        run(&mut command, code)
+    };
+    let (_, stderr) = recover(&["done", "STRIPE_SECRET_KEY"], 2);
+    assert!(stderr.contains("no rotation checklist"), "{stderr}");
+    recover(&["--yes"], 1);
+    recover(&["done", "NOT_THERE"], 2);
+    let (stdout, stderr) = recover(&["done", "STRIPE_SECRET_KEY"], 0);
+    assert!(
+        stdout.contains("[x] STRIPE_SECRET_KEY in .env"),
+        "{stdout}"
+    );
+    // The `.env` that stayed behind has no new value yet.
+    assert!(stderr.contains(".env still holds"), "{stderr}");
+
+    let mut agent = sandbox.envsift(&repo);
+    agent
+        .args(["panic", "done", "STRIPE_SECRET_KEY"])
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_CHILD_SESSION", "1");
+    run(&mut agent, 3);
 }
 
 #[test]

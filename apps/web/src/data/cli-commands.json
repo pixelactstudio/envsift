@@ -331,6 +331,13 @@
       "group": "protect"
     },
     {
+      "name": "panic done",
+      "usage": "envsift panic done <variable>...",
+      "summary": "Tick secrets off the rotation checklist once they are rotated.",
+      "example": "envsift panic done STRIPE_SECRET_KEY",
+      "group": "protect"
+    },
+    {
       "name": "setup",
       "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
       "summary": "Fill in .env from .env.example, for one app of a monorepo or all of them. Asks only for what the app needs and saves each answer; --yes exits with 1 if something is missing.",
