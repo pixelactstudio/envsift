@@ -671,13 +671,14 @@ pub fn random_for(item: &SchemaItem) -> Generate {
     })
 }
 
-/// `spec`, or one with the number of characters that the comment above the variable asks for.
+/// What the comment above the variable asks for: the command in it, else its number of characters.
+/// Without either, `spec`.
 fn fitting(item: &SchemaItem, spec: Generate) -> Generate {
-    let Some(found) = item
-        .description
-        .as_deref()
-        .and_then(|text| LENGTH.as_ref()?.captures(text))
-    else {
+    let text = item.description.as_deref().unwrap_or_default();
+    if let Some(command) = Generate::in_comment(text) {
+        return command;
+    }
+    let Some(found) = LENGTH.as_ref().and_then(|length| length.captures(text)) else {
         return spec;
     };
     let wanted: usize = found[2].parse().unwrap_or_default();

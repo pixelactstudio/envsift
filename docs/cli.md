@@ -351,10 +351,11 @@ key for secrets.
 open` still uses it for what was sent to it. `key restore` keeps a key that it replaces in the same
 way.
 
-**To move to another machine**, run `envsift key backup envsift-key.age`, copy the file, and run
-`envsift key restore envsift-key.age` there. The public key stays the same, so there is nothing to
+**To move to another machine**, run `envsift key backup ~/envsift-key.age`, copy the file, and run
+`envsift key restore ~/envsift-key.age` there. The public key stays the same, so there is nothing to
 publish again. The backup is an ordinary age file with a passphrase of at least 12 characters, and
-`age -d` opens it too. Without a terminal the passphrase comes from stdin.
+`age -d` opens it too. Without a terminal the passphrase comes from stdin. Keep the file out of git:
+whoever has it can guess the passphrase as often as they like.
 
 `envsift init` is the old name of this command and still works. To set a project up, use
 [`envsift setup`](#envsift-setup).

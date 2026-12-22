@@ -1,5 +1,6 @@
 //! Keeping decrypted env files out of git.
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -55,6 +56,13 @@ pub fn is_tracked(root: &Path, name: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+/// Whether `git add .` would take `file`: it is in a repository, and nothing ignores it.
+pub fn is_exposed(file: &Path) -> bool {
+    let folder = file.parent().filter(|folder| !folder.as_os_str().is_empty());
+    let name = file.file_name().and_then(OsStr::to_str);
+    name.is_some_and(|name| git_ignores(folder.unwrap_or(Path::new(".")), name) == Some(false))
 }
 
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or

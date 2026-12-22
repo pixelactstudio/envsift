@@ -23,9 +23,9 @@ use crate::broker::caller::refuse_agents;
 use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{read_optional, resolve, shown, write_private};
-use crate::share::github_user;
 use crate::share::identities::{self, identity_path};
 use crate::share::prompt::{confirm, secret_value};
+use crate::share::{github_user, gitignore};
 use crate::ui::{Column, Page, Pairs, Table, Text, Tone, dim, good, link, mark, prompt, strong};
 
 /// Most old keys kept next to the current one.
@@ -206,7 +206,7 @@ fn create(ctx: &Context, force: bool) -> CommandResult {
         "puts the public key on GitHub, so that people can send to you",
     );
     out.next_step(
-        "envsift key backup envsift-key.age",
+        "envsift key backup ~/envsift-key.age",
         "makes a copy with a passphrase; without the key nobody can open what was sent to it",
     );
     Ok(ExitStatus::Success)
@@ -457,7 +457,8 @@ fn backup(ctx: &Context, file: &Path) -> CommandResult {
     let text = Zeroizing::new(read_optional(&path)?.unwrap_or_default());
     let target = resolve(ctx, file);
     let name = shown(&target);
-    if target.exists() {
+    // Also a link that leads nowhere: writing would follow it.
+    if target.symlink_metadata().is_ok() {
         return Err(CliError::Usage(format!("{name} exists already"))
             .next_step("choose another name, so that no backup is lost"));
     }
@@ -473,6 +474,12 @@ fn backup(ctx: &Context, file: &Path) -> CommandResult {
     }
     let out = ctx.output;
     out.success(&format!("Wrote a backup of your key to {name}"));
+    if gitignore::is_exposed(&target) {
+        out.warn(&format!(
+            "{name} is in a git repository. Do not commit it: whoever has the file can guess the \
+             passphrase as often as they like."
+        ));
+    }
     out.hint("Keep the passphrase somewhere else. Without it nobody can open the backup.");
     out.next_step(
         &format!("envsift key restore {name}"),
