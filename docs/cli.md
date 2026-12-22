@@ -135,14 +135,19 @@ envsift scan [NAME]... [--missing] [--unused] [--undocumented] [--client] [--all
 ```
 
 Lists every variable that code and config mention: JS/TS (`process.env`, `import.meta.env`,
-`Bun.env`, `Deno.env`, t3-env and schemas such as `z.object({ ... }).parse(process.env)`), Python
-with pydantic settings, Go, Rust, Ruby, PHP, Java/Kotlin, C#, Elixir, shell, Dockerfiles, Compose
-files, GitHub Actions workflows and actions, `wrangler.toml`, `wrangler.jsonc`, `fly.toml`,
-Kubernetes manifests, `netlify.toml` and `vercel.json`. Names in comments do not count, nor do
-variables that a shell script sets itself. In JS/TS a name with a public prefix such as
-`NEXT_PUBLIC_` always runs on the client. Dependency and build folders are skipped, and so are
-files that `.gitignore` names, unless git tracks them. Files that could not be read are listed below
-the table.
+`Bun.env`, `Deno.env`, t3-env, schemas such as `z.object({ ... }).parse(process.env)`, NestJS's
+`ConfigService`, and `c.env` in Hono and Cloudflare Workers), Python with pydantic settings, Go with
+struct tags such as `env:"API_KEY"`, Rust, Ruby, PHP, Java/Kotlin with Spring's `${API_KEY}`, C#,
+Elixir, shell, Dockerfiles, Compose files, GitHub Actions workflows and actions, `wrangler.toml`,
+`wrangler.jsonc`, `fly.toml`, Kubernetes manifests, `netlify.toml` and `vercel.json`. In JS/TS a
+call such as `requireEnv("API_KEY")` counts when that function of the project reads
+`process.env[name]`. Databases and other bindings of a Worker are no variables.
+
+Names in comments do not count, nor do variables that a shell script sets itself. In JS/TS a name
+with a public prefix such as `NEXT_PUBLIC_` always runs on the client. Dependency and build folders
+are skipped, and so are files that `.gitignore` names, unless git tracks them. Files that could not
+be read are listed below the table, and so is a language that envsift cannot read, such as Swift or
+Dart, when code in it uses the env.
 
 Each variable is shown with the file that sets it, where it runs (client, server, build, config),
 where it is first read and how often. In a repository with several apps there is one table per app,
@@ -171,8 +176,9 @@ file) is never unused.
 A name is optional, and so neither missing nor undocumented, when a schema calls it optional or has a
 default for it, or when every read of it in the app has a default next to it, such as
 `process.env.PORT ?? "3000"`, `os.getenv("PORT", "3000")`, `ENV.fetch("PORT", 3000)`,
-`env::var("PORT").unwrap_or(...)`, `${PORT:-3000}` in a shell script or a Compose file, and the same
-in PHP, Kotlin, C# and Elixir. One read without a default still needs the name, and an empty text,
+`env::var("PORT").unwrap_or(...)`, `${PORT:-3000}` in a shell script or a Compose file,
+`envDefault:"3000"` in a Go struct tag, `${PORT:3000}` in Spring, and the same in PHP, Kotlin, C#
+and Elixir. One read without a default still needs the name, and an empty text,
 `null` or `undefined` is no default. An empty line in an env file would take the place of the
 default, so no command asks for one.
 

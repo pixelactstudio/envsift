@@ -3,12 +3,17 @@
 //! Everything starts at an env object such as `process.env`. Either a name follows it, or the
 //! object goes somewhere: into a pattern (`const { A } = process.env`), into a variable
 //! (`const env = process.env`) or into a schema (`z.object({ A: ... }).parse(process.env)`).
+//! A function that reads `process.env[name]` makes every call of it with a name a read.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 
 use super::UsageContext::{self, Client, Server};
-use super::extract::{Group, Hit, apply, first_capture, is_upper_name, patterns};
+use super::clues::{Condition, Source};
+use super::extract::{
+    Group, Hit, apply, first_capture, group_matches, is_upper_name, names, patterns,
+};
 use crate::comments::{Syntax, blank_literals};
 
 /// Variables Vite always defines; they are not read from env files.
@@ -17,18 +22,56 @@ const VITE_BUILTINS: &[&str] = &["BASE_URL", "DEV", "MODE", "PROD", "SSR"];
 /// Bytes before an env object in which the variable or pattern it is assigned to is searched.
 const LOOK_BACK: usize = 300;
 
+/// What code does with a text. Behind any other member of a name in a Worker's env, the name is a
+/// database, a queue or another binding.
+const TEXT_MEMBERS: &[&str] = &[
+    "at",
+    "charAt",
+    "concat",
+    "endsWith",
+    "includes",
+    "indexOf",
+    "length",
+    "match",
+    "replace",
+    "replaceAll",
+    "slice",
+    "split",
+    "startsWith",
+    "substring",
+    "toLowerCase",
+    "toString",
+    "toUpperCase",
+    "trim",
+    "trimEnd",
+    "trimStart",
+];
+
 /// Every variable mentioned in `text`, which has no comments anymore.
-pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>) {
+pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>, source: &mut Source) {
     // Only needed where brackets have to be matched.
     let skeleton = LazyCell::new(|| blank_literals(text, Syntax::Slashes));
-    let mut aliases = named_objects(text);
+    let is_worker = group_matches(Group::Worker, text);
+    // Variables that hold the env, and whether it is the one of a Worker.
+    let worker_aliases = if is_worker {
+        names(Group::WorkerAlias, text)
+    } else {
+        Vec::new()
+    };
+    let mut aliases: BTreeMap<&str, bool> =
+        worker_aliases.iter().map(|it| (it.as_str(), true)).collect();
+    aliases.extend(named_objects(text).into_iter().map(|name| (name, false)));
     let mut is_passed_on = false;
 
-    for compiled in patterns(Group::JsObject) {
+    let objects = patterns(Group::JsObject).map(|it| (it, false));
+    let worker_objects = patterns(Group::WorkerObject).filter(|_| is_worker);
+    for (compiled, in_worker) in objects.chain(worker_objects.map(|it| (it, true))) {
         for object in compiled.regex.find_iter(text) {
             let context = compiled.context;
             let mut add = |name: &str, offset: usize| {
-                if context != Client || !VITE_BUILTINS.contains(&name) {
+                if in_worker {
+                    worker_name(text, (name, offset), hits, source);
+                } else if context != Client || !VITE_BUILTINS.contains(&name) {
                     hits.push(Hit::new(name, offset, context));
                 }
             };
@@ -45,12 +88,14 @@ pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>) {
                 }
             } else {
                 is_passed_on = true;
-                aliases.extend(first_capture(Group::JsAlias, before).map(|(name, _)| name));
+                if let Some((name, _)) = first_capture(Group::JsAlias, before) {
+                    *aliases.entry(name).or_insert(in_worker) &= in_worker;
+                }
             }
         }
     }
 
-    for alias in aliases {
+    for (alias, in_worker) in aliases {
         for (at, _) in text.match_indices(alias) {
             let end = at + alias.len();
             if !is_whole_name(text, at, end) {
@@ -60,10 +105,14 @@ pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>) {
                 || pattern_end(text, at).map(|close| pattern_names(text, &skeleton, close)),
                 |found| Some(vec![found]),
             );
-            let found = found.unwrap_or_default().into_iter();
-            // Another variable can have the same name, so only take what looks like an env name.
-            let names = found.filter(|(name, _)| is_upper_name(name));
-            hits.extend(names.map(|(name, offset)| Hit::new(name, offset, Server)));
+            for (name, offset) in found.unwrap_or_default() {
+                if in_worker {
+                    worker_name(text, (name, offset), hits, source);
+                } else if is_upper_name(name) {
+                    // In lower case it can be another variable with the same name.
+                    hits.push(Hit::new(name, offset, Server));
+                }
+            }
         }
     }
 
@@ -71,6 +120,14 @@ pub(super) fn javascript(text: &str, hits: &mut Vec<Hit>) {
         schema(text, &skeleton, hits);
     }
     apply(Group::JsCall, text, hits);
+    if text.contains("ConfigService") {
+        nest(text, hits);
+    }
+    if group_matches(Group::JsDynamic, text) {
+        source.helpers = helpers(text, &skeleton);
+    }
+    helper_calls(text, &source.helpers, hits);
+    source.bindings.extend(names(Group::WorkerBinding, text));
     sveltekit(text, hits);
     if text.contains("createEnv") {
         t3_env(text, &skeleton, hits);
@@ -171,6 +228,170 @@ fn named_objects(text: &str) -> BTreeSet<&str> {
             let mut words = words.filter(|word| !word.is_empty());
             if words.next() == Some("env") {
                 names.insert(words.next_back().unwrap_or("env"));
+            }
+        }
+    }
+    names
+}
+
+/// A name in the env of a Worker. It counts unless something says that it is a binding, and how
+/// the code goes on can say so: `env.DB.prepare(...)`.
+fn worker_name(
+    text: &str,
+    (name, offset): (&str, usize),
+    hits: &mut Vec<Hit>,
+    source: &mut Source,
+) {
+    if !is_upper_name(name) {
+        return;
+    }
+    let after = text[offset + name.len()..].trim_start();
+    let member = after.trim_start_matches(['!', '?']).strip_prefix('.');
+    let member = member.map(str::trim_start);
+    let is_text = |member: &str| TEXT_MEMBERS.contains(&&member[..name_length(member)]);
+    if member.is_none_or(is_text) {
+        let condition = Some(Condition::NotBinding);
+        let hit = Hit::new(name, offset, Server);
+        hits.push(Hit { condition, ..hit });
+    } else {
+        source.bindings.push(name.to_owned());
+    }
+}
+
+/// Reads through NestJS: `constructor(private config: ConfigService)`, then
+/// `this.config.get("API_KEY")`.
+fn nest(text: &str, hits: &mut Vec<Hit>) {
+    let services = names(Group::NestObject, text);
+    for compiled in patterns(Group::NestCall) {
+        for call in compiled.regex.captures_iter(text) {
+            let (Some(object), Some(name)) = (call.get(1), call.get(2)) else {
+                continue;
+            };
+            if services.iter().any(|service| service == object.as_str()) {
+                hits.push(Hit::new(name.as_str(), name.start(), compiled.context));
+            }
+        }
+    }
+}
+
+/// Functions that read the variable whose name they get first, such as
+/// `const requireEnv = (name: string) => process.env[name] ?? fail(name)`, also when they ask
+/// another one of these in the same file.
+fn helpers(text: &str, skeleton: &str) -> Vec<String> {
+    let mut functions = Vec::new();
+    for compiled in patterns(Group::JsFunction) {
+        for found in compiled.regex.captures_iter(text) {
+            let (Some(function), Some(parameter)) = (found.get(1), found.get(2)) else {
+                continue;
+            };
+            if let Some(body) = body(skeleton, &parameter.range()) {
+                functions.push((function.as_str(), parameter.as_str(), body));
+            }
+        }
+    }
+    // Places where a name is used that only the caller knows.
+    let mut reads: Vec<(usize, &str)> = Vec::new();
+    for compiled in patterns(Group::JsDynamic) {
+        for found in compiled.regex.captures_iter(text) {
+            let (Some(all), Some(name)) = (found.get(0), found.get(1)) else {
+                continue;
+            };
+            // `process.env[name] = value` and `delete process.env[name]`
+            let after = text[all.end()..].trim_start();
+            let is_set = after.starts_with('=') && !after.starts_with("==");
+            if !is_set && !text[..all.start()].trim_end().ends_with("delete") {
+                reads.push((name.start(), name.as_str()));
+            }
+        }
+    }
+    let mut helpers: Vec<&str> = Vec::new();
+    while let Some((at, name)) = reads.pop() {
+        for (function, parameter, body) in &functions {
+            let is_reader = *parameter == name && body.contains(&at);
+            if is_reader && !helpers.contains(function) {
+                helpers.push(function);
+                reads.extend(calls_with_a_variable(text, function));
+            }
+        }
+    }
+    helpers.into_iter().map(str::to_owned).collect()
+}
+
+/// Where the code of a function is, from the place of its first parameter.
+fn body(skeleton: &str, parameter: &Range<usize>) -> Option<Range<usize>> {
+    let before = skeleton[..parameter.start].trim_end();
+    let from = if before.ends_with('(') {
+        matching_close(skeleton, before.len() - 1)? + 1
+    } else {
+        parameter.end
+    };
+    let brace = skeleton[from..].find('{');
+    let arrow = skeleton[from..].find("=>");
+    let Some(arrow) = arrow.filter(|arrow| brace.is_none_or(|brace| *arrow < brace)) else {
+        let open = from + brace?;
+        return Some(open..matching_close(skeleton, open)?);
+    };
+    let code = skeleton[from + arrow + "=>".len()..].trim_start();
+    let open = skeleton.len() - code.len();
+    if code.starts_with('{') {
+        return Some(open..matching_close(skeleton, open)?);
+    }
+    // Without braces it is one expression.
+    let ends = [";", "\n\n", "\nconst ", "\nexport ", "\nfunction "].iter();
+    let end = ends.filter_map(|end| code.find(end)).min();
+    Some(open..open + end.unwrap_or(code.len()))
+}
+
+/// Calls of `function` whose first argument is a variable: `(offset, variable)`.
+fn calls_with_a_variable<'a>(text: &'a str, function: &str) -> Vec<(usize, &'a str)> {
+    let places = text.match_indices(function).filter_map(|(at, _)| {
+        let end = at + function.len();
+        let arguments = text[end..].strip_prefix('(')?.trim_start();
+        let variable = &arguments[..name_length(arguments)];
+        let after = arguments[variable.len()..].trim_start();
+        let is_call = is_whole_name(text, at, end) && after.starts_with([',', ')']);
+        (is_call && !variable.is_empty()).then_some((at, variable))
+    });
+    places.collect()
+}
+
+/// Calls such as `requireEnv("API_KEY")` of functions that are from this file or imported. They
+/// are reads when the function is one of the [`helpers`] of the project.
+fn helper_calls(text: &str, own: &[String], hits: &mut Vec<Hit>) {
+    let imports = LazyCell::new(|| imports(text));
+    for compiled in patterns(Group::JsHelperCall) {
+        for call in compiled.regex.captures_iter(text) {
+            let (Some(function), Some(name)) = (call.get(1), call.get(2)) else {
+                continue;
+            };
+            let function = function.as_str();
+            let is_own = own.iter().any(|it| it == function);
+            let real_name = if is_own {
+                Some(function)
+            } else {
+                imports.get(function).copied()
+            };
+            if let Some(function) = real_name {
+                let condition = Some(Condition::Helper(function.to_owned()));
+                let hit = Hit::new(name.as_str(), name.start(), compiled.context);
+                hits.push(Hit { condition, ..hit });
+            }
+        }
+    }
+}
+
+/// What a file imports: names in it, with the names in the other file.
+fn imports(text: &str) -> HashMap<&str, &str> {
+    let mut names = HashMap::new();
+    for compiled in patterns(Group::JsImports) {
+        for found in compiled.regex.captures_iter(text) {
+            let clause = found.get(1).map_or("", |clause| clause.as_str());
+            for item in clause.split(['{', '}', ',']) {
+                let words = item.split(|c: char| c == ':' || c.is_whitespace());
+                let mut words = words.filter(|word| !word.is_empty());
+                if let Some(name) = words.next() {
+                    names.insert(words.next_back().unwrap_or(name), name);
+                }
             }
         }
     }
@@ -392,7 +613,7 @@ mod tests {
 
     fn names(text: &str) -> Vec<String> {
         let mut hits = Vec::new();
-        javascript(text, &mut hits);
+        javascript(text, &mut hits, &mut Source::default());
         hits.sort_by_key(|hit| hit.offset);
         let mut names: Vec<String> = hits.into_iter().map(|hit| hit.name).collect();
         names.dedup();
@@ -415,6 +636,17 @@ mod tests {
             ("Bun.env.A", "A"),
             ("Deno.env.get('A')", "A"),
             ("this.configService.getOrThrow<string>(\"A_B\")", "A_B"),
+            ("app.get(ConfigService).get('A_B')", "A_B"),
+            (
+                "constructor(private readonly config: ConfigService<Env, true>) {}\n\
+                 key = this.config.get<string>('A_B', { infer: true })",
+                "A_B",
+            ),
+            (
+                "const settings = app.get<ConfigService>(ConfigService);\n\
+                 settings.getOrThrow('A_B')",
+                "A_B",
+            ),
         ];
         for (text, name) in cases {
             assert_eq!(names(text), [name], "{text}");
@@ -426,6 +658,7 @@ mod tests {
             "preprocess.env.A",
             "process.environment.A",
             "configService.get('database.url')",
+            "class A { constructor(config: ConfigService, cache: Cache) {} }\ncache.get('A_B')",
             "const x = process.env !== undefined",
         ];
         for text in nothing {
@@ -494,7 +727,7 @@ export const env = Schema.parse(source);
         let text = "createEnv({ onError: () => `${a}: ${b.join('\\n')}`,\n\
                     runtimeEnv: { A: process.env.A }, server: { A: z.string() } })";
         let mut hits = Vec::new();
-        javascript(text, &mut hits);
+        javascript(text, &mut hits, &mut Source::default());
         let offsets: Vec<usize> = hits.iter().map(|hit| hit.offset).collect();
         assert_eq!(offsets, [text.rfind("A:").unwrap()]);
     }

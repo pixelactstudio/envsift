@@ -9,6 +9,7 @@ Cross-language test data. Every value here is fake and exists only for tests.
 | `env/key-blocks/` | The same for private keys without quotes                       |
 | `env-corpus/` | Whole env files we must read like Node's `util.parseEnv`     |
 | `projects/` | Small sample projects for the scanner and framework detection  |
+| `scanner/`  | Code whose comments say which variables each line reads        |
 | `crypto/`   | Interop vectors for send/open and team mode (test-only keys)   |
 
 Add a case once and run it from both languages. Never copy a real key or token

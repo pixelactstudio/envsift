@@ -74,10 +74,15 @@ fn reads<'a>(text: &str, usages: &[&'a Usage]) -> Vec<(&'a Usage, bool)> {
         language != Language::Compose || names.any(|name| name.as_str() == usage.variable)
     };
     let reads = usages.iter().copied().filter(is_read);
+    // The struct around a Go field can give its name a prefix.
+    let has_prefix = |usage: &Usage| {
+        let mut tags = defaults.iter().filter(|(_, line)| *line == usage.line);
+        language == Language::Go && tags.any(|(name, _)| usage.variable.ends_with(name))
+    };
     reads
         .map(|usage| {
             let place = (usage.variable.as_str(), usage.line);
-            (usage, defaults.contains(&place))
+            (usage, defaults.contains(&place) || has_prefix(usage))
         })
         .collect()
 }
@@ -88,7 +93,9 @@ static COMPOSE_NAME: LazyLock<Regex> = LazyLock::new(|| constant_regex(r"\$\{?([
 fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
     let patterns: &[&LazyLock<Regex>] = match language {
         Language::Compose | Language::Shell => &[&SHELL],
-        Language::Go => &[&GO],
+        Language::Go => &[&GO, &GO_TAG],
+        Language::Java | Language::Kotlin => &[&OPERATOR, &ARGUMENT, &SPRING],
+        Language::Spring => &[&SPRING],
         Language::Ruby => &[&OPERATOR, &ARGUMENT, &RUBY_BLOCK],
         Language::Rust => &[&RUST],
         _ => &[&OPERATOR, &ARGUMENT],
@@ -100,9 +107,13 @@ fn defaults(language: Language, text: &str) -> BTreeSet<(&str, usize)> {
                 continue;
             };
             let default = &text[all.end()..];
-            let has_default = match language {
-                Language::Compose | Language::Shell => !SHELL_NOTHING.is_match(default),
-                _ => captures.name("not").is_none() && is_value(default, name.as_str()),
+            let is_shell = matches!(language, Language::Compose | Language::Shell);
+            let has_default = if captures.name("tag").is_some() {
+                true
+            } else if is_shell || captures.name("placeholder").is_some() {
+                !SHELL_NOTHING.is_match(default)
+            } else {
+                captures.name("not").is_none() && is_value(default, name.as_str())
             };
             if has_default {
                 let line = text[..name.start()].matches('\n').count() + 1;
@@ -124,10 +135,12 @@ static OPERATOR: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `getenv("NAME", `, `ENV.fetch("NAME", `, `env.bool("NAME", default=`.
+/// `getenv("NAME", `, `ENV.fetch("NAME", `, `env.bool("NAME", default=`, `optionalEnv("NAME", `.
+/// The second argument of `requireEnv` is a message.
 static ARGUMENT: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(concat!(
-        r"(?-u:\b)(?:get|getenv|get_env|fetch|setdefault|pop|config|env(?:\.\w+)?)",
+        r"(?-u:\b)(?:(?P<not>(?:require|must|assert|ensure)\w*)",
+        r"|get|getenv|get_env|fetch|setdefault|pop|config|env(?:\.\w+)?|\w*[eE]nv\w*)",
         r#"\s*(?:<[^()]*?>)?\s*\(?\s*["'`](?P<name>[A-Za-z_][A-Za-z0-9_]*)["'`]\s*,\s*"#,
         r"(?:[^()]*?\bdefault\s*=\s*)?",
     ))
@@ -150,6 +163,19 @@ static RUST: LazyLock<Regex> = LazyLock::new(|| {
 static GO: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(r#"\bcmp\.Or\(\s*os\.Getenv\(\s*"(?P<name>[A-Za-z_]\w*)"\s*\)\s*,\s*"#)
 });
+
+/// `env:"NAME" envDefault:"x"`, `env:"NAME" env-default:"x"`, `envconfig:"NAME" default:"x"` and
+/// `env:"NAME, default=x"`.
+static GO_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(concat!(
+        r#"\b(?:env|envconfig):"(?P<name>[A-Za-z_]\w*)"#,
+        r#"(?:"[^`\n]*\b(?:envDefault|env-default|default):"|[^"\n]*\bdefault=)(?P<tag>[^"\s])"#,
+    ))
+});
+
+/// `${NAME:` of Spring.
+static SPRING: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r"\$\{(?P<name>[A-Z]\w*)(?P<placeholder>:)"));
 
 /// `${NAME:-` and its relatives.
 static SHELL: LazyLock<Regex> =
@@ -250,6 +276,16 @@ mod tests {
             ("const { A = 'x', B: b = 'y', C } = process.env", "A B C!"),
             ("Deno.env.get('A') ?? 'x'", "A"),
             ("configService.get<string>('KEY', 'x')", "KEY"),
+            (
+                "const getEnv = (name, other) => process.env[name] ?? other\n\
+                 getEnv('A', 'x') + getEnv('B')",
+                "A B!",
+            ),
+            (
+                "function requireEnv(name, hint) { return process.env[name] }\n\
+                 requireEnv('A', 'Set A first')",
+                "A!",
+            ),
             // The last one decides.
             ("process.env.A ?? process.env.B ?? 'x'", "A B"),
             ("process.env.A || process.env.B", "A! B!"),
@@ -320,6 +356,18 @@ mod tests {
             ("a.exs", "System.get_env(\"A\") || \"x\"", "A"),
             ("a.go", "cmp.Or(os.Getenv(\"A\"), \"x\")", "A"),
             ("a.go", "os.Getenv(\"A\")", "A!"),
+            ("a.go", "A string `env:\"A\" envDefault:\"x\"`", "A"),
+            ("a.go", "A string `env:\"A\" env-default:\"\"`", "A!"),
+            ("a.go", "A string `env:\"A, default=x\"`", "A"),
+            ("a.go", "A string `env:\"A,required\"`", "A!"),
+            (
+                "a.go",
+                "type C struct {\n  A string `env:\"A\" envDefault:\"x\"`\n}\n\
+                 type D struct {\n  C C `envPrefix:\"C_\"`\n}\n",
+                "C_A",
+            ),
+            ("a.java", "@Value(\"${A:x}\") @Value(\"${B:}\")", "A B!"),
+            ("application.yml", "a: ${A:${B:x}}\nb: ${C:${D}}", "A B C! D!"),
             ("a.rs", "env::var(\"A\").unwrap_or(\"x\".into())", "A"),
             (
                 "a.rs",

@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::clues::{Condition, Source};
+use super::go::go;
 use super::javascript::{javascript, object_names};
 use super::python::python;
 use super::shell::{dockerfile, shell};
@@ -47,6 +49,7 @@ pub enum Language {
     Php,
     Java,
     Kotlin,
+    Spring,
     CSharp,
     Elixir,
     Shell,
@@ -80,6 +83,11 @@ impl Language {
             || name.starts_with("action.");
         if yaml && is_actions {
             return Some(Self::GithubActions);
+        }
+        // `application.yml`, `application-prod.properties`
+        let profile = name.split(['.', '-']).next().unwrap_or_default();
+        if (yaml || extension == "properties") && matches!(profile, "application" | "bootstrap") {
+            return Some(Self::Spring);
         }
         let language = match name.as_str() {
             "pnpm-lock.yaml" => return None,
@@ -125,6 +133,7 @@ impl Language {
             Self::Php => "php",
             Self::Java => "java",
             Self::Kotlin => "kotlin",
+            Self::Spring => "spring",
             Self::CSharp => "csharp",
             Self::Elixir => "elixir",
             Self::Shell => "shell",
@@ -155,6 +164,7 @@ impl Language {
                 | Self::Compose
                 | Self::GithubActions
                 | Self::Kubernetes
+                | Self::Spring
                 | Self::Toml
                 | Self::Vercel
                 | Self::Wrangler
@@ -171,6 +181,7 @@ impl Language {
             | Self::Compose
             | Self::GithubActions
             | Self::Kubernetes
+            | Self::Spring
             | Self::Toml => Syntax::Words,
             _ => Syntax::Slashes,
         }
@@ -190,6 +201,16 @@ pub(super) enum Group {
     JsImport,
     JsSchema,
     JsCall,
+    JsDynamic,
+    JsFunction,
+    JsHelperCall,
+    JsImports,
+    NestObject,
+    NestCall,
+    Worker,
+    WorkerObject,
+    WorkerAlias,
+    WorkerBinding,
     SvelteStatic,
     SvelteDynamic,
     CreateEnv,
@@ -203,10 +224,15 @@ pub(super) enum Group {
     Alias,
     Quoted,
     Go,
+    GoTag,
+    GoPrefix,
+    GoNamespace,
     Rust,
     Ruby,
     Php,
     Jvm,
+    JvmAnnotation,
+    Spring,
     CSharp,
     Elixir,
     Prisma,
@@ -226,6 +252,7 @@ pub(super) enum Group {
     TomlKey,
     TomlInline,
     WranglerVars,
+    WranglerBinding,
 }
 
 /// `(group, pattern, context)`. `{name}` is replaced by [`NAME_GROUP`]. The first group that
@@ -236,7 +263,8 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         Group::Marker,
         concat!(
             r"env\b|Env\b|ENV|environ\b|GetEnvironmentVariable",
-            r"|onfigService|validationSchema|BaseSettings|decouple"
+            r"|onfigService|validationSchema|BaseSettings|decouple",
+            r#"|envconfig:|mapstructure:|@Value|"\\?\$\{[A-Z]"#
         ),
         Unknown,
     ),
@@ -290,10 +318,118 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
     (
         Group::JsCall,
         concat!(
-            r#"\b[cC]onfigService\s*(?:\?\s*)?\.\s*(?:get|getOrThrow)\s*(?:<[^()]*?>)?"#,
+            r#"\b[cC]onfigService\s*\)?\s*(?:\?\s*)?\.\s*(?:get|getOrThrow)\s*(?:<[^()]*?>)?"#,
             r#"\(\s*["'`]([A-Z][A-Z0-9_]+)["'`]"#
         ),
         Server,
+    ),
+    // `private readonly config: ConfigService` and `const config = app.get(ConfigService)`
+    (Group::NestObject, r"\b{name}\s*[?!]?\s*:\s*\w*ConfigService\b", Server),
+    (
+        Group::NestObject,
+        r"\b(?:const|let|var)\s+{name}\s*=[^;\n]*\bConfigService\b",
+        Server,
+    ),
+    (
+        Group::NestCall,
+        concat!(
+            r#"\b{name}\s*(?:[?!]\s*)?\.\s*(?:get|getOrThrow)\s*(?:<[^()]*?>)?"#,
+            r#"\(\s*["'`]([A-Z][A-Z0-9_]+)["'`]"#
+        ),
+        Server,
+    ),
+    // `process.env[name]`
+    (
+        Group::JsDynamic,
+        concat!(
+            r"(?:\bprocess\s*(?:\?\s*)?\.\s*env|\bBun\.env|\bimport\.meta\.env)",
+            r"(?:\s+as\s+[^()]{1,100}?\))?!?\s*(?:\?\.)?",
+            r"\[\s*([\w$]+)(?:\s+as\s[^\]]{1,100})?\s*\]"
+        ),
+        Server,
+    ),
+    (
+        Group::JsDynamic,
+        r"\bDeno\.env\.get\(\s*([\w$]+)\s*\)",
+        Server,
+    ),
+    // `function requireEnv(name` and `const requireEnv = (name`, with the first parameter
+    (
+        Group::JsFunction,
+        r"\bfunction\s+([\w$]+)\s*(?:<[^()]*?>)?\(\s*([\w$]+)",
+        Unknown,
+    ),
+    (
+        Group::JsFunction,
+        concat!(
+            r"\b(?:(?:const|let|var)\s+|exports\.)([\w$]+)\s*(?::[^=;]*)?=\s*(?:async\b\s*)?",
+            r"(?:function\b[^(;]*)?(?:<[^()]*?>\s*)?\(?\s*([\w$]+)\s*(?:[?:,)]|=>)"
+        ),
+        Unknown,
+    ),
+    (
+        Group::JsHelperCall,
+        r#"(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*(?:<[^()]*?>)?\(\s*["'`]([A-Z][A-Z0-9_]*)["'`]"#,
+        Server,
+    ),
+    (
+        Group::JsImports,
+        r#"\bimport\s+(?:type\s+)?([^;"'`()]+?)\s+from\b"#,
+        Unknown,
+    ),
+    (
+        Group::JsImports,
+        concat!(
+            r"\b(?:const|let|var)\s+(\{[^{}=]*\}|[\w$]+)\s*=\s*",
+            r"(?:await\s+)?(?:import|require)\s*\("
+        ),
+        Unknown,
+    ),
+    // Files that run in a Cloudflare Worker. Hono has the same `c.env` everywhere.
+    (
+        Group::Worker,
+        concat!(
+            r#"["'](?:hono|@hono/[\w-]+|hono/[\w/-]+|cloudflare:workers"#,
+            r#"|@cloudflare/workers-types|@opennextjs/cloudflare)["']"#,
+            r"|\b(?:ExportedHandler|ExecutionContext|PagesFunction|EventContext|CloudflareEnv",
+            r"|CloudflareBindings)\b"
+        ),
+        Unknown,
+    ),
+    (Group::WorkerObject, r"\b(?:c|ctx|context|this)\.env\b", Server),
+    (
+        Group::WorkerObject,
+        r"\benv\s*(?:<[^()]*?>)?\(\s*(?:c|ctx|context)\s*(?:,[^()]*)?\)",
+        Server,
+    ),
+    (
+        Group::WorkerObject,
+        r"\bgetCloudflareContext\([^()]*\)\.env\b",
+        Server,
+    ),
+    (
+        Group::WorkerAlias,
+        concat!(
+            r"\b{name}\s*:\s*",
+            r"(?:Env|Bindings|CloudflareEnv|CloudflareBindings|Cloudflare\.Env)\s*[,)=]"
+        ),
+        Unknown,
+    ),
+    (
+        Group::WorkerAlias,
+        r#"\bimport\s*\{[^{}]*\b(env)\b[^{}]*\}\s*from\s*["']cloudflare:workers["']"#,
+        Unknown,
+    ),
+    // `DB: D1Database`
+    (
+        Group::WorkerBinding,
+        concat!(
+            r"\b{name}\??\s*:\s*(?:Ai|AnalyticsEngineDataset|AutoRAG|BrowserWorker|D1Database",
+            r"|DispatchNamespace|DurableObjectNamespace|Fetcher|Hyperdrive|ImagesBinding",
+            r"|KVNamespace|Pipeline|Queue|R2Bucket|RateLimit|SecretsStoreSecret|SendEmail",
+            r"|Service|Vectorize|VectorizeIndex|WorkerLoader|Workflow)\b"
+        ),
+        Unknown,
     ),
     (
         Group::SvelteStatic,
@@ -373,6 +509,28 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         r#"\bos\.(?:Getenv|LookupEnv)\(\s*"{name}""#,
         Server,
     ),
+    // `env:"API_KEY,required"` of caarlos0/env, go-envconfig, cleanenv and go-flags,
+    // `envconfig:"API_KEY"`, and `mapstructure:"API_KEY"` of viper
+    (
+        Group::GoTag,
+        r#"\b(?:env|envconfig):"([^"\n]*)""#,
+        Server,
+    ),
+    (
+        Group::GoTag,
+        r#"\bmapstructure:"([A-Z][A-Z0-9_]*)[",]"#,
+        Server,
+    ),
+    (
+        Group::GoPrefix,
+        r#"\b(?:envPrefix|env-prefix):"([^"\n]*)""#,
+        Unknown,
+    ),
+    (
+        Group::GoNamespace,
+        r#"\benv-namespace:"([^"\n]+)""#,
+        Unknown,
+    ),
     (Group::Rust, r#"\benv::var(?:_os)?\(\s*"{name}""#, Server),
     (Group::Rust, r#"\b(?:option_)?env!\(\s*"{name}""#, Build),
     (Group::Ruby, r#"\bENV\[\s*["']{name}["']\s*\]"#, Server),
@@ -384,6 +542,14 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
     (Group::Php, r#"\b(?:env|getenv)\(\s*["']{name}["']"#, Server),
     (Group::Php, r#"\$_ENV\[\s*["']{name}["']\s*\]"#, Server),
     (Group::Jvm, r#"\bSystem\.getenv\(\s*"{name}""#, Server),
+    // `@Value("${API_KEY}")`
+    (
+        Group::JvmAnnotation,
+        r#"@[A-Za-z][\w.]*\s*\(((?:[^()"]|"(?:[^"\\\n]|\\.)*")*)\)"#,
+        Server,
+    ),
+    // `${API_KEY}` and `${PORT:8080}`. A name in lower case is a property.
+    (Group::Spring, r"\$\{([A-Z][A-Z0-9_]*)[:}]", Config),
     (
         Group::CSharp,
         r#"\bEnvironment\.GetEnvironmentVariable\(\s*"{name}""#,
@@ -463,6 +629,17 @@ const PATTERNS: &[(Group, &str, UsageContext)] = &[
         Config,
     ),
     (Group::WranglerVars, r#""vars"\s*:\s*\{"#, Config),
+    // `binding = "DB"` and `{ "name": "COUNTER", "class_name": "Counter" }`
+    (
+        Group::WranglerBinding,
+        r#"\bbinding"?\s*[=:]\s*"{name}""#,
+        Unknown,
+    ),
+    (
+        Group::WranglerBinding,
+        r#"\bname"?\s*[=:]\s*"{name}"\s*,?\s*"?class_name\b"#,
+        Unknown,
+    ),
 ];
 
 pub(super) struct Compiled {
@@ -503,6 +680,8 @@ pub(super) struct Hit {
     pub(super) name: String,
     pub(super) offset: usize,
     pub(super) context: UsageContext,
+    /// What has to be true so that it counts.
+    pub(super) condition: Option<Condition>,
 }
 
 impl Hit {
@@ -511,15 +690,17 @@ impl Hit {
             name: name.to_owned(),
             offset,
             context,
+            condition: None,
         }
     }
 }
 
-/// Every variable mentioned in `text`.
-pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> {
+/// Every variable mentioned in `text`, and what the file says about others.
+pub(super) fn extract(language: Language, path: &str, text: &str) -> Source {
+    let mut source = Source::default();
     // Most files do not mention the env at all.
     if !language.is_config() && !group_matches(Group::Marker, text) {
-        return Vec::new();
+        return source;
     }
     let clean = blank_comments(text, language.syntax());
     let text: &str = &clean;
@@ -529,13 +710,14 @@ pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> 
         | Language::TypeScript
         | Language::Vue
         | Language::Svelte
-        | Language::Astro => javascript(text, &mut hits),
+        | Language::Astro => javascript(text, &mut hits, &mut source),
         Language::Python => python(text, &mut hits),
-        Language::Go => apply(Group::Go, text, &mut hits),
+        Language::Go => go(text, &mut hits),
         Language::Rust => apply(Group::Rust, text, &mut hits),
         Language::Ruby => apply(Group::Ruby, text, &mut hits),
         Language::Php => apply(Group::Php, text, &mut hits),
-        Language::Java | Language::Kotlin => apply(Group::Jvm, text, &mut hits),
+        Language::Java | Language::Kotlin => jvm(language, text, &mut hits),
+        Language::Spring => spring(text, &mut hits),
         Language::CSharp => apply(Group::CSharp, text, &mut hits),
         Language::Elixir => apply(Group::Elixir, text, &mut hits),
         Language::Prisma => apply(Group::Prisma, text, &mut hits),
@@ -544,12 +726,18 @@ pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> 
         Language::Compose => compose(text, &mut hits),
         Language::GithubActions => github_actions(text, &mut hits),
         Language::Kubernetes => kubernetes(text, &mut hits),
-        Language::Toml => toml(text, &mut hits),
+        Language::Toml => {
+            toml(text, &mut hits);
+            source.bindings = names(Group::WranglerBinding, text);
+        }
         Language::Vercel => vercel(text, &mut hits),
-        Language::Wrangler => objects(Group::WranglerVars, language, text, &mut hits),
+        Language::Wrangler => {
+            objects(Group::WranglerVars, language, text, &mut hits);
+            source.bindings = names(Group::WranglerBinding, text);
+        }
     }
     if hits.is_empty() {
-        return Vec::new();
+        return source;
     }
     let context = file_context(language, path, text);
     for hit in &mut hits {
@@ -559,27 +747,42 @@ pub(super) fn extract(language: Language, path: &str, text: &str) -> Vec<Usage> 
             hit.context = Client;
         }
     }
-    finish(language, path, text, hits)
+    finish(language, path, text, hits, &mut source);
+    source
 }
 
-fn finish(language: Language, path: &str, text: &str, mut hits: Vec<Hit>) -> Vec<Usage> {
-    hits.sort_by_key(|hit| hit.offset);
+fn finish(
+    language: Language,
+    path: &str,
+    text: &str,
+    mut hits: Vec<Hit>,
+    source: &mut Source,
+) {
+    // Without a condition first, so that such a mention is the one that stays.
+    hits.sort_by_key(|hit| (hit.offset, hit.condition.is_some()));
     let lines = LineIndex::new(text);
     let mut seen = HashSet::new();
-    let mut usages = Vec::new();
     for hit in hits {
         let line = lines.line(hit.offset);
-        if is_env_name(&hit.name) && seen.insert((hit.name.clone(), line)) {
-            usages.push(Usage {
-                variable: hit.name,
-                file: path.to_owned(),
-                line,
-                language: language.as_str().to_owned(),
-                context: hit.context,
-            });
+        let place = (hit.name.clone(), line);
+        if !is_env_name(&hit.name) || seen.contains(&(None, place.clone())) {
+            continue;
+        }
+        if !seen.insert((hit.condition.clone(), place)) {
+            continue;
+        }
+        let usage = Usage {
+            variable: hit.name,
+            file: path.to_owned(),
+            line,
+            language: language.as_str().to_owned(),
+            context: hit.context,
+        };
+        match hit.condition {
+            None => source.usages.push(usage),
+            Some(condition) => source.open.push((condition, usage)),
         }
     }
-    usages
 }
 
 /// Runs every pattern of a group; the first group that matched is the name.
@@ -591,6 +794,13 @@ pub(super) fn apply(group: Group, text: &str, hits: &mut Vec<Hit>) {
             }
         }
     }
+}
+
+/// What the patterns of a group find, without a place.
+pub(super) fn names(group: Group, text: &str) -> Vec<String> {
+    let mut hits = Vec::new();
+    apply(group, text, &mut hits);
+    hits.into_iter().map(|hit| hit.name).collect()
 }
 
 /// Context that every mention in a file shares, when the file decides it.
@@ -647,7 +857,7 @@ fn has_public_prefix(name: &str) -> bool {
 }
 
 /// Whether any pattern of a group matches.
-fn group_matches(group: Group, text: &str) -> bool {
+pub(super) fn group_matches(group: Group, text: &str) -> bool {
     patterns(group).any(|compiled| compiled.regex.is_match(text))
 }
 
@@ -784,6 +994,40 @@ fn github_actions(text: &str, hits: &mut Vec<Hit>) {
     hits.extend(found.into_iter().filter(|hit| hit.name != "GITHUB_TOKEN"));
 }
 
+/// `System.getenv`, and `${NAME}` in annotations such as `@Value`.
+fn jvm(language: Language, text: &str, hits: &mut Vec<Hit>) {
+    apply(Group::Jvm, text, hits);
+    for compiled in patterns(Group::JvmAnnotation) {
+        for arguments in compiled.regex.captures_iter(text) {
+            let Some(arguments) = arguments.get(1) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            apply(Group::Spring, arguments.as_str(), &mut found);
+            // In Kotlin `${NAME}` is a constant and `\${NAME}` is for Spring.
+            found.retain(|hit| {
+                let before = &arguments.as_str()[..hit.offset - "${".len()];
+                language != Language::Kotlin || before.ends_with('\\')
+            });
+            hits.extend(found.into_iter().map(|hit| Hit {
+                offset: arguments.start() + hit.offset,
+                context: compiled.context,
+                ..hit
+            }));
+        }
+    }
+}
+
+/// `application.yml` and `application.properties` of Spring, Quarkus and Micronaut.
+fn spring(text: &str, hits: &mut Vec<Hit>) {
+    // Argo CD calls a manifest `application.yaml`.
+    if text.contains("apiVersion:") {
+        kubernetes(text, hits);
+    } else {
+        apply(Group::Spring, text, hits);
+    }
+}
+
 /// Kubernetes `env: - name: X`.
 fn kubernetes(text: &str, hits: &mut Vec<Hit>) {
     if !(text.contains("apiVersion:") && text.contains("kind:")) {
@@ -847,11 +1091,15 @@ fn vercel(text: &str, hits: &mut Vec<Hit>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::clues::Clues;
     use super::*;
 
     fn found(path: &str, text: &str) -> Vec<(String, usize, UsageContext)> {
         let language = Language::detect(path).unwrap();
-        extract(language, path, text)
+        let mut clues = Clues::default();
+        clues.add(extract(language, path, text));
+        let (usages, _) = clues.finish();
+        usages
             .into_iter()
             .map(|usage| (usage.variable, usage.line, usage.context))
             .collect()
@@ -889,6 +1137,9 @@ mod tests {
             "$_ENV[",
             "Environment.GetEnvironmentVariable(",
             "System.fetch_env!(",
+            "`envconfig:\"A\"`",
+            "@Value(\"${a}\")",
+            "url = \"${A}\"",
         ];
         for text in marked {
             assert!(group_matches(Group::Marker, text), "{text}");
@@ -920,6 +1171,10 @@ mod tests {
             (".env", None),
             ("README.md", None),
             ("prisma/schema.prisma", Some(Language::Prisma)),
+            ("resources/application.yml", Some(Language::Spring)),
+            ("application-prod.properties", Some(Language::Spring)),
+            ("messages.properties", None),
+            ("applications.yaml", Some(Language::Kubernetes)),
         ];
         for (path, expected) in cases {
             assert_eq!(Language::detect(path), expected, "{path}");
@@ -1194,6 +1449,8 @@ jobs:
                     \x20     env:\n      - name: K8S_A\n        value: x\n      - name: \"K8S_B\"\n\
                     \x20       valueFrom:\n          secretKeyRef:\n            name: creds\n";
         assert_eq!(names("deploy/app.yaml", text), ["K8S_A", "K8S_B"]);
+        // Argo CD
+        assert_eq!(names("application.yaml", text), ["K8S_A", "K8S_B"]);
         let plain = names("config.yml", "env:\n  - name: NOT_K8S\n");
         assert_eq!(plain, Vec::<String>::new());
     }

@@ -4,7 +4,9 @@
 //! skipping dependency and build folders) and runs the extractor for each file's language.
 //! [`scan_source`] does the same for one file already in memory.
 
+mod clues;
 mod extract;
+mod go;
 mod javascript;
 mod python;
 mod shell;
@@ -20,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub use extract::Language;
 
+use self::clues::Clues;
 use crate::envfiles::tracked_but_ignored;
 
 /// Files larger than this are not read by default.
@@ -249,7 +252,7 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
         .threads(options.threads)
         .filter_entry(|entry| !is_skipped_dir(entry));
 
-    let collected: Mutex<ScanResult> = Mutex::default();
+    let collected: Mutex<(ScanResult, Clues)> = Mutex::default();
     let add = |path: &str| scan_file(root, path, options, &collected);
     thread::scope(|scope| {
         // Git takes about as long as the walk, so it runs at the same time.
@@ -265,7 +268,7 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
                     Ok(_) => {}
                     Err(error) => {
                         let missing = walk_error(root, &error);
-                        lock(&collected).unreadable.extend(missing);
+                        lock(&collected).0.unreadable.extend(missing);
                     }
                 }
                 WalkState::Continue
@@ -280,32 +283,49 @@ pub fn scan(root: &Path, options: &ScanOptions) -> Result<ScanResult, ScanError>
     });
 
     let result = collected.into_inner();
-    let mut result = result.unwrap_or_else(PoisonError::into_inner);
+    let (mut result, clues) = result.unwrap_or_else(PoisonError::into_inner);
+    let (usages, foreign) = clues.finish();
+    result.usages = usages;
+    result.unreadable.extend(foreign);
     sort_usages(&mut result.usages);
     result.unreadable.sort();
     Ok(result)
 }
 
 /// Adds what one file holds, if the scanner reads that kind of file.
-fn scan_file(root: &Path, path: &str, options: &ScanOptions, collected: &Mutex<ScanResult>) {
-    let Some(language) = Language::detect(path) else {
+fn scan_file(
+    root: &Path,
+    path: &str,
+    options: &ScanOptions,
+    collected: &Mutex<(ScanResult, Clues)>,
+) {
+    let language = Language::detect(path);
+    let foreign = clues::foreign_language(path);
+    if language.is_none() && foreign.is_none() {
         return;
-    };
-    match read(&root.join(path), options.max_file_bytes) {
-        Ok(bytes) => {
-            let usages = extract::extract(language, path, &String::from_utf8_lossy(&bytes));
+    }
+    let bytes = read(&root.join(path), options.max_file_bytes);
+    match (bytes, language, foreign) {
+        (Ok(bytes), Some(language), _) => {
+            let source = extract::extract(language, path, &String::from_utf8_lossy(&bytes));
             let mut collected = lock(collected);
-            collected.files_scanned += 1;
-            collected.usages.extend(usages);
+            collected.0.files_scanned += 1;
+            collected.1.add(source);
         }
-        Err(reason) => {
+        (Ok(bytes), None, Some(foreign)) => {
+            if clues::mentions_env(foreign, &String::from_utf8_lossy(&bytes)) {
+                lock(collected).1.add_foreign(foreign, path);
+            }
+        }
+        (Err(reason), Some(_), _) => {
             let file = path.to_owned();
-            lock(collected).unreadable.push(Unreadable { file, reason });
+            lock(collected).0.unreadable.push(Unreadable { file, reason });
         }
+        _ => {}
     }
 }
 
-fn lock(collected: &Mutex<ScanResult>) -> MutexGuard<'_, ScanResult> {
+fn lock(collected: &Mutex<(ScanResult, Clues)>) -> MutexGuard<'_, (ScanResult, Clues)> {
     collected.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -347,13 +367,16 @@ fn walk_error(root: &Path, error: &ignore::Error) -> Option<Unreadable> {
 }
 
 /// Finds env var mentions in one file. `path` is relative to the project root and decides the
-/// language and the client or server context.
+/// language and the client or server context. Other files are not known here, so a call of a
+/// function from one of them is no mention.
 pub fn scan_source(path: &str, text: &str) -> Vec<Usage> {
     let path = path.replace('\\', "/");
     let Some(language) = Language::detect(&path) else {
         return Vec::new();
     };
-    let mut usages = extract::extract(language, &path, text);
+    let mut clues = Clues::default();
+    clues.add(extract::extract(language, &path, text));
+    let (mut usages, _) = clues.finish();
     sort_usages(&mut usages);
     usages
 }
