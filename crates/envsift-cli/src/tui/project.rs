@@ -117,6 +117,8 @@ pub struct Variable {
     pub documented_in: Vec<Place>,
     /// Where the code stops without it.
     pub needed_by: Option<Place>,
+    /// Whether the code can do without it, because of a schema or a default.
+    pub is_optional: bool,
     /// Who sets it when no env file does: the system, a platform or the shell.
     pub elsewhere: Option<&'static str>,
     /// The template that should list it and does not. `None` when it is listed, when it does
@@ -185,6 +187,8 @@ pub enum Cell<'a> {
     Empty,
     /// No env file sets it, but something else does.
     Elsewhere,
+    /// Nothing sets it, and the code can do without it.
+    Optional,
     /// Code reads it, nothing sets it, and nothing says that this is a problem.
     Unset,
     /// The app does not start without it.
@@ -201,12 +205,13 @@ impl Variable {
             Some(value) if value.shape.length == 0 => Cell::Empty,
             Some(value) => Cell::Set(value),
             None if self.elsewhere.is_some() => Cell::Elsewhere,
+            None if self.is_optional => Cell::Optional,
             None if in_app.read == Read::Own && self.needed_by.is_some() => Cell::Missing,
             None => Cell::Unset,
         }
     }
 
-    /// Whether the app's own code reads it and nothing sets it.
+    /// Whether the app's own code reads it, nothing sets it, and it may need it.
     fn is_open(&self, app: usize) -> bool {
         let reads = self.apps.get(&app).is_some_and(|it| it.read == Read::Own);
         reads && matches!(self.cell(app), Cell::Unset | Cell::Missing)
@@ -479,6 +484,7 @@ impl Variables {
             set_in: Vec::new(),
             documented_in: Vec::new(),
             needed_by: None,
+            is_optional: false,
             elsewhere: None,
             missing_in: None,
             is_unused: false,
@@ -534,6 +540,7 @@ impl Variables {
             });
             variable.uses = uses.collect();
             variable.needed_by.clone_from(&found.needed_by);
+            variable.is_optional = found.optional;
             let shell = found.in_shell.then_some("your shell");
             variable.elsewhere = found.set_by.or(shell);
             if !found.documented && found.scope == Some(Scope::App) {
@@ -1120,6 +1127,30 @@ pub mod tests {
         assert_eq!(node.cell(0), Cell::Elsewhere);
         assert_eq!(node.elsewhere, Some("Node tools"));
         assert_eq!(variable(&project, "OTHER").cell(0), Cell::Unset);
+    }
+
+    #[test]
+    fn what_the_code_can_do_without_is_optional() {
+        let schema = "export const env = z.object({\n  API_KEY: z.string(),\n  \
+                      REGION: z.string().optional(),\n  LIMIT: z.coerce.number().default(5),\n  \
+                      HOST: z.string(),\n}).parse(process.env)\n\
+                      use(process.env.API_KEY, process.env.REGION, process.env.LIMIT)\n\
+                      use(process.env.HOST, process.env.TIMEOUT ?? 5, process.env.OTHER)\n";
+        let package = ("package.json", r#"{"scripts":{"dev":"node env.js"}}"#);
+        let (_dir, project) = read_files(&[package, ("env.ts", schema), (".env", "HOST=a\n")]);
+        let cell = |name: &str| variable(&project, name).cell(0);
+        assert_eq!(cell("API_KEY"), Cell::Missing);
+        for name in ["REGION", "LIMIT", "TIMEOUT"] {
+            assert_eq!(cell(name), Cell::Optional, "{name}");
+        }
+        assert_eq!(cell("OTHER"), Cell::Unset);
+        assert!(matches!(cell("HOST"), Cell::Set(_)));
+
+        // Without a value that it needs there is nothing to set up.
+        let code = ("env.ts", "use(process.env.LIMIT ?? 5)\n");
+        let (_dir, project) = read_files(&[package, code]);
+        assert!(!project.is_new);
+        assert!(project.problems.is_empty(), "{:?}", project.problems);
     }
 
     #[test]

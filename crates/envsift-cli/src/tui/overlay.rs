@@ -788,6 +788,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "In the table",
         &[
             ("not set", "read, but nothing sets it"),
+            ("optional", "the code works without it"),
             ("missing", "the app stops without it"),
             ("auto", "the system or your shell"),
             ("no", "not listed there"),

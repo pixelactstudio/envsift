@@ -707,6 +707,9 @@ fn missing(view: &View<'_>, variable: &Variable) -> Text {
     if let Some(who) = variable.elsewhere {
         return Text::from("set by ") + who;
     }
+    if variable.is_optional {
+        return dim("not set, optional");
+    }
     match view.app {
         Some(_) => dim("not set for this app"),
         None => dim("not set"),
@@ -722,6 +725,7 @@ fn apps(project: &Project, variable: &Variable) -> Vec<Text> {
             Cell::Set(_) | Cell::Elsewhere => label,
             Cell::Empty => label + warn(" empty"),
             Cell::Missing => label + bad(" missing"),
+            Cell::Optional => label + dim(" optional"),
             Cell::Unset | Cell::None => label + dim(" not set"),
         }
     })
@@ -946,6 +950,7 @@ fn state(cell: Cell<'_>) -> Text {
         },
         Cell::Empty => warn("empty"),
         Cell::Unset => dim("not set"),
+        Cell::Optional => dim("optional"),
         Cell::Missing => bad("missing"),
         Cell::Elsewhere => dim("auto"),
     }
