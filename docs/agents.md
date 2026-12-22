@@ -426,7 +426,8 @@ of generated keys.
 Output is passed on as it arrives, and both outputs of a command stay in order. Only bytes that may
 be the start of a secret wait for the next ones. When a line ends, the command pauses or it writes
 to its other output, up to 7 of them are shown: they give nothing away. If they were the start of a
-secret, the rest of it is hidden.
+secret, the rest of it is hidden. In a terminal both outputs are one text, so a secret that an error
+message cuts in half is not recognized there. An agent gets them through pipes, where it is.
 
 ## The audit log
 
