@@ -1,29 +1,84 @@
 //! The secret broker: agents use env values without reading them.
 //!
-//! - [`values`]: values from team mode or the project's `.env*` files.
-//! - [`policy`] and [`grants`]: which environments agents may use, and time-limited grants.
+//! Everything that hands out values goes through [`gate`]: it applies the policy, asks a person
+//! when needed and writes the log.
+//!
+//! - [`values`]: values from team mode or the project's `.env*` files, and what to scrub.
+//! - [`policy`]: what agents may use, and which policy file changes a person trusted.
+//! - [`caller`]: whether a person, an agent or something else started envsift, and
+//!   [`unattended`]: whether anybody is there to ask.
+//! - [`grants`] and [`approvals`]: permissions a person gives, for some minutes or for one run.
+//! - [`seal`]: the format of those records.
 //! - [`process`]: child processes whose output goes through the scrubber.
-//! - [`audit`]: the JSONL log of agent runs (names only).
+//! - [`audit`]: the JSONL log of agent runs (names only), and [`display`] for command lines.
 //! - [`mcp`]: the MCP server behind `envsift mcp`.
 //! - [`setup`], [`json`] and [`diff`]: the files `envsift agent init` writes, and their preview.
 
+pub mod approvals;
 pub mod audit;
+pub mod caller;
 pub mod diff;
+pub mod display;
+pub mod gate;
 pub mod grants;
 pub mod json;
 pub mod mcp;
 pub mod policy;
 pub mod process;
+pub mod seal;
 pub mod setup;
+pub mod unattended;
 pub mod values;
 
-use crate::commands::Context;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-/// Appends an entry to the audit log. A log that cannot be written is reported on stderr but
-/// does not fail the command.
-pub fn log_run(ctx: &Context, entry: &audit::Entry) {
-    if let Err(error) = audit::append(&ctx.paths.state, entry) {
-        ctx.output
-            .warn(&format!("could not write the agent log: {error}"));
+use directories::BaseDirs;
+use sha2::{Digest, Sha256};
+
+/// The folder that approvals and the scrubber work on: the outermost git repository around
+/// `root`, or `root` itself outside one. The home folder does not count, because some people keep
+/// their dotfiles in a repository.
+pub fn project_base(root: &Path) -> PathBuf {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let home = BaseDirs::new().and_then(|base| fs::canonicalize(base.home_dir()).ok());
+    let outermost = root
+        .ancestors()
+        .take_while(|folder| Some(*folder) != home.as_deref())
+        .filter(|folder| folder.join(".git").exists())
+        .last();
+    outermost.unwrap_or(&root).to_path_buf()
+}
+
+/// A short folder or file name for a project path.
+fn project_key(project: &str) -> String {
+    hex(&Sha256::digest(project.as_bytes())[..8])
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_base_is_the_outermost_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let app = root.join("repo").join("apps").join("web");
+        fs::create_dir_all(&app).unwrap();
+        assert_eq!(project_base(&app), app);
+        fs::create_dir(root.join("repo").join(".git")).unwrap();
+        assert_eq!(project_base(&app), root.join("repo"));
+        // A repository made inside the project does not hide the project around it.
+        fs::create_dir(app.join(".git")).unwrap();
+        assert_eq!(project_base(&app), root.join("repo"));
     }
 }

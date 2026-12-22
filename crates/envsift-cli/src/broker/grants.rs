@@ -1,24 +1,28 @@
 //! Time-limited grants that let agents use an environment whose policy is `grant`.
 //!
-//! A person runs `envsift agent grant production --minutes 15` in their own terminal. That
-//! writes `<state>/grants/<project>/production.json` (0600) with an RFC 3339 expiry. Grants are
-//! per project: `<project>` is a hash of the project's absolute path.
+//! A person runs `envsift agent grant production --minutes 15` in their own terminal, or picks
+//! "for 15 minutes" when a command asks. That writes a sealed record with an RFC 3339 expiry to
+//! `<state>/grants/<project>/production.grant`. Grants are per project: `<project>` is a hash of
+//! the path of the repository.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use envsift_core::time::iso_from_unix;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
+use super::caller::Person;
+use super::seal::Seal;
+use super::{project_base, project_key};
 use crate::error::CliError;
-use crate::share::files::write_private;
 
 /// Longest grant, in minutes (one day).
 pub const MAX_MINUTES: u32 = 24 * 60;
 
-/// One grant file.
+/// File extension and kind of the sealed records.
+const KIND: &str = "grant";
+
+/// One grant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -42,50 +46,60 @@ impl Grant {
 /// The grants of one project.
 #[derive(Debug, Clone)]
 pub struct Grants {
+    state: PathBuf,
     dir: PathBuf,
     project: String,
 }
 
 impl Grants {
-    /// Grants of the project at `root`, stored under the state directory `state`.
+    /// Grants of the project around `root`, stored under the state directory `state`.
     pub fn for_project(state: &Path, root: &Path) -> Self {
-        let absolute = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let project = absolute.to_string_lossy().into_owned();
-        let digest = Sha256::digest(project.as_bytes());
-        let mut key = String::with_capacity(16);
-        for byte in digest.iter().take(8) {
-            let _ = write!(key, "{byte:02x}");
-        }
+        Self::for_base(state, &project_base(root).to_string_lossy())
+    }
+
+    /// Grants of a project by its [`project_base`].
+    pub fn for_base(state: &Path, project: &str) -> Self {
         Self {
-            dir: state.join("grants").join(key),
-            project,
+            state: state.to_path_buf(),
+            dir: state.join("grants").join(project_key(project)),
+            project: project.to_owned(),
         }
     }
 
     /// Path of the grant file of `env`.
     pub fn path(&self, env: &str) -> PathBuf {
-        self.dir.join(format!("{env}.json"))
+        self.dir.join(format!("{env}.{KIND}"))
     }
 
-    /// Grants `env` for `minutes` from `now` (Unix seconds), replacing an earlier grant.
-    pub fn grant(&self, env: &str, minutes: u32, now: i64) -> Result<Grant, CliError> {
+    /// Grants `env` for `minutes` from `now` (Unix seconds), replacing an earlier grant. Only a
+    /// person can do this.
+    pub fn grant(
+        &self,
+        _person: &Person,
+        env: &str,
+        minutes: u32,
+        now: i64,
+    ) -> Result<Grant, CliError> {
         let grant = Grant {
             env: env.to_owned(),
             project: self.project.clone(),
             granted_at: iso_from_unix(now),
             expires_at: iso_from_unix(now + i64::from(minutes) * 60),
         };
-        let mut text = serde_json::to_string_pretty(&grant)?;
-        text.push('\n');
-        write_private(&self.path(env), text.as_bytes())?;
+        Seal::open(&self.state)?.write(&self.path(env), KIND, &grant)?;
         Ok(grant)
     }
 
-    /// The grant of `env` when it exists, is readable and has not expired at `now`.
+    /// The grant of `env` when envsift wrote it, it is for this project and it has not expired
+    /// at `now`.
     pub fn active(&self, env: &str, now: i64) -> Option<Grant> {
-        let text = fs::read_to_string(self.path(env)).ok()?;
-        let grant: Grant = serde_json::from_str(&text).ok()?;
-        (grant.env == env && grant.is_active(now)).then_some(grant)
+        let path = self.path(env);
+        if !path.is_file() {
+            return None;
+        }
+        let grant: Grant = Seal::open(&self.state).ok()?.read(&path, KIND)?;
+        let valid = grant.env == env && grant.project == self.project && grant.is_active(now);
+        valid.then_some(grant)
     }
 
     /// Active grants, sorted by environment.
@@ -128,7 +142,8 @@ impl Grants {
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
-                name.strip_suffix(".json").map(str::to_owned)
+                let env = name.strip_suffix(KIND)?.strip_suffix('.')?;
+                Some(env.to_owned())
             })
             .collect()
     }
@@ -197,7 +212,8 @@ mod tests {
         let now = 1_900_000_000;
         assert_eq!(grants.active("production", now), None);
 
-        let grant = grants.grant("production", 15, now).unwrap();
+        let person = Person::for_tests();
+        let grant = grants.grant(&person, "production", 15, now).unwrap();
         assert_eq!(grant.expires_at, iso_from_unix(now + 900));
         assert_eq!(grants.active("production", now + 899), Some(grant.clone()));
         assert_eq!(grants.active("production", now + 900), None);
@@ -209,7 +225,7 @@ mod tests {
             assert_eq!(mode.permissions().mode() & 0o777, 0o600);
         }
 
-        grants.grant("staging", 5, now).unwrap();
+        grants.grant(&person, "staging", 5, now).unwrap();
         assert_eq!(grants.revoke(Some("production")).unwrap(), ["production"]);
         let none: Vec<String> = grants.revoke(Some("production")).unwrap();
         assert_eq!(none, Vec::<String>::new());
@@ -224,18 +240,37 @@ mod tests {
         let second = tempfile::tempdir().unwrap();
         let now = 1_900_000_000;
         Grants::for_project(state.path(), first.path())
-            .grant("production", 15, now)
+            .grant(&Person::for_tests(), "production", 15, now)
             .unwrap();
         let other = Grants::for_project(state.path(), second.path());
         assert_eq!(other.active("production", now), None);
     }
 
     #[test]
-    fn ignores_broken_grant_files() {
+    fn ignores_grants_that_envsift_did_not_write() {
         let state = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
+        let now = 1_900_000_000;
         let grants = Grants::for_project(state.path(), project.path());
-        write_private(&grants.path("production"), b"{not json").unwrap();
-        assert_eq!(grants.active("production", 0), None);
+        let person = Person::for_tests();
+        let grant = grants.grant(&person, "staging", 15, now).unwrap();
+
+        let by_hand = Grant {
+            env: "production".into(),
+            ..grant
+        };
+        let by_hand = serde_json::to_string(&by_hand).unwrap();
+        let sealed = fs::read_to_string(grants.path("staging")).unwrap();
+        let seal = sealed.lines().next().unwrap();
+        for forged in [
+            "{not json".to_owned(),
+            by_hand.clone(),
+            format!("{seal}\n{by_hand}\n"),
+            // A real grant for another environment.
+            sealed.clone(),
+        ] {
+            fs::write(grants.path("production"), &forged).unwrap();
+            assert_eq!(grants.active("production", now), None, "{forged}");
+        }
     }
 }

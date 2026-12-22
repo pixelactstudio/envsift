@@ -301,6 +301,13 @@
       "sensitive": true
     },
     {
+      "name": "CRON_SECRET",
+      "provider": "Runtime",
+      "description": "Secret that scheduled jobs send, so that nobody else can start them.",
+      "generate": "hex:32",
+      "sensitive": true
+    },
+    {
       "name": "JWT_SECRET",
       "provider": "Runtime",
       "description": "Secret used to sign JSON Web Tokens.",

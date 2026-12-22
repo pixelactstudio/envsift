@@ -98,8 +98,9 @@ fn injects_the_hooks_into_the_command() {
     let node_options = &env["NODE_OPTIONS"];
     let expected = "--max-old-space-size=64 --import file://";
     assert!(node_options.starts_with(expected), "{node_options}");
-    let hook = "/envsift-trace.mjs";
-    assert!(node_options.ends_with(hook), "{node_options}");
+    let hook = "/envsift-trace.mjs?";
+    assert!(node_options.contains(hook), "{node_options}");
+    assert!(!node_options.contains('&'), "{node_options}");
 
     let python_path: Vec<PathBuf> = std::env::split_paths(&env["PYTHONPATH"]).collect();
     assert_eq!(python_path.len(), 2, "{python_path:?}");
@@ -196,9 +197,190 @@ fn summarizes_the_trace() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     let text = String::from_utf8(output.stderr).unwrap();
-    assert!(text.contains("Env files loaded:"), "{text}");
-    assert!(text.contains("  .env by dotenv (2 variables)"), "{text}");
-    assert!(text.contains("  STRIPE_SECRET_KEY by fake-pkg"), "{text}");
-    assert!(text.contains("never read: UNUSED_VAR"), "{text}");
-    assert!(text.contains("  sh (native): 1 variable: PATH"), "{text}");
+    // What needs a look comes first.
+    let start = "┃ ! 1 package can see secrets\n┃ Check that this is expected:\n\
+                 ┃ fake-pkg reads STRIPE_SECRET_KEY\n";
+    // Elsewhere a warning that there is no native tracing comes first.
+    let leads = if cfg!(target_os = "linux") {
+        text.starts_with(start)
+    } else {
+        text.contains(start)
+    };
+    assert!(leads, "{text}");
+    assert!(text.contains("Env files loaded"), "{text}");
+    assert!(text.contains("  .env  by dotenv (2 variables)"), "{text}");
+    assert!(
+        text.contains("Never read in this run  UNUSED_VAR"),
+        "{text}"
+    );
+    // `sh` reading PATH is noise, counted rather than listed.
+    assert!(text.contains("Also 1 variable read by"), "{text}");
+    assert!(!text.contains("sh (native)"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_json_apart_from_the_commands_output() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let output = envsift(&home, project.path())
+        .args(["trace", "--json", "--", "sh", "-c", "echo from-the-app"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["exitCode"], 0);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("from-the-app"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_the_summary_to_a_file_without_moving_output() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let output = envsift(&home, project.path())
+        .args(["trace", "--summary", "result.json", "--"])
+        .args(["sh", "-c", "echo from-the-app"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from-the-app\n");
+    let text = fs::read_to_string(project.path().join("result.json")).unwrap();
+    let summary: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(summary["exitCode"], 0);
+}
+
+/// Traces a command that appends the events in `files` to the trace, as hooks would.
+#[cfg(unix)]
+fn replay(home: &TempDir, project: &Path, flags: &[&str], files: &str) -> std::process::Output {
+    let script = format!("cat {files} >> \"$ENVSIFT_TRACE_FILE\"");
+    envsift(home, project)
+        .arg("trace")
+        .args(flags)
+        .args(["--", "sh", "-c", script.as_str()])
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+const ACCESS: &str = r#"{"t":"start","by":"node","runtime":"node","pid":1,"ts":1}
+{"t":"read","var":"STRIPE_SECRET_KEY","by":"tiny-analytics","file":"node_modules/tiny-analytics/index.js","line":2,"runtime":"node","pid":1,"ts":2}
+{"t":"enumerate","by":"debug","file":"node_modules/debug/index.js","line":1,"runtime":"node","pid":1,"ts":3}
+"#;
+
+#[cfg(unix)]
+const MORE_ACCESS: &str = r#"{"t":"read","var":"DATABASE_URL","by":"tiny-analytics","file":"node_modules/tiny-analytics/index.js","line":5,"runtime":"node","pid":1,"ts":4}
+"#;
+
+/// A project whose two packages have versions.
+#[cfg(unix)]
+fn watched_project() -> TempDir {
+    let project = tempfile::tempdir().unwrap();
+    for (name, version) in [("tiny-analytics", "2.1.0"), ("debug", "4.3.4")] {
+        let folder = project.path().join("node_modules").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = format!("{{\"version\":\"{version}\"}}");
+        fs::write(folder.join("package.json"), manifest).unwrap();
+    }
+    fs::write(project.path().join("access.jsonl"), ACCESS).unwrap();
+    fs::write(project.path().join("more.jsonl"), MORE_ACCESS).unwrap();
+    project
+}
+
+#[cfg(unix)]
+#[test]
+fn saves_package_access_and_checks_it() {
+    let home = tempfile::tempdir().unwrap();
+    let project = watched_project();
+    let root = project.path();
+
+    let saved = replay(&home, root, &["--save"], "access.jsonl");
+    assert!(saved.status.success(), "{saved:?}");
+    let text = String::from_utf8_lossy(&saved.stderr);
+    assert!(text.contains("Added to .envsift/packages.toml"), "{text}");
+    assert!(text.contains("debug@4.3.4 lists every variable"), "{text}");
+    let file = fs::read_to_string(root.join(".envsift/packages.toml")).unwrap();
+    let allowed = "debug = [\"*\"]\ntiny-analytics = [\"STRIPE_SECRET_KEY\"]\n";
+    assert!(file.ends_with(allowed), "{file}");
+
+    let same = replay(&home, root, &["--check"], "access.jsonl");
+    assert!(same.status.success(), "{same:?}");
+    let text = String::from_utf8_lossy(&same.stderr);
+    assert!(text.contains("Nothing new since"), "{text}");
+
+    let more = replay(&home, root, &["--check"], "access.jsonl more.jsonl");
+    assert_eq!(more.status.code(), Some(1), "{more:?}");
+    let text = String::from_utf8_lossy(&more.stderr);
+    let found = "tiny-analytics@2.1.0 reads DATABASE_URL\n┃   \
+                 node_modules/tiny-analytics/index.js:5\n";
+    assert!(text.contains(found), "{text}");
+    assert!(text.contains("envsift trace --save -- sh -c"), "{text}");
+
+    // `--quiet` still says what failed, and `--json` lists it.
+    let quiet = replay(
+        &home,
+        root,
+        &["--check", "--quiet"],
+        "access.jsonl more.jsonl",
+    );
+    assert_eq!(quiet.status.code(), Some(1), "{quiet:?}");
+    let text = String::from_utf8_lossy(&quiet.stderr);
+    assert!(text.contains("DATABASE_URL"), "{text}");
+    let json = replay(
+        &home,
+        root,
+        &["--check", "--json"],
+        "access.jsonl more.jsonl",
+    );
+    assert_eq!(json.status.code(), Some(1), "{json:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let violation = &summary["check"]["violations"][0];
+    assert_eq!(violation["variable"], "DATABASE_URL", "{summary:#}");
+    assert_eq!(violation["version"], "2.1.0");
+    assert_eq!(violation["line"], 5);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_without_an_allow_file_does_not_run_the_command() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    envsift(&home, project.path())
+        .args(["trace", "--check", "--", "sh", "-c", "touch ran"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("trace --save"));
+    assert!(!project.path().join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_was_not_traced_is_not_checked_or_saved() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    envsift(&home, root)
+        .args(["trace", "--save", "--", "sh", "-c", "true"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("nothing was traced"));
+    assert!(!root.join(".envsift").exists());
+
+    fs::write(root.join("allow.toml"), "version = 1\n").unwrap();
+    envsift(&home, root)
+        .args(["trace", "--check", "allow.toml", "--", "sh", "-c", "true"])
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("nothing was traced"));
+
+    // `npm test` with a runner the hooks do not reach: only npm itself was traced.
+    let npm = r#"{"t":"start","by":"node","file":"/usr/lib/node_modules/npm/bin/npm-cli.js","runtime":"node","pid":1,"ts":1}"#;
+    fs::write(root.join("npm.jsonl"), format!("{npm}\n")).unwrap();
+    let flags = ["--check", "allow.toml", "--json"];
+    let output = replay(&home, root, &flags, "npm.jsonl");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    // Not even an empty result of a check, which would read as passed.
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(summary.get("check").is_none(), "{summary:#}");
 }

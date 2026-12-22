@@ -189,7 +189,7 @@ fn run_passes_values_and_exit_code() {
     );
 
     let printed = stdout_of(&mut run(&print[..]));
-    assert_eq!(printed.trim(), "not-a-real-key");
+    assert_eq!(printed.trim(), "[STRIPE_SECRET_KEY]");
     fails_with(&mut run(&exit[..]), 7);
     // Nothing was written to disk.
     assert!(!root.join(".env").exists());

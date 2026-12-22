@@ -27,7 +27,9 @@ fn init_shows_a_diff_and_is_idempotent() {
         serde_json::json!({ "command": "envsift", "args": ["mcp"] })
     );
     let settings = project.read(".claude/settings.json");
-    assert!(settings.contains("\"Read(./.env*)\""), "{settings}");
+    let deny = settings.find("\"Read(.env.*)\"").unwrap();
+    let except = settings.find("\"Read(!.env.example)\"").unwrap();
+    assert!(deny < except, "{settings}");
     assert!(
         settings.contains("\"Bash(envsift agent grant*)\""),
         "{settings}"
@@ -74,11 +76,9 @@ fn init_keeps_existing_content() {
 
     let settings = project.read(".claude/settings.json");
     assert!(settings.starts_with("{\n  \"model\": \"x\""), "{settings}");
-    assert_eq!(
-        settings.matches("\"Read(./.env*)\"").count(),
-        1,
-        "{settings}"
-    );
+    // The rule of earlier versions also blocked `.env.example`.
+    assert!(!settings.contains("\"Read(./.env*)\""), "{settings}");
+    assert!(settings.contains("\"Read(.env.*)\""), "{settings}");
     assert!(settings.contains("\"Bash(rm -rf*)\""), "{settings}");
     assert!(settings.contains("\"Bash(printenv*)\""), "{settings}");
 

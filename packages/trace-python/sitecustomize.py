@@ -4,9 +4,14 @@
 Python imports it at startup as ``sitecustomize``. When ENVSIFT_TRACE_FILE is
 set, it wraps ``os.environ`` and ``os.getenv`` to record which variables are
 read, listed, set or deleted, and by whom (the app or an installed
-distribution), and it records ``.env*`` files opened for reading (python-dotenv,
-django-environ, ``Path.read_text``). Events are JSON lines appended to
-ENVSIFT_TRACE_FILE. Values are never recorded.
+distribution, with file and line), and it records ``.env*`` files opened for
+reading (python-dotenv, django-environ, ``Path.read_text``). Events are JSON
+lines appended to ENVSIFT_TRACE_FILE, with paths relative to
+ENVSIFT_TRACE_ROOT. Values are never recorded.
+
+What the standard library reads for its own needs (proxy settings, temp
+folders) belongs to ``python``, and a subprocess started with ``os.environ`` is
+a ``spawn``, not a listing by the code that started it.
 
 A ``sitecustomize`` module that would have loaded without this one still runs.
 Nothing here raises into the host program.
@@ -16,9 +21,26 @@ import os
 import sys
 
 _TRACE_FILE_ENV = "ENVSIFT_TRACE_FILE"
+_TRACE_ROOT_ENV = "ENVSIFT_TRACE_ROOT"
 _HOOK_FILE = os.path.normcase(os.path.abspath(__file__))
 _HOOK_DIR = os.path.dirname(_HOOK_FILE)
 _MAX_DEPTH = 40
+
+# Standard library modules that read the environment for their own needs.
+_OWN_READS = frozenset(
+    (
+        "asyncio ctypes getpass gettext http importlib locale logging multiprocessing "
+        "platform shutil site ssl subprocess sysconfig tempfile urllib uuid warnings "
+        "webbrowser zoneinfo"
+    ).split()
+)
+_OWN_FUNCTIONS = frozenset(
+    (
+        ("posixpath", "expanduser"),
+        ("ntpath", "expanduser"),
+        ("os", "get_exec_path"),
+    )
+)
 
 
 def _install(trace_file):
@@ -34,11 +56,12 @@ def _install(trace_file):
     original_environ = os.environ
     original_open = builtins.open
     stdlib_dir = os.path.normcase(os.path.dirname(os.path.abspath(os.__file__)))
+    root = os.path.realpath(original_environ.get(_TRACE_ROOT_ENV) or os.getcwd())
     assignment = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=(.*)$", re.ASCII)
     local = threading.local()
     seen = {}
     owners = {}
-    state = {"fd": None, "packages": None}
+    state = {"fd": None, "packages": None, "listing": None}
 
     def write(events):
         if not events:
@@ -67,8 +90,9 @@ def _install(trace_file):
             item["n"] = count
         return item
 
-    def distribution(top):
-        name = top.split(".")[0]
+    def distribution(parts):
+        """The distribution that installed a file, given its path in site-packages."""
+        name = parts[0].split(".")[0]
         if state["packages"] is None:
             try:
                 from importlib.metadata import packages_distributions
@@ -76,8 +100,17 @@ def _install(trace_file):
                 state["packages"] = packages_distributions()
             except Exception:
                 state["packages"] = {}
-        names = state["packages"].get(name)
-        return names[0] if names else name
+        names = sorted(set(state["packages"].get(name) or ()))
+        if len(names) < 2:
+            return names[0] if names else name
+        # A shared namespace such as `google` or `azure`: ask who owns this file.
+        from importlib.metadata import files
+
+        wanted = "/".join(parts).lower()
+        for candidate in names:
+            if any(str(path).lower() == wanted for path in files(candidate) or ()):
+                return candidate
+        return names[0]
 
     def compute_owner(filename):
         if not filename or filename.startswith("<frozen"):
@@ -91,7 +124,7 @@ def _install(trace_file):
         for marker in ("site-packages", "dist-packages"):
             if marker in parts:
                 index = len(parts) - 1 - parts[::-1].index(marker)
-                return distribution(parts[index + 1]) if index + 1 < len(parts) else None
+                return distribution(parts[index + 1 :]) if index + 1 < len(parts) else None
         if path.startswith(stdlib_dir + os.sep):
             return None
         return "app"
@@ -102,26 +135,56 @@ def _install(trace_file):
         return owners[filename]
 
     def relative(filename):
+        """Relative to the project root, or absolute when outside it."""
         if filename.startswith("<"):
             return None
+        path = os.path.abspath(filename)
         try:
-            return os.path.relpath(os.path.abspath(filename)).replace(os.sep, "/")
+            inside = os.path.relpath(path, root)
         except ValueError:
-            return filename
+            inside = os.pardir
+        if inside == os.pardir or inside.startswith(os.pardir + os.sep):
+            return path.replace(os.sep, "/")
+        return inside.replace(os.sep, "/")
+
+    def stdlib_module(filename):
+        """The top standard library module of a frame, or None for other code."""
+        if filename.startswith("<frozen "):
+            return filename[len("<frozen ") : -1].split(".")[0]
+        path = os.path.normcase(os.path.abspath(filename))
+        if not path.startswith(stdlib_dir + os.sep):
+            return None
+        top = path[len(stdlib_dir) + 1 :].split(os.sep)[0]
+        return top[:-3] if top.endswith(".py") else top
 
     def find_caller():
+        """The code that touched the environment, as (by, file, line).
+
+        Also the standard library frame that did the access itself, as
+        (module, function, line), and whether ``subprocess`` was on the way.
+        """
         frame = sys._getframe(1)
-        depth = 0
-        while frame is not None and depth < _MAX_DEPTH:
-            filename = frame.f_code.co_filename
-            by = owner(filename)
-            if by == "app":
-                return ("app", relative(filename), frame.f_lineno)
+        direct = None
+        spawn = False
+        for _ in range(_MAX_DEPTH):
+            if frame is None:
+                break
+            code = frame.f_code
+            by = owner(code.co_filename)
             if by is not None:
-                return (by, None, None)
+                caller = (by, relative(code.co_filename), frame.f_lineno)
+                return caller, direct, spawn
+            module = stdlib_module(code.co_filename)
+            if module is not None:
+                direct = direct or (module, code.co_name, frame.f_lineno)
+                spawn = spawn or module == "subprocess"
             frame = frame.f_back
-            depth += 1
-        return ("python", None, None)
+        return ("python", None, None), direct, spawn
+
+    def reads_for_itself(direct):
+        if direct is None:
+            return False
+        return direct[0] in _OWN_READS or direct[:2] in _OWN_FUNCTIONS
 
     def guarded(action):
         if getattr(local, "busy", False):
@@ -139,31 +202,42 @@ def _install(trace_file):
             return
 
         def action():
-            caller = find_caller()
-            key = (kind, name, caller[0])
-            pending = seen.get(key)
-            if pending is not None:
-                pending[0] += 1
+            caller, direct, spawn = find_caller()
+            what = kind
+            if kind == "enumerate" and spawn:
+                what = "spawn"
+            elif reads_for_itself(direct):
+                caller = ("python", None, None)
+            # `dict(os.environ)` reads every name right after listing them, on the same line.
+            site = (caller, direct)
+            if what == "read" and site == state["listing"]:
                 return
-            seen[key] = [0]
-            write([event(kind, name, caller, 1)])
+            if what in ("enumerate", "spawn"):
+                state["listing"] = site
+            key = (what, name, caller[0])
+            entry = seen.get(key)
+            if entry is not None:
+                entry[0] += 1
+                return
+            seen[key] = [0, caller]
+            write([event(what, name, caller, 1)])
 
         guarded(action)
 
     def flush():
         def action():
             events = []
-            for (kind, name, by), pending in seen.items():
-                if pending[0] > 0:
-                    events.append(event(kind, name, (by, None, None), pending[0]))
-                    pending[0] = 0
+            for (kind, name, _), entry in seen.items():
+                if entry[0] > 0:
+                    events.append(event(kind, name, entry[1], entry[0]))
+                    entry[0] = 0
             write(events)
 
         guarded(action)
 
     def reset_after_fork():
-        for pending in seen.values():
-            pending[0] = 0
+        for entry in seen.values():
+            entry[0] = 0
 
     def env_file_keys(text):
         keys = []
@@ -193,7 +267,7 @@ def _install(trace_file):
             return
 
         def action():
-            caller = find_caller()
+            caller = find_caller()[0]
             with original_open(path, "rb") as handle:
                 text = handle.read().decode("utf-8", "replace")
             item = event("load", None, (caller[0], None, None), 1)
@@ -286,6 +360,7 @@ def _install(trace_file):
             pass
         return handle
 
+    write([event("start", None, ("python", None, None), 1)])
     os.environ = TracedEnviron(original_environ)
     os.getenv = traced_getenv
     builtins.open = traced_open

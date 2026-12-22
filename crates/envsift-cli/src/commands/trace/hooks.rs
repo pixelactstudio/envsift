@@ -1,7 +1,8 @@
 //! Hook files embedded in the binary, and the environment that loads them into a child.
 //!
-//! The Node.js hook goes into `NODE_OPTIONS` (`--import <file URL>`), the Python hook into
-//! `PYTHONPATH` (as `sitecustomize.py`) and, on Linux, the native shim into `LD_PRELOAD`.
+//! The Node.js hook goes into `NODE_OPTIONS` (`--import <file URL>?<trace file>,<root>`), the
+//! Python hook into `PYTHONPATH` (as `sitecustomize.py`) and, on Linux, the native shim into
+//! `LD_PRELOAD`.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -10,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
-use envsift_core::trace::TRACE_FILE_ENV;
+use envsift_core::trace::{TRACE_FILE_ENV, TRACE_ROOT_ENV};
 
 /// The Node.js hook (`packages/trace-node/src/envsift-trace.mjs`).
 pub const NODE_HOOK_SOURCE: &str =
@@ -156,20 +157,23 @@ where
     Native::Missing(note)
 }
 
-/// Variables to set on the traced command.
+/// Variables to set on the traced command. `root` is the project root, as an absolute path.
 pub fn child_env<F>(
     hooks: &InstalledHooks,
     trace_file: &Path,
+    root: &Path,
     native: &Native,
     lookup: &F,
 ) -> Vec<(OsString, OsString)>
 where
     F: Fn(&str) -> Option<OsString>,
 {
-    let node_options = node_options(lookup("NODE_OPTIONS"), &hooks.node);
+    let flag = node_flag(&hooks.node, trace_file, root);
+    let node_options = node_options(lookup("NODE_OPTIONS"), &flag);
     let python_path = python_path(lookup("PYTHONPATH"), &hooks.python_dir);
     let mut vars = vec![
         (OsString::from(TRACE_FILE_ENV), trace_file.into()),
+        (OsString::from(TRACE_ROOT_ENV), root.into()),
         (OsString::from("NODE_OPTIONS"), node_options),
         (OsString::from("PYTHONPATH"), python_path),
     ];
@@ -180,18 +184,40 @@ where
     vars
 }
 
-/// Appends `--import <hook URL>` to `NODE_OPTIONS`, once.
-fn node_options(existing: Option<OsString>, hook: &Path) -> OsString {
-    let flag = format!("--import {}", file_url(hook));
-    match existing.filter(|value| !value.is_empty()) {
-        Some(value) if value.to_string_lossy().contains(&flag) => value,
-        Some(mut value) => {
-            value.push(" ");
-            value.push(&flag);
-            value
+/// `--import <hook URL>`. The query carries the paths to processes started with a filtered
+/// environment: Turborepo's strict mode keeps `NODE_OPTIONS` and drops the trace variables.
+/// A comma separates them because `&` would end the command for `cmd.exe` in a script that
+/// expands `%NODE_OPTIONS%`.
+fn node_flag(hook: &Path, trace_file: &Path, root: &Path) -> String {
+    let mut flag = format!("--import {}?", file_url(hook));
+    percent_encode(&trace_file.to_string_lossy(), &mut flag);
+    flag.push(',');
+    percent_encode(&root.to_string_lossy(), &mut flag);
+    flag
+}
+
+/// Appends the hook's flag to `NODE_OPTIONS`, in place of an outer `envsift trace`'s: that
+/// hook would load first and keep this one from starting.
+fn node_options(existing: Option<OsString>, flag: &str) -> OsString {
+    let mut value = existing.unwrap_or_default();
+    let text = value.to_string_lossy().into_owned();
+    let hook = format!("/{NODE_HOOK_FILE}?");
+    if text.contains(&hook) {
+        let mut kept: Vec<&str> = Vec::new();
+        for word in text.split(' ') {
+            if !word.contains(&hook) {
+                kept.push(word);
+            } else if kept.last() == Some(&"--import") {
+                kept.pop();
+            }
         }
-        None => OsString::from(flag),
+        value = kept.join(" ").into();
     }
+    if !value.is_empty() {
+        value.push(" ");
+    }
+    value.push(flag);
+    value
 }
 
 /// Puts the Python hook directory first on `PYTHONPATH`.
@@ -224,14 +250,19 @@ pub fn file_url(path: &Path) -> String {
     if !text.starts_with('/') {
         url.push('/');
     }
+    percent_encode(&text, &mut url);
+    url
+}
+
+/// Appends `text`, percent-encoding all but unreserved characters, `/` and `:`.
+fn percent_encode(text: &str, out: &mut String) {
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
-            url.push(char::from(byte));
+            out.push(char::from(byte));
         } else {
-            let _ = write!(url, "%{byte:02X}");
+            let _ = write!(out, "%{byte:02X}");
         }
     }
-    url
 }
 
 #[cfg(test)]
@@ -253,13 +284,21 @@ mod tests {
     #[test]
     fn appends_the_node_hook_once() {
         let hook = Path::new("/cache/envsift-trace.mjs");
-        let flag = "--import file:///cache/envsift-trace.mjs";
-        assert_eq!(node_options(None, hook), flag);
+        let trace = Path::new("/my app/t+r.jsonl");
+        let flag = node_flag(hook, trace, Path::new("/my app"));
+        let expected = "--import file:///cache/envsift-trace.mjs\
+                        ?/my%20app/t%2Br.jsonl,/my%20app";
+        assert_eq!(flag, expected);
+        assert_eq!(node_options(None, &flag), expected);
         let existing = OsString::from("--max-old-space-size=64");
-        let combined = node_options(Some(existing), hook);
-        let expected = format!("--max-old-space-size=64 {flag}");
-        assert_eq!(combined, expected.as_str());
-        assert_eq!(node_options(Some(combined.clone()), hook), combined);
+        let combined = node_options(Some(existing), &flag);
+        let appended = format!("--max-old-space-size=64 {flag}");
+        assert_eq!(combined, appended.as_str());
+        assert_eq!(node_options(Some(combined.clone()), &flag), combined);
+        let inner = node_flag(hook, Path::new("/inner.jsonl"), Path::new("/my app"));
+        let nested = node_options(Some(combined), &inner);
+        let replaced = format!("--max-old-space-size=64 {inner}");
+        assert_eq!(nested, replaced.as_str());
     }
 
     #[test]
@@ -308,17 +347,19 @@ mod tests {
         };
         let native = Native::Library(PathBuf::from("/opt/libenvsift_trace.so"));
         let trace = Path::new("/p/trace.jsonl");
-        let vars = child_env(&hooks, trace, &native, &no_env);
+        let root = Path::new("/p");
+        let vars = child_env(&hooks, trace, root, &native, &no_env);
         let names: Vec<_> = vars.iter().map(|(n, _)| n.to_string_lossy()).collect();
         let expected = [
             "ENVSIFT_TRACE_FILE",
+            "ENVSIFT_TRACE_ROOT",
             "NODE_OPTIONS",
             "PYTHONPATH",
             "LD_PRELOAD",
         ];
         assert_eq!(names, expected);
-        let vars = child_env(&hooks, trace, &Native::Disabled, &no_env);
-        assert_eq!(vars.len(), 3);
+        let vars = child_env(&hooks, trace, root, &Native::Disabled, &no_env);
+        assert_eq!(vars.len(), 4);
     }
 
     #[cfg(target_os = "linux")]

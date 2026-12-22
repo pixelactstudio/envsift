@@ -8,9 +8,9 @@ EnvSift's broker lets an agent _use_ values without _reading_ them:
 
 - the agent runs commands through `envsift exec` or the `envsift` MCP server;
 - envsift puts the values in the command's environment, not in the agent's context;
-- secret values in the command's output are replaced with `[NAME]` before the agent sees it;
-- production and other protected environments need a person's approval;
-- every run is logged with names only.
+- secrets in the command's output are replaced with `[NAME]` before the agent sees it;
+- live keys, production and other protected environments need a person's approval;
+- every run is logged, with names only.
 
 ## Set it up
 
@@ -23,17 +23,20 @@ envsift agent init
 It shows a diff and asks before it writes:
 
 - **`.mcp.json`**: adds the `envsift` MCP server (`envsift mcp`). Other servers and keys are kept.
-- **`.claude/settings.json`**: adds deny rules so Claude Code cannot read secrets directly:
-  `Read(./.env*)`, `Read(~/.ssh/**)`, `Read(~/.aws/**)`, `Bash(cat .env*)`, `Bash(printenv*)`
-  and `Bash(envsift agent grant*)`.
+- **`.claude/settings.json`**: adds deny rules, so Claude Code does not read `.env` files in any
+  folder, your SSH and AWS keys or envsift's own files, and does not change the policy or approve
+  its own requests. Templates such as `.env.example` stay readable. Rules from older versions of
+  envsift are replaced, your own rules are kept.
 - **`AGENTS.md`**: a block between `<!-- envsift:start -->` and `<!-- envsift:end -->` that tells
-  agents to use `envsift exec` and the MCP tools, never to read `.env*` files, never to ask for
-  secrets in chat and never to run `envsift agent grant`. The file is created if it is missing,
-  and later runs replace the block in place.
+  agents how to work with envsift. The file is created if it is missing, and later runs replace the
+  block in place.
 
 Running `envsift agent init` again changes nothing when everything is already set up. Restart
 your agent so it loads the MCP server. Agents that do not read `.mcp.json` can add the server by
 hand: command `envsift`, arguments `["mcp"]`.
+
+With the sandbox of Claude Code turned on, its shell commands cannot read `.env` files at all, and
+that includes `envsift exec`. The MCP tools run outside the sandbox and keep working.
 
 ## Where values come from
 
@@ -45,40 +48,109 @@ For an environment such as `development`, the broker uses:
    `development`: `.env.development.local`, `.env.local`, `.env.development`, `.env`, as the
    framework defines it).
 
+An environment that has no file of its own is an error. `--env production` never falls back to the
+values in `.env`. `prod` and `production` are the same environment, and so are `dev` and
+`development`.
+
 Values stay in memory (wiped when dropped) and are only ever passed to a child process's
 environment.
 
-## Policy: which environments agents may use
+## Policy: what agents may use
 
 `.envsift/agent.toml` (commit it with the project):
 
 ```toml
+# Live keys in any environment. "grant" is the default: a person approves.
+live_keys = "grant"
+
 [environments.development]
 allow = "auto"   # use the values without asking
 
 [environments.production]
-allow = "grant"  # only while a person's grant is active, or after approval over MCP
+allow = "grant"  # a person approves
 
 [environments.staging]
 allow = "deny"   # never
 ```
 
 Without the file, or for environments it does not list, `development` is `auto` and every other
-environment is `grant`.
+environment is `grant`. Unknown keys in the file are an error, so a typo cannot switch a rule off.
 
-## Grants
+**Live keys** need approval whatever file they are in, because a plain `.env` often holds one. A key
+counts as live when its provider marks it (`sk_live_...`), when the value says `live_`, or when it
+is a secret and a part of its name is `LIVE`, `PROD` or `PRODUCTION`.
 
-A person, not the agent, opens a time-limited window for a protected environment:
+**Subfolders** follow the policies of the folders above them. When several files mention an
+environment, the strictest rule counts.
+
+**Changes to the file** are treated differently, because an agent can edit it:
+
+- stricter rules count at once, and envsift remembers them;
+- looser rules count after a person has reviewed them with `envsift agent trust`.
+
+## Approvals
+
+When a command needs approval, envsift asks the person who can give it:
+
+- **You, in your own terminal**: `envsift exec --env production -- npm run migrate` shows the
+  command and asks `[y] once  [t] yes, for 15 minutes  [N] no`.
+- **An agent over MCP**: the client shows the question, when it supports elicitation. Its answer
+  only counts when a known agent started `envsift mcp` itself. For everything else that speaks MCP,
+  and when Claude Code has a hook that answers such questions (`Elicitation`), envsift asks as for
+  an agent in a shell.
+- **An agent in a shell**: the command waits for up to 60 seconds. Answer in another terminal:
+
+  ```sh
+  envsift agent approve          # every waiting request
+  envsift agent approve k3f9a    # one request
+  ```
+
+  When nobody answers in time, the request stays open for 15 minutes. After you approve, the agent
+  runs the same command again. `ENVSIFT_APPROVAL_WAIT` changes the waiting time (in seconds).
+
+An approval counts for one run of exactly that command in that folder. It says nothing about what
+the scripts it starts do, so read the command before you allow it. A "no" counts for 5 minutes, so
+the same question does not come back right away.
+
+You can also open a protected environment ahead of time:
 
 ```sh
 envsift agent grant production --minutes 15   # 1 to 1440 minutes, default 15
 envsift agent revoke production                # end it early; no argument revokes all
 ```
 
-A grant is a file (mode 0600) in envsift's state directory, keyed by a hash of the project's
-absolute path, so a grant for one project does not open another. A grant cannot override
-`deny`. Over MCP, when the client supports elicitation, `run_with_env` can instead ask you to
-approve a single run of a protected environment.
+A grant covers the whole repository. It cannot override `deny`.
+
+Approving, granting and trusting only work for a person: envsift needs a real terminal and looks at
+who started it. It refuses when it was started by an agent (Claude Code, Codex, Cursor, Gemini CLI,
+OpenCode, GitHub Copilot and others) or by a command that envsift itself runs. There is no `--yes`.
+
+### CI and servers
+
+In a CI job or on a server nobody can answer, and the job has the keys on purpose. There, `exec`
+runs without asking when `ENVSIFT_UNATTENDED=1` or the variable of the CI service is set. `deny`
+still counts, and an agent is asked for approval there too.
+
+Any program can set a variable, so the variable alone is not enough. One of these has to confirm it:
+
+| Where              | What confirms it                                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| CI job             | The runner of GitHub Actions, Azure Pipelines, GitLab or Buildkite started the command.                                    |
+| Container          | The container was started with the variable (`docker run -e`, `environment:`, a Kubernetes `env`).                         |
+| Service of systemd | The unit sets the variable (`Environment=ENVSIFT_UNATTENDED=1`). User units and services such as cron or SSH do not count. |
+| Any other machine  | A person switched it on: `envsift agent unattended on`, once, in a terminal.                                               |
+
+A runner counts on the machines of GitHub Actions and Azure Pipelines, and where it is installed as
+a service of systemd. For your own runner on another system, or one that you start in a terminal,
+use `envsift agent unattended on`. On other CI services, start the job's container or the service of
+their agent with the variable.
+
+On a computer people work on, everything they or their agents start belongs to their login session,
+so envsift keeps asking there. When it cannot tell, it asks. `envsift agent unattended off` ends
+what `on` allowed.
+
+Someone who may start containers on a machine can start one with the variable. Access to Docker is
+access to everything on that machine, for an agent too.
 
 ## Running commands
 
@@ -87,9 +159,12 @@ envsift exec -- npm test
 envsift exec --env production -- npm run migrate:status
 ```
 
-`exec` checks the policy, loads the values, runs the command in the project root with the
-values in its environment, streams its output through the scrubber and exits with the command's
-exit code. A refused run exits with code 3 and is logged.
+`exec` runs the command in the project root with the values in its environment, streams its output
+through the scrubber and exits with the command's exit code. A refused run exits with code 3 and
+is logged. `envsift run` is another name for it.
+
+In your own terminal, `envsift exec --raw -- <command>` leaves the output alone and connects the
+command to the terminal, for example for `psql`. Agents cannot use it.
 
 To hide secrets in the output of a command that already has its environment (a dev server, a
 deploy script), use `mask`:
@@ -98,9 +173,7 @@ deploy script), use `mask`:
 envsift mask -- docker compose config
 ```
 
-`mask` hides every value from the project's env files, every team environment you can decrypt
-and variables of the current environment whose name or value looks secret. It does not change
-the command's environment.
+It does not change the command's environment.
 
 ## The MCP server
 
@@ -120,21 +193,35 @@ tells the agent to ask you to run `envsift team set <NAME>` or edit `.env` yours
 
 ## The scrubber
 
-`exec`, `mask` and `run_with_env` share one streaming scrubber. Each value of 6 bytes or more is
-replaced with `[NAME]` in its raw form and in the encodings a program is likely to print:
-base64 and base64url (padded and unpadded), lower- and uppercase hex, percent-encoding and JSON
-string escaping. It works across chunk boundaries, so a value split between two writes is still
-caught, and streaming gives the same result as scrubbing the whole output at once.
+`exec`, `mask` and `run_with_env` hide the same secrets, whatever environment they use: those in
+every env file of the repository (templates excluded, commented-out values included), in every team
+environment you can open, and in variables of the current environment that look secret.
+
+**What is hidden.** Secrets, not configuration. `development`, `us-east-1`, `http://localhost:3000`
+and passwords such as `postgres` stay readable. A value is hidden when a rule recognizes it, when
+its name says so (`SMTP_PASS`), or when it looks generated. Secrets inside a value are hidden on
+their own too: the password in a database URL, a token in a query string, a private key in JSON.
+Values shorter than 6 characters are never hidden, because they would match ordinary text.
+
+**In which form.** The value itself in upper or lower case, base64 (also inside something longer,
+such as a login header or an encoded file), hex, percent-encoding, JSON, HTML and shell escaping,
+backwards, wrapped over several lines, with terminal colors in between, and longer parts of
+generated keys.
+
+Output is passed on as it arrives. Only bytes that may be the start of a secret wait for the next
+ones.
 
 ## The audit log
 
 Every `exec` and `run_with_env` call, allowed or refused, appends one JSON line to
-`agent-log.jsonl` in envsift's state directory: time, `exec` or `mcp`, project path,
-environment, the variable names given to the command, the program (argv[0] only, never the
-rest of the command line), the outcome (`ran`, `denied`, `not-granted`) and the exit code.
+`agent-log.jsonl` in envsift's state directory: time, `exec` or `mcp`, project path, environment,
+the names of the variables, the command line with secrets replaced, who started it, why it was
+allowed, the outcome (`ran`, `denied`, `not-granted`), the exit code and how many secrets were
+hidden in the output.
 
 ```sh
 envsift agent log --limit 20
+envsift agent log --verbose    # with the variable names
 envsift agent log --json
 ```
 
@@ -150,29 +237,29 @@ time-limited human decision.
 - **Values in the context window.** The agent never needs to read `.env`; it gets names and
   shapes from `env_describe` and results from `run_with_env`.
 - **Values echoed in output.** A failing test that prints a connection string, a debug log that
-  dumps the environment or a stack trace with an API key all reach the agent as `[NAME]`,
-  including common encodings of the value.
-- **Casual direct reads.** The deny rules stop Claude Code from reading `.env*`, `~/.ssh` and
-  `~/.aws` and from running `cat .env*` or `printenv`.
-- **Silent production use.** Production needs a grant from a person, or a per-run approval
-  prompt, and the agent is told not to grant itself (and denied the command in Claude Code).
+  dumps the environment or a stack trace with an API key all reach the agent as `[NAME]`.
+- **Casual direct reads.** The deny rules stop Claude Code from reading `.env` files, `~/.ssh` and
+  `~/.aws` with its file tools and with commands such as `cat`.
+- **Silent use of production or live keys.** They need a person, and the agent cannot answer for
+  that person by passing a flag, editing the policy, writing a grant file, opening a terminal of
+  its own, playing the MCP client or claiming to be a CI job.
 - **Untraceable use.** The audit log records which environment and which variables each run
   received.
 
 ### What it cannot protect against
 
+- **A program that runs as you.** The agent, envsift and your files all belong to the same user.
+  The checks above stop shortcuts. They do not stop a program that is written to hide where it
+  comes from or to change envsift's own files. For that, the operating system has to separate the
+  two: use the sandbox of your agent, a container or a virtual machine without your secrets.
 - **A command written to exfiltrate.** `run_with_env` and `exec` give real values to the
   command. A command that sends them over the network, writes them to a file the agent then
-  reads, or transforms them in a way the scrubber does not know (reversed, split, encrypted,
-  compressed) gets past the scrubber. Review what agents run, especially with production values.
-- **Short values.** Values shorter than 6 bytes are not scrubbed, because they would match
-  ordinary text.
-- **Agents with full shell access.** Deny rules are only written for Claude Code, and only cover
-  the listed patterns. An agent that can run arbitrary shell commands can read files by other
-  means (`less .env`, a script, `envsift open`). The broker raises the bar; it is not a sandbox.
-  Run untrusted agents in a container or VM without your secrets mounted.
-- **Your own terminal.** Grants and approvals are only as good as the person giving them. An
-  approval prompt shows the command; read it before you allow it.
+  reads, or transforms them in a way the scrubber does not know (encrypted, compressed, one
+  character at a time) gets past the scrubber. Review what agents run, especially with production
+  values.
+- **Agents with full shell access.** An agent that can run arbitrary shell commands can read
+  files by other means, such as a script. Deny rules are only written for Claude Code.
+- **Your own approvals.** An approval is only as good as the look you take at the command.
 - **Values already exposed.** If a secret was pasted into a chat, committed or printed before
   the broker was set up, rotate it (`envsift exposed` and `envsift panic` help find them).
 - **The agent provider.** Names, shapes, file paths and scrubbed output still go to the model

@@ -22,7 +22,7 @@ pub enum KeyType {
     /// OpenSSH RSA key (2048 bits or more).
     #[serde(rename = "ssh-rsa")]
     SshRsa,
-    /// age X25519 recipient (`age1...`), for example from `envsift init`.
+    /// age X25519 recipient (`age1...`), for example from `envsift key`.
     #[serde(rename = "age")]
     Age,
 }

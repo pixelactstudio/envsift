@@ -6,13 +6,15 @@
 
 mod broker_common;
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Stdio};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
-use broker_common::{Project, assert_hidden, secret};
+use broker_common::{Project, assert_hidden, run_expecting, secret};
 use serde_json::{Value, json};
 
 /// How long to wait for one message from the server.
@@ -20,6 +22,15 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// A shell line that prints the base64 form of a value.
 const BASE64_LINE: &str = "echo \"$(printf %s \"$API_TOKEN\" | base64)\"";
+
+const ENVSIFT: &str = env!("CARGO_BIN_EXE_envsift");
+
+/// Something that looks like Claude Code from below and runs a shell line.
+fn claude(project: &Project, line: &str) -> Command {
+    let mut command = project.command("sh");
+    command.arg0("claude").args(["-c", line]);
+    command
+}
 
 /// A running `envsift mcp` with everything it wrote so far.
 struct Session {
@@ -31,10 +42,18 @@ struct Session {
 }
 
 impl Session {
+    /// The server, started by a program that envsift does not know: this test.
     fn start(project: &Project) -> Self {
-        let mut child = project
-            .envsift()
-            .arg("mcp")
+        Self::with(project.envsift().arg("mcp"))
+    }
+
+    /// The server, started by a client.
+    fn of_client(project: &Project) -> Self {
+        Self::with(&mut claude(project, &format!("'{ENVSIFT}' mcp; exit $?")))
+    }
+
+    fn with(command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -221,7 +240,7 @@ fn an_mcp_session_never_reveals_values() {
     let refused = session.call("run_with_env", production);
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(
-        text(&refused).contains("envsift agent grant production"),
+        text(&refused).contains("envsift agent approve"),
         "{refused}"
     );
 
@@ -253,7 +272,7 @@ fn elicitation_approves_runs_and_collects_values() {
     let live = secret("live", 40);
     let entered = secret("entered", 36);
     project.write(".env.production", &format!("API_TOKEN={live}\n"));
-    let mut session = Session::start(&project);
+    let mut session = Session::of_client(&project);
     session.initialize(true);
 
     let arguments = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
@@ -291,6 +310,7 @@ fn elicitation_approves_runs_and_collects_values() {
         "id": question["id"],
         "result": { "action": "decline" },
     }));
+    assert!(project.audit_log().contains("\"approval\":\"client\""));
     let declined = session.receive();
     assert_eq!(declined["id"], 11);
     assert_eq!(declined["result"]["isError"], true, "{declined}");
@@ -341,4 +361,54 @@ fn elicitation_approves_runs_and_collects_values() {
             .contains(&format!("STRIPE_SECRET_KEY={entered}"))
     );
     assert!(project.read(".gitignore").contains("/.env"));
+}
+
+/// Only a client that started envsift itself can answer for the person who uses it. Everybody
+/// else who speaks the protocol waits for `envsift agent approve`.
+#[test]
+fn nobody_approves_their_own_run() {
+    let project = Project::empty();
+    let live = secret("live", 40);
+    project.write(".env.production", &format!("API_TOKEN={live}\n"));
+    let production = json!({ "command": ["sh", "-c", "echo $API_TOKEN"], "env": "production" });
+    let refused = |mut session: Session| {
+        session.initialize(true);
+        let result = session.call("run_with_env", production.clone());
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(&result).contains("envsift agent approve"), "{result}");
+        let transcript = session.finish();
+        assert!(!transcript.contains("elicitation/create"), "{transcript}");
+        assert_hidden(&transcript, &[&live]);
+    };
+    // A script that plays the client, and a shell below a real one.
+    refused(Session::start(&project));
+    let script = format!("sh -c \"'{ENVSIFT}' mcp; exit \\$?\"; exit $?");
+    refused(Session::with(&mut claude(&project, &script)));
+    // A command of the agent, with nothing in between.
+    let script = format!("CLAUDE_CODE_CHILD_SESSION=1 '{ENVSIFT}' mcp; exit $?");
+    refused(Session::with(&mut claude(&project, &script)));
+    // A hook in the settings of Claude Code would answer for the person.
+    project.write(
+        ".claude/settings.local.json",
+        r#"{"hooks":{"Elicitation":[]}}"#,
+    );
+    refused(Session::of_client(&project));
+    fs::remove_dir_all(project.root.join(".claude")).unwrap();
+
+    // Prepared answers in a file.
+    let call = json!({ "name": "run_with_env", "arguments": production });
+    let messages = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "capabilities": { "elicitation": {} } } }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call }),
+        json!({ "jsonrpc": "2.0", "id": "envsift-1",
+            "result": { "action": "accept", "content": { "approve": true } } }),
+    ];
+    let answers = messages.map(|message| message.to_string()).join("\n");
+    project.write("answers", &format!("{answers}\n"));
+    let script = format!("'{ENVSIFT}' mcp <answers; exit $?");
+    let (stdout, _) = run_expecting(&mut claude(&project, &script), 0);
+    assert!(stdout.contains("envsift agent approve"), "{stdout}");
+    assert_hidden(&stdout, &[&live]);
+    assert!(!project.audit_log().contains("\"outcome\":\"ran\""));
 }
