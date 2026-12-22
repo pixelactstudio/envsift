@@ -183,8 +183,10 @@ fn create(ctx: &Context, force: bool) -> CommandResult {
 fn show(ctx: &Context) -> CommandResult {
     let path = identity_path(&ctx.paths.config);
     let Some(public_key) = existing_key(&path)? else {
-        return Err(CliError::failed("no_identity", "you have no envsift key yet")
-            .next_step("run `envsift key` to create one"));
+        return Err(
+            CliError::failed("no_identity", "you have no envsift key yet")
+                .next_step("run `envsift key` to create one"),
+        );
     };
     let path = path.display().to_string();
     if ctx.output.is_json() {
@@ -206,7 +208,8 @@ fn publish(ctx: &Context, yes: bool) -> CommandResult {
     let key = ensure_key(ctx, false)?;
     if key.created {
         let path = &key.path;
-        ctx.output.note(&format!("Created your envsift key in {path}"));
+        ctx.output
+            .note(&format!("Created your envsift key in {path}"));
     }
     let public_key = key.public_key;
     let user = gh(&["api", "user", "--jq", ".login"], None, &public_key)?;
@@ -371,8 +374,11 @@ fn existing_key(path: &Path) -> Result<Option<String>, CliError> {
         return Ok(None);
     };
     let public_key = public_key_of_file_text(&text).ok_or_else(|| {
-        CliError::failed("identity", format!("{} holds no envsift key", path.display()))
-            .next_step("run `envsift key --force` to replace it")
+        CliError::failed(
+            "identity",
+            format!("{} holds no envsift key", path.display()),
+        )
+        .next_step("run `envsift key --force` to replace it")
     })?;
     Ok(Some(public_key))
 }
@@ -383,7 +389,10 @@ fn free_backup_path(path: &Path) -> Result<PathBuf, CliError> {
         .map(|number| path.with_extension(format!("old-{number}.txt")))
         .find(|backup| !backup.exists())
         .ok_or_else(|| {
-            let message = format!("there are {MAX_OLD_KEYS} old keys next to {}", path.display());
+            let message = format!(
+                "there are {MAX_OLD_KEYS} old keys next to {}",
+                path.display()
+            );
             CliError::failed("identity", message).next_step("move some of them away first")
         })
 }
@@ -424,7 +433,9 @@ fn gh(args: &[&str], input: Option<&str>, public_key: &str) -> Result<String, Cl
         let reason = String::from_utf8_lossy(&output.stderr);
         return Err(CliError::failed("gh", "the GitHub CLI failed")
             .why(reason.trim())
-            .next_step(format!("run `gh auth login` if you are not signed in, {by_hand}")));
+            .next_step(format!(
+                "run `gh auth login` if you are not signed in, {by_hand}"
+            )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }

@@ -189,7 +189,9 @@ impl SetupReport {
             Text::join(counts, ", ")
         };
         page.section("Left blank", &plural(self.skipped.len(), "value"));
-        page.line(dim("Nothing in the code or the example file says that the app needs them."));
+        page.line(dim(
+            "Nothing in the code or the example file says that the app needs them.",
+        ));
         page.line(names);
         page.end_section();
     }

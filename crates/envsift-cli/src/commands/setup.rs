@@ -75,10 +75,11 @@ pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
     let to_do = plan.positions(|entry| matches!(entry.state, State::Ready(_) | State::Needed(_)));
     let interactive = !args.yes && !args.dry_run && prompt::interactive();
     if !args.yes && !args.dry_run && !interactive && !to_do.is_empty() {
-        return Err(CliError::Usage("there is no terminal to ask questions in".into())
-            .next_step(
+        return Err(
+            CliError::Usage("there is no terminal to ask questions in".into()).next_step(
                 "pass `--yes` to write what needs no answer, or `--dry-run` to look first",
-            ));
+            ),
+        );
     }
     for warning in &plan.warnings {
         ctx.output.warn(warning);
