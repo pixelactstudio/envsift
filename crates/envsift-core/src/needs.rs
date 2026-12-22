@@ -5,7 +5,9 @@
 //! `${DB_PASSWORD:?}` in a Compose file. [`find`] collects that evidence. Checks inside
 //! functions do not count, because they only run when a feature is used. The code also says what
 //! it can do without: a schema calls it optional, or every read has a default next to it.
+//! [`answered`] looks further, for names that the code asks about before it uses them.
 
+mod answers;
 mod defaults;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,11 +19,14 @@ use ignore::WalkBuilder;
 use regex::{Match, Regex};
 use serde::Serialize;
 
+pub use self::answers::answered;
 use crate::scanner::{Language, MAX_FILE_BYTES, SKIP_DIRS, Usage, relative_path};
 use crate::schema::constant_regex;
 
 /// Folders with code that does not run when the app starts.
 const SKIPPED_FOLDERS: &[&str] = &[
+    ".storybook",
+    "__e2e__",
     "__mocks__",
     "__tests__",
     "docs",
@@ -38,7 +43,16 @@ const SKIPPED_FOLDERS: &[&str] = &[
 ];
 
 /// Parts of file names that mark tests, tools and seeds.
-const SKIPPED_NAMES: &[&str] = &[".spec.", ".test.", "playwright", "seed", "vitest", "jest"];
+const SKIPPED_NAMES: &[&str] = &[
+    ".e2e",
+    ".spec.",
+    ".stories.",
+    ".test.",
+    "playwright",
+    "seed",
+    "vitest",
+    "jest",
+];
 
 /// Parts of file names that usually hold the env schema of an app.
 const SETTINGS_NAMES: &[&str] = &["config", "env", "settings"];
@@ -123,6 +137,7 @@ pub fn find_in_source(path: &str, text: &str, names: &BTreeSet<String>) -> Vec<N
         Some(Language::Ruby) => matches(&RUBY_FETCH, text, &mut found),
         Some(Language::Rust) => matches(&RUST_EXPECT, text, &mut found),
         Some(Language::Compose) => matches(&COMPOSE_REQUIRED, text, &mut found),
+        Some(Language::Prisma) => matches(&PRISMA_URL, text, &mut found),
         _ => {}
     }
     found
@@ -210,6 +225,10 @@ static RUST_EXPECT: LazyLock<Regex> = LazyLock::new(|| {
 /// `${NAME:?message}` and `${NAME?message}`.
 static COMPOSE_REQUIRED: LazyLock<Regex> =
     LazyLock::new(|| constant_regex(r"\$\{([A-Za-z_]\w*):?\?"));
+
+/// `url = env("DATABASE_URL")`. Only the tools of Prisma use `directUrl` and `shadowDatabaseUrl`.
+static PRISMA_URL: LazyLock<Regex> =
+    LazyLock::new(|| constant_regex(r#"(?m)^\s*url\s*=\s*env\(\s*"([A-Za-z_]\w*)"\s*\)"#));
 
 /// Every match of a pattern whose first group is a required variable.
 fn matches(pattern: &Regex, text: &str, found: &mut Vec<(String, bool, usize)>) {
@@ -727,6 +746,12 @@ export const env = createEnv({
         assert_eq!(
             found("compose.yaml", compose, &["DB_PASSWORD", "DB_NAME"]),
             ["DB_PASSWORD!4"]
+        );
+        let prisma = "datasource db {\n  url       = env(\"DB_URL\")\n  \
+                      directUrl = env(\"DIRECT_URL\")\n}\n";
+        assert_eq!(
+            found("schema.prisma", prisma, &["DB_URL", "DIRECT_URL"]),
+            ["DB_URL!2"]
         );
     }
 

@@ -1135,11 +1135,20 @@ a token, or a link. A flag says that a platform has to answer.
 | `--fly`        | Fly.io                      | `FLY_API_TOKEN`                 | `FLY_APP` or `fly.toml`                                                                |
 | `--github`     | GitHub Actions              | `GITHUB_TOKEN` or `GH_TOKEN`    | `GITHUB_REPOSITORY` or the `origin` remote                                             |
 
-A name is _missing_ when the example file lists it and the code of the app reads it, or when the app
-does not start without it. Without an example file every name that the code reads counts. Optional
-names (see [`envsift scan`](#envsift-scan)) and those that the platform sets itself never do. A name
-is _extra_ when the platform has it but nothing in the repository mentions it. GitHub is compared
-with the `secrets.X` and `vars.X` in `.github/workflows`.
+A name is _missing_ when an example file lists it and the code that runs in the app reads it, or
+when the app does not start without it. Those of the second kind come first in the commands. The
+code of an app is its own and that of the packages it uses, without tests, scripts and stories.
+Without an example file every name that this code reads counts. Names that the platform sets itself
+never do.
+
+A name that the code can do without is not missing. It is _optional_ (see
+[`envsift scan`](#envsift-scan)), the code asks first whether it is there, as in
+`if (process.env.SENTRY_DSN)`, or it is only compared with a value, as in `FLAG === "true"`. The
+page counts these names and `--json` lists them. A comment or decorator in the example file that
+calls such a name required makes it count, unless the code has a default.
+
+A name is _extra_ when the platform has it but nothing in the repository mentions it. GitHub is
+compared with the `secrets.X` and `vars.X` in `.github/workflows`.
 
 Variables that a team shares (Vercel, Netlify, a GitHub organization) and those that `netlify.toml`,
 `fly.toml` or a wrangler config sets count as present. A value for one git branch only does not. When
@@ -1156,9 +1165,11 @@ one, or a part of it such as one Worker, gave no answer. The other answers are s
 that is not deployed yet is a note.
 
 `--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
-extra, commands }], notChecked: [{ provider, app, foundIn, reason }], errors, notes }`, with one
-entry in `providers` for each environment. `errors` looks like `notChecked`. `names` is a count, and
-`commands` add what is `missing`. Where a command needs the value, it has `<value>`.
+neededToStart, optional, extra, commands }], notChecked: [{ provider, app, foundIn, reason }],
+errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
+`notChecked`. `names` is a count, `neededToStart` lists those of `missing` that the app does not
+start without, and `commands` add what is `missing`. Where a command needs the value, it has
+`<value>`.
 
 ```sh
 VERCEL_TOKEN=<your-token> envsift drift --vercel --env production

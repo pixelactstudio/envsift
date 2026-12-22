@@ -23,6 +23,7 @@ use serde::Serialize;
 use self::commands::Place;
 use self::http::Http;
 use self::links::Link;
+use self::local::Needed;
 use self::providers::{Lookup, Platform, Provider, Target};
 use super::project::{AppArg, Project};
 use super::{CommandResult, Context};
@@ -127,6 +128,10 @@ pub struct Drift {
     pub names: usize,
     /// Needed by the app, not on the platform.
     pub missing: Vec<String>,
+    /// Those of `missing` that the app does not start without.
+    pub needed_to_start: Vec<String>,
+    /// Not on the platform either, but the app can do without them.
+    pub optional: Vec<String>,
     /// On the platform, unknown to the repository.
     pub extra: Vec<String>,
     /// The commands that add what is missing.
@@ -249,8 +254,13 @@ pub fn collect(
 }
 
 /// What a link should have.
+#[derive(Default)]
 struct Wanted {
     names: BTreeSet<String>,
+    /// Those that the app does not start without.
+    to_start: BTreeSet<String>,
+    /// Further names, which the app can do without.
+    optional: BTreeSet<String>,
     /// Those that GitHub keeps as variables, not as secrets.
     variables: BTreeSet<String>,
 }
@@ -262,14 +272,20 @@ impl Wanted {
             return Ok(Self {
                 names: references.names(),
                 variables: references.variables,
+                ..Self::default()
             });
         }
-        let mut names = local::required(&project.inventory, link.app)?;
-        names.retain(|name| !link.provider.is_managed(name));
-        Ok(Self {
-            names,
-            variables: BTreeSet::new(),
-        })
+        let needed = Needed::read(&project.inventory, link.app)?;
+        let mut wanted = Self {
+            names: needed.required,
+            to_start: needed.to_start,
+            optional: needed.optional,
+            ..Self::default()
+        };
+        for names in [&mut wanted.names, &mut wanted.optional] {
+            names.retain(|name| !link.provider.is_managed(name));
+        }
+        Ok(wanted)
     }
 }
 
@@ -296,9 +312,15 @@ fn compare(
         local::unknown(&project.inventory, &names)
     };
     let drifts = environments.iter().map(|environment| {
-        let missing = wanted.names.difference(&environment.names);
-        let missing: Vec<String> = missing.cloned().collect();
-        let commands = missing.iter().filter_map(|name| {
+        let missing = |names: &BTreeSet<String>| -> Vec<String> {
+            names.difference(&environment.names).cloned().collect()
+        };
+        let all = missing(&wanted.names);
+        let is_urgent = |name: &&String| wanted.to_start.contains(*name);
+        let (urgent, others): (Vec<&String>, Vec<&String>) = all.iter().partition(is_urgent);
+        // What the app does not start without comes first.
+        let commands = urgent.iter().chain(&others).copied();
+        let commands = commands.filter_map(|name| {
             let place = Place {
                 link,
                 target,
@@ -318,7 +340,9 @@ fn compare(
             names: environment.names.len(),
             commands: commands.collect(),
             extra: unknown.intersection(&environment.names).cloned().collect(),
-            missing,
+            needed_to_start: urgent.into_iter().cloned().collect(),
+            optional: missing(&wanted.optional),
+            missing: all,
         }
     });
     drifts.collect()
