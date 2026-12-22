@@ -131,6 +131,11 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift key", "create your key, or show it"),
             ("envsift key publish", "let people send to your username"),
+            ("envsift key check", "which of your keys are here"),
+            (
+                "envsift key backup ~/envsift-key.age",
+                "a copy for another machine",
+            ),
         ],
     ),
     (

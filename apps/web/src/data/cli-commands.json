@@ -171,9 +171,23 @@
     },
     {
       "name": "key check",
-      "usage": "envsift key check <user>",
-      "summary": "Show the keys that a file sent to a GitHub user is encrypted to.",
+      "usage": "envsift key check [user]",
+      "summary": "Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own and which of them are on this machine.",
       "example": "envsift key check octocat",
+      "group": "share"
+    },
+    {
+      "name": "key backup",
+      "usage": "envsift key backup <file>",
+      "summary": "Write a copy of your private key that only a passphrase opens.",
+      "example": "envsift key backup ~/envsift-key.age",
+      "group": "share"
+    },
+    {
+      "name": "key restore",
+      "usage": "envsift key restore <file>",
+      "summary": "Bring your key back from a backup, also on another machine.",
+      "example": "envsift key restore ~/envsift-key.age",
       "group": "share"
     },
     {

@@ -48,11 +48,36 @@ pub fn explicit_identity(ctx: &Context, flag: Option<&Path>) -> Option<PathBuf> 
         .map(|path| resolve(ctx, &path))
 }
 
+/// The envsift keys that `envsift key --force` replaced. What was sent to them needs them.
+fn old_keys(config: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(config).into_iter().flatten().flatten();
+    let mut old: Vec<PathBuf> = files
+        .filter(|file| {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("identity.old-") && name.ends_with(".txt")
+        })
+        .map(|file| file.path())
+        .collect();
+    old.sort();
+    old
+}
+
 /// Loads the identities to decrypt with.
 ///
 /// An explicit identity (`-i` or `ENVSIFT_IDENTITY`) is the only one used and must load. Without
 /// one, every default that exists is tried; unreadable defaults are skipped with a detail line.
 pub fn load(ctx: &Context, flag: Option<&Path>) -> Result<Identities, CliError> {
+    load_with(ctx, flag, &[])
+}
+
+/// Like [`load`], with the replaced envsift keys: everything on this machine that opens what
+/// people send.
+pub fn load_all(ctx: &Context, flag: Option<&Path>) -> Result<Identities, CliError> {
+    load_with(ctx, flag, &old_keys(&ctx.paths.config))
+}
+
+fn load_with(ctx: &Context, flag: Option<&Path>, more: &[PathBuf]) -> Result<Identities, CliError> {
     let prompt = passphrase_prompt();
     let mut identities = Identities::new();
     if let Some(path) = explicit_identity(ctx, flag) {
@@ -61,6 +86,7 @@ pub fn load(ctx: &Context, flag: Option<&Path>) -> Result<Identities, CliError> 
     }
     let mut candidates = vec![identity_path(&ctx.paths.config)];
     candidates.extend(default_ssh_keys());
+    candidates.extend_from_slice(more);
     let mut skipped = Vec::new();
     for path in candidates.iter().filter(|path| path.is_file()) {
         if let Err(error) = identities.add_file(path, &prompt) {

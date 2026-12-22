@@ -1,10 +1,15 @@
 //! The questions of `envsift setup` in a terminal. Everything goes to stderr, so `--json` output
 //! on stdout stays clean.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use envsift_core::rules::{known_var, rules};
 use envsift_core::schema::ValueType;
 use inquire::ui::RenderConfig;
 use inquire::validator::Validation;
 use inquire::{CustomUserError, InquireError, MultiSelect, Password, PasswordDisplayMode, Select};
+use regex::Regex;
 use zeroize::Zeroizing;
 
 use super::plan::{Entry, Plan, State, description_for, docs_for};
@@ -12,6 +17,7 @@ use super::print;
 use super::session::{Group, Prompter, Question, ReadyChoice, Reply};
 use crate::error::CliError;
 use crate::output::Output;
+use crate::share::live_keys;
 use crate::ui::{Page, Pairs, accent, dim, link, plural, prompt};
 
 /// Typed instead of a value to go back one question.
@@ -86,11 +92,21 @@ impl Prompter for Terminal {
         let hidden = entry.hides_input();
         let help = help_text(entry, hidden);
         let item = entry.item.clone();
+        let doubted = Rc::new(RefCell::new(Zeroizing::new(String::new())));
         let validator = move |input: &str| -> Result<Validation, CustomUserError> {
             let input = clean(&item.name, input);
-            let command = input.is_empty() || input == BACK || (hidden && input == RANDOM);
-            Ok(match item.validate(input) {
-                Err(message) if !command => Validation::Invalid(message.into()),
+            if input.is_empty() || input == BACK || (hidden && input == RANDOM) {
+                return Ok(Validation::Valid);
+            }
+            if let Err(message) = item.validate(input) {
+                return Ok(Validation::Invalid(message.into()));
+            }
+            // Whoever sees the doubt and presses enter again knows better.
+            let last = doubted.replace(Zeroizing::new(input.to_owned()));
+            Ok(match doubt(&item.name, input) {
+                Some(why) if last.as_str() != input => {
+                    Validation::Invalid(format!("{why}. Enter again uses it anyway").into())
+                }
                 _ => Validation::Valid,
             })
         };
@@ -227,6 +243,21 @@ fn help_text(entry: &Entry, hidden: bool) -> String {
     parts.join(" · ")
 }
 
+/// Why a value may be the wrong one for a well known variable. Providers change what their keys
+/// look like, so this is never a reason to refuse one.
+fn doubt(name: &str, value: &str) -> Option<String> {
+    let format = known_var(name).and_then(|known| known.format.as_deref());
+    let fits = |format: &str| Regex::new(format).is_ok_and(|format| format.is_match(value));
+    if let Some(format) = format.filter(|format| !fits(format)) {
+        return Some(match rules().provider_rule(name, value) {
+            Some(rule) => format!("this looks like a {}", rule.label),
+            None => format!("{name} usually looks like {format}"),
+        });
+    }
+    let is_live = !live_keys(std::iter::once((name, value))).is_empty();
+    is_live.then(|| "this key works on live data, a test key is safer".to_owned())
+}
+
 /// The value in what was typed or pasted: without spaces around it, without `NAME=` in front of
 /// it and without quotes around it.
 fn clean<'a>(name: &str, input: &'a str) -> &'a str {
@@ -283,6 +314,22 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(clean("API_KEY", input), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn doubts_values_for_something_else() {
+        let key = |start: &str| format!("{start}{}", "0123456789abcdef".repeat(2));
+        let doubt = |name: &str, value: &str| doubt(name, value).unwrap_or_default();
+        let publishable = doubt("STRIPE_SECRET_KEY", &key("pk_test_"));
+        assert!(
+            publishable.contains("test publishable key"),
+            "{publishable}"
+        );
+        assert!(doubt("STRIPE_SECRET_KEY", &key("sk_live_")).contains("live data"));
+        assert_eq!(doubt("STRIPE_SECRET_KEY", &key("sk_test_")), "");
+        assert!(doubt("ANTHROPIC_API_KEY", "abc").contains("sk-ant-"));
+        assert!(doubt("DATABASE_URL", "localhost").contains("DATABASE_URL"));
+        assert_eq!(doubt("MY_OWN_VARIABLE", "anything"), "");
     }
 
     #[test]
