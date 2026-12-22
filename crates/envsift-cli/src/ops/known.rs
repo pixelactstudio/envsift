@@ -263,10 +263,9 @@ pub fn is_secret_entry(name: &str, value: &str) -> bool {
         && !detect::is_encrypted(value)
         && !value.contains("://")
         && !matches!(value, "true" | "false" | "null" | "none")
-        && !value.is_empty()
-        && !detect::is_placeholder(value)
         && !detect::is_harmless(value)
-        && !rules().is_weak_value(value)
+        // Too short, a placeholder or a default that everybody knows.
+        && !detect::is_weak_password("", value)
 }
 
 /// Finds secrets with everything envsift knows: the values of env files, the provider rules and
