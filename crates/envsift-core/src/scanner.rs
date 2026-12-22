@@ -11,6 +11,7 @@ mod javascript;
 mod python;
 mod shell;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -381,6 +382,19 @@ pub fn scan_source(path: &str, text: &str) -> Vec<Usage> {
     usages
 }
 
+/// Names that one file mentions or may mention: also those that only count when another file says
+/// so, such as `requireEnv("API_KEY")` with a function that is imported.
+pub fn possible_names(path: &str, text: &str) -> BTreeSet<String> {
+    let path = path.replace('\\', "/");
+    let Some(language) = Language::detect(&path) else {
+        return BTreeSet::new();
+    };
+    let source = extract::extract(language, &path, text);
+    let open = source.open.into_iter().map(|(_, usage)| usage);
+    let usages = source.usages.into_iter().chain(open);
+    usages.map(|usage| usage.variable).collect()
+}
+
 fn sort_usages(usages: &mut Vec<Usage>) {
     usages.sort_by(|left, right| sort_key(left).cmp(&sort_key(right)));
     usages.dedup();
@@ -571,6 +585,12 @@ mod tests {
         assert_eq!(names, ["B", "A"]);
         assert_eq!(usages[0].file, "app/api/route.ts");
         assert_eq!(scan_source("notes.txt", "process.env.A"), []);
+
+        // Only the other file knows whether this is a read.
+        let text = "import { need } from './env'\nneed('A') + process.env.B";
+        assert_eq!(scan_source("a.ts", text).len(), 1);
+        let names: Vec<String> = possible_names("a.ts", text).into_iter().collect();
+        assert_eq!(names, ["A", "B"]);
     }
 
     #[test]
