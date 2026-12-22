@@ -15,7 +15,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use crate::scanner::{
-    Language, MAX_FILE_BYTES, SKIP_DIRS, ScanError, ScanOptions, relative_path, scan,
+    Language, MAX_FILE_BYTES, SKIP_DIRS, ScanError, ScanOptions, Usage, relative_path, scan,
 };
 use crate::schema::constant_regex;
 
@@ -64,11 +64,20 @@ pub struct Need {
 /// Evidence for `names` in the code under `root`. A variable that one file requires and another
 /// calls optional is required.
 pub fn find(root: &Path, names: &BTreeSet<String>) -> Result<BTreeMap<String, Need>, ScanError> {
-    let mut files: BTreeSet<String> = scan(root, &ScanOptions::default())?
-        .usages
-        .into_iter()
+    let scanned = scan(root, &ScanOptions::default())?;
+    Ok(find_with(root, &scanned.usages, names))
+}
+
+/// The same with the usages of a scan of `root` that was done before.
+pub fn find_with(
+    root: &Path,
+    usages: &[Usage],
+    names: &BTreeSet<String>,
+) -> BTreeMap<String, Need> {
+    let mut files: BTreeSet<String> = usages
+        .iter()
         .filter(|usage| names.contains(&usage.variable))
-        .map(|usage| usage.file)
+        .map(|usage| usage.file.clone())
         .collect();
     files.extend(settings_files(root));
 
@@ -84,7 +93,7 @@ pub fn find(root: &Path, names: &BTreeSet<String>) -> Result<BTreeMap<String, Ne
             }
         }
     }
-    Ok(needs)
+    needs
 }
 
 /// Evidence for `names` in one file. `path` decides the language.

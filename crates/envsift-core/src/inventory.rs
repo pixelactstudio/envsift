@@ -1,0 +1,687 @@
+//! Every variable of a repository, app by app: whose code reads it, which file gives it a value
+//! and which template documents it.
+//!
+//! A [`Workspace`] knows which env files an app loads, and the scanner knows where names are
+//! mentioned. [`Inventory`] puts the two together. Code in a shared package runs in every app that
+//! depends on the package, so each of those apps counts as a [`Reader`].
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use aho_corasick::AhoCorasick;
+use ignore::{WalkBuilder, WalkState};
+use serde::Serialize;
+
+use crate::automatic;
+use crate::envfiles::{EnvFile, EnvFilesError};
+use crate::needs::{self, Need};
+use crate::parser::parse;
+use crate::scanner::{
+    Language, MAX_FILE_BYTES, SKIP_DIRS, ScanError, ScanOptions, ScanResult, Usage, UsageContext,
+    relative_path, scan,
+};
+use crate::workspace::{App, Workspace};
+
+/// Folder with the encrypted files of team mode. Their names are plain text.
+const TEAM_FOLDER: &str = ".envsift";
+
+/// Folders with code that only tests run.
+const TEST_FOLDERS: &[&str] = &[
+    "__checks__",
+    "__fixtures__",
+    "__mocks__",
+    "__tests__",
+    "cypress",
+    "e2e",
+    "fixtures",
+    "playwright",
+    "spec",
+    "test",
+    "testdata",
+    "testing",
+    "tests",
+];
+
+/// Starts of the names of files that configure a test runner.
+const TEST_CONFIGS: &[&str] = &["conftest.", "cypress.", "jest.", "playwright.", "vitest."];
+
+/// What kind of code mentions a variable, the most important first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// The app itself, its config and its scripts.
+    App,
+    /// Tests and their setup.
+    Test,
+    /// Workflows of the CI system.
+    Ci,
+}
+
+impl Scope {
+    /// The scope of a file, from its path.
+    fn of(usage: &Usage) -> Self {
+        if usage.language == Language::GithubActions.as_str() || usage.file.starts_with(".github/")
+        {
+            return Self::Ci;
+        }
+        let (folders, name) = usage.file.rsplit_once('/').unwrap_or(("", &usage.file));
+        let stem = name.split('.').next().unwrap_or_default();
+        let is_test = folders
+            .split('/')
+            .any(|folder| TEST_FOLDERS.contains(&folder))
+            || TEST_CONFIGS.iter().any(|start| name.starts_with(start))
+            || [".test.", ".spec.", ".e2e."]
+                .iter()
+                .any(|part| name.contains(part))
+            || stem.starts_with("test_")
+            || stem.ends_with("_test")
+            || stem.ends_with("_spec");
+        if is_test { Self::Test } else { Self::App }
+    }
+}
+
+/// A place in a file of the repository.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub struct Place {
+    /// Path relative to the root of the workspace, with `/` separators.
+    pub file: String,
+    /// 1-based line.
+    pub line: usize,
+}
+
+/// One mention of a variable and the package it is in.
+#[derive(Debug, Clone, Copy)]
+pub struct Mention<'a> {
+    /// Where it is.
+    pub usage: &'a Usage,
+    /// The app or package the file belongs to.
+    pub package: &'a App,
+    /// What kind of code it is.
+    pub scope: Scope,
+}
+
+/// An app that runs code which reads a variable.
+#[derive(Debug, Clone, Copy)]
+pub struct Reader<'a> {
+    /// The app. A library when no app uses it.
+    pub app: &'a App,
+    /// Whether code in the app's own folder reads it. Otherwise only a package the app depends on
+    /// does, and the app may never run that code.
+    pub direct: bool,
+}
+
+/// Errors from [`Inventory::read`].
+#[derive(Debug, thiserror::Error)]
+pub enum InventoryError {
+    /// Env files could not be read.
+    #[error(transparent)]
+    EnvFiles(#[from] EnvFilesError),
+    /// The code could not be read.
+    #[error(transparent)]
+    Scan(#[from] ScanError),
+}
+
+/// A repository with its apps, its env files and every mention of a variable.
+#[derive(Debug, Clone)]
+pub struct Inventory {
+    /// The apps and env files. Holds values.
+    pub workspace: Workspace,
+    /// Every mention, sorted by file. Paths are relative to the root of the workspace.
+    pub usages: Vec<Usage>,
+    /// How many files the scanner read.
+    pub files_scanned: usize,
+    /// Names in the team files of [`TEAM_FOLDER`].
+    team: BTreeSet<String>,
+    /// Package and scope of each usage. The package is its position in `workspace.apps`.
+    owners: Vec<(usize, Scope)>,
+    /// Positions in `usages` by name.
+    by_name: BTreeMap<String, Vec<usize>>,
+    /// For each package the apps that run its code, as positions in `workspace.apps`.
+    runs_in: Vec<Vec<usize>>,
+}
+
+impl Inventory {
+    /// Reads the repository around `start`, which may be any folder inside it.
+    pub fn read(start: &Path) -> Result<Self, InventoryError> {
+        let workspace = Workspace::discover(start)?;
+        let mut scanned = scan(&workspace.root, &ScanOptions::default())?;
+        add_schema_names(&workspace, &mut scanned);
+        Ok(Self::new(workspace, scanned))
+    }
+
+    /// Joins a workspace with a scan of its root.
+    pub fn new(workspace: Workspace, scanned: ScanResult) -> Self {
+        let positions: HashMap<&str, usize> = workspace
+            .apps
+            .iter()
+            .enumerate()
+            .map(|(position, app)| (app.dir.as_str(), position))
+            .collect();
+        let owners = scanned
+            .usages
+            .iter()
+            .map(|usage| (package_of(&positions, &usage.file), Scope::of(usage)))
+            .collect();
+        let runs_in = runs_in(&workspace.apps, &positions);
+        let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (position, usage) in scanned.usages.iter().enumerate() {
+            let known = by_name.entry(usage.variable.clone()).or_default();
+            known.push(position);
+        }
+        Self {
+            team: team_names(&workspace),
+            workspace,
+            usages: scanned.usages,
+            files_scanned: scanned.files_scanned,
+            owners,
+            by_name,
+            runs_in,
+        }
+    }
+
+    /// Every name the code mentions, sorted.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.by_name.keys().map(String::as_str)
+    }
+
+    /// Whether anything in the repository mentions `name`.
+    pub fn mentions_name(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    /// Every mention of `name`, sorted by file.
+    pub fn mentions(&self, name: &str) -> impl Iterator<Item = Mention<'_>> {
+        let positions = self.by_name.get(name).into_iter().flatten();
+        positions.map(move |&position| {
+            let (package, scope) = self.owners[position];
+            Mention {
+                usage: &self.usages[position],
+                package: &self.workspace.apps[package],
+                scope,
+            }
+        })
+    }
+
+    /// The most important kind of code that mentions `name`. `None` when nothing does.
+    pub fn scope(&self, name: &str) -> Option<Scope> {
+        let positions = self.by_name.get(name)?;
+        let scopes = positions.iter().map(|&position| self.owners[position].1);
+        scopes.min()
+    }
+
+    /// The apps that run code which reads `name`, sorted by folder. Tests and CI do not count.
+    pub fn readers(&self, name: &str) -> Vec<Reader<'_>> {
+        // Position of the app -> whether its own code reads the name.
+        let mut found: BTreeMap<usize, bool> = BTreeMap::new();
+        for &position in self.by_name.get(name).into_iter().flatten() {
+            let (package, scope) = self.owners[position];
+            if scope != Scope::App {
+                continue;
+            }
+            for &app in &self.runs_in[package] {
+                *found.entry(app).or_default() |= app == package;
+            }
+        }
+        let found = found.into_iter();
+        found
+            .map(|(app, direct)| Reader {
+                app: &self.workspace.apps[app],
+                direct,
+            })
+            .collect()
+    }
+
+    /// Whether `app` runs the code of `package`.
+    pub fn runs(&self, app: &App, package: &App) -> bool {
+        app.dir == package.dir || app.uses.contains(&package.dir)
+    }
+
+    /// The templates that list `name` for `app`: those in its folder and in the folders above.
+    pub fn documented_in(&self, app: &App, name: &str) -> Vec<Place> {
+        let templates = self.workspace.env_files.iter();
+        templates
+            .filter(|file| file.is_example() && is_above(file.directory(), &app.dir))
+            .filter_map(|file| place_in(file, name))
+            .collect()
+    }
+
+    /// Whether a template or a team file lists `name` for the apps that read it: for every app
+    /// whose own code does, or for one of the apps when only shared packages do.
+    pub fn is_documented(&self, name: &str, readers: &[Reader<'_>]) -> bool {
+        let is_listed = |reader: &Reader<'_>| !self.documented_in(reader.app, name).is_empty();
+        let mut direct = readers.iter().filter(|reader| reader.direct).peekable();
+        if self.team.contains(name) || readers.is_empty() {
+            true
+        } else if direct.peek().is_some() {
+            direct.all(is_listed)
+        } else {
+            readers.iter().any(is_listed)
+        }
+    }
+
+    /// The template where `name` belongs: the one of the app whose own code reads it, and the
+    /// one closest to the root when several apps do. `None` when there is no template.
+    pub fn template_for(&self, name: &str) -> Option<&str> {
+        let readers = self.readers(name);
+        let is_direct = readers.iter().any(|reader| reader.direct);
+        readers
+            .iter()
+            .filter(|reader| reader.direct == is_direct)
+            .filter_map(|reader| reader.app.example.as_deref())
+            .min_by_key(|path| (path.matches('/').count(), *path))
+    }
+
+    /// Env files with values that set `name`, sorted by path. Links are left out, because the
+    /// file behind them is in the list too.
+    pub fn set_in(&self, name: &str) -> Vec<Place> {
+        let files = self.workspace.env_files.iter();
+        files
+            .filter(|file| !file.is_example() && !file.is_link())
+            .filter_map(|file| place_in(file, name))
+            .collect()
+    }
+
+    /// Names that an env file or a template has but that nothing in the repository seems to read,
+    /// with every place that lists them. Names that a system or a library reads by itself are not
+    /// among them, and neither is a name that appears anywhere in the code, for example in a
+    /// schema that the scanner does not understand.
+    pub fn unread(&self) -> BTreeMap<&str, Vec<Place>> {
+        let mut unread: BTreeMap<&str, Vec<Place>> = BTreeMap::new();
+        let files = self.workspace.env_files.iter();
+        for file in files.filter(|file| !file.is_link()) {
+            for entry in file.document.unique_entries() {
+                let name = entry.key.as_str();
+                let is_explained = self.mentions_name(name)
+                    || automatic::set_by(name).is_some()
+                    || automatic::is_read_by_libraries(name);
+                if !is_explained {
+                    unread.entry(name).or_default().push(Place {
+                        file: file.path.clone(),
+                        line: entry.line,
+                    });
+                }
+            }
+        }
+        let referenced = self.references_in_env_files(&unread);
+        unread.retain(|name, _| !referenced.contains(*name));
+        let names: Vec<&str> = unread.keys().copied().collect();
+        let named = named_in_code(&self.workspace.root, &names);
+        unread.retain(|name, _| !named.contains_key(*name));
+        unread
+    }
+
+    /// What the code says about which of `names` it needs to start. See [`needs::find`].
+    pub fn needs(&self, names: &BTreeSet<String>) -> BTreeMap<String, Need> {
+        needs::find_with(&self.workspace.root, &self.usages, names)
+    }
+
+    /// The first place in the code that has `name` as a word. Finds names that the scanner does
+    /// not take for a variable, such as the keys of a validation schema.
+    pub fn named_in_code(&self, name: &str) -> Option<Place> {
+        named_in_code(&self.workspace.root, &[name]).remove(name)
+    }
+
+    /// Which of the names are used by another value, as in `URL=http://$HOST`.
+    fn references_in_env_files(&self, names: &BTreeMap<&str, Vec<Place>>) -> BTreeSet<String> {
+        let files = self.workspace.env_files.iter();
+        let entries = files.flat_map(|file| &file.document.entries);
+        let with_reference = entries.filter(|entry| entry.value.contains('$'));
+        let words = with_reference.flat_map(|entry| words(&entry.value));
+        words
+            .filter(|word| names.contains_key(*word))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Adds names of env files that code only reads through a validation schema, such as
+/// `z.object({ API_KEY: z.string() }).parse(process.env)`.
+fn add_schema_names(workspace: &Workspace, scanned: &mut ScanResult) {
+    let known: BTreeSet<&str> = scanned.variables().into_iter().collect();
+    let files = workspace.env_files.iter();
+    let open: BTreeSet<String> = files
+        .flat_map(|file| file.document.keys())
+        .filter(|name| !known.contains(name))
+        .map(str::to_owned)
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let needs = needs::find_with(&workspace.root, &[], &open);
+    let usages = needs.into_values().filter_map(|need| {
+        Some(Usage {
+            language: Language::detect(&need.file)?.as_str().to_owned(),
+            variable: need.variable,
+            file: need.file,
+            line: need.line,
+            context: UsageContext::Server,
+        })
+    });
+    scanned.usages.extend(usages);
+    let key = |usage: &Usage| (usage.file.clone(), usage.line);
+    scanned.usages.sort_by_cached_key(key);
+}
+
+/// The package a file belongs to: the closest one above it. The first one is the root.
+fn package_of(positions: &HashMap<&str, usize>, file: &str) -> usize {
+    let mut path = file;
+    while let Some((folder, _)) = path.rsplit_once('/') {
+        if let Some(&position) = positions.get(folder) {
+            return position;
+        }
+        path = folder;
+    }
+    0
+}
+
+/// For each package the apps that run its code. A library that no app uses runs by itself.
+fn runs_in(apps: &[App], positions: &HashMap<&str, usize>) -> Vec<Vec<usize>> {
+    let mut runs_in: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); apps.len()];
+    for (position, app) in apps.iter().enumerate().filter(|(_, app)| app.is_app) {
+        runs_in[position].insert(position);
+        for used in &app.uses {
+            if let Some(&used) = positions.get(used.as_str()) {
+                runs_in[used].insert(position);
+            }
+        }
+    }
+    let runs_in = runs_in.into_iter().enumerate();
+    runs_in
+        .map(|(position, apps)| {
+            if apps.is_empty() {
+                vec![position]
+            } else {
+                apps.into_iter().collect()
+            }
+        })
+        .collect()
+}
+
+/// Whether `folder` is `dir` or above it.
+fn is_above(folder: &str, dir: &str) -> bool {
+    folder.is_empty()
+        || dir
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn place_in(file: &EnvFile, name: &str) -> Option<Place> {
+    let entry = file.document.get(name)?;
+    Some(Place {
+        file: file.path.clone(),
+        line: entry.line,
+    })
+}
+
+/// Names in the team files at the root and in the apps. The values in them are encrypted.
+fn team_names(workspace: &Workspace) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for app in &workspace.apps {
+        let folder = workspace.root.join(&app.dir).join(TEAM_FOLDER);
+        let Ok(files) = fs::read_dir(folder) else {
+            continue;
+        };
+        for path in files.flatten().map(|file| file.path()) {
+            let is_env = path.extension().is_some_and(|extension| extension == "env");
+            if let Some(text) = is_env.then(|| fs::read_to_string(&path).ok()).flatten() {
+                names.extend(parse(&text).entries.into_iter().map(|entry| entry.key));
+            }
+        }
+    }
+    names
+}
+
+/// The first place that has each name as a word, in files the scanner knows and in build files.
+fn named_in_code(root: &Path, names: &[&str]) -> BTreeMap<String, Place> {
+    let search = AhoCorasick::new(names).ok();
+    let Some(search) = search.filter(|_| !names.is_empty()) else {
+        return BTreeMap::new();
+    };
+    let found: Mutex<BTreeMap<String, Place>> = Mutex::new(BTreeMap::new());
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .require_git(false)
+        .git_global(false)
+        .max_filesize(Some(MAX_FILE_BYTES))
+        .filter_entry(|entry| {
+            let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+            let name = entry.file_name().to_string_lossy();
+            entry.depth() == 0 || !is_folder || !SKIP_DIRS.contains(&name.as_ref())
+        });
+    builder.build_parallel().run(|| {
+        let (found, search) = (&found, &search);
+        Box::new(move |entry| {
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            let is_file = entry.file_type().is_some_and(|kind| kind.is_file());
+            let path = relative_path(root, entry.path());
+            let Some(path) = path.filter(|path| is_file && is_code(path)) else {
+                return WalkState::Continue;
+            };
+            let Ok(bytes) = fs::read(entry.path()) else {
+                return WalkState::Continue;
+            };
+            let is_part = |byte: Option<&u8>| {
+                byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            };
+            for hit in search.find_overlapping_iter(&bytes) {
+                let before = hit.start().checked_sub(1).and_then(|at| bytes.get(at));
+                if is_part(before) || is_part(bytes.get(hit.end())) {
+                    continue;
+                }
+                let lines = bytes[..hit.start()].split(|byte| *byte == b'\n');
+                let place = Place {
+                    file: path.clone(),
+                    line: lines.count(),
+                };
+                let name = names[hit.pattern().as_usize()];
+                let mut all = found.lock().unwrap_or_else(PoisonError::into_inner);
+                let first = all.entry(name.to_owned()).or_insert_with(|| place.clone());
+                if place < *first {
+                    *first = place;
+                }
+            }
+            WalkState::Continue
+        })
+    });
+    found.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Files that can read a variable: what the scanner reads, and what starts or builds a project.
+fn is_code(path: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "Justfile",
+        "Makefile",
+        "Procfile",
+        "justfile",
+        "package.json",
+    ];
+    const EXTENSIONS: &[&str] = &[
+        "cfg", "conf", "erb", "fish", "gradle", "hcl", "ini", "mk", "nix", "ps1", "sql", "tf",
+        "toml", "tpl",
+    ];
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    Language::detect(path).is_some() || NAMES.contains(&name) || EXTENSIONS.contains(&extension)
+}
+
+/// The words of a text that can be names.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The web app loads the env file at the root, the API has a template of its own, and both
+    /// use the database package.
+    const REPOSITORY: &[(&str, &str)] = &[
+        (
+            "package.json",
+            r#"{"name": "acme", "workspaces": ["apps/*", "packages/*"]}"#,
+        ),
+        (
+            ".env",
+            "DATABASE_URL=postgres://localhost/app\nSITE_HOST=localhost\n\
+             APP_URL=http://$SITE_HOST\nPGHOST=db\nIMAGE_TAG=1\nSCHEMA_KEY=2\nOLD_KEY=3\n",
+        ),
+        (".env.example", "DATABASE_URL=\nSTALE_KEY=\n"),
+        (".envsift/production.env", "TEAM_KEY=sealed\n"),
+        ("Makefile", "up:\n\tdocker run app:$(IMAGE_TAG)\n"),
+        (
+            ".github/workflows/ci.yml",
+            "env:\n  CI_KEY: ${{ secrets.CI_KEY }}\n",
+        ),
+        (
+            "apps/web/package.json",
+            r#"{"name": "@acme/web", "scripts": {"start": "next start"},
+                "dependencies": {"next": "15", "@acme/db": "*"}}"#,
+        ),
+        (
+            "apps/web/next.config.js",
+            "require(\"dotenv\").config({ path: \"../../.env\" });\n",
+        ),
+        (
+            "apps/web/lib/keys.ts",
+            "process.env.WEB_KEY;\nprocess.env.TEAM_KEY;\n",
+        ),
+        (
+            "apps/web/lib/keys.test.ts",
+            "process.env.WEB_KEY;\nprocess.env.TEST_KEY;\n",
+        ),
+        (
+            "apps/web/env.ts",
+            "z.object({\n  SCHEMA_KEY: z.string(),\n}).parse(process.env);\n",
+        ),
+        (
+            "apps/api/package.json",
+            r#"{"name": "@acme/api", "scripts": {"start": "node src/main.js"},
+                "dependencies": {"@acme/db": "*"}}"#,
+        ),
+        ("apps/api/.env.example", "API_KEY=\n"),
+        ("apps/api/src/main.js", "process.env.API_KEY;\n"),
+        ("packages/db/package.json", r#"{"name": "@acme/db"}"#),
+        ("packages/db/index.ts", "process.env.DATABASE_URL;\n"),
+    ];
+
+    fn inventory() -> (tempfile::TempDir, Inventory) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in REPOSITORY {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let inventory = Inventory::read(dir.path()).unwrap();
+        (dir, inventory)
+    }
+
+    fn place(file: &str, line: usize) -> Place {
+        let file = file.to_owned();
+        Place { file, line }
+    }
+
+    #[test]
+    fn code_in_a_package_runs_in_every_app_that_uses_it() {
+        let (_dir, inventory) = inventory();
+        let readers = |name: &str| -> Vec<(String, bool)> {
+            let readers = inventory.readers(name).into_iter();
+            readers
+                .map(|reader| (reader.app.dir.clone(), reader.direct))
+                .collect()
+        };
+        let web = "apps/web".to_owned();
+        let api = "apps/api".to_owned();
+        assert_eq!(readers("WEB_KEY"), [(web.clone(), true)]);
+        assert_eq!(readers("DATABASE_URL"), [(api, false), (web, false)]);
+        // Tests and CI are not an app that needs a value.
+        assert_eq!(readers("TEST_KEY").len(), 0);
+        assert_eq!(readers("CI_KEY").len(), 0);
+    }
+
+    #[test]
+    fn the_most_important_mention_decides_the_scope() {
+        let (_dir, inventory) = inventory();
+        assert_eq!(inventory.scope("WEB_KEY"), Some(Scope::App));
+        assert_eq!(inventory.scope("TEST_KEY"), Some(Scope::Test));
+        assert_eq!(inventory.scope("CI_KEY"), Some(Scope::Ci));
+        assert_eq!(inventory.scope("NOBODY"), None);
+    }
+
+    #[test]
+    fn knows_test_files_by_their_path() {
+        let scope = |file: &str| {
+            Scope::of(&Usage {
+                variable: "KEY".to_owned(),
+                file: file.to_owned(),
+                line: 1,
+                context: UsageContext::Server,
+                language: "typescript".to_owned(),
+            })
+        };
+        for file in [
+            "src/pay.test.ts",
+            "src/pay.spec.ts",
+            "e2e/login.ts",
+            "apps/web/playwright/setup.ts",
+            "playwright.config.ts",
+            "tests/conftest.py",
+            "api/test_pay.py",
+            "pay_test.go",
+            "spec/pay_spec.rb",
+        ] {
+            assert_eq!(scope(file), Scope::Test, "{file}");
+        }
+        for file in ["src/latest.ts", "src/contest/a.ts", "testimonials.ts"] {
+            assert_eq!(scope(file), Scope::App, "{file}");
+        }
+        assert_eq!(scope(".github/scripts/release.js"), Scope::Ci);
+    }
+
+    #[test]
+    fn each_app_has_its_own_template() {
+        let (_dir, inventory) = inventory();
+        let is_documented = |name: &str| {
+            let readers = inventory.readers(name);
+            inventory.is_documented(name, &readers)
+        };
+        assert!(is_documented("DATABASE_URL"));
+        assert!(is_documented("API_KEY"));
+        assert!(is_documented("TEAM_KEY"));
+        assert!(!is_documented("WEB_KEY"));
+        assert_eq!(inventory.template_for("WEB_KEY"), Some(".env.example"));
+        let own = Some("apps/api/.env.example");
+        assert_eq!(inventory.template_for("API_KEY"), own);
+        assert_eq!(inventory.template_for("DATABASE_URL"), Some(".env.example"));
+        assert_eq!(inventory.set_in("DATABASE_URL"), [place(".env", 1)]);
+    }
+
+    #[test]
+    fn unread_leaves_out_names_that_something_uses() {
+        let (_dir, inventory) = inventory();
+        // `SITE_HOST` is part of another value, libpq reads `PGHOST`, and the Makefile has
+        // `IMAGE_TAG`.
+        let expected = [
+            ("APP_URL", vec![place(".env", 3)]),
+            ("OLD_KEY", vec![place(".env", 7)]),
+            ("STALE_KEY", vec![place(".env.example", 2)]),
+        ];
+        assert_eq!(inventory.unread(), BTreeMap::from(expected));
+        let named = inventory.named_in_code("IMAGE_TAG");
+        assert_eq!(named, Some(place("Makefile", 2)));
+    }
+
+    #[test]
+    fn a_validation_schema_reads_its_keys() {
+        let (_dir, inventory) = inventory();
+        let mut mentions = inventory.mentions("SCHEMA_KEY");
+        let usage = mentions.next().unwrap().usage;
+        assert_eq!((usage.file.as_str(), usage.line), ("apps/web/env.ts", 2));
+        let needs = inventory.needs(&BTreeSet::from(["SCHEMA_KEY".to_owned()]));
+        assert!(needs["SCHEMA_KEY"].required);
+    }
+}
