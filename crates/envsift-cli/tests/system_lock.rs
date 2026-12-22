@@ -395,12 +395,15 @@ fn envsifts_own_files_look_empty() {
     fs::create_dir_all(&config).unwrap();
     fs::write(state.join("seal.key"), SEAL).unwrap();
     fs::write(config.join("identity.txt"), "the identity").unwrap();
+    // A copy that `exposed --redact` kept holds secrets too.
+    fs::create_dir_all(state.join("redacted/run")).unwrap();
+    fs::write(state.join("redacted/run/0.txt"), "what was taken out").unwrap();
     let (state, config) = (state.display(), config.display());
     let shown = repository.locked(&format!(
-        "ls -A {state} {config}; cat {state}/seal.key {config}/identity.txt; \
-         echo forged > {state}/seal.key"
+        "ls -A {state} {config}; cat {state}/seal.key {config}/identity.txt \
+         {state}/redacted/run/0.txt; echo forged > {state}/seal.key"
     ));
-    assert_hidden(&shown, &[SEAL, "the identity"]);
+    assert_hidden(&shown, &[SEAL, "the identity", "what was taken out"]);
     // Nothing to see is not the same as nothing there.
     let shown = repository.locked("$envsift agent log; $envsift agent resume");
     assert_eq!(shown.matches("the lock hides this").count(), 2, "{shown}");

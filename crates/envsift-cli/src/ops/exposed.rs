@@ -25,7 +25,9 @@ use super::ai::{self, AiFile, AiHit, Discovery, How, Overrides, Seen, Tool};
 use super::detect::{self, Detection, EnvUse};
 use super::ignored;
 use super::known::{KnownValues, Searcher};
+use super::redact;
 use super::sources::Collector;
+use crate::ui::plural;
 
 pub use envsift_core::report::Skipped;
 
@@ -92,6 +94,8 @@ pub enum Source {
     EditorHistory,
     /// Clipboard history.
     Clipboard,
+    /// A folder of copies that `--redact` kept before it changed AI files.
+    KeptCopy,
 }
 
 impl Source {
@@ -117,6 +121,7 @@ impl Source {
             Self::AiConfig => "ai-config",
             Self::EditorHistory => "editor-history",
             Self::Clipboard => "clipboard",
+            Self::KeptCopy => "kept-copy",
         }
     }
 
@@ -142,6 +147,7 @@ impl Source {
             Self::AiConfig => FIX_AI_CONFIG,
             Self::EditorHistory => FIX_EDITOR_HISTORY,
             Self::Clipboard => FIX_CLIPBOARD,
+            Self::KeptCopy => FIX_KEPT_COPY,
         }
     }
 }
@@ -165,6 +171,8 @@ const FIX_EDITOR_HISTORY: &str = "Delete the copy from VS Code's local history (
 const FIX_AI_CONFIG: &str = "Refer to an environment variable in the tool's config instead, or \
                              delete the saved approval.";
 const FIX_CLIPBOARD: &str = "Clear your clipboard history.";
+const FIX_KEPT_COPY: &str = "Delete the folder once you are sure: it holds what `--redact` took \
+                             out.";
 const FIX_SSH_KEY: &str = "Add a passphrase: ssh-keygen -p -f <key file>.";
 const FIX_GIT_REMOTE: &str = "Remove the token from the URL (git remote set-url origin <url>) \
                               and use a credential helper.";
@@ -302,6 +310,8 @@ pub struct ScanOptions {
     pub ids: Option<Fingerprinter>,
     /// Ids of the secrets a person chose to leave out, with the day they were.
     pub ignored: HashMap<String, Option<String>>,
+    /// The folder `--redact` keeps its copies in.
+    pub copies: Option<PathBuf>,
 }
 
 /// Result of a scan.
@@ -546,6 +556,7 @@ pub fn search(
     });
     let ids = options.ids.as_ref();
     let mut exposures = group(hits, fingerprinter, &searcher.known, ids, home);
+    exposures.extend(kept_copies(options, fingerprinter));
     let found = exposures.len();
     exposures.retain_mut(|exposure| {
         let entry = exposure.id.as_ref().and_then(|id| options.ignored.get(id));
@@ -576,6 +587,50 @@ pub fn search(
         searcher,
     };
     (exposed, secrets)
+}
+
+/// Each folder of copies that `--redact` kept holds secrets until it is deleted, whether or not a
+/// search would still know them.
+fn kept_copies(options: &ScanOptions, fingerprinter: &Fingerprinter) -> Vec<Exposure> {
+    let wanted = options.only.is_empty() || options.only.contains(&Source::KeptCopy);
+    let Some(copies) = options.copies.as_deref().filter(|_| wanted) else {
+        return Vec::new();
+    };
+    let entries = fs::read_dir(copies).into_iter().flatten().flatten();
+    let mut folders: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
+    folders.sort();
+    let kept = folders.into_iter().filter_map(|folder| {
+        let entries = fs::read_dir(&folder).ok()?.flatten();
+        let files = entries.filter(|entry| entry.file_name() != *redact::MANIFEST);
+        let files = files.count();
+        let path = display_path(&folder, &options.home);
+        let day = changed_on(&path, &options.home);
+        let old = options.since.as_ref().zip(day.as_ref());
+        if files == 0 || old.is_some_and(|(since, day)| day < since) {
+            return None;
+        }
+        let day = day.map_or_else(String::new, |day| format!(", from {day}"));
+        Some(Exposure {
+            fingerprint: fingerprinter.fingerprint(&path),
+            id: options.ids.as_ref().map(|ids| ignored::id(ids, &path)),
+            label: format!("Copies that envsift kept{day}"),
+            provider: None,
+            severity: Severity::High,
+            masked: plural(files, "file"),
+            revoke_url: None,
+            locations: vec![Location {
+                source: Source::KeptCopy,
+                path,
+                line: None,
+                seen: None,
+            }],
+            fixes: vec![FIX_KEPT_COPY.to_owned()],
+            in_use: Vec::new(),
+            action: FIX_KEPT_COPY.to_owned(),
+            ignored_on: None,
+        })
+    });
+    kept.collect()
 }
 
 /// The values the AI files hold, by id, and in which files.

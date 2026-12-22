@@ -852,8 +852,9 @@ envsift exposed --restore <DIR>
 
 Has your AI already seen your secrets? An offline scan of this machine that answers that and
 finds the other places secrets lie around. It changes nothing but its own list of ignored
-secrets, unless you ask it to take a secret out of your AI chats. Values are only ever shown masked: of a key in a provider's format, at most its first
-four and last three characters; of a password or a private key, nothing.
+secrets, unless you ask it to take a secret out of your AI chats. Values are only ever shown
+masked: of a key in a provider's format, at most its first four and last three characters; of a
+password or a private key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
 Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
@@ -904,12 +905,13 @@ the app leave ignored secrets out too, and say how many.
 and only a new key makes the old one useless. Then `--redact <id>` shows which files hold it and
 how often, and asks before it writes `*` over each copy. It keeps a private copy of every file it
 changes, in envsift's state folder, and prints the command that puts them back. Those copies still
-hold the secret: delete them when you are sure.
+hold the secret: delete them when you are sure. Until you do, every `exposed` lists them.
 
 - Do it before the new value goes into your env files. A password that no env file holds any more
   is often not recognised.
-- Chats, logs and file copies are changed. A file keeps its length, so a tool goes on adding to it,
-  and rewinding to an earlier copy of a file writes the `*` back.
+- Chats, logs and file copies are changed. A file keeps its length and the time it was last
+  changed, so a tool goes on adding to it, and rewinding to an earlier copy of a file writes the
+  `*` back.
 - Configs, saved approvals and databases (such as the chat stores of Cursor and VS Code) are left
   alone and named: change them in the tool.
 - A file that changed since it was read, or that a running program has open, is left alone and

@@ -4,7 +4,9 @@
 //! length and a tool that adds to it goes on as before. A copy of the file is kept first.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -28,8 +30,11 @@ const MIN_ANYWHERE: usize = 12;
 /// Larger files are left as they are.
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-/// The list of the copies in a backup folder.
-const MANIFEST: &str = "files.json";
+/// Folder of the copies, in the state folder.
+pub const FOLDER: &str = "redacted";
+
+/// The list of the copies in a folder of them.
+pub const MANIFEST: &str = "files.json";
 
 const OPEN: &str = "a running program has it open";
 const UNKNOWN: &str = "cannot tell whether a program has it open: is `lsof` installed?";
@@ -80,13 +85,31 @@ impl Finder {
     }
 }
 
-/// A file to take secrets out of, as it was read.
+/// A file to take secrets out of. It is read again when it is changed, so that a plan of many
+/// large chats holds none of them.
 pub struct Change {
     pub path: PathBuf,
     /// Where the secrets are.
     pub places: Vec<Range<usize>>,
-    before: Zeroizing<Vec<u8>>,
-    after: Zeroizing<Vec<u8>>,
+    /// Length and hash of what was read.
+    len: usize,
+    hash: u64,
+}
+
+impl Change {
+    /// The file as it is now, if that is still what was planned.
+    fn read_again(&self) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        let now = fs::read(&self.path).map(Zeroizing::new).ok();
+        let same = |now: &Zeroizing<Vec<u8>>| now.len() == self.len && hash(now) == self.hash;
+        now.filter(same).ok_or("changed since it was read")
+    }
+}
+
+/// Tells one version of a file from another within one run.
+fn hash(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 /// What would change, and the files that hold a secret but stay as they are, with why.
@@ -137,8 +160,8 @@ pub fn plan(files: &[AiFile], held: &HashSet<PathBuf>, finder: &Finder) -> Plan 
         plan.changes.push(Change {
             path: path.clone(),
             places,
-            before,
-            after,
+            len: before.len(),
+            hash: hash(&before),
         });
     }
     plan
@@ -199,28 +222,28 @@ pub fn apply(changes: &[Change], backups: &Path) -> Result<Done, CliError> {
     let folder = backups.join(format!("{now}-{}", &unique[..6]));
     let mut done = Done::default();
     let mut copies = Vec::new();
+    // One file at a time is read, and held.
     for (number, change) in changes.iter().enumerate() {
         let path = &change.path;
-        let unchanged = || {
-            let read = fs::read(path).map(Zeroizing::new);
-            read.is_ok_and(|read| *read == *change.before)
+        let before = match &open {
+            None => Err(UNKNOWN),
+            Some(open) if open.contains(path) => Err(OPEN),
+            Some(_) => change.read_again(),
         };
-        let why = match &open {
-            None => Some(UNKNOWN),
-            Some(open) if open.contains(path) => Some(OPEN),
-            Some(_) => (!unchanged()).then_some("changed since it was read"),
+        let before = match before {
+            Ok(before) => before,
+            Err(why) => {
+                done.skipped.push((path.clone(), why.to_owned()));
+                continue;
+            }
         };
-        if let Some(why) = why {
-            done.skipped.push((path.clone(), why.to_owned()));
-            continue;
-        }
         let copy = match path.extension() {
             Some(extension) => format!("{number}.{}", extension.to_string_lossy()),
             None => number.to_string(),
         };
         private_folder(&folder)
             .map_err(|error| CliError::io("making the folder for the copies", error))?;
-        write_private(&folder.join(&copy), &change.before)?;
+        write_private(&folder.join(&copy), &before)?;
         copies.push(Copied {
             file: path.clone(),
             copy,
@@ -229,7 +252,8 @@ pub fn apply(changes: &[Change], backups: &Path) -> Result<Done, CliError> {
             .map_err(|error| CliError::failed("redact", error.to_string()))?;
         write_private(&folder.join(MANIFEST), &list)?;
         done.backup = Some(folder.clone());
-        match write_at(path, &change.after, &change.places) {
+        let after = Zeroizing::new(starred(&before, &change.places));
+        match rewrite(path, |file| write_places(file, &after, &change.places)) {
             Ok(()) => done.changed.push((path.clone(), change.places.len())),
             Err(error) => {
                 let why = format!("could not be written: {error}");
@@ -271,15 +295,23 @@ fn private_folder(folder: &Path) -> io::Result<()> {
     builder.create(folder)
 }
 
-/// Writes the `places` of `bytes` over the same places of the file, which keeps its length.
-fn write_at(path: &Path, bytes: &[u8], places: &[Range<usize>]) -> io::Result<()> {
+/// Writes into the file and leaves the time it was last changed, which tools sort chats by.
+fn rewrite(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let changed = fs::metadata(path)?.modified()?;
     let mut file = OpenOptions::new().write(true).open(path)?;
+    write(&mut file)?;
+    file.set_times(FileTimes::new().set_modified(changed))?;
+    file.sync_all()
+}
+
+/// Writes the `places` of `bytes` over the same places of the file, which keeps its length.
+fn write_places(file: &mut File, bytes: &[u8], places: &[Range<usize>]) -> io::Result<()> {
     for place in places {
         let start = u64::try_from(place.start).unwrap_or(u64::MAX);
         file.seek(SeekFrom::Start(start))?;
         file.write_all(&bytes[place.clone()])?;
     }
-    file.sync_all()
+    Ok(())
 }
 
 /// The copies that [`apply`] kept in one folder.
@@ -300,7 +332,12 @@ impl Backup {
         let list = fs::read(folder.join(MANIFEST)).ok();
         let copies: Option<Vec<Copied>> =
             list.and_then(|list| serde_json::from_slice(&list).ok());
-        let Some(copies) = copies else {
+        // A folder that somebody else made must not name files outside it.
+        let plain = |copied: &Copied| {
+            let name = Path::new(&copied.copy).file_name();
+            name == Some(OsStr::new(&copied.copy))
+        };
+        let Some(copies) = copies.filter(|copies| copies.iter().all(plain)) else {
             let message = format!("no copies of envsift in {}", folder.display());
             return Err(CliError::Usage(message));
         };
@@ -342,12 +379,7 @@ impl Backup {
                 continue;
             }
             // From the start and without cutting it off, so that what was added after stays.
-            let written = OpenOptions::new().write(true).open(path);
-            let written = written.and_then(|mut file| {
-                file.write_all(&copy)?;
-                file.sync_all()
-            });
-            match written {
+            match rewrite(path, |file| file.write_all(&copy)) {
                 Ok(()) => restored.files.push(path.clone()),
                 Err(error) => {
                     let why = format!("could not be written: {error}");
@@ -412,7 +444,7 @@ fn opened(paths: &[PathBuf]) -> Option<HashSet<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use envsift_crypto::encoding::b64_encode_no_pad;
 
@@ -442,6 +474,11 @@ mod tests {
         let said = format!("use {password} or {encoded}");
         let line = format!("{}\n", serde_json::json!({ "content": said }));
         fs::write(&chat, &line).unwrap();
+        let written = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let changed = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+        let chats = OpenOptions::new().write(true).open(&chat).unwrap();
+        chats.set_times(FileTimes::new().set_modified(written)).unwrap();
+        drop(chats);
         let config = dir.path().join("settings.json");
         fs::write(&config, format!(r#"{{"token": "{password}"}}"#)).unwrap();
         let files = [file(&chat, How::History), file(&config, How::Config)];
@@ -454,6 +491,7 @@ mod tests {
         assert_eq!(found.kept[0].0, config);
         let done = apply(&found.changes, &dir.path().join("redacted")).unwrap();
         assert_eq!(done.changed, [(chat.clone(), 2)]);
+        assert_eq!(changed(&chat), written);
         let text = fs::read_to_string(&chat).unwrap();
         assert!(!text.contains(&password) && !text.contains(&encoded), "{text}");
         assert_eq!(text.len(), line.len());
@@ -465,7 +503,9 @@ mod tests {
         chats.write_all(b"{\"more\": 1}\n").unwrap();
         drop(chats);
         let backup = Backup::open(&done.backup.unwrap()).unwrap();
+        let added = changed(&chat);
         assert_eq!(backup.restore().unwrap().files, [chat.clone()]);
+        assert_eq!(changed(&chat), added);
         let text = fs::read_to_string(&chat).unwrap();
         assert_eq!(text, format!("{line}{{\"more\": 1}}\n"));
 
@@ -497,6 +537,29 @@ mod tests {
         drop(reader);
         assert_eq!(done.skipped[0].1, OPEN);
         assert!(fs::read_to_string(&chat).unwrap().contains(&password));
+    }
+
+    #[test]
+    fn a_folder_of_somebody_else_reaches_no_other_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("theirs");
+        fs::create_dir(&folder).unwrap();
+        let other = dir.path().join("notes.txt");
+        fs::write(&other, "mine\n").unwrap();
+        fs::write(folder.join("0"), "theirs\n").unwrap();
+        let list = |copy: &str| {
+            let copies = serde_json::json!([{ "file": other, "copy": copy }]);
+            fs::write(folder.join(MANIFEST), copies.to_string()).unwrap();
+        };
+        for copy in ["../notes.txt", "..", "", "./0"] {
+            list(copy);
+            assert!(Backup::open(&folder).is_err(), "{copy}");
+        }
+        // Any file can be named, but only one that is the starred copy is written.
+        list("0");
+        let restored = Backup::open(&folder).unwrap().restore().unwrap();
+        assert_eq!(restored.skipped.len(), 1);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "mine\n");
     }
 
     #[test]

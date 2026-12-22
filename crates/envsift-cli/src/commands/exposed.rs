@@ -22,6 +22,7 @@ use crate::ops::exposed::{
     self, AiSecrets, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Skipped, Source, places,
 };
 use crate::ops::ignored::IgnoreList;
+use crate::ops::redact::FOLDER;
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
 use crate::share::failed;
@@ -256,11 +257,16 @@ pub fn scan_options(
         since: None,
         ids: None,
         ignored: HashMap::new(),
+        copies: None,
     };
-    // What a person ignored stays out of every search of their home: the report's too.
     let paths = own.then(|| Paths::resolve(&process_env).ok()).flatten();
-    if let Some(list) = paths.and_then(|paths| IgnoreList::read(&paths.config)) {
-        list.apply(&mut options);
+    if let Some(paths) = paths {
+        // Copies that `--redact` kept are searched for too.
+        options.copies = Some(paths.state.join(FOLDER));
+        // What a person ignored stays out of every search of their home: the report's too.
+        if let Some(list) = IgnoreList::read(&paths.config) {
+            list.apply(&mut options);
+        }
     }
     Ok(options)
 }
@@ -500,6 +506,9 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
         Callout::new(Tone::Warn, "No secrets found in your AI chats")
             .detail(read)
             .detail(detail)
+    } else if holds_copies(result) {
+        Callout::new(Tone::Warn, "No secrets found in your AI chats")
+            .detail("Copies that envsift kept still hold what was taken out of them.")
     } else if !ai.unreadable.is_empty() {
         Callout::new(Tone::Warn, "No secrets found in what could be read")
             .detail("Some AI stores cannot be read, so they are not checked.")
@@ -514,6 +523,13 @@ fn verdict(result: &Exposed, seen: usize) -> Callout {
             .detail(read)
             .detail("Tools change their formats, so this is not proof.")
     }
+}
+
+/// Whether a folder of copies that `--redact` kept is still there.
+fn holds_copies(result: &Exposed) -> bool {
+    let copy = |at: &Location| at.source == Source::KeptCopy;
+    let mut exposures = result.exposures.iter();
+    exposures.any(|item| item.locations.iter().any(copy))
 }
 
 /// Secrets that AI tools keep outside their chats.

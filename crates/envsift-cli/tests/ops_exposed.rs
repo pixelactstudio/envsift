@@ -342,3 +342,22 @@ fn redacting_is_only_for_a_person_at_a_terminal() {
     run(&mut command, 3);
     assert!(fs::read_to_string(&chat).unwrap().contains(&key));
 }
+
+#[test]
+fn kept_copies_are_listed_until_they_are_deleted() {
+    let sandbox = Sandbox::new();
+    // Nothing that any search would know: the folder alone says that it holds secrets.
+    let folder = sandbox.config().join("state/redacted/run");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("0.txt"), "what was taken out\n").unwrap();
+    let (stdout, _) = exposed(&sandbox, &["--ai", "--json"], 1);
+    let result: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(sources(&result["exposures"][0]), ["kept-copy"], "{stdout}");
+    let (stdout, _) = exposed(&sandbox, &["--ai"], 1);
+    assert!(stdout.contains("Delete the folder"), "{stdout}");
+    assert!(!stdout.contains("No secrets found in your AI tools"), "{stdout}");
+    exposed(&sandbox, &["--only", "ai-chat"], 0);
+
+    fs::remove_dir_all(&folder).unwrap();
+    exposed(&sandbox, &["--ai"], 0);
+}

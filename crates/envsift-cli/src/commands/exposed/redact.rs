@@ -12,11 +12,8 @@ use crate::commands::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::ops::exposed::{Exposure, display_path, places};
 use crate::ops::ignored::IgnoreList;
-use crate::ops::redact::{self, Backup, Done, Finder, Plan};
+use crate::ops::redact::{self, Backup, Done, FOLDER, Finder, Plan};
 use crate::ui::{Callout, Page, Text, Tone, dim, plural, prompt, strong};
-
-/// Folder of the copies, in the state folder.
-const BACKUPS: &str = "redacted";
 
 /// Takes the secrets with the ids of `--redact` out of the files of the AI tools.
 pub fn take_out(ctx: &Context, args: &ExposedArgs) -> CommandResult {
@@ -60,7 +57,7 @@ pub fn take_out(ctx: &Context, args: &ExposedArgs) -> CommandResult {
         ctx.output.line("Nothing was changed.");
         return Ok(ExitStatus::Findings);
     }
-    let done = redact::apply(&plan.changes, &ctx.paths.state.join(BACKUPS))?;
+    let done = redact::apply(&plan.changes, &ctx.paths.state.join(FOLDER))?;
     let still = redact::still_holding(&done, &ai.files, &ai.searcher, &values);
     ctx.output.page(&done_page(&done, &still, home));
     let clean = done.skipped.is_empty() && still.is_empty() && plan.kept.is_empty();
