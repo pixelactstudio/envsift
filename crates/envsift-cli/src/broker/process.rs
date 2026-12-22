@@ -4,8 +4,9 @@
 //! stderr as it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed output up
 //! to a limit, gives the child no stdin and stops it after a timeout.
 //!
-//! The scrubber holds back bytes that may be the start of a secret. When a command pauses, for
-//! example at a prompt, a few held-back bytes are shown after [`PAUSE`].
+//! The scrubber holds back bytes that may be the start of a secret. A few of them are shown when
+//! the command finishes a line, when it writes to its other output, and when it pauses, for
+//! example at a prompt. So both outputs stay in order on a terminal.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -15,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use envsift_core::scrub::Scrubber;
+use envsift_core::scrub::{ScrubStream, Scrubber};
 use regex::bytes::Regex;
 
 use super::lock::Launch;
@@ -90,18 +91,17 @@ pub fn run_streaming_into<O: Write + Send, E: Write + Send>(
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = child::spawn(command, program)?;
     started(child.id());
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let stdout = child.stdout.take().map(|pipe| Pipe::new(pipe, output));
+    let stderr = child.stderr.take().map(|pipe| Pipe::new(pipe, errors));
+    let pipes: Vec<Pipe<'_>> = stdout.into_iter().chain(stderr).collect();
     thread::scope(|scope| {
-        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, output, scrubber)));
-        let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, errors, scrubber)));
+        let pump = scope.spawn(move || pump(pipes, scrubber));
         let code = child::wait_for(&mut child, program, launch.is_locked);
-        let pumps = [out, err].into_iter().flatten();
-        let passed: Vec<Passed> = pumps.filter_map(|pump| pump.join().ok()).collect();
+        let passed = pump.join().unwrap_or_default();
         Ok(Finished {
             exit_code: code?,
-            hidden: passed.iter().map(|passed| passed.hidden).sum(),
-            looks_refused: passed.iter().any(|passed| passed.looks_refused),
+            hidden: passed.hidden,
+            looks_refused: passed.looks_refused,
         })
     })
 }
@@ -130,6 +130,16 @@ pub struct Passed {
     pub hidden: usize,
     /// Whether it looks like a service refused a key.
     pub looks_refused: bool,
+}
+
+impl Passed {
+    /// The same about two outputs together.
+    fn and(self, other: Self) -> Self {
+        Self {
+            hidden: self.hidden + other.hidden,
+            looks_refused: self.looks_refused || other.looks_refused,
+        }
+    }
 }
 
 /// Runs a command without stdin, collects scrubbed output (at most `limit` bytes per stream,
@@ -183,10 +193,7 @@ pub fn run_captured(
         .into_iter()
         .filter(thread::JoinHandle::is_finished)
         .filter_map(|pump| pump.join().ok())
-        .fold(Passed::default(), |all, passed| Passed {
-            hidden: all.hidden + passed.hidden,
-            looks_refused: all.looks_refused || passed.looks_refused,
-        });
+        .fold(Passed::default(), Passed::and);
     let (stdout, stdout_cut) = take_text(&stdout);
     let (stderr, stderr_cut) = take_text(&stderr);
     Ok(Captured {
@@ -209,7 +216,7 @@ where
 {
     let sink = SharedCapped(Arc::clone(sink));
     let scrubber = Arc::clone(scrubber);
-    thread::spawn(move || pump(pipe, sink, &scrubber))
+    thread::spawn(move || pump(vec![Pipe::new(pipe, sink)], &scrubber))
 }
 
 fn take_text(capped: &Arc<Mutex<Capped>>) -> (String, bool) {
@@ -217,74 +224,149 @@ fn take_text(capped: &Arc<Mutex<Capped>>) -> (String, bool) {
     capped.text()
 }
 
-/// Copies `reader` to `writer` through the scrubber until end of file. Write errors (a closed
-/// stdout, for example) stop the copying but not the reading, so the child never blocks on a full
-/// pipe.
-fn pump<R: Read + Send, W: Write>(reader: R, writer: W, scrubber: &Scrubber) -> Passed {
+/// One output of a command, and where it goes.
+struct Pipe<'a> {
+    from: Box<dyn Read + Send + 'a>,
+    to: Box<dyn Write + Send + 'a>,
+}
+
+impl<'a> Pipe<'a> {
+    fn new(from: impl Read + Send + 'a, to: impl Write + Send + 'a) -> Self {
+        Self {
+            from: Box::new(from),
+            to: Box::new(to),
+        }
+    }
+}
+
+/// What was read, and from which pipe. Empty at its end.
+type Chunk = (usize, Vec<u8>);
+
+/// Copies the pipes through the scrubber until their end. Write errors (a closed stdout, for
+/// example) stop the copying but not the reading, so the child never blocks on a full pipe.
+fn pump(pipes: Vec<Pipe<'_>>, scrubber: &Scrubber) -> Passed {
     let (sender, chunks) = mpsc::sync_channel(READS_IN_FLIGHT);
     thread::scope(|scope| {
-        // Reading blocks, so it gets its own thread: that is how pauses are noticed.
-        scope.spawn(move || read_chunks(reader, &sender));
-        write_scrubbed(&chunks, writer, scrubber)
+        let mut sinks = Vec::new();
+        for (index, pipe) in pipes.into_iter().enumerate() {
+            sinks.push(Sink::new(scrubber, pipe.to));
+            // Reading blocks, so each pipe gets a thread: that is how pauses are noticed.
+            let sender = sender.clone();
+            scope.spawn(move || read_chunks(index, pipe.from, &sender));
+        }
+        drop(sender);
+        write_scrubbed(&chunks, sinks)
     })
 }
 
-fn read_chunks<R: Read>(mut reader: R, sender: &SyncSender<Vec<u8>>) {
+fn read_chunks(index: usize, mut from: impl Read, sender: &SyncSender<Chunk>) {
     let mut buffer = vec![0u8; READ_BUFFER];
     loop {
-        let read = match reader.read(&mut buffer) {
-            Ok(0) => break,
+        let read = match from.read(&mut buffer) {
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(_) => 0,
         };
-        if sender.send(buffer[..read].to_vec()).is_err() {
+        let is_open = sender.send((index, buffer[..read].to_vec())).is_ok();
+        if read == 0 || !is_open {
             break;
         }
     }
 }
 
-fn write_scrubbed<W: Write>(
-    chunks: &Receiver<Vec<u8>>,
-    mut writer: W,
-    scrubber: &Scrubber,
-) -> Passed {
-    let mut stream = scrubber.stream();
-    let mut output = Vec::with_capacity(READ_BUFFER);
-    let mut writable = true;
-    let mut is_refused = false;
-    let mut write = |output: &mut Vec<u8>| {
-        // Words that two reads cut in half are not worth keeping output back for.
-        is_refused = is_refused || looks_refused(output);
-        if writable && !output.is_empty() {
-            writable = writer
-                .write_all(output)
-                .and_then(|()| writer.flush())
-                .is_ok();
+/// Where one output goes, and what it holds back.
+struct Sink<'a> {
+    /// `None` after the end of the output.
+    stream: Option<ScrubStream<'a>>,
+    to: Box<dyn Write + Send + 'a>,
+    is_writable: bool,
+    /// Scrubbed output that is not written yet.
+    output: Vec<u8>,
+    passed: Passed,
+}
+
+impl<'a> Sink<'a> {
+    fn new(scrubber: &'a Scrubber, to: Box<dyn Write + Send + 'a>) -> Self {
+        Self {
+            stream: Some(scrubber.stream()),
+            to,
+            is_writable: true,
+            output: Vec::with_capacity(READ_BUFFER),
+            passed: Passed::default(),
         }
-        output.clear();
-    };
-    let mut paused = false;
+    }
+
+    fn holds_back(&self) -> bool {
+        let stream = self.stream.as_ref();
+        stream.is_some_and(|stream| stream.held_back() > 0)
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        if let Some(stream) = &mut self.stream {
+            stream.push(chunk, &mut self.output);
+        }
+        if chunk.ends_with(b"\n") {
+            self.pause();
+        }
+        self.write();
+    }
+
+    /// Shows what is held back, unless it is too much of a secret.
+    fn pause(&mut self) {
+        if let Some(stream) = &mut self.stream {
+            stream.pause(&mut self.output);
+        }
+        self.write();
+    }
+
+    fn finish(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            self.passed.hidden = stream.finish(&mut self.output);
+        }
+        self.write();
+    }
+
+    fn write(&mut self) {
+        // Words that two reads cut in half are not worth keeping output back for.
+        self.passed.looks_refused |= looks_refused(&self.output);
+        if self.is_writable && !self.output.is_empty() {
+            let written = self.to.write_all(&self.output);
+            self.is_writable = written.and_then(|()| self.to.flush()).is_ok();
+        }
+        self.output.clear();
+    }
+}
+
+fn write_scrubbed(chunks: &Receiver<Chunk>, mut sinks: Vec<Sink<'_>>) -> Passed {
+    let mut is_paused = false;
     loop {
-        let next = if paused || stream.held_back() == 0 {
+        let next = if is_paused || !sinks.iter().any(Sink::holds_back) {
             chunks.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
             chunks.recv_timeout(PAUSE)
         };
-        match &next {
-            Ok(chunk) => stream.push(chunk, &mut output),
-            Err(RecvTimeoutError::Timeout) => stream.pause(&mut output),
+        is_paused = matches!(next, Err(RecvTimeoutError::Timeout));
+        let (index, chunk) = match next {
+            Ok(chunk) => chunk,
+            Err(RecvTimeoutError::Timeout) => {
+                sinks.iter_mut().for_each(Sink::pause);
+                continue;
+            }
             Err(RecvTimeoutError::Disconnected) => break,
+        };
+        // What the other output holds back was written before this.
+        let others = sinks.iter_mut().enumerate();
+        for (_, other) in others.filter(|(other, _)| *other != index) {
+            other.pause();
         }
-        paused = matches!(next, Err(RecvTimeoutError::Timeout));
-        write(&mut output);
+        if chunk.is_empty() {
+            sinks[index].finish();
+        } else {
+            sinks[index].push(&chunk);
+        }
     }
-    let hidden = stream.finish(&mut output);
-    write(&mut output);
-    Passed {
-        hidden,
-        looks_refused: is_refused,
-    }
+    let passed = sinks.iter().map(|sink| sink.passed);
+    passed.fold(Passed::default(), Passed::and)
 }
 
 fn wait_until(
@@ -406,7 +488,8 @@ mod tests {
     fn pumps_through_the_scrubber() {
         let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
         let mut output = Vec::new();
-        let passed = pump(&b"a value-that-is-secret b"[..], &mut output, &scrubber);
+        let pipe = Pipe::new(&b"a value-that-is-secret b"[..], &mut output);
+        let passed = pump(vec![pipe], &scrubber);
         assert_eq!(output, b"a [TOKEN] b");
         assert_eq!(passed.hidden, 1);
         assert!(!passed.looks_refused);
@@ -436,19 +519,63 @@ mod tests {
         let shown = Arc::new(Mutex::new(Capped::new(1024)));
         let sink = SharedCapped(Arc::clone(&shown));
         thread::scope(|scope| {
-            let writer = scope.spawn(move || write_scrubbed(&chunks, sink, &scrubber));
-            sender.send(b"Name of v".to_vec()).unwrap();
+            let writer = scope.spawn(move || {
+                let sink = Sink::new(&scrubber, Box::new(sink));
+                write_scrubbed(&chunks, vec![sink])
+            });
+            sender.send((0, b"Name of v".to_vec())).unwrap();
             let deadline = Instant::now() + Duration::from_secs(20);
             while take_text(&shown).0 != "Name of v" && Instant::now() < deadline {
                 thread::sleep(POLL);
             }
             assert_eq!(take_text(&shown).0, "Name of v");
             // It was the first letter of the secret after all.
-            sender.send(b"alue-that-is-secret\n".to_vec()).unwrap();
+            sender
+                .send((0, b"alue-that-is-secret\n".to_vec()))
+                .unwrap();
             drop(sender);
             assert_eq!(writer.join().unwrap().hidden, 1);
             assert_eq!(take_text(&shown).0, "Name of v[TOKEN]\n");
         });
+    }
+
+    #[test]
+    fn two_outputs_that_write_in_turns_stay_in_order() {
+        let pairs = [
+            ("DATABASE_URL", "postgres://app:hunter2hunter2@db/app"),
+            ("TOKEN", "e-value-that-is-secret"),
+        ];
+        let scrubber = Scrubber::for_variables(pairs).unwrap();
+        // Which output, what the command writes, and what is on the terminal then.
+        let turns = [
+            (0, "--once\n", "--once\n"),
+            // The end of a line that is not finished waits.
+            (1, "seeding with 1 variable", "seeding with 1 variabl"),
+            (1, "\n", "e\n"),
+            (0, "Connecting to postgres\n", "Connecting to postgres\n"),
+            (1, "password: hunter2h", "password: "),
+            (0, "ok\n", "ok\n"),
+            (1, "unter2\n", "[DATABASE_URL]\n"),
+            // It was a secret after all.
+            (0, "The e-val", "The "),
+            (1, "note\n", "e-valnote\n"),
+            (0, "ue-that-is-secret\n", "[TOKEN]\n"),
+            (0, "done", "don"),
+            (1, "", "e"),
+            (0, "", ""),
+        ];
+        let shown = Arc::new(Mutex::new(Capped::new(1024)));
+        let sink = || Sink::new(&scrubber, Box::new(SharedCapped(Arc::clone(&shown))));
+        let sinks = vec![sink(), sink()];
+        let (sender, chunks) = mpsc::sync_channel(turns.len());
+        let mut expected = String::new();
+        for (index, written, now_shown) in turns {
+            sender.send((index, written.as_bytes().to_vec())).unwrap();
+            expected.push_str(now_shown);
+        }
+        drop(sender);
+        assert_eq!(write_scrubbed(&chunks, sinks).hidden, 2);
+        assert_eq!(take_text(&shown).0, expected);
     }
 
     #[cfg(unix)]

@@ -28,7 +28,7 @@ use std::collections::hash_map::Entry;
 use std::fmt;
 
 use aho_corasick::{AhoCorasick, MatchKind};
-use memchr::memchr3;
+use memchr::{memchr3, memmem};
 
 pub use forms::encoded_forms;
 pub(crate) use forms::is_generated;
@@ -42,6 +42,9 @@ pub const MIN_SECRET_LEN: usize = 6;
 /// and without them prompts and the ends of lines would be missing. When the text goes on like a
 /// secret for at least this many bytes, the pause was inside one.
 const PAUSE_RELEASE: usize = 8;
+
+/// How a private key starts, in every form that is still readable.
+const KEY_BLOCK: &[u8] = b"-----begin";
 
 /// Longest terminal color code. Anything longer is text.
 const MAX_COLOR_CODE: usize = 32;
@@ -62,6 +65,8 @@ pub struct Scrubber {
     automaton: Option<AhoCorasick>,
     /// Every pattern in normalized form, sorted, so [`Scrubber::held_from`] can look up prefixes.
     patterns: Vec<Vec<u8>>,
+    /// How many bytes at the start of each pattern give nothing away, see [`known_start`].
+    known: Vec<usize>,
     /// Index into `labels` for each pattern.
     label_of: Vec<usize>,
     /// `[NAME]` for each name.
@@ -113,6 +118,7 @@ impl Scrubber {
         Self {
             automaton: None,
             patterns: Vec::new(),
+            known: Vec::new(),
             label_of: Vec::new(),
             labels: Vec::new(),
             names: Vec::new(),
@@ -198,11 +204,30 @@ impl Scrubber {
         let common = near.rev().map(|index| {
             let pairs = self.patterns[index].iter().zip(text);
             let len = pairs.take_while(|(left, right)| left == right).count();
-            (len, self.label_of[index])
+            (len, index)
         });
         common
+            .filter(|&(len, index)| len >= self.known[index] + PAUSE_RELEASE)
             .max_by_key(|&(len, _)| len)
-            .filter(|&(len, _)| len >= PAUSE_RELEASE)
+            .map(|(len, index)| (len, self.label_of[index]))
+    }
+
+    /// Whether `text`, which may be the start of a secret, gives nothing away.
+    fn is_harmless(&self, text: &[u8]) -> bool {
+        let is_known = |text: &[u8]| {
+            let first = self
+                .patterns
+                .partition_point(|pattern| pattern.as_slice() < text);
+            let same = self.patterns[first..]
+                .iter()
+                .zip(&self.known[first..])
+                .take_while(|(pattern, _)| pattern.starts_with(text));
+            let mut known = same.map(|(_, known)| known);
+            known.all(|known| text.len() < known + PAUSE_RELEASE)
+        };
+        // Another secret can start a few bytes later.
+        let last = text.len().saturating_sub(PAUSE_RELEASE);
+        text.len() < PAUSE_RELEASE || (0..=last).all(|at| is_known(&text[at..]))
     }
 }
 
@@ -274,6 +299,7 @@ impl Patterns {
             automaton: Some(automaton),
             heads: Heads::new(&patterns),
             longest: patterns.iter().map(Vec::len).max().unwrap_or(0),
+            known: patterns.iter().map(|it| known_start(it)).collect(),
             patterns,
             label_of,
             labels,
@@ -374,11 +400,12 @@ impl ScrubStream<'_> {
         self.release(hold, output);
     }
 
-    /// Call this when the output pauses. Emits held-back bytes that are too few to give a secret
-    /// away, so prompts and the ends of lines show up. When they turn out to be the start of a
-    /// secret, the rest of it is hidden, up to the next byte that cannot be in a key.
+    /// Call this when the output pauses, or when something else is shown after it. Emits
+    /// held-back bytes that are too few to give a secret away, so prompts and the ends of lines
+    /// show up. When they turn out to be the start of a secret, the rest of it is hidden, up to
+    /// the next byte that cannot be in a key.
     pub fn pause(&mut self, output: &mut Vec<u8>) {
-        if self.text.len() < PAUSE_RELEASE {
+        if self.scrubber.is_harmless(&self.text) {
             self.emit(self.text.len(), output);
         }
     }
@@ -500,6 +527,21 @@ impl fmt::Debug for ScrubStream<'_> {
             .field("replaced", &self.replaced)
             .finish_non_exhaustive()
     }
+}
+
+/// How much of a normalized pattern everybody knows: `postgres://`, or the first line of a private
+/// key. Lines often end with a word like `postgres`, and must not wait for that.
+fn known_start(pattern: &[u8]) -> usize {
+    if let Some(rest) = pattern.strip_prefix(KEY_BLOCK) {
+        return memmem::find(rest, b"-----").map_or(0, |end| KEY_BLOCK.len() + end + 5);
+    }
+    let is_scheme = |byte: &&u8| byte.is_ascii_alphanumeric() || b"+-.".contains(byte);
+    let scheme = pattern.iter().take_while(is_scheme).count();
+    // As it is, in JSON of PHP and in a query string.
+    let separators: [&[u8]; 3] = [b"://", br":\/\/", b"%3a%2f%2f"];
+    let rest = &pattern[scheme..];
+    let separator = separators.iter().find(|it| rest.starts_with(it));
+    separator.map_or(0, |separator| scheme + separator.len())
 }
 
 /// The first position at or after `from` with a byte that is neither in a key nor in its base64,
@@ -844,13 +886,16 @@ mod tests {
             "p@ss w/rd+\"q\"&<'$".to_owned(),
             ["eyJhbGciOiJub25lIn0", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join("."),
             format!("{begin}\na1B2c3D4e5F6g7H8\n{end}"),
+            "redis://app:a1B2c3D4e5F6@db/1".to_owned(),
         ];
         for key in &keys {
             let scrubber = scrubber(&[("KEY", key.as_str())]);
             for form in encoded_forms(key) {
                 let input = format!("({form}) after");
+                let harmless = known_start(&normalized(&form)) + PAUSE_RELEASE;
                 let check = |pauses: &[usize]| {
-                    let shown = pauses.iter().rev().find(|&&at| at < PAUSE_RELEASE);
+                    let is_harmless = |at: usize| normalized(&form[..at]).len() < harmless;
+                    let shown = pauses.iter().rev().find(|&&at| is_harmless(at));
                     let shown = &form[..shown.copied().unwrap_or(0)];
                     // The bracket comes first.
                     let pauses: Vec<usize> = pauses.iter().map(|at| at + 1).collect();
@@ -870,7 +915,8 @@ mod tests {
 
     #[test]
     fn hides_the_rest_of_a_secret_that_a_pause_cut() {
-        let scrubber = scrubber(&[("KEY", "a1b2c3d4e5f6")]);
+        let url = "postgres://app:hunter2@db";
+        let scrubber = scrubber(&[("KEY", "a1b2c3d4e5f6"), ("URL", url)]);
         // `|` is a pause.
         for (input, expected) in [
             ("a1b2|c3|d4|e5f6, b", "a1b2c3[KEY], b"),
@@ -881,6 +927,9 @@ mod tests {
             // Too little to be the secret, and no pause inside it.
             ("x a1b2|c3 and", "x a1b2c3 and"),
             ("x |a1b2c3d4XYZ and|", "x a1b2c3d4XYZ and"),
+            // Everybody knows how a URL starts.
+            ("to postgres| and post|gres://b", "to postgres and postgres://b"),
+            ("postgres://app|:hunter2@db", "postgres://app[URL]"),
         ] {
             let mut pauses = Vec::new();
             for part in input.split('|') {
@@ -1033,6 +1082,7 @@ mod tests {
             let input = format!("{before}{form}{after}");
             let pauses = cuts(input.len(), &sizes);
             let output = scrub_with_pauses(&scrubber, input.as_bytes(), &pauses);
+            // None of these starts like a URL or a key block.
             for shown in form.as_bytes().windows(PAUSE_RELEASE.min(form.len())) {
                 let is_out = output.windows(shown.len()).any(|part| part == shown);
                 prop_assert!(!is_out, "{form} in {}", String::from_utf8_lossy(&output));
