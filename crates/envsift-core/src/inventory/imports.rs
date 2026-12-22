@@ -23,7 +23,7 @@ pub(super) fn follow(workspace: &mut Workspace, imports: &[(String, String)]) {
         .collect();
 
     // For each package what it uses itself: the manifest has the first ones.
-    let mut used: Vec<BTreeSet<usize>> = apps
+    let mut direct: Vec<BTreeSet<usize>> = apps
         .iter()
         .map(|app| {
             let dirs = app.uses.iter();
@@ -40,7 +40,7 @@ pub(super) fn follow(workspace: &mut Workspace, imports: &[(String, String)]) {
         // The package itself can be the target, so there has to be something below it.
         let to = package_of(&positions, &format!("{target}/index"));
         if to != from && to != 0 && !apps[to].is_app {
-            is_new |= used[from].insert(to);
+            is_new |= direct[from].insert(to);
         }
     }
     if !is_new {
@@ -52,7 +52,7 @@ pub(super) fn follow(workspace: &mut Workspace, imports: &[(String, String)]) {
             let mut found = BTreeSet::new();
             let mut open = vec![app];
             while let Some(package) = open.pop() {
-                open.extend(used[package].iter().filter(|it| found.insert(**it)));
+                open.extend(direct[package].iter().filter(|it| found.insert(**it)));
             }
             found.remove(&app);
             let found = found.into_iter();
