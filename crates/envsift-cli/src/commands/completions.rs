@@ -1,12 +1,11 @@
 //! `envsift completions`: print shell completions.
 
-use std::io;
-
 use clap::{Args, CommandFactory};
 use clap_complete::Shell;
 
 use crate::cli::Cli;
 use crate::error::ExitStatus;
+use crate::output;
 
 use super::{CommandResult, Context};
 
@@ -21,6 +20,9 @@ pub struct CompletionsArgs {
 /// Runs `envsift completions`.
 pub fn run(_ctx: &Context, args: &CompletionsArgs) -> CommandResult {
     let mut command = Cli::command();
-    clap_complete::generate(args.shell, &mut command, "envsift", &mut io::stdout());
+    // Generating into a buffer first: the generator panics when a pipe is closed.
+    let mut script = Vec::new();
+    clap_complete::generate(args.shell, &mut command, "envsift", &mut script);
+    output::write_stdout(&script);
     Ok(ExitStatus::Success)
 }
