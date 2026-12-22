@@ -47,8 +47,14 @@ fn takes_a_secret_out_of_ai_chats_and_puts_it_back() {
     // The copies hold the secret, so the next search lists them.
     let mut command = sandbox.envsift(&sandbox.work);
     let (stdout, _) = run(command.args(["exposed", "--ai"]), 1);
-    assert!(stdout.contains("Copies that envsift kept, from"), "{stdout}");
-    assert!(!stdout.contains("No secrets found in your AI tools"), "{stdout}");
+    assert!(
+        stdout.contains("Copies that envsift kept, from"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("No secrets found in your AI tools"),
+        "{stdout}"
+    );
 
     let copies = sandbox.config().join("state/redacted");
     let folder = fs::read_dir(copies).unwrap().next().unwrap().unwrap();

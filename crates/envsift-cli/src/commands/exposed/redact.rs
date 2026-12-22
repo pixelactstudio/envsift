@@ -164,7 +164,10 @@ fn done_page(done: &Done, still: &[PathBuf], home: &Path) -> Page {
         let files = plural(done.changed.len(), "file");
         let (tone, title) = match count {
             0 => (Tone::Warn, "Nothing was taken out".to_owned()),
-            _ => (Tone::Good, format!("Taken out of {files}, {}", places(count))),
+            _ => (
+                Tone::Good,
+                format!("Taken out of {files}, {}", places(count)),
+            ),
         };
         let folder = folder.display().to_string();
         let copies = format!("Copies that still hold the secret are in {folder}.");
@@ -187,7 +190,9 @@ fn done_page(done: &Done, still: &[PathBuf], home: &Path) -> Page {
         page.line(dim(why));
         page.end_section();
     }
-    page.line(dim("Rotate it if you have not: the AI's provider already has it."));
+    page.line(dim(
+        "Rotate it if you have not: the AI's provider already has it.",
+    ));
     page
 }
 

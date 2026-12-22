@@ -121,7 +121,7 @@ pub struct Plan {
 
 /// Reads the files of the AI tools and says what would change. `held` are the files the search
 /// found a secret in: each of those is in the plan, to change or to keep.
-pub fn plan(files: &[AiFile], held: &HashSet<PathBuf>, finder: &Finder) -> Plan {
+pub(crate) fn plan(files: &[AiFile], held: &HashSet<PathBuf>, finder: &Finder) -> Plan {
     let mut plan = Plan::default();
     let theirs = files
         .iter()
@@ -330,8 +330,7 @@ pub struct Restored {
 impl Backup {
     pub fn open(folder: &Path) -> Result<Self, CliError> {
         let list = fs::read(folder.join(MANIFEST)).ok();
-        let copies: Option<Vec<Copied>> =
-            list.and_then(|list| serde_json::from_slice(&list).ok());
+        let copies: Option<Vec<Copied>> = list.and_then(|list| serde_json::from_slice(&list).ok());
         // A folder that somebody else made must not name files outside it.
         let plain = |copied: &Copied| {
             let name = Path::new(&copied.copy).file_name();
@@ -406,7 +405,12 @@ fn opened(paths: &[PathBuf]) -> Option<HashSet<PathBuf>> {
     // The system names files with their links resolved.
     let real: HashMap<PathBuf, &PathBuf> = paths
         .iter()
-        .map(|path| (fs::canonicalize(path).unwrap_or_else(|_| path.clone()), path))
+        .map(|path| {
+            (
+                fs::canonicalize(path).unwrap_or_else(|_| path.clone()),
+                path,
+            )
+        })
         .collect();
     let asked = |name: &Path| real.get(name).map(|path| (*path).clone());
     if Path::new("/proc/self/fd").is_dir() {
@@ -477,7 +481,9 @@ mod tests {
         let written = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let changed = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
         let chats = OpenOptions::new().write(true).open(&chat).unwrap();
-        chats.set_times(FileTimes::new().set_modified(written)).unwrap();
+        chats
+            .set_times(FileTimes::new().set_modified(written))
+            .unwrap();
         drop(chats);
         let config = dir.path().join("settings.json");
         fs::write(&config, format!(r#"{{"token": "{password}"}}"#)).unwrap();
@@ -493,7 +499,10 @@ mod tests {
         assert_eq!(done.changed, [(chat.clone(), 2)]);
         assert_eq!(changed(&chat), written);
         let text = fs::read_to_string(&chat).unwrap();
-        assert!(!text.contains(&password) && !text.contains(&encoded), "{text}");
+        assert!(
+            !text.contains(&password) && !text.contains(&encoded),
+            "{text}"
+        );
         assert_eq!(text.len(), line.len());
         serde_json::from_str::<serde_json::Value>(&text).unwrap();
         assert!(fs::read_to_string(&config).unwrap().contains(&password));
@@ -504,7 +513,8 @@ mod tests {
         drop(chats);
         let backup = Backup::open(&done.backup.unwrap()).unwrap();
         let added = changed(&chat);
-        assert_eq!(backup.restore().unwrap().files, [chat.clone()]);
+        let restored = backup.restore().unwrap();
+        assert_eq!(restored.files, std::slice::from_ref(&chat));
         assert_eq!(changed(&chat), added);
         let text = fs::read_to_string(&chat).unwrap();
         assert_eq!(text, format!("{line}{{\"more\": 1}}\n"));

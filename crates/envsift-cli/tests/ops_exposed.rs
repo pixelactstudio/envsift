@@ -355,7 +355,10 @@ fn kept_copies_are_listed_until_they_are_deleted() {
     assert_eq!(sources(&result["exposures"][0]), ["kept-copy"], "{stdout}");
     let (stdout, _) = exposed(&sandbox, &["--ai"], 1);
     assert!(stdout.contains("Delete the folder"), "{stdout}");
-    assert!(!stdout.contains("No secrets found in your AI tools"), "{stdout}");
+    assert!(
+        !stdout.contains("No secrets found in your AI tools"),
+        "{stdout}"
+    );
     exposed(&sandbox, &["--only", "ai-chat"], 0);
 
     fs::remove_dir_all(&folder).unwrap();
