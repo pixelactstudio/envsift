@@ -8,8 +8,8 @@
 //! [`apps`] picks the files, [`plan`] decides about the values, [`session`] asks and saves,
 //! [`ask`] is the terminal, [`print`] the output and [`probe`] the `--check` flag.
 
-mod ask;
 mod apps;
+mod ask;
 mod plan;
 mod print;
 mod probe;
@@ -26,14 +26,13 @@ use self::ask::Terminal;
 use self::plan::State;
 use self::print::SetupReport;
 use self::session::Session;
-pub use self::template::{EXAMPLE_FILES, read_schema};
+pub use self::template::{EXAMPLE_FILE, example_file, read_schema};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::share::gitignore;
 use crate::ui::{Page, Spinner, dim, prompt, strong};
 
 /// Arguments for `envsift setup`.
-#[allow(clippy::struct_excessive_bools)] // One per flag.
 #[derive(Debug, Clone, Default, Args)]
 pub struct SetupArgs {
     /// Example file to fill in, such as `.env.dev.example` (default: `.env.example`).

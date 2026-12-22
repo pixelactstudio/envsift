@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 /// `web` loads the `.env` of the root, `docs` only its own, `api` has its own example file.
 fn monorepo() -> Project {
     let project = Project::empty();
-    project.write("package.json", r#"{ "workspaces": ["apps/*", "packages/*"] }"#);
+    project.write(
+        "package.json",
+        r#"{ "workspaces": ["apps/*", "packages/*"] }"#,
+    );
     project.write(
         ".env.example",
         "DATABASE_URL=postgres://localhost:5432/shop\n\
@@ -121,6 +124,36 @@ fn sets_up_every_app_with_the_same_secrets() {
         stderr.contains("envsift setup --app api"),
         "the next step names the app: {stderr}"
     );
+}
+
+#[test]
+fn an_app_takes_the_secret_of_its_neighbor_over_the_one_in_the_example() {
+    let project = monorepo();
+    project.write("apps/api/.env.example", "AUTH_SECRET=a1b2c3d4e5f6\n");
+    // Alone it is good enough.
+    let api = report(&project, &["setup", "--app", "api", "--dry-run"], 0);
+    assert_eq!(api["filled"][0]["source"], json!("default"));
+
+    project.write(".env", "AUTH_SECRET=0f9e8d7c6b5a\n");
+    report(&project, &["setup", "--app", "api", "--yes"], 0);
+    assert_eq!(project.read("apps/api/.env"), "AUTH_SECRET=0f9e8d7c6b5a\n");
+}
+
+#[test]
+fn code_of_an_app_with_its_own_example_does_not_count_for_the_root() {
+    let project = monorepo();
+    let blank: Vec<String> = (0..12).map(|number| format!("FLAG_{number}=")).collect();
+    let example = format!("SYNC_TOKEN=\n{}\n", blank.join("\n"));
+    project.write(".env.example", &example);
+    let check = "if (!process.env.SYNC_TOKEN) throw new Error('SYNC_TOKEN');\n";
+    project.write("apps/api/config.js", check);
+    let root = report(&project, &["setup", "--dry-run"], 0);
+    assert_eq!(root["missing"], json!([]));
+
+    project.write("apps/web/config.js", check);
+    let root = report(&project, &["setup", "--dry-run"], 0);
+    let reason = "apps/web/config.js:1 stops without it";
+    assert_eq!(root["missing"][0]["reason"], json!(reason));
 }
 
 #[test]

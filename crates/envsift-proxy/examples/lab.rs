@@ -7,15 +7,17 @@
 //!
 //! The arguments are the certificate the servers use, their hosts and addresses, and the
 //! variable with the key and the host it is for. `--stop-after MILLISECONDS` stops the proxy
-//! while the command still runs, `--quiet` hides the events.
+//! while the command still runs, `--company-proxy ADDRESS` puts another proxy in front, and
+//! `--quiet` hides the events.
 
 use std::env;
 use std::error::Error;
+use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use envsift_proxy::{FakeSecret, ProxyConfig, Testing, start};
+use envsift_proxy::{CompanyProxy, FakeSecret, ProxyConfig, Testing, start};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 
@@ -30,10 +32,15 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let secret = args.next().ok_or("NAME=HOST missing")?;
     let (name, host) = secret.split_once('=').ok_or("name=host")?;
     let mut stop_after = None;
+    let mut company_proxy = None;
     let mut quiet = false;
     while let Some(arg) = args.next().filter(|arg| arg != "--") {
         match arg.as_str() {
             "--stop-after" => stop_after = Some(args.next().ok_or("time missing")?.parse()?),
+            "--company-proxy" => {
+                let address = args.next().ok_or("address missing")?;
+                company_proxy = Some(CompanyProxy::parse(&address).ok_or("not a proxy")?);
+            }
             "--quiet" => quiet = true,
             other => return Err(other.into()),
         }
@@ -46,6 +53,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let proxy = start(ProxyConfig {
         secrets: vec![secret],
         allow_hosts: None,
+        company_proxy,
+        cache_dir: env::var_os("HOME").map(|home| Path::new(&home).join(".cache/envsift")),
         on_event: Some(Box::new(move |event| {
             if !quiet {
                 eprintln!("proxy: {event}");
@@ -57,7 +66,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         },
     })?;
     eprintln!("lab: started in {:?}", started.elapsed());
-    let mut child = command.envs(proxy.child_env()).spawn()?;
+    let settings = proxy.child_env(&|name| env::var(name).ok());
+    let mut child = command.envs(settings).spawn()?;
     if let Some(time) = stop_after {
         thread::sleep(Duration::from_millis(time));
         let stopping = Instant::now();

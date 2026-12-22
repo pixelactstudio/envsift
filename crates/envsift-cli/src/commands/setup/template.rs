@@ -2,28 +2,22 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use envsift_core::envfiles;
+use envsift_core::envfiles::{self, EnvFile, environment_of, main_example};
+use envsift_core::parser::Document;
 use envsift_core::schema::{self, Schema};
 
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::files::read_optional;
 
-/// Example files, in the order they are looked for.
-pub const EXAMPLE_FILES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+/// What people call the example file. [`example_file`] finds the other spellings too.
+pub const EXAMPLE_FILE: &str = ".env.example";
 
 /// Schema file read on top of the example file.
 pub const SCHEMA_FILE: &str = ".env.schema";
 
-/// Endings of files that are templates and get committed.
-const TEMPLATE_ENDINGS: &[&str] = &[
-    ".example",
-    ".sample",
-    ".template",
-    ".dist",
-    ".defaults",
-    ".schema",
-];
+/// What stands between the words of a file name: `.env.example`, `.env-example`, `.env_example`.
+const SEPARATORS: [char; 3] = ['.', '-', '_'];
 
 /// Most commands listed when it is not clear what to set up.
 pub const MAX_LISTED: usize = 8;
@@ -68,7 +62,10 @@ impl Template {
             schema.merge(parsed);
         }
         Ok(Self {
-            name: files.first().map(|(name, _)| name.clone()).unwrap_or_default(),
+            name: files
+                .first()
+                .map(|(name, _)| name.clone())
+                .unwrap_or_default(),
             target,
             schema,
             warnings,
@@ -89,17 +86,36 @@ pub fn read_schema(root: &Path) -> Result<Option<Schema>, CliError> {
         }))
 }
 
-/// The first example file and `.env.schema`, each parsed, in that order.
-fn schema_files(root: &Path) -> Result<Vec<(&'static str, Schema)>, CliError> {
+/// The example file for `.env` in a folder: `.env.example`, `.env.sample`, `env.example`, ...
+pub fn example_file(root: &Path) -> Option<String> {
+    let names = std::fs::read_dir(root).ok()?.flatten();
+    let files: Vec<EnvFile> = names
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name != SCHEMA_FILE)
+        .filter(|name| without_ending(Path::new(name)) == Some(PathBuf::from(".env")))
+        .map(|name| EnvFile {
+            environment: environment_of(&name),
+            path: name,
+            link_to: None,
+            document: Document::default(),
+            gitignored: false,
+            tracked: false,
+        })
+        .collect();
+    main_example(&files).map(|file| file.path.clone())
+}
+
+/// The example file and `.env.schema`, each parsed, in that order.
+fn schema_files(root: &Path) -> Result<Vec<(String, Schema)>, CliError> {
     let mut files = Vec::new();
-    for name in EXAMPLE_FILES {
-        if let Some(text) = read_optional(&root.join(name))? {
-            files.push((*name, parse(name, &text)));
-            break;
+    for name in example_file(root)
+        .into_iter()
+        .chain([SCHEMA_FILE.to_owned()])
+    {
+        if let Some(text) = read_optional(&root.join(&name))? {
+            let schema = parse(&name, &text);
+            files.push((name, schema));
         }
-    }
-    if let Some(text) = read_optional(&root.join(SCHEMA_FILE))? {
-        files.push((SCHEMA_FILE, parse(SCHEMA_FILE, &text)));
     }
     Ok(files)
 }
@@ -112,14 +128,26 @@ fn parse(name: &str, text: &str) -> Schema {
     }
 }
 
-/// `.env.appStore` for `.env.appStore.example`; `None` for a file that is not a template.
+/// The file a template stands for: `.env.appStore` for `.env.appStore.example`, `.env` for
+/// `env.example` and `.example.env`. `None` for a file that is not a template.
 pub fn without_ending(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
-    let base = TEMPLATE_ENDINGS
-        .iter()
-        .find_map(|ending| name.strip_suffix(ending))
-        .filter(|base| !base.is_empty())?;
-    Some(path.with_file_name(base))
+    if environment_of(name) != "example" {
+        return None;
+    }
+    let base = if let Some(label) = name.strip_suffix(".env") {
+        let kept = label.rsplit_once(SEPARATORS).map_or("", |(kept, _)| kept);
+        format!("{kept}.env")
+    } else {
+        let (base, _) = name.rsplit_once(SEPARATORS)?;
+        let after = base.strip_prefix("env");
+        if after.is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATORS)) {
+            format!(".{base}")
+        } else {
+            base.to_owned()
+        }
+    };
+    (!base.is_empty()).then(|| path.with_file_name(base))
 }
 
 /// `path` as seen from the folder `root`, with `/` separators. A path that has nothing in common
@@ -171,14 +199,12 @@ pub fn no_example(ctx: &Context) -> CliError {
         .filter(|file| without_ending(Path::new(file.file_name())).is_some())
         .map(|file| match (file.directory(), file.file_name()) {
             ("", name) => format!("`envsift setup {name} --out .env`"),
-            (folder, name) if EXAMPLE_FILES.contains(&name) => {
-                format!("`envsift -C {folder} setup`")
-            }
+            (folder, EXAMPLE_FILE) => format!("`envsift -C {folder} setup`"),
             (folder, name) => format!("`envsift -C {folder} setup {name}`"),
         })
         .take(MAX_LISTED)
         .collect();
-    let error = CliError::Usage(format!("there is no {} in {place}", EXAMPLE_FILES[0]));
+    let error = CliError::Usage(format!("there is no {EXAMPLE_FILE} in {place}"));
     if commands.is_empty() {
         return error.next_step("create one that lists every variable");
     }
@@ -203,6 +229,33 @@ mod tests {
             Some(PathBuf::from(".env.appStore"))
         );
         assert_eq!(target(".env.local"), None);
+        for name in [
+            "env.example",
+            ".example.env",
+            ".env-template",
+            ".env_example",
+            "env-sample",
+        ] {
+            assert_eq!(target(name), Some(PathBuf::from(".env")), "{name}");
+        }
+        assert_eq!(
+            target("docker.env.sample"),
+            Some(PathBuf::from("docker.env"))
+        );
+    }
+
+    #[test]
+    fn finds_the_example_file_by_any_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let add = |name: &str| std::fs::write(dir.path().join(name), "A=\n").unwrap();
+        for name in [".env", ".env.schema", ".env.production.example"] {
+            add(name);
+        }
+        assert_eq!(example_file(dir.path()), None);
+        add("env.template");
+        assert_eq!(example_file(dir.path()).as_deref(), Some("env.template"));
+        add(".env.example");
+        assert_eq!(example_file(dir.path()).as_deref(), Some(".env.example"));
     }
 
     #[test]

@@ -39,10 +39,12 @@ pub enum Place<'a> {
     Query(&'a str),
     Path,
     Body,
+    /// A WebSocket message, and the JSON field in it that has the key as its value.
+    Message(Option<&'a str>),
 }
 
 impl Places {
-    /// Anywhere: every header, the path, the query and the body.
+    /// Anywhere: every header, the path, the query, the body and WebSocket messages.
     ///
     /// Only for hosts that never hand request content to someone else. On a host where people
     /// publish things, a key in a body could end up in a public page.
@@ -50,7 +52,8 @@ impl Places {
         Self(None)
     }
 
-    /// The places of a secret rule: `header:<name>`, `query:<name>`, `path` or `body`. Without
+    /// The places of a secret rule: `header:<name>`, `query:<name>`, `path`, `body`, or
+    /// `message:<field>` for the value of that field in a JSON message on a WebSocket. Without
     /// any, the `Authorization` header.
     pub fn from_rule(sent_in: &[String]) -> Self {
         if sent_in.is_empty() {
@@ -71,7 +74,16 @@ impl Places {
             Place::Query(name) => known.strip_prefix("query:") == Some(name),
             Place::Path => known == "path",
             Place::Body => known == "body",
+            Place::Message(field) => {
+                field.is_some_and(|field| known.strip_prefix("message:") == Some(field))
+            }
         })
+    }
+
+    /// The message fields a key may be in.
+    fn fields(&self) -> impl Iterator<Item = &str> {
+        let places = self.0.iter().flatten();
+        places.filter_map(|place| place.strip_prefix("message:"))
     }
 }
 
@@ -120,6 +132,9 @@ impl Keyring {
         for (index, key) in keys.iter().enumerate() {
             let (real, fake) = (key.real.as_str(), key.fake.as_str());
             for (real, fake) in text_forms(real).into_iter().zip(text_forms(fake)) {
+                for field in key.places.fields() {
+                    outgoing.extend(Pair::in_field(index, field, &fake, &real));
+                }
                 outgoing.push(Pair::new(index, &fake, &real));
                 incoming.push(Pair::new(index, &real, &fake));
             }
@@ -161,7 +176,7 @@ impl Keyring {
     /// Replaces real keys in a complete text.
     pub fn hide(&self, text: &mut [u8], findings: &mut Findings) {
         self.incoming
-            .replace(text, &mut |key| findings.note(key, Ok(())));
+            .replace(text, &mut |found| findings.note(found.key, Ok(())));
     }
 
     /// Replaces real keys in a stream.
@@ -216,7 +231,8 @@ impl Route<'_> {
 
     /// Puts real keys into a header value. Looks inside `Basic` credentials.
     pub fn header(&self, name: &str, value: &mut Vec<u8>, findings: &mut Findings) {
-        let mut decide = |key| findings.note(key, self.decide(key, Place::Header(name)));
+        let mut decide =
+            |found: &Pair| findings.note(found.key, self.decide(found.key, Place::Header(name)));
         let scheme = value.get(..6).unwrap_or_default();
         if scheme.eq_ignore_ascii_case(b"basic ") {
             if let Ok(credentials) = LENIENT_BASE64.decode(value[6..].trim_ascii()) {
@@ -239,39 +255,50 @@ impl Route<'_> {
             None => (target, None),
         };
         let mut out = path.as_bytes().to_vec();
-        self.ring.outgoing.replace(&mut out, &mut |key| {
-            findings.note(key, self.decide(key, Place::Path))
+        self.ring.outgoing.replace(&mut out, &mut |found| {
+            findings.note(found.key, self.decide(found.key, Place::Path))
         });
         for (index, pair) in query.into_iter().flat_map(|q| q.split('&')).enumerate() {
             out.push(if index == 0 { b'?' } else { b'&' });
             let name = pair.split('=').next().unwrap_or_default();
             let mut pair = pair.as_bytes().to_vec();
-            self.ring.outgoing.replace(&mut pair, &mut |key| {
-                findings.note(key, self.decide(key, Place::Query(name)))
+            self.ring.outgoing.replace(&mut pair, &mut |found| {
+                findings.note(found.key, self.decide(found.key, Place::Query(name)))
             });
             out.append(&mut pair);
         }
         out
     }
 
-    /// Puts real keys into a request body.
+    /// Puts real keys into a request body, or into WebSocket messages.
     pub fn body(&self) -> Rewriter<'_> {
         Rewriter::new(&self.ring.outgoing)
     }
 
     /// The decision to pass to [`Rewriter`] for a request body.
-    pub fn in_body<'a>(&'a self, findings: &'a mut Findings) -> impl FnMut(usize) -> bool + 'a {
-        move |key| findings.note(key, self.decide(key, Place::Body))
+    pub fn in_body<'a>(&'a self, findings: &'a mut Findings) -> impl FnMut(&Pair) -> bool + 'a {
+        move |found| findings.note(found.key, self.decide(found.key, Place::Body))
+    }
+
+    /// The decision to pass to [`Rewriter`] for WebSocket messages.
+    pub fn in_message<'a>(&'a self, findings: &'a mut Findings) -> impl FnMut(&Pair) -> bool + 'a {
+        move |found| {
+            let place = Place::Message(found.field.as_deref());
+            findings.note(found.key, self.decide(found.key, place))
+        }
     }
 }
 
 /// The decision to pass to [`Rewriter`] for an answer: real keys are always replaced.
-pub fn always(findings: &mut Findings) -> impl FnMut(usize) -> bool + '_ {
-    move |key| findings.note(key, Ok(()))
+pub fn always(findings: &mut Findings) -> impl FnMut(&Pair) -> bool + '_ {
+    move |found| findings.note(found.key, Ok(()))
 }
 
-struct Pair {
+/// A text to look for and what to put in its place.
+pub struct Pair {
     key: usize,
+    /// The JSON field whose value the key is, when the text includes the name of the field.
+    field: Option<String>,
     from: Vec<u8>,
     to: Zeroizing<Vec<u8>>,
 }
@@ -280,9 +307,29 @@ impl Pair {
     fn new(key: usize, from: &[u8], to: &[u8]) -> Self {
         Self {
             key,
+            field: None,
             from: from.to_vec(),
             to: Zeroizing::new(to.to_vec()),
         }
+    }
+
+    /// The key as the value of a JSON field, with and without a space before it.
+    ///
+    /// A quote inside a JSON text is written with a backslash, so a text that only talks about
+    /// the field does not match.
+    fn in_field<'a>(
+        key: usize,
+        field: &'a str,
+        from: &'a [u8],
+        to: &'a [u8],
+    ) -> impl Iterator<Item = Self> + 'a {
+        [":", ": "].into_iter().map(move |colon| {
+            let start = format!("\"{field}\"{colon}\"").into_bytes();
+            let text = |key: &[u8]| [start.as_slice(), key].concat();
+            let mut pair = Self::new(key, &text(from), &text(to));
+            pair.field = Some(field.to_owned());
+            pair
+        })
     }
 }
 
@@ -331,7 +378,7 @@ impl Table {
     }
 
     /// Replaces every text in `input` whose key `decide` agrees to.
-    fn replace(&self, input: &mut [u8], decide: &mut dyn FnMut(usize) -> bool) {
+    fn replace(&self, input: &mut [u8], decide: &mut dyn FnMut(&Pair) -> bool) {
         self.replace_until(input, input.len(), decide);
     }
 
@@ -340,7 +387,7 @@ impl Table {
         &self,
         input: &mut [u8],
         end: usize,
-        decide: &mut dyn FnMut(usize) -> bool,
+        decide: &mut dyn FnMut(&Pair) -> bool,
     ) -> usize {
         let mut done = 0;
         let Some(automaton) = &self.automaton else {
@@ -351,7 +398,7 @@ impl Table {
                 break;
             }
             let pair = &self.pairs[found.pattern().as_usize()];
-            if decide(pair.key) {
+            if decide(pair) {
                 input[found.range()].copy_from_slice(&pair.to);
             }
             done = found.end();
@@ -402,19 +449,24 @@ impl<'a> Rewriter<'a> {
         }
     }
 
+    /// Another one for the same keys, for a second stream.
+    pub fn fresh(&self) -> Self {
+        Self::new(self.table)
+    }
+
     /// Adds a piece of the stream and appends what can be passed on to `out`.
-    pub fn push(&mut self, piece: &[u8], out: &mut Vec<u8>, decide: &mut dyn FnMut(usize) -> bool) {
+    pub fn push(&mut self, piece: &[u8], out: &mut Vec<u8>, decide: &mut dyn FnMut(&Pair) -> bool) {
         self.pending.extend_from_slice(piece);
         let end = self.pending.len() - self.table.unfinished(&self.pending);
         self.release(end, out, decide);
     }
 
     /// Appends everything that is left to `out`, at the end of the stream.
-    pub fn finish(&mut self, out: &mut Vec<u8>, decide: &mut dyn FnMut(usize) -> bool) {
+    pub fn finish(&mut self, out: &mut Vec<u8>, decide: &mut dyn FnMut(&Pair) -> bool) {
         self.release(self.pending.len(), out, decide);
     }
 
-    fn release(&mut self, end: usize, out: &mut Vec<u8>, decide: &mut dyn FnMut(usize) -> bool) {
+    fn release(&mut self, end: usize, out: &mut Vec<u8>, decide: &mut dyn FnMut(&Pair) -> bool) {
         let end = self
             .table
             .replace_until(&mut self.pending, end, decide)
