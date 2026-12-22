@@ -8,9 +8,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of};
+use envsift_core::loader::Values;
+use envsift_core::parser::Document;
 use envsift_core::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
-use envsift_core::workspace::Workspace;
+use envsift_core::workspace::{App, Workspace, values_in};
 use envsift_crypto::identity::Identities;
 use envsift_crypto::team::{self, Team};
 use serde::Serialize;
@@ -58,7 +60,8 @@ pub struct Variable {
     pub name: String,
     /// Value. Never print it.
     pub value: Zeroizing<String>,
-    /// The value as other tools read the same line, when they disagree. Hide it too.
+    /// The value as other tools read the same line, when nothing says which one the app uses.
+    /// Hide it too.
     pub other_reading: Option<Zeroizing<String>>,
     /// Files that define it, the one that wins first.
     pub defined_in: Vec<String>,
@@ -95,6 +98,21 @@ impl EnvValues {
             .iter()
             .map(|variable| variable.name.clone())
             .collect()
+    }
+
+    /// Says which values the app may read in another way. `None` when there are none.
+    pub fn unclear(&self) -> Option<String> {
+        let unclear = self.variables.iter();
+        let unclear = unclear.filter(|variable| variable.other_reading.is_some());
+        let names: Vec<&str> = unclear.map(|variable| variable.name.as_str()).collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "tools do not agree on the value of {}, and nothing here says which one reads it. \
+                 The command gets what dotenv reads, which ends a value at the first `#`. Put it \
+                 in single quotes",
+                names.join(", ")
+            )
+        })
     }
 }
 
@@ -198,16 +216,21 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
         return Err(missing_env(root, env, &here, &workspace, &others));
     }
 
+    let app = app_around(&workspace, &here);
+    let files = loaded.iter().map(|file| (file.path.as_str(), &file.document));
+    let mut values = values_for_command(app, &files.collect::<Vec<_>>());
     let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();
     for file in &loaded {
+        let is_known = app.is_some_and(|app| app.loader(&file.path).is_some());
         for entry in file.document.unique_entries() {
+            let other = entry.other_reading.clone().filter(|_| !is_known);
             by_name
                 .entry(entry.key.clone())
                 .and_modify(|variable| variable.defined_in.push(file.path.clone()))
                 .or_insert_with(|| Variable {
                     name: entry.key.clone(),
-                    value: entry.value.clone(),
-                    other_reading: entry.other_reading.clone(),
+                    value: values.remove(&entry.key).unwrap_or_default(),
+                    other_reading: other,
                     defined_in: vec![file.path.clone()],
                 });
         }
@@ -221,6 +244,15 @@ pub fn from_files(root: &Path, env: &str) -> Result<EnvValues, CliError> {
     })
 }
 
+/// What the loader of `app` makes of `files`. The command gets the values of the files even where
+/// the shell has others, so a reference to such a variable finds the value of the files too.
+fn values_for_command(app: Option<&App>, files: &[(&str, &Document)]) -> Values {
+    let entries = files.iter().flat_map(|(_, document)| &document.entries);
+    let given: BTreeSet<&str> = entries.map(|entry| entry.key.as_str()).collect();
+    let shell = |name: &str| process_env(name).filter(|_| !given.contains(name));
+    values_in(app, files, &shell)
+}
+
 /// `folder` as env files name it: relative to the root of the workspace, empty for the root.
 fn folder_in(workspace: &Workspace, folder: &Path) -> String {
     let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -230,6 +262,16 @@ fn folder_in(workspace: &Workspace, folder: &Path) -> String {
         .unwrap_or(&folder);
     let parts = below.iter().map(|part| part.to_string_lossy());
     parts.collect::<Vec<_>>().join("/")
+}
+
+/// The app around `here`. A folder that has env files but no app is not a part of one.
+fn app_around<'a>(workspace: &'a Workspace, here: &str) -> Option<&'a App> {
+    let has_files = || {
+        let mut files = workspace.env_files.iter();
+        files.any(|file| file.directory() == here)
+    };
+    let app = workspace.app_for_path(here);
+    app.filter(|app| app.dir == here || !has_files())
 }
 
 /// Env files that make up `env` in the folder `here`, highest precedence first: what the app
@@ -243,9 +285,7 @@ fn load_order<'a>(workspace: &'a Workspace, here: &str, env: &str) -> Vec<&'a En
         let files = files.filter(|file| file.directory() == folder);
         files.collect::<Vec<_>>()
     };
-    let app = workspace
-        .app_for_path(here)
-        .filter(|app| app.dir == here || in_folder(here).is_empty());
+    let app = app_around(workspace, here);
     let own = in_folder(app.map_or(here, |app| app.dir.as_str()));
     let framework = app.and_then(|app| app.framework);
     let framework = framework.filter(|framework| !framework.load_order.is_empty());
@@ -374,6 +414,7 @@ pub fn scrub_set(
                 pairs.extend(written_values(&String::from_utf8_lossy(&text)));
             }
         }
+        pairs.extend(filled_in(&workspace));
     }
     let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
     if !folders.contains(&root) {
@@ -390,6 +431,30 @@ pub fn scrub_set(
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()));
     Scrubber::for_variables(pairs).map_err(|error| failed("scrub", error.to_string()))
+}
+
+/// Values that are only complete when the loader of an app has filled in `${NAME}`.
+fn filled_in(workspace: &Workspace) -> team_env::Values {
+    let files = workspace.env_files.iter().filter(|file| !file.is_example());
+    let entries = files.flat_map(|file| &file.document.entries);
+    let names: BTreeSet<&str> = entries
+        .filter(|entry| entry.readings().any(|value| value.contains('$')))
+        .map(|entry| entry.key.as_str())
+        .collect();
+    let mut found = Vec::new();
+    if names.is_empty() {
+        return found;
+    }
+    // shortcut: only the default mode. A command that gets values of another one has them in
+    // `loaded`; `mask` needs the other modes when it should hide what an app made of them.
+    for app in &workspace.apps {
+        for pair in workspace.values_of(app, None, &process_env) {
+            if names.contains(pair.0.as_str()) && !found.contains(&pair) {
+                found.push(pair);
+            }
+        }
+    }
+    found
 }
 
 /// `name=value` on every line of an env file, without its grammar. Finds what the parser leaves
@@ -631,6 +696,48 @@ mod tests {
         let (source, names) = defined_names(root, "development").unwrap();
         assert_eq!(source, Source::Files);
         assert_eq!(names, ["A", "B"]);
+    }
+
+    #[test]
+    fn values_are_what_the_loader_of_the_app_reads() {
+        let text = "ENVSIFT_A=db\nENVSIFT_B=abc#def\nENVSIFT_C=pg://${ENVSIFT_A}/x\n";
+        let npm = |package: &str| format!(r#"{{ "dependencies": {{ "{package}": "1.0.0" }} }}"#);
+        let go = "module x\n\nrequire github.com/joho/godotenv v1.5.1\n".to_owned();
+        let cases = [
+            ("package.json", npm("next"), "abc", "pg://db/x"),
+            ("package.json", npm("vite"), "abc", "pg://db/x"),
+            ("package.json", npm("dotenv"), "abc", "pg://${ENVSIFT_A}/x"),
+            ("requirements.txt", "python-dotenv\n".into(), "abc#def", "pg://db/x"),
+            ("go.mod", go, "abc#def", "pg://db/x"),
+            ("compose.yaml", "services: {}\n".into(), "abc#def", "pg://db/x"),
+            ("README.md", String::new(), "abc", "pg://${ENVSIFT_A}/x"),
+        ];
+        for (manifest, content, password, url) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(".env"), text).unwrap();
+            fs::write(dir.path().join(manifest), &content).unwrap();
+            let loaded = from_files(dir.path(), "development").unwrap();
+            let values: Vec<&str> = loaded.variables.iter().map(|it| it.value.as_str()).collect();
+            assert_eq!(values, ["db", password, url], "{manifest} {content}");
+            // Only where nobody knows the loader.
+            let unclear = loaded.unclear();
+            assert_eq!(unclear.is_some(), manifest == "README.md", "{manifest}");
+            assert!(unclear.is_none_or(|text| text.contains("value of ENVSIFT_B,")));
+        }
+    }
+
+    #[test]
+    fn hides_values_that_are_put_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = r#"{ "dependencies": { "next": "16.0.0" } }"#;
+        fs::write(dir.path().join("package.json"), next).unwrap();
+        fs::write(dir.path().join(".env"), "A=x1\nTOKEN=${A}-y2\nB=1\n").unwrap();
+        let found = filled_in(&Workspace::discover(dir.path()).unwrap());
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(found, [("TOKEN", "x1-y2")]);
     }
 
     #[test]

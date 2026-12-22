@@ -496,12 +496,14 @@ impl Variables {
     }
 
     fn add_values(&mut self, workspace: &Workspace, position: usize, app: &App) {
+        let values = workspace.values_of(app, None, &process_env);
         for found in workspace.variables_of(app, None) {
             let entry = found.entry;
+            let value = values.get(&entry.key).unwrap_or(&entry.value);
             let overridden = found.overridden.iter();
             let in_app = self.get(&entry.key).apps.entry(position).or_default();
             in_app.value = Some(Value {
-                shape: shape(&entry.key, &entry.value),
+                shape: shape(&entry.key, value),
                 place: place(
                     found.file.link_to.as_ref().unwrap_or(&found.file.path),
                     entry.line,

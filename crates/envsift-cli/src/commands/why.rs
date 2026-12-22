@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use envsift_core::automatic;
 use envsift_core::envfiles::EnvFile;
-use envsift_core::expand::Syntax;
 use envsift_core::findings::{is_public_secret, is_secret_like};
 use envsift_core::inventory::{Inventory, Mention, Place};
+use envsift_core::loader::Loader;
 use envsift_core::parser::{Entry, is_env_name};
 use envsift_core::rules::{known_var, rules};
 use envsift_core::scanner::{Scope, UsageContext};
@@ -594,7 +594,7 @@ fn answer(
             status,
             reason: Some(file.reason.clone()),
             line: entry.map(|entry| entry.line),
-            shape: entry.map(|entry| shape(name, &entry.value)),
+            shape: entry.map(|entry| shape(name, read(app, &file.path, entry))),
         });
     }
     files.extend(files_not_loaded(inventory, app, &loaded, name));
@@ -611,9 +611,8 @@ fn answer(
     let shape = if is_shell {
         shell_value.as_ref().map(|value| value.shape.clone())
     } else if winner.is_some() {
-        let mut values = workspace.values_of(app, mode, shell).into_iter();
-        let value = values.find(|(key, _)| key == name);
-        value.map(|(_, value)| shape(name, &value))
+        let values = workspace.values_of(app, mode, shell);
+        values.get(name).map(|value| shape(name, value))
     } else {
         None
     };
@@ -674,6 +673,12 @@ fn ignores_prefixes(inventory: &Inventory, app: &App) -> bool {
     })
 }
 
+/// The value of `entry` as `app` would read it, before anything is filled in.
+fn read<'a>(app: &App, path: &str, entry: &'a Entry) -> &'a str {
+    let loader = app.loader(path);
+    loader.map_or(entry.value.as_str(), |loader| loader.read(entry))
+}
+
 /// Env files with the variable that the app does not load in this mode.
 fn files_not_loaded(
     inventory: &Inventory,
@@ -715,7 +720,7 @@ fn files_not_loaded(
             status,
             reason: None,
             line: Some(entry.line),
-            shape: Some(shape(name, &entry.value)),
+            shape: Some(shape(name, read(app, &file.path, entry))),
         });
     }
     // Files of this app in another mode say more than files of other apps.
@@ -804,7 +809,8 @@ impl Subject<'_> {
             return;
         };
         let path = file.real_path();
-        if entry.value.is_empty() {
+        let loader = self.app.loader(&file.path);
+        if read(self.app, &file.path, entry).is_empty() {
             let mut lines = answer.files.iter();
             let hidden = lines.find(|line| {
                 let kind = line.shape.as_ref().map(|shape| shape.kind);
@@ -832,37 +838,40 @@ impl Subject<'_> {
                 entry.line
             )));
         }
-        let mut issues = document.issues.iter();
-        if issues.any(|it| it.line == entry.line && it.message.contains("stops at #")) {
-            hints.push(Hint::warning(format!(
-                "The value on line {} of `{path}` stops at the first `#`. Put it in quotes to \
-                 keep the rest.",
-                entry.line
-            )));
+        if let Some(hint) = reading_hint(loader, path, entry) {
+            hints.push(hint);
         }
-        self.expansion_hints(path, entry, hints);
+        self.expansion_hints(loader, path, entry, hints);
     }
 
     /// `$VAR` in the value.
-    fn expansion_hints(&self, path: &str, entry: &Entry, hints: &mut Vec<Hint>) {
-        let names = references(&entry.value);
-        let framework = self.app.framework;
-        let syntax = framework.and_then(|framework| framework.expand);
-        let is_literal = syntax == Some(Syntax::Compose) && entry.quote == Some('\'');
-        if names.is_empty() || is_literal {
+    fn expansion_hints(
+        &self,
+        loader: Option<Loader>,
+        path: &str,
+        entry: &Entry,
+        hints: &mut Vec<Hint>,
+    ) {
+        if !entry.readings().any(|value| value.contains('$')) {
             return;
         }
+        let loader = loader.unwrap_or(Loader::Dotenv);
+        let used = loader.references(entry);
+        let framework = self.app.framework;
         let variables = self.inventory.workspace.variables_of(self.app, None);
         let has_value = |name: &str| {
             (self.shell)(name).is_some() || variables.iter().any(|it| it.entry.key == name)
         };
         // The text after a `$` can be a piece of a password, so only names that are variables of
         // the app are shown.
-        let known = names.iter().map(|(name, _)| *name);
-        let known: Vec<&str> = known.filter(|name| has_value(name)).collect();
+        let known = used.iter().map(|it| it.name.as_str());
+        let known: BTreeSet<&str> = known.filter(|name| has_value(name)).collect();
         let tool = framework.map_or("the app", |framework| framework.name.as_str());
-        if syntax.is_none() {
-            if let Some(name) = known.first() {
+        if used.is_empty() {
+            // Whoever writes single quotes for a loader that fills in the rest wants the `$`.
+            let is_meant = entry.quote == Some('\'') && loader != Loader::Dotenv;
+            let mut names = references(&entry.value).into_iter();
+            if let Some(name) = names.find(|name| !is_meant && has_value(name)) {
                 hints.push(Hint::warning(format!(
                     "The value has `${name}` in it, but {tool} does not fill that in: the app \
                      gets the text as it is."
@@ -871,15 +880,23 @@ impl Subject<'_> {
             return;
         }
         if !known.is_empty() {
-            let known = known.join(", ");
+            let known = known.into_iter().collect::<Vec<_>>().join(", ");
             let text = format!("{tool} fills in {known} from the other variables.");
             hints.push(Hint::note(text));
         }
-        let is_dropped = |(name, has_default): &(&str, bool)| !has_default && !has_value(name);
-        if names.iter().any(is_dropped) {
+        if used.iter().any(|it| it.drops && !has_value(&it.name)) {
+            let fix = match loader {
+                Loader::PythonDotenv => "python-dotenv has no sign that keeps it.",
+                Loader::Compose
+                | Loader::RubyDotenv
+                | Loader::Godotenv
+                | Loader::Phpdotenv
+                | Loader::Symfony => "Single quotes keep it.",
+                _ => "Write `\\$` for a plain dollar sign.",
+            };
             hints.push(Hint::warning(format!(
                 "Line {} of `{path}` has a `$` with a name behind it that is not set, so {tool} \
-                 drops that part. Write `\\$` for a plain dollar sign.",
+                 drops that part. {fix}",
                 entry.line
             )));
         }
@@ -940,21 +957,42 @@ impl Subject<'_> {
     }
 }
 
-/// Names behind a `$` in a value, and whether they come with a default: `${PORT:-3000}`.
-fn references(value: &str) -> Vec<(&str, bool)> {
+/// A hint when the loader reads something else than the line seems to say.
+fn reading_hint(loader: Option<Loader>, path: &str, entry: &Entry) -> Option<Hint> {
+    let other = entry.other_reading.as_ref()?;
+    let line = entry.line;
+    let is_cut = entry.quote.is_none() && other.starts_with(entry.value.as_str());
+    match loader {
+        Some(loader) if is_cut && loader.stops_at_every_hash() => Some(Hint::warning(format!(
+            "The value on line {line} of `{path}` stops at the first `#`. Put it in quotes to \
+             keep the rest."
+        ))),
+        None => Some(Hint::warning(format!(
+            "Tools do not agree on the value on line {line} of `{path}`{}, and nothing here says \
+             which one reads it. Put it in single quotes.",
+            if is_cut {
+                ": some stop at the first `#`"
+            } else {
+                ""
+            }
+        ))),
+        Some(_) => None,
+    }
+}
+
+/// Names behind a `$` in a value.
+fn references(value: &str) -> Vec<&str> {
     let mut found = Vec::new();
     for (at, _) in value.match_indices('$') {
         if value[..at].ends_with(['\\', '$']) {
             continue;
         }
         let rest = &value[at + 1..];
-        let braced = rest.strip_prefix('{');
-        let rest = braced.unwrap_or(rest);
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
         let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
-        let (name, rest) = rest.split_at(end.unwrap_or(rest.len()));
+        let name = &rest[..end.unwrap_or(rest.len())];
         if is_env_name(name) {
-            let has_default = braced.is_some() && rest.starts_with([':', '-', '+', '?']);
-            found.push((name, has_default));
+            found.push(name);
         }
     }
     found
@@ -1432,8 +1470,7 @@ mod tests {
     fn finds_names_behind_a_dollar_sign() {
         assert_eq!(references("plain text, 5$").len(), 0);
         let url = "http://$HOST:${PORT:-3000}/${PATH_PREFIX}";
-        let expected = [("HOST", false), ("PORT", true), ("PATH_PREFIX", false)];
-        assert_eq!(references(url), expected);
+        assert_eq!(references(url), ["HOST", "PORT", "PATH_PREFIX"]);
         // Escaped, and not a name.
         assert_eq!(references(r"pa\$WORD $$ESCAPED $1").len(), 0);
     }

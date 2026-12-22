@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{EnvFile, environment_of, main_example};
+use envsift_core::loader::Loader;
 use envsift_core::parser::{Document, parse};
 use envsift_core::suggest::suggestions;
 use envsift_core::workspace::{App, AppEnvFile, LoadReason, Workspace};
@@ -81,6 +82,8 @@ pub struct Job {
     pub services: Vec<PathBuf>,
     /// Whether the example is for other apps too, so that only what the code reads counts.
     pub only_read: bool,
+    /// What reads the file. dotenv when nothing says so.
+    pub loader: Loader,
 }
 
 /// What to set up.
@@ -241,6 +244,7 @@ fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, Cl
         skipped: Vec::new(),
         services: vec![ctx.root.clone()],
         only_read: false,
+        loader: Loader::Dotenv,
     })
 }
 
@@ -530,6 +534,7 @@ impl<'a> Repository<'a> {
             let name = if home == folder && !is_dev { own } else { ENV };
             (join(folder, name), Vec::new())
         });
+        let loader = apps.iter().find_map(|app| app.loader(&file));
         let only_read = file.rsplit_once('/').map_or("", |(folder, _)| folder) != home;
         let link = self.workspace.env_file(&file);
         let link = link.and_then(|file| file.link_to.clone());
@@ -590,6 +595,7 @@ impl<'a> Repository<'a> {
             code: code.into_iter().map(|folder| self.path(folder)).collect(),
             skipped,
             services,
+            loader: loader.unwrap_or(Loader::Dotenv),
         })
     }
 

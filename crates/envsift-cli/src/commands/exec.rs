@@ -65,6 +65,9 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
         ctx.output
             .warn(&format!("no values found for the {env} environment"));
     }
+    if let Some(unclear) = release.values.unclear() {
+        ctx.output.warn(&unclear);
+    }
     ctx.output.detail(&format!(
         "Running {program} with {} variables from {env} ({})",
         release.values.variables.len(),
