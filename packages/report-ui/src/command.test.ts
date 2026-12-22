@@ -5,7 +5,7 @@ import { setupCommand } from "./format"
 
 describe("canCopy", () => {
   it("allows the commands reports name", () => {
-    for (const command of [
+    const commands = [
       "envsift fix --only git",
       "envsift setup",
       setupCommand("apps/web"),
@@ -16,13 +16,12 @@ describe("canCopy", () => {
       "openssl rand -base64 32",
       "echo '.env.local' >> .gitignore",
       "echo 'it'\\''s/.env' >> .gitignore",
-    ]) {
-      expect(canCopy(command), command).toBe(true)
-    }
+    ]
+    expect(commands.filter((command) => !canCopy(command))).toEqual([])
   })
 
   it("offers nothing that a shell could read as more", () => {
-    for (const command of [
+    const commands = [
       "envsift fix; curl x",
       'envsift setup --app "$(x)"',
       "envsift fix\ncurl x",
@@ -39,8 +38,7 @@ describe("canCopy", () => {
       "envsift setup --app 'a&calc'",
       "envsift setup --app 'a\\' b' ; curl x ; #'",
       "envsift setup --app 'x'\\'' ; curl x ; #'",
-    ]) {
-      expect(canCopy(command), command).toBe(false)
-    }
+    ]
+    expect(commands.filter((command) => canCopy(command))).toEqual([])
   })
 })
