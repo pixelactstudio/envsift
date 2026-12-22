@@ -99,6 +99,10 @@ const EXAMPLES: &[(&str, &[Example])] = &[
         &[
             ("envsift send --to octocat", "a link to your .env"),
             (
+                "envsift send --to octocat --only 'STRIPE_*' --expires 7d",
+                "a few variables, for a week",
+            ),
+            (
                 "envsift send .env.staging --to octocat --out staging.age",
                 "a file instead of a link",
             ),
@@ -106,10 +110,16 @@ const EXAMPLES: &[(&str, &[Example])] = &[
     ),
     (
         "open",
-        &[(
-            "envsift open staging.age --merge .env",
-            "preview, then merge into .env",
-        )],
+        &[
+            (
+                "envsift open staging.age --merge",
+                "preview, then merge into .env",
+            ),
+            (
+                "envsift open staging.age --app web",
+                "the same for an app of a monorepo",
+            ),
+        ],
     ),
     (
         "key",
