@@ -24,6 +24,17 @@ export const Route = createFileRoute("/cli")({
   component: CliPage,
 })
 
+const APP_KEYS = [
+  { key: "1 2 3", does: "Home, Variables, Agents" },
+  { key: "↵", does: "open or fix what is selected" },
+  { key: "/", does: "search the names" },
+  { key: ":", does: "find a command, an app or a variable" },
+  { key: "r", does: "show a value for eight seconds" },
+  { key: "y t n", does: "answer an agent: once, for 15 minutes, no" },
+  { key: "?", does: "every key" },
+  { key: "q", does: "quit" },
+]
+
 function CommandCard({ command }: { command: CliCommand }) {
   return (
     <article
@@ -68,6 +79,9 @@ function CliPage() {
         <a href="#install" className="underline">
           Install
         </a>
+        <a href="#app" className="underline">
+          Terminal app
+        </a>
         <a href="#global-flags" className="underline">
           Flags and exit codes
         </a>
@@ -86,6 +100,24 @@ function CliPage() {
               <InstallRow key={method.id} method={method} />
             ))}
           </ul>
+        </section>
+
+        <section id="app" className="scroll-mt-20">
+          <h2 className="text-xl font-semibold">Terminal app</h2>
+          <p className="mt-3 text-sm/relaxed text-muted-foreground">
+            Run <code className="text-foreground">envsift</code> with no command,
+            or <code className="text-foreground">envsift ui</code>, in your
+            project. It shows what needs attention, every variable and what AI
+            agents run. Only a person can open it.
+          </p>
+          <dl className="mt-3 grid gap-2 text-sm/relaxed sm:grid-cols-2">
+            {APP_KEYS.map((item) => (
+              <div key={item.key} className="flex gap-3">
+                <dt className="w-14 shrink-0 font-mono">{item.key}</dt>
+                <dd className="text-muted-foreground">{item.does}</dd>
+              </div>
+            ))}
+          </dl>
         </section>
 
         <section id="telemetry" className="scroll-mt-20">
