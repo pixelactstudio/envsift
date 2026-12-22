@@ -79,6 +79,11 @@ impl AppFiles {
             }
             None => folder_here(&repository),
         };
+        Ok(Self::in_folder(&repository, &folder))
+    }
+
+    /// The files of the app in `folder`, relative to the root of the repository.
+    pub(super) fn in_folder(repository: &Repository<'_>, folder: &str) -> Self {
         let workspace = &repository.workspace;
         let app = workspace.apps.iter().find(|app| app.dir == folder);
         let paths: Vec<String> = match app {
@@ -90,7 +95,7 @@ impl AppFiles {
                 });
                 real.collect()
             }
-            None => vec![join(&folder, ENV)],
+            None => vec![join(folder, ENV)],
         };
         let files: Vec<&EnvFile> = paths
             .iter()
@@ -106,7 +111,7 @@ impl AppFiles {
                     let known = stronger.find(|file| !is_public(file));
                     known
                         .map(|file| file.path.clone())
-                        .or_else(|| new_file_over(&repository, app?, &file.path))
+                        .or_else(|| new_file_over(repository, app?, &file.path))
                 });
                 let place = match other {
                     None => Place::private(path.clone()),
@@ -126,12 +131,17 @@ impl AppFiles {
                 }
             })
             .collect();
-        Ok(Self {
+        Self {
             root: workspace.root.clone(),
-            new: place_of_new(&repository, &folder, &loaded),
+            new: place_of_new(repository, folder, &loaded),
             loaded,
             is_named: false,
-        })
+        }
+    }
+
+    /// The file for a variable that no file has.
+    pub(super) fn new_file(&self) -> &Path {
+        &self.new.file
     }
 
     /// Only this file, because a person named it.
@@ -216,10 +226,9 @@ fn place_of_new(repository: &Repository<'_>, folder: &str, loaded: &[Loaded]) ->
     if let Some(known) = weakest.find(|it| it.place.file == it.file && !it.place.is_public) {
         return known.place.clone();
     }
-    let file = match repository.app(folder) {
-        Ok(job) => job.template.target,
-        // Without an example file.
-        Err(_) => repository.path(&join(folder, ENV)),
+    let file = match repository.with_example(folder) {
+        Ok(Some(job)) => job.template.target,
+        _ => repository.path(&join(folder, ENV)),
     };
     let known = loaded.iter().find(|loaded| loaded.file == file);
     known.map_or_else(|| Place::private(file.clone()), |known| known.place.clone())

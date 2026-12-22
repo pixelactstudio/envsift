@@ -10,6 +10,7 @@ use inquire::ui::RenderConfig;
 use inquire::validator::Validation;
 use inquire::{CustomUserError, InquireError, MultiSelect, Password, PasswordDisplayMode, Select};
 use regex::Regex;
+use regex_syntax::hir::literal::Extractor;
 use zeroize::Zeroizing;
 
 use super::plan::{Entry, Plan, State, description_for, docs_for};
@@ -192,6 +193,9 @@ impl Terminal {
             }
             _ => {}
         }
+        if entry.is_stand_in {
+            rows.row("Stand-in", "the value from the example is no real key");
+        }
         if let Some(docs) = docs_for(&entry.item) {
             rows.row("Get it", link(docs, docs));
         }
@@ -251,11 +255,41 @@ fn doubt(name: &str, value: &str) -> Option<String> {
     if let Some(format) = format.filter(|format| !fits(format)) {
         return Some(match rules().provider_rule(name, value) {
             Some(rule) => format!("this looks like a {}", rule.label),
-            None => format!("{name} usually looks like {format}"),
+            None => usual(name, format),
         });
     }
     let is_live = !live_keys(std::iter::once((name, value))).is_empty();
     is_live.then(|| "this key works on live data, a test key is safer".to_owned())
+}
+
+/// What the values of a well known variable look like, from the pattern that they match: `NAME
+/// usually starts with sk_live_ or sk_test_`.
+fn usual(name: &str, format: &str) -> String {
+    let texts = regex_syntax::parse(format).ok().and_then(|pattern| {
+        // A class with more characters than this is no list of texts.
+        let found = Extractor::new().limit_class(3).extract(&pattern);
+        let texts = found.literals()?.iter();
+        let texts = texts.map(|text| String::from_utf8_lossy(text.as_bytes()).into_owned());
+        let texts: Vec<String> = texts.collect();
+        let is_whole = found.is_exact() && format.ends_with('$');
+        let has_all = texts.iter().all(|text| !text.is_empty());
+        has_all.then_some((is_whole, texts))
+    });
+    let Some((is_whole, texts)) = texts else {
+        return format!("this does not look like the usual {name}");
+    };
+    let verb = if is_whole {
+        "is"
+    } else if format.starts_with('^') {
+        "starts with"
+    } else {
+        "contains"
+    };
+    let texts = match texts.split_last() {
+        Some((last, more)) if !more.is_empty() => format!("{} or {last}", more.join(", ")),
+        _ => texts.concat(),
+    };
+    format!("{name} usually {verb} {texts}")
 }
 
 /// The value in what was typed or pasted: without spaces around it, without `NAME=` in front of
@@ -330,6 +364,35 @@ mod tests {
         assert!(doubt("ANTHROPIC_API_KEY", "abc").contains("sk-ant-"));
         assert!(doubt("DATABASE_URL", "localhost").contains("DATABASE_URL"));
         assert_eq!(doubt("MY_OWN_VARIABLE", "anything"), "");
+    }
+
+    #[test]
+    fn describes_a_format_in_words() {
+        let cases = [
+            ("^re_", "A usually starts with re_"),
+            (
+                "^(sk|rk)_(live|test)_[0-9A-Za-z]+$",
+                "A usually starts with sk_live_, sk_test_, rk_live_ or rk_test_",
+            ),
+            (
+                "^https?://\\S+$",
+                "A usually starts with https:// or http://",
+            ),
+            ("^(true|false)$", "A usually is true or false"),
+            ("BEGIN PRIVATE KEY", "A usually contains BEGIN PRIVATE KEY"),
+            ("^[0-9a-f]{32}$", "this does not look like the usual A"),
+        ];
+        for (format, expected) in cases {
+            assert_eq!(usual("A", format), expected);
+        }
+        // Nobody has to read a pattern.
+        for known in envsift_core::rules::known_vars() {
+            if let Some(format) = &known.format {
+                let text = usual("", format);
+                assert!(!text.contains(['\\', '[', '^', '*']), "{text}");
+                assert!(text.len() < 120, "{text}");
+            }
+        }
     }
 
     #[test]

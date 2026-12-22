@@ -929,6 +929,12 @@ Fills in `.env` from `.env.example` (and `.env.schema`), and asks only for what 
 2. It asks for the values the app needs to start, with a link to get each one.
 3. It offers the other blank variables by group. Skip them if you like.
 
+**Without an example file** it starts from the variables that the code reads. At the end it offers
+to write `.env.example` with their names and no values, so that the next person gets them from
+there. An example file that is not complete works the same way: `setup` also asks for a name that
+only the code has when the app stops without it, or when there are only a few of them, and offers to
+add it to the example file. `envsift fix --only example` adds all of them.
+
 Every answer is saved right away. Press Ctrl-C at any time and run `envsift setup` again to go on.
 While it asks: Enter takes the suggestion or skips, Esc skips, `<` goes back, and `gen` makes a
 random secret, as long as the comment above the variable asks for (`must be 32 characters`).
@@ -937,6 +943,10 @@ A value is checked when you enter it. One that does not have the declared type i
 well known variable gets something that does not look like its usual value, such as a publishable
 key for `STRIPE_SECRET_KEY`, or a key that works on live data, `setup` says so; Enter again uses the
 value anyway. At the end it offers to check that the local databases and services answer.
+
+**Stand-ins** are example values that are no real keys, such as `RESEND_API_KEY=resend-api-key`. The
+app starts with them, so they are written like other values, and `setup` lists them: replace them
+when you use what they are for. The next `envsift setup` asks for them; Enter keeps them.
 
 Existing lines are never changed unless you name the variable with `--only`. If a variable gets a
 value in the file while `setup` asks for it, that value stays and the question comes again. The file
@@ -948,7 +958,7 @@ stops, unless `--out` names the file. Passwords and other secrets are never prin
 **In a repository with several apps**, `envsift setup` fills in the example file of the folder you
 are in. At the root of a repository where each app has its own, it asks which ones to set up.
 `--app web` picks one from anywhere, by name or folder, and `--all` takes every folder with an
-example file, except tests and examples.
+example file, except tests and examples, or every app when there is no example file at all.
 
 - The file to write is the one the app really loads: its own `.env`, or the one at the root when the
   app reads that with `dotenv`, `--env-file`, a script or Nx. Apps that share a file are set up
@@ -962,9 +972,8 @@ example file, except tests and examples.
 **What the app needs** is decided by, in order: a decorator (`@required`, `@optional`); the code (a
 check at the top of a file that stops the app, zod, valibot, envalid, yup, Joi and pydantic
 schemas, `ENV.fetch`, `${NAME:?}` in a Compose file, or a default next to every read, which makes a
-variable optional); and the words in the example file ("optional",
-a heading such as "REQUIRED"). If nothing says so and only a few variables are blank, it asks for
-all of them.
+variable optional); and the words in the example file ("optional", a heading such as "REQUIRED"). If
+nothing says so and only a few variables are blank, it asks for all of them.
 
 **Where values come from**, in order: `--from` files, team mode, `@from compose:<service>`,
 `@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
@@ -1015,9 +1024,11 @@ Exit codes: 0; 1 when a value the app needs is still missing or `--check` finds 
 not answer; 2 for bad input; 3 for errors.
 
 `--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, missing: [{ name,
-reason, section, docs }], skipped, gitignoreUpdated, checks }`. `source` is `file:<path>`, `team`,
-`compose:<service>`, `generated`, `default` or `input`. With `--all` or several `--app`, there is one
-such object per env file in `{ files: [...] }`.
+reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks }`. `source` is
+`file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`. `example` is `null`
+without an example file, `standIns` are values that are no real keys, and `unlisted` are names that
+the code needs and no example file has. With `--all` or several `--app`, there is one such object
+per env file in `{ files: [...] }`.
 
 ```sh
 envsift setup --app web

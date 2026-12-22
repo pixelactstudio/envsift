@@ -3,19 +3,23 @@
 //! The example file and the code say which variables the app needs. Values that are known (the
 //! example's defaults, team mode, compose services, random secrets) are written after one
 //! question, a person is only asked for what is left, and every answer is saved right away. The
-//! rest is optional and offered by group. Values are never printed.
+//! rest is optional and offered by group. Values are never printed. Names that only the code has
+//! can go into the example file at the end, so that the next person gets them from there.
 //!
-//! [`apps`] picks the files, [`plan`] decides about the values, [`session`] asks and saves,
-//! [`ask`] is the terminal, [`print`] the output and [`probe`] the `--check` flag. [`files`] says
-//! where `envsift open` puts the values for an app.
+//! [`apps`] picks the files, [`code`] knows what the app reads, [`plan`] decides about the values,
+//! [`stand_in`] about those that are no real keys, [`session`] asks and saves, [`ask`] is the
+//! terminal, [`print`] the output and [`probe`] the `--check` flag. [`files`] says where `envsift
+//! open` puts the values for an app.
 
 mod apps;
 mod ask;
+mod code;
 mod files;
 mod plan;
 mod print;
 mod probe;
 mod session;
+mod stand_in;
 mod template;
 
 use std::path::{Path, PathBuf};
@@ -26,11 +30,13 @@ use serde_json::json;
 use self::apps::{Job, Picked};
 use self::ask::Terminal;
 pub use self::files::{AppFiles, Place};
-use self::plan::State;
+use self::plan::{Plan, State};
 pub(crate) use self::plan::random_value;
 use self::print::SetupReport;
 use self::session::Session;
 pub use self::template::{EXAMPLE_FILE, example_file, read_schema};
+use super::fix::{self, Filter, FixKind};
+use super::project::{AppArg, Project};
 use super::{CommandResult, Context};
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{check_link, is_inside, relative};
@@ -40,7 +46,8 @@ use crate::ui::{Page, Spinner, dim, prompt, strong};
 /// Arguments for `envsift setup`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct SetupArgs {
-    /// Example file to fill in, such as `.env.dev.example` (default: `.env.example`).
+    /// Example file to fill in, such as `.env.dev.example` (default: `.env.example`, or without
+    /// one the variables that the code reads).
     #[arg(value_name = "EXAMPLE")]
     pub example: Option<PathBuf>,
 
@@ -144,6 +151,10 @@ fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bo
     for warning in &plan.warnings {
         ctx.output.warn(warning);
     }
+    if plan.is_from_code {
+        ctx.output
+            .note("There is no example file, so these are the variables that the code reads.");
+    }
 
     let mut session = Session::new(ctx, &plan);
     let has_blank = plan
@@ -194,5 +205,46 @@ fn set_up(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<(SetupReport, bo
         ctx.output.page(&report.page(&plan, &session));
         report.print_notes(ctx.output, &plan, &session);
     }
+    if !session.stopped {
+        offer_example(ctx, job, &plan, interactive)?;
+    }
     Ok((report, session.stopped))
+}
+
+/// Offers to put the names that only the code has into the example file, so that the next person
+/// gets them from there. Without a terminal it says which command does that.
+fn offer_example(ctx: &Context, job: &Job, plan: &Plan, interactive: bool) -> Result<(), CliError> {
+    let names = plan.undocumented();
+    let mut left = plan.unlisted.len();
+    if interactive && !names.is_empty() {
+        left -= names.len();
+        let app = AppArg {
+            app: job.only_app.clone(),
+        };
+        let project = Project::read(ctx, &app)?;
+        let filter = Filter {
+            names,
+            only: vec![FixKind::Example],
+        };
+        for fix in fix::plan(&project, &filter)? {
+            ctx.output.aside(&fix::page(&fix));
+            // Everything else is done, so stopping here is a no.
+            if !prompt::confirm(&format!("{}?", fix.title), true).unwrap_or(false) {
+                continue;
+            }
+            match fix::apply(&project.inventory.workspace.root, &fix) {
+                Ok(()) => ctx.output.note(&format!("Done: {}", fix.title)),
+                Err(error) => ctx.output.warn(&error.message()),
+            }
+        }
+    }
+    if let Some(command) = apps::fix_command(ctx, job).filter(|_| left > 0) {
+        let what = if plan.is_from_code {
+            "makes an example file with these names"
+        } else {
+            "adds the names to the example file that only the code has"
+        };
+        ctx.output.next_step(&command, what);
+    }
+    Ok(())
 }
