@@ -310,6 +310,81 @@ fn a_call_can_name_an_app() {
 }
 
 #[test]
+fn a_folder_behind_a_link_is_no_app() {
+    let project = Project::empty();
+    let token = secret("token", 32);
+    project.write("package.json", r#"{ "workspaces": ["apps/*"] }"#);
+    project.write("apps/web/package.json", r#"{ "name": "web" }"#);
+    project.write("../other/package.json", r#"{ "name": "other" }"#);
+    project.write("../other/.env", &format!("API_TOKEN={token}\n"));
+    let link = project.root.join("apps/other");
+    std::os::unix::fs::symlink("../../other", link).unwrap();
+    let calls = [
+        ("env_describe", json!({ "app": "other" })),
+        ("env_missing", json!({ "app": "apps/other" })),
+        ("run_with_env", json!({ "app": "other", "command": "pwd" })),
+        ("request_value", json!({ "app": "other", "name": "NEW_KEY" })),
+    ];
+    let (results, transcript) = project.mcp(&calls);
+    assert_hidden(&transcript, &[&token]);
+    for result in &results {
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(text(result).contains("there is no app"), "{result}");
+    }
+}
+
+/// Two apps with a development and a production file each.
+fn project_with_two_apps() -> Project {
+    let project = Project::empty();
+    project.write("package.json", r#"{ "workspaces": ["apps/*"] }"#);
+    for app in ["api", "web"] {
+        let name = format!(r#"{{ "name": "{app}" }}"#);
+        project.write(&format!("apps/{app}/package.json"), &name);
+        project.write(&format!("apps/{app}/.env"), "PORT=3000\n");
+        project.write(&format!("apps/{app}/.env.production"), "PORT=80\n");
+    }
+    project
+}
+
+/// Calls the tools that use the values of `env` for `app`. Returns whether the policy denies all
+/// of them. When it denies only some, this fails.
+fn is_denied(project: &Project, app: &str, env: &str) -> bool {
+    let calls = [
+        ("env_describe", json!({ "app": app, "env": env })),
+        ("env_missing", json!({ "app": app, "env": env })),
+        (
+            "run_with_env",
+            json!({ "app": app, "env": env, "command": "true" }),
+        ),
+    ];
+    let (results, _) = project.mcp(&calls);
+    let denied = |result: &Value| text(result).contains("the policy does not allow");
+    let count = results.iter().filter(|result| denied(result)).count();
+    assert!(count == 0 || count == calls.len(), "{results:?}");
+    count > 0
+}
+
+#[test]
+fn the_policy_of_an_app_counts_from_the_root() {
+    let project = project_with_two_apps();
+    let policy = "[environments.development]\nallow = \"deny\"\n";
+    project.write("apps/api/.envsift/agent.toml", policy);
+    assert!(is_denied(&project, "api", "development"));
+    assert!(!is_denied(&project, "web", "development"));
+}
+
+#[test]
+fn the_policy_of_the_root_counts_for_every_app() {
+    let project = project_with_two_apps();
+    let policy = "[environments.production]\nallow = \"deny\"\n";
+    project.write(".envsift/agent.toml", policy);
+    for app in ["api", "web"] {
+        assert!(is_denied(&project, app, "production"), "{app}");
+        assert!(!is_denied(&project, app, "development"), "{app}");
+    }
+}
+
+#[test]
 fn elicitation_approves_runs_and_collects_values() {
     let project = Project::empty();
     let live = secret("live", 40);

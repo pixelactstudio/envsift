@@ -556,6 +556,20 @@ fn only_a_person_outside_can_approve() {
 }
 
 #[test]
+fn the_policy_of_an_app_cannot_be_deleted_from_the_inside() {
+    let repository = Repository::new();
+    let policy = "[environments.development]\nallow = \"deny\"\n";
+    let file = "apps/web/.envsift/agent.toml";
+    repository.project.write(file, policy);
+    let shown = repository.locked(&format!(
+        "rm {file} && echo deleted; $envsift -C apps/web exec -- sh -c 'echo ran $WEB_TOKEN'"
+    ));
+    assert!(shown.contains("deleted"), "{shown}");
+    assert!(shown.contains("the policy does not allow"), "{shown}");
+    assert!(!shown.contains("\nran "), "{shown}");
+}
+
+#[test]
 fn a_lock_is_for_one_project() {
     let repository = Repository::new();
     let project = &repository.project;
