@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use envsift_core::envfiles::{self, EnvFile, environment_of};
 use envsift_core::frameworks::{self, Framework};
 use envsift_core::rules;
-use envsift_core::scrub::{Scrubber, is_secret_name};
+use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
 use envsift_core::workspace::Workspace;
 use envsift_crypto::identity::Identities;
 use envsift_crypto::team::{self, Team};
@@ -27,6 +27,9 @@ use crate::share::{failed, identities, team_env};
 
 /// Environment used when a command gets no `--env`.
 pub const DEFAULT_ENV: &str = team::DEFAULT_ENV;
+
+/// Stands for a secret in an env file that has no name.
+const UNNAMED: &str = "SECRET";
 
 /// Where the values of an environment come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -328,6 +331,10 @@ pub fn scrub_set(
                     pairs.push((entry.key.clone(), Zeroizing::new(value.to_owned())));
                 }
             }
+            for key in &file.document.key_texts {
+                let name = key.key.as_deref().unwrap_or(UNNAMED);
+                pairs.push((name.to_owned(), key.text.clone()));
+            }
             let text = std::fs::read(workspace.root.join(&file.path)).map(Zeroizing::new);
             if let Ok(text) = text {
                 pairs.extend(written_values(&String::from_utf8_lossy(&text)));
@@ -352,19 +359,23 @@ pub fn scrub_set(
 
 /// `name=value` on every line of an env file, without its grammar. Finds what the parser leaves
 /// out: old values in comments, names that are not valid, and lines after a quote that is never
-/// closed.
+/// closed. From a line without a name, such as a part of a JSON file, it takes the secrets.
 fn written_values(text: &str) -> team_env::Values {
     let mut found = Vec::new();
     for line in text.lines() {
         let line = line.trim_start_matches(['#', ' ', '\t']);
         let line = line.strip_prefix("export ").unwrap_or(line);
-        let Some((name, value)) = line.split_once('=') else {
+        let assignment = line
+            .split_once('=')
+            .map(|(name, value)| (name.trim(), value.trim()))
+            .filter(|(name, _)| !name.is_empty() && !name.contains(char::is_whitespace));
+        let Some((name, value)) = assignment else {
+            let secrets = line
+                .split_whitespace()
+                .filter(|word| is_sensitive("", word));
+            found.extend(secrets.map(|word| (UNNAMED.to_owned(), Zeroizing::new(word.to_owned()))));
             continue;
         };
-        let (name, value) = (name.trim(), value.trim());
-        if name.is_empty() || name.contains(char::is_whitespace) {
-            continue;
-        }
         let quoted = value
             .chars()
             .next()
@@ -564,6 +575,16 @@ mod tests {
                 ("C", "fourth"),
             ]
         );
+    }
+
+    #[test]
+    fn finds_secrets_on_lines_without_a_name() {
+        let token = "a1B2".repeat(6);
+        let text = format!("JSON={{\n  \"id\": \"{token}\",\n  \"type\": \"app\"\n}}\n# {token}");
+        let found = written_values(&text);
+        let secrets = found.iter().filter(|(name, _)| name == UNNAMED);
+        let secrets: Vec<&str> = secrets.map(|(_, value)| value.as_str()).collect();
+        assert_eq!(secrets, [format!("\"{token}\","), token]);
     }
 
     #[cfg(unix)]

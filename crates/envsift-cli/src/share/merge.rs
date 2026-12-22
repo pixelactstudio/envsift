@@ -229,6 +229,20 @@ mod tests {
     }
 
     #[test]
+    fn keeps_or_replaces_a_key_without_quotes_as_a_whole() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let existing = format!("A=1\nKEY={begin}\n  MIIE\n\ndGFpbA==\n{end} # May\nB=2\n");
+        let merged = apply(&existing, &incoming(&[("A", "2"), ("C", "3")])).unwrap();
+        assert_eq!(*merged, existing.replace("A=1", "A=2") + "C=3\n");
+
+        let new = format!("{begin}\nZm9v\n{end}");
+        let merged = apply(&existing, &incoming(&[("KEY", new.as_str())])).unwrap();
+        let expected = format!("A=1\nKEY=\"{begin}\\nZm9v\\n{end}\" # May\nB=2\n");
+        assert_eq!(*merged, expected);
+        assert_eq!(parse(&merged).get("KEY").unwrap().value.as_str(), new);
+    }
+
+    #[test]
     fn refuses_values_the_file_cannot_hold() {
         let error = apply("A=1\n", &incoming(&[("B", "'\"`\n#")])).unwrap_err();
         assert!(error.to_string().contains('B'));

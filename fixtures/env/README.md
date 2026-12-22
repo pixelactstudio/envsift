@@ -18,6 +18,11 @@ Each `*.json` file is one `.env` parser case shared by the TypeScript engine
 
 The values are what dotenv 16 reads.
 
+`key-blocks/` has the same kind of cases for private keys and certificates that
+nobody put in quotes. There the engines read less than dotenv on purpose: dotenv
+takes the last line of a key, `dGFpbA==`, for a variable. No line of a key is a
+name, and the variable that holds the key has an error on its first line.
+
 
 - `entries` lists every assignment in file order, duplicates included. `line` is
   the 1-based line where the assignment starts.

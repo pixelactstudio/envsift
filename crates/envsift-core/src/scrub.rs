@@ -31,6 +31,7 @@ use aho_corasick::{AhoCorasick, MatchKind};
 use memchr::memchr3;
 
 pub use forms::encoded_forms;
+pub(crate) use forms::is_generated;
 use forms::{embedded_forms, fragments};
 pub use select::{is_secret_name, is_sensitive, secrets_in};
 
@@ -617,6 +618,38 @@ mod tests {
         );
         let json = serde_json::to_string(pem).unwrap();
         assert_eq!(scrubber.scrub_str(&json), "\"[PEM]\\n\"");
+    }
+
+    #[test]
+    fn replaces_keys_without_quotes_in_any_chunks() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let lines = ["a1B2".repeat(16), "c3D4".repeat(16), "dGFpbA==".to_owned()];
+        let key = format!("{begin}\n{}\n{end}", lines.join("\n"));
+        let text = format!("A=1\nTLS_KEY={key}\nB=2\n");
+        let document = crate::parser::parse(&text);
+        let keys = document.key_texts.iter();
+        let scrubber = Scrubber::for_variables(keys.map(|it| ("TLS_KEY", it.text.as_str())));
+        let scrubber = scrubber.unwrap();
+        let hidden = "A=1\nTLS_KEY=[TLS_KEY]\nB=2\n";
+        assert_eq!(scrubber.scrub_str(&text), hidden);
+        for size in 1..80 {
+            let output = scrub_chunked(&scrubber, text.as_bytes(), &[size]);
+            assert_eq!(String::from_utf8(output).unwrap(), hidden, "{size}");
+        }
+
+        // Numbers in front, a pause after every line, and only some of the lines.
+        let mut stream = scrubber.stream();
+        let mut output = Vec::new();
+        for (index, line) in text.lines().enumerate().skip(2) {
+            stream.push(format!("{index}\t{line}\n").as_bytes(), &mut output);
+            stream.pause(&mut output);
+        }
+        stream.finish(&mut output);
+        let output = String::from_utf8(output).unwrap();
+        let expected = format!(
+            "2\t[TLS_KEY]\n3\t[TLS_KEY]\n4\t[TLS_KEY]\n5\t{end}\n6\tB=2\n"
+        );
+        assert_eq!(output, expected);
     }
 
     #[test]

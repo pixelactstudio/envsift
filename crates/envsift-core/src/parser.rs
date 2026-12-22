@@ -6,13 +6,17 @@
 //! rules, and both must pass the shared cases in `fixtures/env`. Where Node's `util.parseEnv`
 //! reads something else, the case says so and a system test checks it against Node.
 //!
-//! Two rules surprise people, so they are on purpose and reported as issues or documented:
+//! Three rules surprise people, so they are on purpose and reported as issues or documented:
 //!
 //! - An unquoted value ends at the first `#`, also without a space before it (`A=abc#def` is
 //!   `abc`). Docker Compose and shells keep `abc#def`; see [`Entry::other_reading`].
 //! - Double quotes only turn `\n` and `\r` into line breaks. `\"` keeps its backslash.
+//! - The lines of a key without quotes are never names. Dotenv reads the last one, `dGFpbA==`, as
+//!   a variable, and everything that lists names would show it. See [`KeyText`].
 //!
 //! Values are zeroized when they are dropped and never show up in `Debug` output.
+
+pub(crate) mod key_block;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -21,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::text::{is_js_whitespace, js_trim, js_trim_end};
+use key_block::Block;
 
 pub use crate::text::is_env_name;
 
@@ -32,6 +37,7 @@ const NOT_PORTABLE: &str =
 const UNCLOSED_QUOTE: &str = "The quoted value is not closed.";
 const TEXT_AFTER_QUOTE: &str = "There is text after the closing quote.";
 const HASH_CUTS: &str = "The value stops at #; put it in quotes to keep the rest.";
+const UNQUOTED_KEY: &str = "Most tools read only the first line of a key without quotes.";
 const DUPLICATE_KEY: &str = "Duplicate key; the last value usually wins.";
 const EMPTY_VALUE: &str = "This variable has an empty value.";
 
@@ -44,7 +50,8 @@ pub struct Entry {
     pub value: Zeroizing<String>,
     /// 1-based line where the assignment starts.
     pub line: usize,
-    /// 1-based line where it ends. Differs from `line` for values over several lines.
+    /// 1-based line where it ends. Differs from `line` for values over several lines, and for a
+    /// key without quotes, although its `value` is only the first line.
     pub last_line: usize,
     /// Byte in the last line where the value ends, quotes included. Only a comment can follow.
     pub value_end: usize,
@@ -68,6 +75,31 @@ impl Entry {
 impl fmt::Debug for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Entry")
+            .field("key", &self.key)
+            .field("line", &self.line)
+            .field("last_line", &self.last_line)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A key or certificate that stands in the file without quotes, or a line that can only be a
+/// part of one. No tool reads all of it as a value, so [`Entry::readings`] does not have it. Code
+/// that hides secrets must hide it too.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyText {
+    /// The variable it was written for. `None` in a comment, or without a name in front.
+    pub key: Option<String>,
+    /// 1-based line where it starts.
+    pub line: usize,
+    /// 1-based line where it ends.
+    pub last_line: usize,
+    /// The lines as they are in the file, from the BEGIN marker on.
+    pub text: Zeroizing<String>,
+}
+
+impl fmt::Debug for KeyText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyText")
             .field("key", &self.key)
             .field("line", &self.line)
             .field("last_line", &self.last_line)
@@ -108,6 +140,8 @@ pub struct Document {
     pub issues: Vec<Issue>,
     /// Keys assigned more than once, in first-seen order.
     pub duplicate_keys: Vec<String>,
+    /// Keys and certificates without quotes, in file order.
+    pub key_texts: Vec<KeyText>,
 }
 
 impl Document {
@@ -148,6 +182,22 @@ impl Document {
             .collect()
     }
 
+    /// Whether a line is only the content of something: of a value that starts above it, or of a
+    /// key without a name. Such a line is neither a variable nor a comment.
+    pub fn is_content(&self, line: usize) -> bool {
+        let inside = |first: usize, last: usize| first <= line && line <= last;
+        let mut entries = self.entries.iter();
+        let mut keys = self.key_texts.iter().filter(|text| text.key.is_none());
+        entries.any(|entry| inside(entry.line + 1, entry.last_line))
+            || keys.any(|text| inside(text.line, text.last_line))
+    }
+
+    /// The key without quotes that was written for this assignment.
+    pub fn key_text(&self, entry: &Entry) -> Option<&KeyText> {
+        let mut texts = self.key_texts.iter();
+        texts.find(|text| text.key.is_some() && text.line == entry.line)
+    }
+
     /// Whether any issue is an error.
     pub fn has_errors(&self) -> bool {
         self.issues
@@ -169,6 +219,7 @@ pub fn parse(source: &str) -> Document {
     let mut issues = Vec::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut first_seen: Vec<String> = Vec::new();
+    let mut key_texts = Vec::new();
 
     let mut start = 0;
     let mut line = 1;
@@ -176,20 +227,36 @@ pub fn parse(source: &str) -> Document {
         let first_end = line_end(text, start);
         let raw_line = &text[start..first_end];
         let trimmed = js_trim(raw_line);
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            start = first_end + 1;
-            line += 1;
-            continue;
-        }
-        let Some(assignment) = assignment(raw_line) else {
-            issues.push(issue(Severity::Error, line, None, INVALID_LINE));
-            start = first_end + 1;
-            line += 1;
+        let is_text = !trimmed.is_empty() && !trimmed.starts_with('#');
+        let written = if is_text { assignment(raw_line) } else { None };
+        let is_assignment = written.is_some();
+        let variable =
+            written.filter(|it| !key_block::is_key_line(it.key, &raw_line[it.value_start..]));
+        let Some(assignment) = variable else {
+            if is_text {
+                issues.push(issue(Severity::Error, line, None, INVALID_LINE));
+            }
+            let key_line = is_assignment.then_some(Block {
+                start,
+                stop: first_end,
+                end: first_end,
+            });
+            let block = key_block::find(text, start, first_end).or(key_line);
+            let end = block.as_ref().map_or(first_end, |block| block.end);
+            let last_line = line + line_breaks(&text[start..end]);
+            key_texts.extend(block.map(|block| key_text(text, None, &block, line, last_line)));
+            start = end + 1;
+            line = last_line + 1;
             continue;
         };
         let key = assignment.key;
         let value = read_value(text, start + assignment.value_start, first_end);
-        let last_line = line + text[start..value.end].matches('\n').count();
+        let block = key_block::find(text, start, value.end);
+        let (stop, end) = match &block {
+            Some(block) => (block.stop, block.end),
+            None => (value.stop, value.end),
+        };
+        let last_line = line + line_breaks(&text[start..end]);
 
         let count = counts.entry(key.to_owned()).or_insert(0);
         *count += 1;
@@ -197,6 +264,8 @@ pub fn parse(source: &str) -> Document {
         if !duplicate {
             first_seen.push(key.to_owned());
         }
+        let error = value.error.or(block.as_ref().map(|_| UNQUOTED_KEY));
+        issues.extend(error.map(|error| issue(Severity::Error, line, Some(key), error)));
         let warnings = [
             (raw_line != trimmed, WHITESPACE),
             (assignment.colon, COLON),
@@ -205,22 +274,20 @@ pub fn parse(source: &str) -> Document {
             (duplicate, DUPLICATE_KEY),
             (value.text.is_empty(), EMPTY_VALUE),
         ];
-        if let Some(error) = value.error {
-            issues.push(issue(Severity::Error, line, Some(key), error));
-        }
         for (_, message) in warnings.into_iter().filter(|(applies, _)| *applies) {
             issues.push(issue(Severity::Warning, line, Some(key), message));
         }
+        key_texts.extend(block.map(|block| key_text(text, Some(key), &block, line, last_line)));
         entries.push(Entry {
             key: key.to_owned(),
             value: value.text,
             line,
             last_line,
-            value_end: value.stop - text[..value.end].rfind('\n').map_or(0, |at| at + 1),
+            value_end: stop - text[..end].rfind('\n').map_or(0, |at| at + 1),
             quote: value.quote,
             other_reading: value.other,
         });
-        start = value.end + 1;
+        start = end + 1;
         line = last_line + 1;
     }
 
@@ -233,6 +300,7 @@ pub fn parse(source: &str) -> Document {
         entries,
         issues,
         duplicate_keys,
+        key_texts,
     }
 }
 
@@ -251,6 +319,25 @@ pub fn raw_lines(source: &str) -> Vec<&str> {
     }
     lines.push(rest);
     lines
+}
+
+fn key_text(
+    text: &str,
+    key: Option<&str>,
+    block: &Block,
+    line: usize,
+    last_line: usize,
+) -> KeyText {
+    KeyText {
+        key: key.map(str::to_owned),
+        line,
+        last_line,
+        text: Zeroizing::new(text[block.start..block.stop].to_owned()),
+    }
+}
+
+fn line_breaks(text: &str) -> usize {
+    text.matches('\n').count()
 }
 
 fn issue(severity: Severity, line: usize, key: Option<&str>, message: &str) -> Issue {
@@ -505,6 +592,8 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     use proptest::prelude::*;
 
     use super::*;
@@ -539,9 +628,9 @@ mod tests {
         key: Option<String>,
     }
 
-    fn fixture_cases() -> BTreeMap<String, Case> {
-        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/env");
-        fs::read_dir(directory)
+    fn fixture_cases(folder: &str) -> BTreeMap<String, Case> {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        fs::read_dir(fixtures.join(folder))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
@@ -579,9 +668,11 @@ mod tests {
 
     #[test]
     fn passes_the_shared_fixtures() {
-        let cases = fixture_cases();
+        let cases = fixture_cases("env");
         assert!(cases.len() >= 20, "expected the shared parser cases");
-        for (file, case) in cases {
+        let keys = fixture_cases("env/key-blocks");
+        assert!(keys.len() >= 16, "expected the shared cases with keys");
+        for (file, case) in cases.into_iter().chain(keys) {
             let context = format!("{file}: {}", case.name);
             let document = parse(&case.input);
             let entries: Vec<ExpectedEntry> = document
@@ -698,6 +789,37 @@ mod tests {
         assert_eq!(lines.concat(), text);
     }
 
+    /// The BEGIN and the END line of a private key.
+    fn markers() -> [String; 2] {
+        ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"))
+    }
+
+    #[test]
+    fn a_key_without_quotes_belongs_to_its_variable() {
+        let [begin, end] = markers();
+        let key = format!("{begin}\nMIIE\n\n  # dGFpbA==\n{end}");
+        let text = format!("A=1\nexport KEY={key}  # rotate in May\nB=2\n{key}\n# OLD={key}\n");
+        let document = parse(&text.replace('\n', "\r\n"));
+        assert_eq!(document.keys(), ["A", "KEY", "B"]);
+        let entry = document.get("KEY").unwrap();
+        assert_eq!((entry.line, entry.last_line), (2, 6));
+        assert_eq!(*entry.value, begin);
+        let last = raw_lines(&text)[5];
+        assert_eq!(&last[entry.value_end..], "  # rotate in May\n");
+
+        let keys = document.key_texts.iter();
+        let keys: Vec<_> = keys
+            .map(|it| (it.key.as_deref(), it.line, it.last_line))
+            .collect();
+        assert_eq!(keys, [(Some("KEY"), 2, 6), (None, 8, 12), (None, 13, 17)]);
+        assert!(document.key_texts.iter().all(|it| *it.text == key));
+        assert_eq!(document.key_text(entry), document.key_texts.first());
+        assert!(document.key_text(&document.entries[0]).is_none());
+        let content: Vec<usize> = (1..=18).filter(|line| document.is_content(*line)).collect();
+        assert_eq!(content, [3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+        assert!(!format!("{document:?}").contains("MIIE"));
+    }
+
     #[test]
     fn finds_references() {
         assert_eq!(references("${A}-${B_2}"), vec!["A", "B_2"]);
@@ -734,6 +856,31 @@ mod tests {
             let lines = raw_lines(&input).len();
             for entry in &document.entries {
                 prop_assert!(entry.line <= entry.last_line && entry.last_line <= lines);
+            }
+        }
+
+        /// Whatever a key looks like and however somebody pasted it, no line of it is a name.
+        #[test]
+        fn a_key_is_never_a_name(
+            bytes in proptest::collection::vec(any::<u8>(), 48..200),
+            width in prop_oneof![Just(64), Just(70), Just(76)],
+            before in "[ \t#]{0,3}",
+            is_closed in any::<bool>(),
+        ) {
+            let base64 = STANDARD.encode(bytes);
+            let [mut key, end] = markers();
+            for start in (0..base64.len()).step_by(width) {
+                let line = &base64[start..base64.len().min(start + width)];
+                key.extend(["\n", &before, line]);
+            }
+            if is_closed {
+                key.extend(["\n", &end]);
+            }
+            let document = parse(&format!("A=1\nKEY={key}\nB=2\n# {key}\nC=3\n{key}\nD=4\n"));
+            prop_assert_eq!(document.keys(), ["A", "KEY", "B", "C", "D"]);
+            prop_assert_eq!(document.key_texts.len(), 3);
+            for text in &document.key_texts {
+                prop_assert_eq!(text.text.as_str(), key.as_str());
             }
         }
 

@@ -1,0 +1,26 @@
+{
+  "name": "an EC key below its parameters, with a comment behind it",
+  "input": "EC_KEY=-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n-----BEGIN EC PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\n-----END EC PRIVATE KEY----- # rotate in May\nB=2",
+  "expected": {
+    "entries": [
+      {
+        "key": "EC_KEY",
+        "value": "-----BEGIN EC PARAMETERS-----",
+        "line": 1
+      },
+      {
+        "key": "B",
+        "value": "2",
+        "line": 8
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 1,
+        "key": "EC_KEY"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

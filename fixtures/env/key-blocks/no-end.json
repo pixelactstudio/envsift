@@ -1,0 +1,36 @@
+{
+  "name": "without an END line, what can still be the key",
+  "input": "TLS_KEY=-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n\ndGFpbA==\nPORT=3000\n# -----BEGIN PRIVATE KEY-----\n# MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n# dGFpbGU=\n# note\nHOST=",
+  "expected": {
+    "entries": [
+      {
+        "key": "TLS_KEY",
+        "value": "-----BEGIN PRIVATE KEY-----",
+        "line": 1
+      },
+      {
+        "key": "PORT",
+        "value": "3000",
+        "line": 6
+      },
+      {
+        "key": "HOST",
+        "value": "",
+        "line": 11
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 1,
+        "key": "TLS_KEY"
+      },
+      {
+        "severity": "warning",
+        "line": 11,
+        "key": "HOST"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::MIN_SECRET_LEN;
 use super::forms::{is_generated, is_uuid, tokens};
+use crate::parser::key_block;
 use crate::rules::rules;
 
 /// Passwords and words from local setups. They are not secret, and hiding them would remove
@@ -177,6 +178,11 @@ fn collect(name: &str, value: &str, depth: usize, found: &mut Vec<String>) {
     if let Some(url) = Url::parse(value) {
         found.extend(url.secrets());
         return;
+    }
+    if let Some(lines) = key_block::body(value) {
+        // The other lines of a key look generated, and are found below.
+        let short = lines.filter(|line| !tokens(line).any(is_generated));
+        found.extend(short.map(str::to_owned));
     }
     for (key, value) in fields(value) {
         collect(&key, &value, depth + 1, found);
@@ -498,6 +504,21 @@ mod tests {
         ] {
             assert!(is_sensitive(name, value), "{name}={value}");
             assert_eq!(secrets_in(name, value)[0], value, "{name}");
+        }
+    }
+
+    #[test]
+    fn finds_every_line_of_a_key() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let line = "a1B2".repeat(16);
+        let key = format!("{begin}\n{line}\n# {line}c\n  dGFpbA==\n{end}");
+        for name in ["TLS_KEY", "VALUE"] {
+            let found = secrets_in(name, &key);
+            assert_eq!(found[0], key);
+            for expected in [line.as_str(), &format!("{line}c"), "dGFpbA=="] {
+                assert!(found.iter().any(|it| it == expected), "{expected}");
+            }
+            assert!(!found.contains(&end));
         }
     }
 

@@ -1,0 +1,67 @@
+{
+  "name": "the last lines of a key without the rest",
+  "input": "A=1\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbA==\nZm9vYmFyMTIzNDU2Nzg5MDEyMzQ1=\nMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIEMIIE=\nB=\nOAUTH2_S3_V2_K8S_BUCKET=\ndefaultUser=\nC==",
+  "expected": {
+    "entries": [
+      {
+        "key": "A",
+        "value": "1",
+        "line": 1
+      },
+      {
+        "key": "B",
+        "value": "",
+        "line": 6
+      },
+      {
+        "key": "OAUTH2_S3_V2_K8S_BUCKET",
+        "value": "",
+        "line": 7
+      },
+      {
+        "key": "defaultUser",
+        "value": "",
+        "line": 8
+      },
+      {
+        "key": "C",
+        "value": "=",
+        "line": 9
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 2
+      },
+      {
+        "severity": "error",
+        "line": 3
+      },
+      {
+        "severity": "error",
+        "line": 4
+      },
+      {
+        "severity": "error",
+        "line": 5
+      },
+      {
+        "severity": "warning",
+        "line": 6,
+        "key": "B"
+      },
+      {
+        "severity": "warning",
+        "line": 7,
+        "key": "OAUTH2_S3_V2_K8S_BUCKET"
+      },
+      {
+        "severity": "warning",
+        "line": 8,
+        "key": "defaultUser"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

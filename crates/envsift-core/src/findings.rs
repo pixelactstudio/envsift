@@ -232,17 +232,27 @@ pub fn is_builtin(name: &str) -> bool {
 fn file_findings(file: &EnvFile, input: &FindingInput<'_>, findings: &mut Vec<Finding>) {
     let path = file.path.as_str();
     for issue in &file.document.issues {
-        if issue.severity == parser::Severity::Error {
-            let title = format!("Line {} of {path} cannot be parsed", issue.line);
-            let fix = "Use KEY=value, quote values that contain spaces or #, and close quotes.";
-            let finding = Finding::new(
-                FindingKind::InvalidLine,
-                Severity::Medium,
-                title,
-                issue.message.clone(),
-            );
-            findings.push(finding.file(path).line(issue.line).fix(fix));
+        if issue.severity != parser::Severity::Error {
+            continue;
         }
+        let new = |title: String, fix: &str| {
+            let detail = issue.message.clone();
+            let finding = Finding::new(FindingKind::InvalidLine, Severity::Medium, title, detail);
+            finding.file(path).line(issue.line).fix(fix)
+        };
+        let mut keys = file.document.key_texts.iter();
+        let key = keys.find(|text| text.line == issue.line);
+        findings.push(match key.and_then(|text| text.key.as_deref()) {
+            Some(name) => new(
+                format!("{name} in {path} is a key without quotes"),
+                "Put a double quote before -----BEGIN and one behind the END line.",
+            )
+            .variable(name),
+            None => new(
+                format!("Line {} of {path} cannot be parsed", issue.line),
+                "Use KEY=value, quote values that contain spaces or #, and close quotes.",
+            ),
+        });
     }
     for key in &file.document.duplicate_keys {
         let entries = &file.document.entries;
@@ -552,6 +562,24 @@ mod tests {
         let ids: Vec<&str> = findings.iter().map(|finding| finding.id.as_str()).collect();
         assert!(ids.contains(&"duplicate-key:.env:A:2"));
         assert!(ids.contains(&"invalid-line:.env:3"));
+    }
+
+    #[test]
+    fn says_that_a_key_needs_quotes() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let text = format!("A=1\nTLS_KEY={begin}\nMIIE\ndGFpbA==\n{end}\nB=2\n");
+        let env = env_file(".env", &text);
+        let findings = compute_for(&[env], &[]);
+        let mut broken = findings
+            .iter()
+            .filter(|finding| finding.kind == FindingKind::InvalidLine);
+        let finding = broken.next().unwrap();
+        assert_eq!(finding.id, "invalid-line:.env:TLS_KEY:2");
+        assert_eq!(finding.title, "TLS_KEY in .env is a key without quotes");
+        assert!(finding.fix.as_ref().unwrap().contains("quote"));
+        assert!(broken.next().is_none());
+        let shown = serde_json::to_string(&findings).unwrap();
+        assert!(!shown.contains("MIIE") && !shown.contains("dGFpbA"), "{shown}");
     }
 
     #[test]

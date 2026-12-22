@@ -1,0 +1,26 @@
+{
+  "name": "a key in the format of other SSH tools",
+  "input": "SSH_KEY=---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: \"deploy\"\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\ndGFpbGU=\n---- END SSH2 ENCRYPTED PRIVATE KEY ----\nB=2",
+  "expected": {
+    "entries": [
+      {
+        "key": "SSH_KEY",
+        "value": "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----",
+        "line": 1
+      },
+      {
+        "key": "B",
+        "value": "2",
+        "line": 6
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 1,
+        "key": "SSH_KEY"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

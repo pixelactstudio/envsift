@@ -1,0 +1,26 @@
+{
+  "name": "blank, indented and commented lines, and CRLF",
+  "input": "TLS_KEY=-----BEGIN RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\n\r\n  MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\r\n# MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\r\n\tdGFpbGU=\r\nPASTED=yes\r\n  -----END RSA PRIVATE KEY-----\r\nPORT=3000",
+  "expected": {
+    "entries": [
+      {
+        "key": "TLS_KEY",
+        "value": "-----BEGIN RSA PRIVATE KEY-----",
+        "line": 1
+      },
+      {
+        "key": "PORT",
+        "value": "3000",
+        "line": 9
+      }
+    ],
+    "issues": [
+      {
+        "severity": "error",
+        "line": 1,
+        "key": "TLS_KEY"
+      }
+    ],
+    "duplicateKeys": []
+  }
+}

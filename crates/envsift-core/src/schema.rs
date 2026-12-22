@@ -467,9 +467,7 @@ fn read_drafts<'a>(
     for (index, raw) in text.lines().enumerate() {
         let line_number = index + 1;
         let line = raw.trim();
-        // A line inside a quoted value is neither a comment nor a variable.
-        let mut entries = document.entries.iter();
-        if entries.any(|entry| entry.line < line_number && line_number <= entry.last_line) {
+        if document.is_content(line_number) {
             continue;
         }
         if let Some(comment) = line.strip_prefix('#') {
@@ -1266,6 +1264,16 @@ SESSION=randomHex(32)
         assert_eq!(schema.names(), ["KEY", "FLAG", "NEXT"]);
         assert_eq!(item(&schema, "FLAG").example, "a");
         assert_eq!(item(&schema, "NEXT").description, None);
+    }
+
+    #[test]
+    fn keys_without_quotes_hold_no_variables_and_describe_none() {
+        let [begin, end] = ["BEGIN", "END"].map(|word| format!("-----{word} PRIVATE KEY-----"));
+        let key = format!("{begin}\n# MIIE\ndGFpbA==\n{end}");
+        let schema = parse(&format!("KEY={key}\nA=\n# {key}\nB=\n{key}\n# Port\nC=\n"));
+        assert_eq!(schema.names(), ["KEY", "A", "B", "C"]);
+        assert_eq!(item(&schema, "B").description, None);
+        assert_eq!(item(&schema, "C").description.as_deref(), Some("Port"));
     }
 
     #[test]
