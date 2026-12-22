@@ -73,15 +73,7 @@ fn pattern(name: &str) -> String {
 
 /// Whether git tracks `name`, which no ignore rule changes.
 pub fn is_tracked(root: &Path, name: &str) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "--error-unmatch", "--", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    git(root, &["ls-files", "--error-unmatch", "--", name]) == Some(0)
 }
 
 /// Whether `git add .` would take `file`: it is in a repository, and nothing ignores it.
@@ -96,20 +88,26 @@ pub fn is_exposed(file: &Path) -> bool {
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or
 /// outside a repository.
 fn git_ignores(root: &Path, name: &str) -> Option<bool> {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["check-ignore", "-q", "--no-index", "--", name])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()?;
-    match status.code() {
+    match git(root, &["check-ignore", "-q", "--no-index", "--", name]) {
         Some(0) => Some(true),
         Some(1) => Some(false),
         _ => None,
     }
+}
+
+/// Runs git in `root` and returns its exit code, or `None` without git.
+fn git(root: &Path, args: &[&str]) -> Option<i32> {
+    let status = Command::new("git")
+        // A command that the config of the repository names, which must not run here.
+        .args(["-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    status.ok()?.code()
 }
 
 #[cfg(test)]
@@ -138,6 +136,33 @@ mod tests {
         assert!(ensure_ignored(dir.path(), "app/[id]/.env").unwrap());
         assert!(!ensure_ignored(dir.path(), "app/[id]/.env").unwrap());
         assert!(read().ends_with("\n/app/\\[id]/.env\n"), "{}", read());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn starts_no_program_that_the_repository_names() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let mut git = Command::new("git");
+            let status = git.arg("-C").arg(dir.path()).args(args).status();
+            assert!(status.unwrap().success(), "{args:?}");
+        };
+        let program = dir.path().join("program");
+        let started = dir.path().join("started");
+        let script = format!("#!/bin/sh\ntouch '{}'\n", started.display());
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.path().join(".env"), "A=1\n").unwrap();
+        run(&["init", "-q"]);
+        run(&["add", ".env"]);
+        run(&["config", "core.fsmonitor", program.to_str().unwrap()]);
+
+        assert!(is_tracked(dir.path(), ".env"));
+        assert!(!is_tracked(dir.path(), "program"));
+        assert_eq!(git_ignores(dir.path(), ".env"), Some(false));
+        assert!(!started.exists());
     }
 
     #[cfg(unix)]
