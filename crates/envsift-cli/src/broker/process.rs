@@ -1,8 +1,9 @@
 //! Running a child process with its stdout and stderr piped through a [`Scrubber`].
 //!
 //! [`run_streaming`] (exec, mask, trace) copies scrubbed output to envsift's own stdout and
-//! stderr as it arrives and forwards signals. [`run_captured`] (MCP) collects scrubbed output up
-//! to a limit, gives the child no stdin and stops it after a timeout.
+//! stderr as it arrives and forwards signals. When these are a terminal, the command writes to
+//! one too ([`Screen`]). [`run_captured`] (MCP) collects scrubbed output up to a limit, gives the
+//! child no stdin and stops it after a timeout.
 //!
 //! The scrubber holds back bytes that may be the start of a secret. When a command pauses, for
 //! example at a prompt, a few held-back bytes are shown after [`PAUSE`].
@@ -19,6 +20,8 @@ use envsift_core::scrub::Scrubber;
 use regex::bytes::Regex;
 
 use super::lock::Launch;
+#[cfg(unix)]
+use super::screen::Screen;
 use crate::error::CliError;
 use crate::share::child;
 
@@ -62,18 +65,17 @@ pub fn run_streaming(
     program: &str,
     scrubber: &Scrubber,
 ) -> Result<Finished, CliError> {
-    run_streaming_to(launch, program, scrubber, io::stdout())
-}
-
-/// [`run_streaming`] with the command's standard output going to `sink`, for a caller whose own
-/// standard output holds something else.
-pub fn run_streaming_to<W: Write + Send>(
-    launch: &mut Launch,
-    program: &str,
-    scrubber: &Scrubber,
-    sink: W,
-) -> Result<Finished, CliError> {
-    run_streaming_into(launch, program, scrubber, sink, io::stderr(), |_| {})
+    let is_locked = launch.is_locked;
+    let attach = |command: &mut Command| {
+        // The terminal of a lock is not the one of this process.
+        if is_locked {
+            None
+        } else {
+            Screen::attach(command)
+        }
+    };
+    let (output, errors) = (io::stdout(), io::stderr());
+    stream(launch, program, scrubber, attach, output, errors, |_| {})
 }
 
 /// [`run_streaming`] into `output` and `errors`, telling `started` the process id, for a caller
@@ -86,24 +88,78 @@ pub fn run_streaming_into<O: Write + Send, E: Write + Send>(
     errors: E,
     started: impl FnOnce(u32),
 ) -> Result<Finished, CliError> {
+    let attach = |_: &mut Command| None;
+    stream(launch, program, scrubber, attach, output, errors, started)
+}
+
+/// `attach` can give the command a screen in the place of one pipe or of both. What it shows goes
+/// to `output`, or to `errors` when the screen is only for these.
+fn stream<O: Write + Send, E: Write + Send>(
+    launch: &mut Launch,
+    program: &str,
+    scrubber: &Scrubber,
+    attach: impl FnOnce(&mut Command) -> Option<Screen>,
+    output: O,
+    errors: E,
+    started: impl FnOnce(u32),
+) -> Result<Finished, CliError> {
     let command = &mut launch.command;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = child::spawn(command, program)?;
+    let screen = attach(command);
+    let child = child::spawn(command, program);
+    // Its output only ends when nobody else has the screen.
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = child?;
     started(child.id());
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let shown = screen.as_ref().map(Screen::output);
+    let mut shown = shown.map(|shown| Box::new(shown) as Source<'_>);
+    let stdout: Option<Source<'_>> = match child.stdout.take() {
+        Some(pipe) => Some(Box::new(pipe)),
+        None => shown.take(),
+    };
+    let stderr: Option<Source<'_>> = match child.stderr.take() {
+        Some(pipe) => Some(Box::new(pipe)),
+        None => shown,
+    };
     thread::scope(|scope| {
-        let out = stdout.map(|pipe| scope.spawn(move || pump(pipe, output, scrubber)));
-        let err = stderr.map(|pipe| scope.spawn(move || pump(pipe, errors, scrubber)));
+        let out = stdout.map(|source| scope.spawn(move || pump(source, output, scrubber)));
+        let err = stderr.map(|source| scope.spawn(move || pump(source, errors, scrubber)));
+        let (running, ended) = mpsc::channel::<()>();
+        if let Some(screen) = &screen {
+            scope.spawn(move || screen.follow(&ended));
+        }
         let code = child::wait_for(&mut child, program, launch.is_locked);
         let pumps = [out, err].into_iter().flatten();
         let passed: Vec<Passed> = pumps.filter_map(|pump| pump.join().ok()).collect();
+        drop(running);
         Ok(Finished {
             exit_code: code?,
             hidden: passed.iter().map(|passed| passed.hidden).sum(),
             looks_refused: passed.iter().any(|passed| passed.looks_refused),
         })
     })
+}
+
+/// Where output comes from.
+type Source<'a> = Box<dyn Read + Send + 'a>;
+
+/// Windows has none that works like this. The command gets pipes there.
+#[cfg(not(unix))]
+enum Screen {}
+
+#[cfg(not(unix))]
+impl Screen {
+    fn attach(_command: &mut Command) -> Option<Self> {
+        None
+    }
+
+    fn output(&self) -> io::Empty {
+        match *self {}
+    }
+
+    fn follow(&self, _ended: &Receiver<()>) {
+        match *self {}
+    }
 }
 
 /// Output of a captured run.
@@ -452,6 +508,52 @@ mod tests {
     fn shell(script: &str) -> Launch {
         let arguments = ["-c".to_owned(), script.to_owned()];
         lock::launch("sh", &arguments, ".".as_ref()).unwrap()
+    }
+
+    /// Runs a script on a screen for both streams, in the place of a terminal with 30 rows and
+    /// 100 columns that gets the size `later` when the script runs. Returns what it showed.
+    #[cfg(unix)]
+    fn on_a_screen(script: &str, later: (u16, u16)) -> (Finished, String) {
+        use rustix::termios::{Winsize, tcsetwinsize};
+
+        let size = |(ws_row, ws_col)| Winsize {
+            ws_row,
+            ws_col,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let (person, real) = crate::broker::screen::open().unwrap();
+        tcsetwinsize(&person, size((30, 100))).unwrap();
+        let shown = Arc::new(Mutex::new(Capped::new(1024)));
+        let finished = stream(
+            &mut shell(script),
+            "sh",
+            &Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap(),
+            |command| Screen::attach_to(command, real.into(), true, true).ok(),
+            SharedCapped(Arc::clone(&shown)),
+            io::sink(),
+            |_| tcsetwinsize(&person, size(later)).unwrap(),
+        );
+        (finished.unwrap(), take_text(&shown).0)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_on_a_screen_sees_a_terminal() {
+        let script = "test -t 1 && test -t 2 && stty size <&2; echo value-that-is-secret; \
+                      echo oops >&2; exit 3";
+        let (finished, shown) = on_a_screen(script, (30, 100));
+        assert_eq!(finished.exit_code, 3);
+        assert_eq!(finished.hidden, 1);
+        assert_eq!(shown, "30 100\n[TOKEN]\noops\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_screen_has_the_size_of_the_terminal() {
+        let script = "for _ in $(seq 400); do \
+                      [ \"$(stty size <&2)\" = '40 120' ] && echo wide && exit; sleep 0.05; done";
+        assert_eq!(on_a_screen(script, (40, 120)).1, "wide\n");
     }
 
     #[cfg(unix)]

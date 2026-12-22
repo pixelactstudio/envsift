@@ -179,6 +179,33 @@ fn people_can_ask_for_raw_output() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_command_sees_a_terminal_where_a_person_does() {
+    let project = Project::empty();
+    let token = secret("token", 32);
+    project.write(".env", &format!("API_TOKEN={token}\n"));
+    project.write(
+        "look.sh",
+        "for n in 0 1 2; do test -t $n && echo \"$n is a terminal\"; done >&2\n\
+         echo \"token=$API_TOKEN\"\n",
+    );
+    let line = format!("'{}' exec -- sh look.sh", env!("CARGO_BIN_EXE_envsift"));
+    for (rest, terminals) in [
+        ("", "012"),
+        ("| cat", "02"),
+        ("2> errors; cat errors", "01"),
+    ] {
+        let (_, shown) = project.shell_in_terminal(&format!("{line} {rest}"), "", |_| {});
+        for n in ["0", "1", "2"] {
+            let is_there = shown.contains(&format!("{n} is a terminal"));
+            assert_eq!(is_there, terminals.contains(n), "{rest}: {shown}");
+        }
+        assert!(shown.contains("token=[API_TOKEN]"), "{rest}: {shown}");
+        assert_hidden(&shown, &[&token]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn looser_rules_count_after_a_person_trusts_them() {
     let project = Project::empty();
     project.write(".env.production", "API_TOKEN=production-token-value\n");

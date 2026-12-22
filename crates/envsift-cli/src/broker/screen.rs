@@ -1,0 +1,119 @@
+//! A terminal for the output of a command.
+//!
+//! Many programs show colors and progress only when they write to a terminal. Their output has to
+//! go through the scrubber first, so they get a new terminal, and envsift reads it. Only output
+//! goes there: the command keeps the real terminal as its input, with the keys, Ctrl-C and Ctrl-Z.
+
+use std::ffi::OsStr;
+use std::fs::{File, OpenOptions};
+use std::io::{self, IsTerminal};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::process::Command;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+use rustix::fs::{OFlags, fstat};
+use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::process::{Signal, kill_process_group};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{
+    OptionalActions, OutputModes, tcgetattr, tcgetpgrp, tcgetwinsize, tcsetattr, tcsetwinsize,
+};
+
+/// How often to look at the size of the real terminal.
+const TICK: Duration = Duration::from_millis(100);
+
+/// See the [module docs](self).
+pub struct Screen {
+    /// The end that envsift reads.
+    inner: File,
+    /// The terminal that it stands for.
+    real: OwnedFd,
+}
+
+impl Screen {
+    /// Lets `command` write to a new terminal where envsift itself writes to one. `None` when it
+    /// does not, or when the system has no terminal to give.
+    pub fn attach(command: &mut Command) -> Option<Self> {
+        let (output, errors) = (io::stdout(), io::stderr());
+        let shows_output = output.is_terminal();
+        // Errors can go to a terminal of their own.
+        let device = |file: &dyn AsFd| fstat(file.as_fd()).ok().map(|file| file.st_rdev);
+        let shows_errors =
+            errors.is_terminal() && (!shows_output || device(&output) == device(&errors));
+        let real = if shows_output {
+            output.as_fd()
+        } else if shows_errors {
+            errors.as_fd()
+        } else {
+            return None;
+        };
+        let real = real.try_clone_to_owned().ok()?;
+        Self::attach_to(command, real, shows_output, shows_errors).ok()
+    }
+
+    /// The same for `real` in the place of envsift's own terminal.
+    pub fn attach_to(
+        command: &mut Command,
+        real: OwnedFd,
+        shows_output: bool,
+        shows_errors: bool,
+    ) -> io::Result<Self> {
+        let mut settings = tcgetattr(&real)?;
+        // The real terminal changes the ends of lines when they get there.
+        settings.output_modes.remove(OutputModes::OPOST);
+        let (inner, user) = open()?;
+        tcsetattr(&user, OptionalActions::Now, &settings)?;
+        tcsetwinsize(&inner, tcgetwinsize(&real)?)?;
+        let copy = user.try_clone()?;
+        if shows_output {
+            command.stdout(user);
+        }
+        if shows_errors {
+            command.stderr(copy);
+        }
+        Ok(Self {
+            inner: inner.into(),
+            real,
+        })
+    }
+
+    /// What the command writes. It ends when no program has the terminal any more.
+    pub fn output(&self) -> &File {
+        &self.inner
+    }
+
+    /// Keeps the size of the real terminal until `ended` closes.
+    pub fn follow(&self, ended: &Receiver<()>) {
+        while ended.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
+            let Ok(size) = tcgetwinsize(&self.real) else {
+                continue;
+            };
+            if tcgetwinsize(&self.inner) == Ok(size) {
+                continue;
+            }
+            // The programs heard about the new size before it was here.
+            let _told = tcsetwinsize(&self.inner, size)
+                .and_then(|()| tcgetpgrp(&self.real))
+                .and_then(|group| kill_process_group(group, Signal::WINCH));
+        }
+    }
+}
+
+/// A new terminal: the end for envsift, and the end for the command.
+pub fn open() -> io::Result<(OwnedFd, File)> {
+    let inner = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    // macOS cannot do this in the same step.
+    fcntl_setfd(&inner, FdFlags::CLOEXEC)?;
+    grantpt(&inner)?;
+    unlockpt(&inner)?;
+    let path = ptsname(&inner, Vec::new())?;
+    let user = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(i32::try_from(OFlags::NOCTTY.bits()).unwrap_or_default())
+        .open(OsStr::from_bytes(path.to_bytes()))?;
+    Ok((inner, user))
+}
