@@ -841,13 +841,14 @@ not for one package.
 ### `envsift exposed`
 
 ```text
-envsift exposed [--ai] [--roots <DIR>...] [--no-history]
+envsift exposed [--ai] [--roots <DIR>...] [--no-history] [--only <KIND>...] [--since <DAY>]
+                [--ignore <ID>...] [--no-ignore]
 ```
 
-Has your AI already seen your secrets? A read-only, offline scan of this machine that answers
-that and finds the other places secrets lie around. Values are only ever shown masked: of a key in
-a provider's format, at most its first four and last three characters; of a password or a private
-key, nothing.
+Has your AI already seen your secrets? An offline scan of this machine that answers that and
+finds the other places secrets lie around. It changes nothing but its own list of ignored
+secrets. Values are only ever shown masked: of a key in a provider's format, at most its first
+four and last three characters; of a password or a private key, nothing.
 
 **AI coding tools.** Chats, pasted text, file copies, saved command approvals and MCP configs of
 Claude Code, Claude Desktop, Codex, Cursor, Gemini CLI, OpenCode, Copilot and VS Code, Windsurf,
@@ -881,14 +882,22 @@ sees everything in their own terminal.
 | `--ai`             | Only check what AI coding tools hold.                                                                                                                      |
 | `--roots <DIR>...` | Folders to search for `.env` files. Default: the project folder plus `~/code`, `~/projects`, `~/dev`, `~/src`, `~/Developer` and `~/work` when they exist. |
 | `--no-history`     | Skip shell history files.                                                                                                                                  |
+| `--only <KIND>...` | Only report these kinds of places, such as `ai-chat,shell-history`. `--help` lists them.                                                                   |
+| `--since <DAY>`    | Only report what was seen or changed since a day: `2026-11-03`, or `7d`. Chats say when; other places go by the file's date.                               |
+| `--ignore <ID>...` | Leave secrets out from now on, by the id each has in the result. Refused to AI agents.                                                                     |
+| `--no-ignore`      | Report the ignored secrets too.                                                                                                                            |
+
+**Ignoring.** An id is made from the value with a salt of your machine, so the list in envsift's
+config folder (`ignored-secrets`) does not say what the values are. Delete a line there to see
+that secret again. `report --machine` and the app leave ignored secrets out too.
 
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `COPILOT_HOME` are honoured. Exit codes: 0 when nothing is
 found, 1 when something is.
 
-`--json`: `{ score, exposures, files, roots, ai, fakes, skipped, skippedPaths }`. Each exposure
-has `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`, `date`, `how`,
-`file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
-`{ secrets, seenByAi, places, severities, unreadableAiStores, skipped, note }`.
+`--json`: `{ score, exposures, files, roots, ai, fakes, ignored, skipped, skippedPaths }`. Each
+exposure has an `id`, `locations` (`source`, `path`, `line`, and for AI tools `tool`, `project`,
+`date`, `how`, `file`), `inUse` and `action`. `skipped` is `{ tooLarge, unreadable, cutShort }`. For an agent:
+`{ secrets, seenByAi, places, severities, unreadableAiStores, ignored, skipped, note }`.
 
 ```sh
 envsift exposed --ai

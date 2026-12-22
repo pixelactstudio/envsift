@@ -264,6 +264,7 @@ fn exposed() -> Box<Exposed> {
     };
     let github = Exposure {
         fingerprint: "a".into(),
+        id: None,
         label: "GitHub personal access token".into(),
         provider: Some("GitHub".into()),
         severity: Severity::Critical,
@@ -310,6 +311,7 @@ fn exposed() -> Box<Exposed> {
         roots: Vec::new(),
         ai: AiSummary::default(),
         fakes: 0,
+        ignored: 0,
         skipped: Skipped::default(),
         skipped_paths: Vec::new(),
     })

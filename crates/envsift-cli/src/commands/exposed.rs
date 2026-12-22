@@ -1,23 +1,25 @@
 //! `envsift exposed`: find secrets exposed on this machine.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use envsift_core::fingerprint::Fingerprinter;
 use envsift_core::rules::Severity;
+use envsift_core::time::{iso_from_unix, now_unix};
 use serde::Serialize;
 
 use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
-use crate::config::process_env;
+use crate::config::{Paths, process_env};
 use crate::error::{CliError, ExitStatus};
 use crate::ops::ai::{Overrides, Tool};
 use crate::ops::exposed::{
     self, CODE_DIRS, Exposed, Exposure, Location, ScanOptions, Skipped, Source, places,
 };
+use crate::ops::ignored::IgnoreList;
 use crate::ops::{HOME_ENV, home_dir};
 use crate::output::Output;
 use crate::share::failed;
@@ -45,6 +47,23 @@ pub struct ExposedArgs {
     #[arg(long)]
     pub no_history: bool,
 
+    /// Only report these kinds of places.
+    #[arg(long, value_enum, value_name = "KIND", num_args = 1.., value_delimiter = ',')]
+    #[arg(conflicts_with = "ai")]
+    pub only: Vec<Source>,
+
+    /// Only report what was seen or changed since a day: `2026-11-03`, or `7d` for 7 days ago.
+    #[arg(long, value_name = "DAY", value_parser = day)]
+    pub since: Option<String>,
+
+    /// Leave secrets out from now on, by the id that the result gives each.
+    #[arg(long, value_name = "ID", num_args = 1.., value_delimiter = ',')]
+    pub ignore: Vec<String>,
+
+    /// Report the ignored secrets too.
+    #[arg(long, conflicts_with = "ignore")]
+    pub no_ignore: bool,
+
     /// Home directory to scan (for tests; ENVSIFT_HOME works too).
     #[arg(long, value_name = "DIR", hide = true)]
     pub home: Option<PathBuf>,
@@ -52,30 +71,108 @@ pub struct ExposedArgs {
 
 /// Runs `envsift exposed`.
 pub fn run(ctx: &Context, args: &ExposedArgs) -> CommandResult {
+    if !args.ignore.is_empty() {
+        refuse_agents("leave secrets out of the results")?;
+    }
     let history = !args.no_history;
     let mut options = scan_options(&ctx.root, &args.roots, args.home.clone(), history)?;
     options.ai_only = args.ai;
+    options.only.clone_from(&args.only);
+    options.since.clone_from(&args.since);
+    // The first run starts the list: without it no secret has an id.
+    let list = IgnoreList::open(&ctx.paths.config);
+    if let Ok(list) = &list {
+        list.apply(&mut options);
+    }
+    if args.no_ignore {
+        options.ignored.clear();
+    }
     let fingerprinter = new_fingerprinter()?;
-    let result = collect(ctx.output, &options, &fingerprinter);
+    let mut result = collect(ctx.output, &options, &fingerprinter);
+    let newly = if args.ignore.is_empty() {
+        Vec::new()
+    } else {
+        ignore(&mut list?, &args.ignore, &mut result)?
+    };
+    let asked = asked_for(args);
+    let asked = asked.as_deref();
     // The places are a map of the secrets on this machine, which no agent gets.
     if refuse_agents("show where secrets are").is_err() {
         let summary = Summary::of(&result);
         if ctx.output.is_json() {
             ctx.output.json(&summary)?;
         } else {
-            ctx.output.page(&summary.page());
+            ctx.output.page(&summary.page(asked));
         }
     } else if ctx.output.is_json() {
         ctx.output.json(&result)?;
     } else {
-        ctx.output
-            .page(&page(&result, args.ai, ctx.output.is_verbose()));
+        let verbose = ctx.output.is_verbose();
+        ctx.output.page(&page(&result, args.ai, verbose, asked));
+        for secret in newly {
+            let what = format!("{} ({})", secret.label, secret.masked);
+            ctx.output.success(&format!("Left out from now on: {what}"));
+        }
     }
     if result.exposures.is_empty() {
         Ok(ExitStatus::Success)
     } else {
         Ok(ExitStatus::Findings)
     }
+}
+
+/// `2026-11-03` as it is, or `7d` as the day that was 7 days ago.
+fn day(text: &str) -> Result<String, String> {
+    let days = text.strip_suffix('d');
+    if let Some(days) = days.and_then(|days| days.parse::<u32>().ok()) {
+        let then = now_unix().saturating_sub(i64::from(days) * 86_400);
+        return Ok(iso_from_unix(then.max(0))[..10].to_owned());
+    }
+    let dated = text.len() == 10
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    if dated {
+        Ok(text.to_owned())
+    } else {
+        Err("give a day such as 2026-11-03, or 7d for the last 7 days".to_owned())
+    }
+}
+
+/// What was asked for, when the search was narrowed.
+fn asked_for(args: &ExposedArgs) -> Option<String> {
+    let kinds = args.only.iter().copied().map(Source::as_str);
+    let mut parts: Vec<String> = kinds.map(str::to_owned).collect();
+    if let Some(day) = &args.since {
+        parts.push(format!("since {day}"));
+    }
+    (!parts.is_empty()).then(|| format!("Only what you asked for: {}.", parts.join(", ")))
+}
+
+/// Puts the secrets with these ids on the list, and takes them out of the result.
+fn ignore(
+    list: &mut IgnoreList,
+    ids: &[String],
+    result: &mut Exposed,
+) -> Result<Vec<Exposure>, CliError> {
+    let mut chosen: Vec<Exposure> = Vec::new();
+    for id in ids {
+        let named = |item: &Exposure| item.id.as_deref() == Some(id.as_str());
+        if chosen.iter().any(named) {
+            continue;
+        }
+        let Some(at) = result.exposures.iter().position(named) else {
+            let message = format!("no secret has the id {id}; `envsift exposed` shows the ids");
+            return Err(CliError::Usage(message));
+        };
+        chosen.push(result.exposures.remove(at));
+    }
+    let entries = chosen.iter();
+    list.add(entries.filter_map(|item| Some((item.id.as_deref()?, item.label.as_str()))))?;
+    result.ignored += chosen.len();
+    result.score = exposed::score(&result.exposures);
+    Ok(chosen)
 }
 
 /// Scans, with a spinner that shows how much of the AI files is read.
@@ -99,8 +196,10 @@ pub fn scan_options(
     home: Option<PathBuf>,
     history: bool,
 ) -> Result<ScanOptions, CliError> {
+    // Not a home that was named to be searched.
+    let own = home.is_none();
     // Tool folders moved by the environment belong to the real home only.
-    let own_home = home.is_none() && process_env(HOME_ENV).is_none_or(|home| home.is_empty());
+    let own_home = own && process_env(HOME_ENV).is_none_or(|home| home.is_empty());
     let moved = |name: &str| {
         let folder = process_env(name).filter(|folder| own_home && !folder.is_empty());
         folder.map(PathBuf::from)
@@ -122,13 +221,23 @@ pub fn scan_options(
         roots.to_vec()
     };
     candidates.retain(|root| root.is_dir());
-    Ok(ScanOptions {
+    let mut options = ScanOptions {
         roots: distinct_roots(candidates),
         home,
         history,
         ai_only: false,
         overrides,
-    })
+        only: Vec::new(),
+        since: None,
+        ids: None,
+        ignored: HashSet::new(),
+    };
+    // What a person ignored stays out of every search of their home: the report's too.
+    let paths = own.then(|| Paths::resolve(&process_env).ok()).flatten();
+    if let Some(list) = paths.and_then(|paths| IgnoreList::read(&paths.config)) {
+        list.apply(&mut options);
+    }
+    Ok(options)
 }
 
 /// Canonical roots without duplicates or folders inside another root.
@@ -163,6 +272,7 @@ struct Summary {
     places: BTreeMap<&'static str, usize>,
     severities: BTreeMap<&'static str, usize>,
     unreadable_ai_stores: usize,
+    ignored: usize,
     skipped: Skipped,
     note: &'static str,
 }
@@ -184,14 +294,17 @@ impl Summary {
             places: kinds,
             severities,
             unreadable_ai_stores: result.ai.unreadable.len(),
+            ignored: result.ignored,
             skipped: result.skipped,
             note: AGENT_NOTE,
         }
     }
 
-    fn page(&self) -> Page {
+    fn page(&self, asked: Option<&str>) -> Page {
         let mut page = Page::new();
-        if self.secrets == 0 {
+        if self.secrets == 0 && asked.is_some() {
+            page.add(nothing_asked_for());
+        } else if self.secrets == 0 {
             let stores = self.unreadable_ai_stores;
             page.add(nothing_found(self.skipped, stores));
         } else {
@@ -206,19 +319,38 @@ impl Summary {
         if let Some(line) = not_checked(self.skipped) {
             page.line(dim(line));
         }
+        narrowed(&mut page, self.ignored, asked);
         page.line(dim(AGENT_NOTE));
         page
     }
 }
 
-fn page(result: &Exposed, ai_only: bool, verbose: bool) -> Page {
+/// A search that was narrowed found nothing of what was asked for, which is no clean bill.
+fn nothing_asked_for() -> Callout {
+    Callout::new(Tone::Dim, "Nothing found in what you asked for")
+}
+
+/// What was left out on purpose.
+fn narrowed(page: &mut Page, ignored: usize, asked: Option<&str>) {
+    if ignored > 0 {
+        let secrets = plural(ignored, "ignored secret");
+        page.line(dim(format!("Left out: {secrets}. --no-ignore shows them too.")));
+    }
+    if let Some(asked) = asked {
+        page.line(dim(asked));
+    }
+}
+
+fn page(result: &Exposed, ai_only: bool, verbose: bool, asked: Option<&str>) -> Page {
     let mut page = Page::new();
     let seen = result
         .exposures
         .iter()
         .filter(|item| seen_by_ai(item))
         .count();
-    if ai_only || seen > 0 {
+    if result.exposures.is_empty() && asked.is_some() {
+        page.add(nothing_asked_for());
+    } else if ai_only || seen > 0 {
         page.add(verdict(result, seen));
     } else if result.exposures.is_empty() {
         let files = plural(result.files, "file");
@@ -248,6 +380,11 @@ fn page(result: &Exposed, ai_only: bool, verbose: bool) -> Page {
     }
     if let Some(line) = not_checked(result.skipped) {
         add_skipped(&mut page, line, result, verbose);
+    }
+    narrowed(&mut page, result.ignored, asked);
+    if result.exposures.iter().any(|item| item.id.is_some()) {
+        let how = "Not a secret, or dealt with? --ignore <id> leaves it out from now on.";
+        page.line(dim(how));
     }
     page
 }
@@ -386,6 +523,9 @@ fn add_exposure(page: &mut Page, exposure: &Exposure) {
     let tools: Vec<&str> = exposure.seen_by().into_iter().map(Tool::name).collect();
     if !tools.is_empty() {
         status += format!(" seen by {}", tools.join(", "));
+    }
+    if let Some(id) = &exposure.id {
+        status += dim(format!("  id {id}"));
     }
     page.line(status);
     let elsewhere = exposure

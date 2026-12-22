@@ -304,7 +304,7 @@
     },
     {
       "name": "exposed",
-      "usage": "envsift exposed [--ai] [--roots <dir>...] [--no-history]",
+      "usage": "envsift exposed [--ai] [--roots <dir>...] [--no-history] [--only <kind>...] [--since <day>] [--ignore <id>...] [--no-ignore]",
       "summary": "Has your AI already seen your secrets? Scan AI chats, shell history, tool configs and stray .env files. Fully offline.",
       "example": "envsift exposed --roots ~/code",
       "group": "protect"
