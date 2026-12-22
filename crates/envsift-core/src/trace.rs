@@ -907,7 +907,13 @@ impl Totals {
         if node.reported(event) {
             return;
         }
-        let caller = CallerKind::classify(&event.by, event.runtime, event.file.as_deref());
+        let mut caller = CallerKind::classify(&event.by, event.runtime, event.file.as_deref());
+        // Deno reads its own settings natively, among them the token for private modules.
+        let var = event.var.as_deref();
+        let own = var.is_some_and(|var| var.starts_with("DENO_"));
+        if own && event.by == "deno" && caller == CallerKind::Program {
+            caller = CallerKind::Runtime;
+        }
         match (event.kind, event.var.as_deref()) {
             (EventKind::Read, Some(var)) => {
                 let key = (var.to_owned(), event.by.clone(), caller, event.runtime);
@@ -1816,6 +1822,19 @@ mod tests {
         // A listing sees the variable too.
         assert_eq!(variable.enumerations.len(), 1);
         assert_eq!(variable.callers.len(), 2);
+    }
+
+    #[test]
+    fn counts_what_deno_reads_for_itself_as_the_runtime() {
+        let native = |var| event(EventKind::Read, Some(var), "deno", Runtime::Native);
+        let events = [native("DENO_AUTH_TOKENS"), native("API_TOKEN")];
+        let summary = summarize(&events, std::iter::empty(), None);
+        let caller = |var: &str| {
+            let found = summary.reads.iter().find(|read| read.variable == var);
+            found.map(|read| read.caller)
+        };
+        assert_eq!(caller("DENO_AUTH_TOKENS"), Some(CallerKind::Runtime));
+        assert_eq!(caller("API_TOKEN"), Some(CallerKind::Program));
     }
 
     #[test]
