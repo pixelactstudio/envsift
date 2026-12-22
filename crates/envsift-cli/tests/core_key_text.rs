@@ -137,7 +137,10 @@ fn agents_see_neither_names_nor_text_of_a_key() {
     let [key, old, account] = ["key", "old", "account"].map(Key::new);
     let keys = [&key, &old, &account];
     // The last one as Google writes it, with `\n` for the line breaks.
-    let json = format!("{{\n  \"key\": \"{}\",\n}}", account.text().replace('\n', "\\n"));
+    let json = format!(
+        "{{\n  \"key\": \"{}\",\n}}",
+        account.text().replace('\n', "\\n")
+    );
     let (tls, commented) = (key.text(), old.text());
     let env = format!("A=1\nTLS_KEY={tls}\n# {commented}\nB=2\nJSON={json}\n");
     project.write(".env", &env);
