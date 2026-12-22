@@ -256,7 +256,9 @@ fn ends_when_the_terminal_is_gone() {
     // A process that ended stays in the list until somebody asks for its result.
     let is_running = || {
         let state = fs::read_to_string(process.join("stat")).unwrap_or_default();
-        state.rsplit_once(") ").is_some_and(|(_, state)| !state.starts_with('Z'))
+        state
+            .rsplit_once(") ")
+            .is_some_and(|(_, state)| !state.starts_with('Z'))
     };
     wait_until(|| !is_running());
 }

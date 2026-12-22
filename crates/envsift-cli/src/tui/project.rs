@@ -408,7 +408,9 @@ fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Pr
         folders: folders(workspace),
     };
     let is_open = |app| project.variables.iter().any(|it| it.is_open(app));
-    project.is_new = project.env_files == 0 && (0..project.apps.len()).any(is_open);
+    // A repository can have env files for tests or tools that no app loads.
+    let has_none = project.apps.iter().all(|app| app.files.is_empty());
+    project.is_new = has_none && (0..project.apps.len()).any(is_open);
     project.problems = problems(inventory, &project);
     project
 }
@@ -984,6 +986,10 @@ pub mod tests {
         assert!(project.is_new);
         let fixes: Vec<&Fix> = project.problems.iter().map(|it| &it.fix).collect();
         assert_eq!(fixes, [&Fix::SetUp { app: None }]);
+
+        let mut files = WEB.to_vec();
+        files.push(("tools/test/.env.test", "ONE=1\n"));
+        assert!(read_files(&files).1.is_new);
     }
 
     #[test]

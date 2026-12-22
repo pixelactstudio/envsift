@@ -226,6 +226,17 @@ fn pictures_at_120_columns() {
 }
 
 #[test]
+fn long_paths_keep_what_matters() {
+    let mut project = Project::clone(&shop());
+    let folder = "packages/integrations/payments/providers";
+    project.apps[1].label = format!("{folder}/stripe");
+    project.problems[1].what = format!("{folder}/stripe is not set up yet");
+    let screen = Driver::with(&Arc::new(project), Theme::plain()).screen();
+    assert!(screen.contains("…/stripe"), "{screen}");
+    assert!(screen.contains("/stripe is not set up yet"), "{screen}");
+}
+
+#[test]
 fn nothing_is_cut_at_80_columns() {
     let mut driver = driver();
     let home = driver.screen();

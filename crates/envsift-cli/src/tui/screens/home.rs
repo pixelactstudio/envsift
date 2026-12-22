@@ -7,7 +7,7 @@ use super::step_for;
 use crate::tui::app::{Action, View};
 use crate::tui::look::{Canvas, List, ListId, Rows, ends, focus};
 use crate::tui::project::{Cell, Filter, Fix, Problem, Project};
-use crate::ui::{Text, Tone, accent, bad, dim, good, info, mark, plural, strong, warn};
+use crate::ui::{self, Text, Tone, accent, bad, dim, good, mark, plural, strong, warn};
 
 /// Columns of the list of apps.
 const APPS: u16 = 28;
@@ -24,11 +24,16 @@ pub struct Home {
     in_apps: bool,
 }
 
-/// The rows of the list of apps: everything, then each app. Only one row without several apps.
-fn choices(project: &Project) -> Vec<Option<usize>> {
+/// The apps, without the libraries.
+fn apps(project: &Project) -> impl Iterator<Item = usize> {
     let apps = project.apps.iter().enumerate();
     let apps = apps.filter(|(_, app)| app.is_app || !app.files.is_empty());
-    let apps: Vec<Option<usize>> = apps.map(|(position, _)| Some(position)).collect();
+    apps.map(|(position, _)| position)
+}
+
+/// The rows of the list of apps: everything, then each app. Only one row without several apps.
+fn choices(project: &Project) -> Vec<Option<usize>> {
+    let apps: Vec<Option<usize>> = apps(project).map(Some).collect();
     if apps.len() < 2 {
         return vec![None];
     }
@@ -136,22 +141,15 @@ impl Home {
             height: inner.height.saturating_sub(HEALTH),
             ..inner
         };
-        let apps = &view.project.apps;
+        let project = view.project;
         let draw = |row: usize, width: usize| {
-            let line = match choices[row].and_then(|app| apps.get(app)) {
-                Some(app) => {
-                    let name = state(view.project, choices[row]) + " " + &app.label;
-                    let framework = app.framework.as_ref().map_or_else(Text::new, info);
-                    // A long name matters more than the framework.
-                    let room = width.saturating_sub(name.width() + 1);
-                    let framework = framework.shorten(room.min(12));
-                    ends(&name, framework, width)
-                }
-                None if choices.len() > 1 => Text::from("  All apps"),
-                None => apps.first().map_or_else(Text::new, |app| {
-                    let framework = app.framework.as_deref().unwrap_or("This project");
-                    Text::from(framework)
-                }),
+            let line = match (choices[row], choices.len()) {
+                (Some(app), _) => app_line(project, app, &project.apps[app].label, width),
+                (None, 2..) => Text::from("  All apps"),
+                (None, _) => match apps(project).next() {
+                    Some(app) => app_line(project, app, "This project", width),
+                    None => Text::from("This project"),
+                },
             };
             vec![line]
         };
@@ -198,13 +196,9 @@ impl Home {
                 dim(label)
             };
             let what = mark(problem.tone()) + " " + strong(&problem.what);
-            let why = dim(format!("  {}", problem.why));
-            // A long path keeps its file name.
-            let why = if problem.why.contains('/') {
-                why.shorten_path(width)
-            } else {
-                why.shorten(width)
-            };
+            let room = width.saturating_sub(label.width() + 1);
+            let what = short(&what, &problem.what, room);
+            let why = short(&dim(format!("  {}", problem.why)), &problem.why, width);
             vec![ends(&what, label, width), why]
         };
         let rows = Rows {
@@ -216,16 +210,40 @@ impl Home {
     }
 }
 
+/// An app with its state, and its framework when there is room.
+fn app_line(project: &Project, app: usize, label: &str, width: usize) -> Text {
+    let framework = project.apps[app].framework.as_ref();
+    let framework = framework.map_or_else(Text::new, ui::info);
+    let name = state(project, app) + " " + Text::from(label).shorten_path(width.saturating_sub(2));
+    if name.width() + framework.width() < width {
+        ends(&name, framework, width)
+    } else {
+        name
+    }
+}
+
 /// How an app is doing: the mark of its worst problem.
-fn state(project: &Project, app: Option<usize>) -> Text {
-    let Some(app) = app.filter(|_| project.files_scanned.is_some()) else {
+fn state(project: &Project, app: usize) -> Text {
+    if project.files_scanned.is_none() {
         return dim("·");
-    };
+    }
+    if project.is_new {
+        return mark(Tone::Bad);
+    }
     // The worst ones come first.
     let mut problems = project.problems.iter();
     let worst = problems.find(|problem| problem.apps.contains(&app));
     let tone = worst.map(Problem::tone).filter(|tone| *tone != Tone::Dim);
     mark(tone.unwrap_or(Tone::Good))
+}
+
+/// Shortens the line for `words`. A long path in it keeps its file name.
+fn short(line: &Text, words: &str, width: usize) -> Text {
+    if words.contains('/') {
+        line.shorten_path(width)
+    } else {
+        line.shorten(width)
+    }
 }
 
 fn position(choices: &[Option<usize>], app: Option<usize>) -> usize {
