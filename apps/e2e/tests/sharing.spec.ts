@@ -100,9 +100,9 @@ test("send passes on the chosen variables with a note and an end date", async ({
   await page.getByRole("button", { name: "Encrypt", exact: true }).click()
   const fragment = await fragmentOf(page, "#send-link")
   // A raw age file has no room for a note or an end date.
-  await expect(
-    page.getByRole("button", { name: "Download .age" })
-  ).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Download .age" })).toHaveCount(
+    0
+  )
 
   const reader = await context.newPage()
   const plaintext = await openAndDecrypt(reader, fragment, key)
