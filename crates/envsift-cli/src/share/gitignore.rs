@@ -69,7 +69,7 @@ pub fn is_exposed(file: &Path) -> bool {
 
 /// `Some(true)` when git ignores `name`, `Some(false)` when it does not, `None` without git or
 /// outside a repository.
-fn git_ignores(root: &Path, name: &str) -> Option<bool> {
+pub(crate) fn git_ignores(root: &Path, name: &str) -> Option<bool> {
     let status = Command::new("git")
         .arg("-C")
         .arg(root)
