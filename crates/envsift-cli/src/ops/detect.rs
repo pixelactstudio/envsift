@@ -534,9 +534,8 @@ pub fn looks_random(value: &str) -> bool {
 /// Ids that look random and are no secrets: UUIDs and blockchain addresses.
 pub fn is_identifier(value: &str) -> bool {
     let hex = |part: &str| part.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let groups: Vec<&str> = value.split('-').collect();
-    let lengths: Vec<usize> = groups.iter().map(|group| group.len()).collect();
-    let uuid = lengths == [8, 4, 4, 4, 12] && groups.iter().all(|group| hex(group));
+    let groups = || value.split('-');
+    let uuid = groups().map(str::len).eq([8, 4, 4, 4, 12]) && groups().all(hex);
     let address = value.strip_prefix("0x");
     uuid || address.is_some_and(|rest| rest.len() == 40 && hex(rest))
 }

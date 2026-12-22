@@ -577,10 +577,10 @@ pub fn check_staged(git: &Git) -> Result<Checked, CliError> {
             continue;
         }
         let added = added_lines(git, &file, None)?;
-        let merged = match &merging {
-            Some(_) => Some(added_lines(git, &file, Some(MERGE_PARENT))?),
-            None => None,
-        };
+        let merged = merging
+            .as_ref()
+            .map(|_| added_lines(git, &file, Some(MERGE_PARENT)))
+            .transpose()?;
         let within = |ranges: &[Range<usize>], line| ranges.iter().any(|r| r.contains(&line));
         for item in found {
             let new = within(&added, item.line)

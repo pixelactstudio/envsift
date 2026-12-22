@@ -288,7 +288,7 @@ fn pre_commit(ctx: &Context) -> CommandResult {
         page.add(commit_advice(&checked, agent));
         left_out(&mut page, &checked);
         ctx.output.aside(&page);
-    } else if !checked.skipped.is_empty() {
+    } else if !checked.skipped.is_empty() || checked.allowed > 0 {
         let mut page = Page::new();
         left_out(&mut page, &checked);
         ctx.output.aside(&page);
@@ -347,13 +347,9 @@ fn allow_findings(ctx: &Context, places: &[String], reason: &str) -> CommandResu
 
 /// `src/a.ts:12` as the path and the line.
 fn place_and_line(place: &str) -> (&str, Option<usize>) {
-    match place.rsplit_once(':') {
-        Some((path, line)) => match line.parse() {
-            Ok(line) => (path, Some(line)),
-            Err(_) => (place, None),
-        },
-        None => (place, None),
-    }
+    let split = place.rsplit_once(':');
+    let numbered = split.and_then(|(path, line)| Some((path, line.parse().ok()?)));
+    numbered.map_or((place, None), |(path, line)| (path, Some(line)))
 }
 
 /// What the result does not show: allowed findings and files that were not checked.
