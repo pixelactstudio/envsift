@@ -11,6 +11,7 @@ pub mod exposed;
 pub mod git;
 pub mod history;
 pub mod hooks;
+pub mod ignored;
 pub mod known;
 pub mod sources;
 pub mod sshkey;

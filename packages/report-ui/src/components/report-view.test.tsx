@@ -278,6 +278,14 @@ describe("ReportView", () => {
       )
     ).toBeTruthy()
   })
+
+  it("says how many secrets were ignored", () => {
+    const machine = { findings: [], ignored: 2 }
+    render(<ReportView report={{ ...report, machine }} initialTab="machine" />)
+    expect(
+      screen.getByText("Left out on purpose: 2 ignored secrets.")
+    ).toBeTruthy()
+  })
 })
 
 describe("ReportView with a version 2 report", () => {

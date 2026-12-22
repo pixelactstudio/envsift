@@ -14,6 +14,7 @@ pub use envsift_core::inventory::Place;
 use envsift_core::inventory::{Inventory, Status};
 use envsift_core::rules::{Severity, known_var, rules};
 use envsift_core::scanner::{ScanOptions, ScanResult, Scope, UsageContext, scan};
+use envsift_core::schema::{self, SchemaItem};
 use envsift_core::shape::{Shape, shape};
 use envsift_core::time::now_unix;
 use envsift_core::workspace::{App, Workspace};
@@ -21,6 +22,7 @@ use envsift_core::workspace::{App, Workspace};
 use crate::commands::fix::{self, FixKind};
 use crate::commands::project::{self, inventory_error};
 use crate::commands::scan::{Scan, ScanArgs, collect};
+use crate::commands::setup::can_be_random;
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::ui::{Tone, plural};
@@ -87,6 +89,11 @@ pub struct AppInfo {
 }
 
 impl AppInfo {
+    /// Whether it stands in lists of apps, which leave out the libraries.
+    pub fn is_listed(&self) -> bool {
+        self.is_app || !self.files.is_empty()
+    }
+
     fn loads(&self, path: &str) -> bool {
         self.files.iter().any(|file| file.path == path)
     }
@@ -127,6 +134,7 @@ pub struct Variable {
     pub missing_in: Option<String>,
     /// Whether an env file or a template has it, but nothing in the repository reads it.
     pub is_unused: bool,
+    pub random: Random,
     pub about: Option<About>,
 }
 
@@ -135,6 +143,31 @@ pub struct Variable {
 pub struct About {
     pub description: String,
     pub url: Option<String>,
+}
+
+/// How well a random value does for a variable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Random {
+    /// Its value comes from a provider or says something about the project.
+    #[default]
+    Never,
+    /// It can be one, for a person who asks for it.
+    OnRequest,
+    /// It usually is one.
+    Always,
+}
+
+impl Random {
+    fn of(item: &SchemaItem) -> Self {
+        let known = known_var(&item.name);
+        let is_usual = item.generate.or(item.generate_hint).is_some()
+            || known.is_some_and(|known| known.generate.is_some());
+        match (can_be_random(item), is_usual) {
+            (false, _) => Self::Never,
+            (true, false) => Self::OnRequest,
+            (true, true) => Self::Always,
+        }
+    }
 }
 
 /// A mention in code.
@@ -290,6 +323,7 @@ impl Fix {
                 FixKind::Git | FixKind::Stale => "remove",
                 FixKind::Rename => "rename",
             },
+            Self::Run(words) if *words == ["scan"] => "list",
             Self::Run(_) => "run",
         }
     }
@@ -412,6 +446,8 @@ fn build(repository: &project::Project, start: &Path, code: Option<&Code>) -> Pr
         });
     }
 
+    variables.add_random(workspace);
+
     let apps = workspace.apps.iter().map(|app| describe(workspace, app));
     let mut apps: Vec<AppInfo> = apps.collect();
     shorten_labels(&mut apps);
@@ -501,6 +537,7 @@ impl Variables {
             elsewhere: None,
             missing_in: None,
             is_unused: false,
+            random: Random::default(),
             about: known_var(name).map(|known| About {
                 description: known.description.clone(),
                 url: known.docs_url.clone(),
@@ -583,6 +620,31 @@ impl Variables {
         }
     }
 
+    /// Decides like `envsift setup`, which reads the comments in the template of an app. When
+    /// templates disagree, the more careful one counts.
+    fn add_random(&mut self, workspace: &Workspace) {
+        let templates = workspace.apps.iter().filter_map(|app| app.example.as_ref());
+        let templates: BTreeSet<&String> = templates.collect();
+        let mut found: BTreeMap<String, Random> = BTreeMap::new();
+        for file in templates {
+            let text = fs::read_to_string(workspace.root.join(file)).unwrap_or_default();
+            for item in schema::parse(&text).items {
+                let random = Random::of(&item);
+                let known = found.entry(item.name).or_insert(random);
+                *known = random.min(*known);
+            }
+        }
+        // The others by their name alone.
+        let names = self.0.keys().flat_map(|name| [name.as_str(), "=\n"]);
+        for item in schema::parse(&names.collect::<String>()).items {
+            let random = Random::of(&item);
+            found.entry(item.name).or_insert(random);
+        }
+        for (name, variable) in &mut self.0 {
+            variable.random = found.get(name).copied().unwrap_or_default();
+        }
+    }
+
     fn add_turbo(&mut self, inventory: &Inventory) {
         let Some(turbo) = &inventory.turbo else {
             return;
@@ -616,8 +678,24 @@ fn problems(inventory: &Inventory, project: &Project, changes: &[fix::Fix]) -> V
         }
         problems.extend(not_in_turbo(project, changes));
     }
-    for finding in &Facts::of_env_files(inventory).findings(now_unix()) {
+    let findings = Facts::of_env_files(inventory).findings(now_unix());
+    for finding in &findings {
+        let is_broken = finding.kind == FindingKind::InvalidLine;
+        let mut broken = findings
+            .iter()
+            .filter(|other| is_broken && other.kind == finding.kind && other.file == finding.file);
+        // The first broken line of a file stands for all of them.
+        if broken
+            .next()
+            .is_some_and(|first| first.line != finding.line)
+        {
+            continue;
+        }
         let mut problem = from_finding(finding, project, changes);
+        if let (Some(problem), others @ 1..) = (&mut problem, broken.count()) {
+            problem.what = format!("{} +{others} more", problem.what);
+            "lines that no app can read".clone_into(&mut problem.why);
+        }
         if finding.kind == FindingKind::LiveKeyInDev && is_publishable(inventory, finding) {
             if let Some(problem) = &mut problem {
                 problem.severity = Severity::Low;
@@ -689,12 +767,11 @@ fn missing(project: &Project, variable: &Variable) -> Option<Problem> {
     let app = apps.first().copied();
     app?;
     let name = variable.name.clone();
-    let can_generate = known_var(&name).is_some_and(|known| known.generate.is_some());
     Some(Problem {
         severity: Severity::Critical,
         what: variable.name.clone(),
         why: format!("{} not start without it", readers(project, &apps)),
-        fix: if can_generate {
+        fix: if variable.random == Random::Always {
             Fix::Generate { name, app }
         } else {
             Fix::Set { name, app }
@@ -780,6 +857,9 @@ fn from_finding(finding: &Finding, project: &Project, changes: &[fix::Fix]) -> O
     let file = finding.file.clone().unwrap_or_default();
     let place = place(&file, finding.line.unwrap_or(1));
     let app = project.apps.iter().position(|app| app.loads(&file));
+    let mut variables = project.variables.iter();
+    let random = variables.find(|it| it.name == name);
+    let random = random.map_or(Random::Never, |it| it.random);
     let (what, why, fix) = match finding.kind {
         FindingKind::PublicSecret => (
             name.clone(),
@@ -799,7 +879,11 @@ fn from_finding(finding: &Finding, project: &Project, changes: &[fix::Fix]) -> O
         FindingKind::WeakValue => (
             name.clone(),
             format!("a placeholder in {file}"),
-            Fix::Generate { name, app },
+            if random == Random::Never {
+                Fix::Set { name, app }
+            } else {
+                Fix::Generate { name, app }
+            },
         ),
         FindingKind::Expiring => (
             name.clone(),
@@ -1140,6 +1224,66 @@ pub mod tests {
             "{:?}",
             project.problems
         );
+    }
+
+    #[test]
+    fn broken_lines_of_a_file_are_one_problem() {
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
+            ("a.js", "use(process.env.A)\n"),
+            (".env", "A=1\nB=\"\";\nC=\"\";\nD=\"\";\n"),
+        ]);
+        let problems = project.problems.iter();
+        let broken: Vec<&Problem> = problems
+            .filter(|it| it.why.contains("no app can read"))
+            .collect();
+        assert_eq!(broken.len(), 1, "{broken:?}");
+        assert_eq!(broken[0].what, ".env:2 +2 more");
+        assert!(matches!(&broken[0].fix, Fix::Edit(place) if place.line == 2));
+    }
+
+    #[test]
+    fn a_key_of_a_provider_is_not_made_up() {
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
+            (
+                "a.js",
+                "use(process.env.OPENAI_API_KEY, process.env.JWT_SECRET)\n",
+            ),
+            (".env", "OPENAI_API_KEY=changeme\nJWT_SECRET=changeme\n"),
+        ]);
+        let fix = |name: &str| {
+            let mut problems = project.problems.iter();
+            let weak = problems.find(|it| it.what == name && it.why.contains("placeholder"));
+            weak.map(|it| it.fix.label())
+        };
+        assert_eq!(fix("OPENAI_API_KEY"), Some("set"));
+        assert_eq!(fix("JWT_SECRET"), Some("generate"));
+    }
+
+    #[test]
+    fn offers_random_values_like_setup() {
+        let (_dir, project) = read_files(&[
+            ("package.json", r#"{"scripts":{"dev":"node a.js"}}"#),
+            (
+                "a.js",
+                "if (!process.env.RESEND_API_KEY) throw new Error('no RESEND_API_KEY')\n\
+                 use(process.env.DATABASE_URL, process.env.HOOK_SECRET, process.env.PAY_TOKEN)\n",
+            ),
+            (".env", "PAY_TOKEN=\n"),
+            (
+                ".env.example",
+                "# @generate hex:8\nRESEND_API_KEY=\nDATABASE_URL=\n# @type=url\nHOOK_SECRET=\n",
+            ),
+        ]);
+        let random = |name: &str| variable(&project, name).random;
+        assert_eq!(random("RESEND_API_KEY"), Random::Always);
+        assert_eq!(random("PAY_TOKEN"), Random::OnRequest);
+        assert_eq!(random("DATABASE_URL"), Random::Never);
+        assert_eq!(random("HOOK_SECRET"), Random::Never);
+        let mut problems = project.problems.iter();
+        let missing = problems.find(|it| it.what == "RESEND_API_KEY").unwrap();
+        assert!(matches!(missing.fix, Fix::Generate { .. }), "{missing:?}");
     }
 
     #[test]

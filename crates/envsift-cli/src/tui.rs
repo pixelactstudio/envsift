@@ -45,6 +45,7 @@ use self::work::Work;
 use crate::broker::approvals::{Approvals, Event};
 use crate::broker::caller::Person;
 use crate::commands::{CommandResult, Context};
+use crate::config::process_env;
 use crate::error::{CliError, ExitStatus};
 use crate::ui::{Theme, Tone};
 
@@ -68,7 +69,8 @@ pub fn run(ctx: &Context) -> CommandResult {
     let stop = Stop::listen();
     let mut screen = Screen::open()?;
     let name = name_of(&ctx.root);
-    let mut app = App::new(Look::new(Theme::stdout()), name, Instant::now());
+    let look = Look::new(Theme::stdout()).for_locale(&process_env);
+    let mut app = App::new(look, name, Instant::now());
     // Before the reader takes every processor.
     screen.draw(|frame| app.draw(frame))?;
     let (sender, inbox) = mpsc::channel();

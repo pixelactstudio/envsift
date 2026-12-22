@@ -15,7 +15,8 @@ fn project() -> Project {
     project.write(".env.example", EXAMPLE);
     project.write(
         "src/server.js",
-        "const db = process.env.DATABASE_URL;\nconst stripe = process.env.STRIPE_KEY;\n",
+        "const db = process.env.DATABASE_URL;\nconst stripe = process.env.STRIPE_KEY;\n\
+         const level = process.env.LOG_LEVEL;\n",
     );
     project
 }
@@ -65,6 +66,8 @@ fn reports_missing_and_extra_names_on_vercel() {
     assert_eq!(production["foundIn"], json!(".vercel/project.json"));
     assert_eq!(production["environment"], json!("production"));
     assert_eq!(production["missing"], json!(["STRIPE_KEY"]));
+    assert_eq!(production["neededToStart"], json!([]));
+    assert_eq!(production["optional"], json!(["LOG_LEVEL"]));
     assert_eq!(production["extra"], json!(["OLD_FEATURE_FLAG"]));
     let command = "vercel env add STRIPE_KEY";
     assert_eq!(production["commands"], json!([command]));

@@ -242,7 +242,9 @@ impl Agents {
         if self.waiting.is_empty() {
             keys.push(("tab", if self.has_status { "log" } else { "protection" }));
         }
-        keys.push(("↑↓", "move"));
+        if self.has_status || !self.entries.is_empty() || !self.waiting.is_empty() {
+            keys.push(("↑↓", "move"));
+        }
         keys
     }
 
@@ -455,7 +457,7 @@ impl Agents {
             ..inner
         };
         if self.entries.is_empty() {
-            canvas.lines(list, &no_runs());
+            canvas.lines(list, &no_runs(usize::from(list.width)));
             return;
         }
         let now = now_unix();
@@ -567,12 +569,11 @@ fn gets(question: &Question, width: usize) -> Text {
     text
 }
 
-fn no_runs() -> [Text; 3] {
-    [
-        Text::new(),
-        strong("No agent ran anything yet"),
-        dim("Commands that agents run with `envsift exec` show up here, live."),
-    ]
+fn no_runs(width: usize) -> Vec<Text> {
+    let about = "Commands that agents run with `envsift exec` show up here, live.";
+    let mut lines = vec![Text::new(), strong("No agent ran anything yet")];
+    lines.extend(dim(about).wrap(width));
+    lines
 }
 
 /// One run: when, what came of it, the command, how many secrets were hidden, and the project

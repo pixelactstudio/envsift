@@ -289,15 +289,14 @@ impl Work {
             let _ = write!(line, " {word}");
         }
         print_line(&format!("$ {line}\n"));
-        let status = Command::new(program)
+        Command::new(program)
             .arg("-C")
             .arg(self.path(folder))
             .args(words)
             .status()
             .map_err(|error| CliError::io(format!("could not run `{line}`"), error))?;
-        let code = status.code().filter(|code| *code != 0);
-        let ended = code.map_or_else(String::new, |code| format!("It ended with code {code}. "));
-        print_line(&format!("\n{ended}Press Enter to go back."));
+        // The command said itself how it went.
+        print_line("\nPress Enter to go back.");
         let _line = io::stdin().lock().read_line(&mut String::new());
         Ok(())
     }
@@ -533,7 +532,7 @@ fn revoke(state: &Path, root: &Path) -> Report {
     let project = project_base(root).to_string_lossy().into_owned();
     let mut allowed = Grants::for_base(state, &project).revoke(None)?;
     let hosts = Agreed::for_base(state, &project).forget()?;
-    allowed.extend(hosts.into_iter().map(|destination| destination.host));
+    allowed.extend(hosts.iter().map(|host| host.target().to_owned()));
     let text = if allowed.is_empty() {
         "Nothing was allowed".to_owned()
     } else {
@@ -759,6 +758,7 @@ mod tests {
             key: Some("A".into()),
             host: "a.example".into(),
             from: "A_URL".into(),
+            other: None,
         };
         Agreed::for_base(state, &base)
             .add(&person, &[host])
