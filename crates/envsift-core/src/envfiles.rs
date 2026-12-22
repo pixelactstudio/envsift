@@ -151,7 +151,8 @@ pub fn environment_of(file_name: &str) -> String {
 }
 
 /// The template that documents the project best: the one closest to the root, and there
-/// `.env.example` before `.env.dev.example` before any other.
+/// `.env.example`, then the plain development template (`.env.dev.example`), then the shortest
+/// name.
 pub fn main_example<'a>(files: impl IntoIterator<Item = &'a EnvFile>) -> Option<&'a EnvFile> {
     files
         .into_iter()
@@ -160,15 +161,16 @@ pub fn main_example<'a>(files: impl IntoIterator<Item = &'a EnvFile>) -> Option<
             let name = file.file_name();
             let word = name.strip_prefix(".env.").unwrap_or(name);
             let rank = TEMPLATE_WORDS.iter().position(|known| *known == word);
-            let fallback = if name.contains("dev") || name.contains("local") {
+            let label = word.rsplit_once('.').map_or(word, |(label, _)| label);
+            let fallback = if matches!(label, "dev" | "development" | "local") {
                 TEMPLATE_WORDS.len()
-            } else if name.contains("test") || name.contains("e2e") {
+            } else if label.contains("test") || label.contains("e2e") {
                 TEMPLATE_WORDS.len() + 2
             } else {
                 TEMPLATE_WORDS.len() + 1
             };
             let depth = file.path.matches('/').count();
-            (depth, rank.unwrap_or(fallback))
+            (depth, rank.unwrap_or(fallback), name.len())
         })
 }
 
@@ -477,12 +479,15 @@ mod tests {
     fn picks_the_main_example() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, ".env.appStore.example", "A=\n");
-        write(root, ".env.dev.example", "A=\n");
+        write(root, ".env.dev-azure.example", "A=\n");
+        write(root, ".env.staging.example", "A=\n");
         write(root, ".env.test.example", "A=\n");
         write(root, "apps/web/.env.example", "A=\n");
         write(root, ".env", "A=\n");
         let best = |files: &[EnvFile]| main_example(files).map(|file| file.path.clone());
+        let files = discover(root).unwrap();
+        assert_eq!(best(&files).as_deref(), Some(".env.staging.example"));
+        write(root, ".env.dev.example", "A=\n");
         let files = discover(root).unwrap();
         assert_eq!(best(&files).as_deref(), Some(".env.dev.example"));
         write(root, ".env.example", "A=\n");

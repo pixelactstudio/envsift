@@ -238,6 +238,8 @@ fn a_compose_stack_is_an_app_when_nothing_else_is_there() {
         "docker/envs/web.defaults",
     ];
     assert_eq!(loaded(&workspace, "docker"), expected);
+    let defaults = workspace.env_file("docker/envs/web.defaults").unwrap();
+    assert!(!defaults.is_example());
     // The api service is built from the api folder.
     assert_eq!(loaded(&workspace, "api"), ["docker/envs/db.env"]);
 }

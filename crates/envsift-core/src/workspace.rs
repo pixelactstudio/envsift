@@ -212,7 +212,12 @@ impl Workspace {
         let apps = packages::read(&root, &files, &env_files);
         let missed = missed_files(&root, &apps, &env_files);
         if !missed.is_empty() {
-            env_files.extend(envfiles::read_all(&root, missed));
+            let mut missed = envfiles::read_all(&root, missed);
+            // An app really loads these, so their values count, also in `urls.defaults`.
+            for file in missed.iter_mut().filter(|file| file.is_example()) {
+                "default".clone_into(&mut file.environment);
+            }
+            env_files.extend(missed);
             env_files.sort_by(|left, right| left.path.cmp(&right.path));
         }
         let mut workspace = Self {
