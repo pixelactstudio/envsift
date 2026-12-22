@@ -121,7 +121,8 @@ pub fn run(ctx: &Context, args: &PanicArgs) -> CommandResult {
         ctx.output.warn(SHALLOW);
     }
     let bfg = history::bfg_command(&paths);
-    print_purge(ctx.output, &commands, bfg.as_deref());
+    let stashed = history::has_stash(&git);
+    print_purge(ctx.output, &commands, bfg.as_deref(), stashed);
     checklist.save(git.dir())?;
     if !args.yes && interactive() && checklist.pending() > 0 {
         ask(ctx.output, &mut checklist, git.dir())?;
@@ -281,7 +282,12 @@ fn whereabouts(reach: &Reach) -> Vec<String> {
         lines.push(format!("In tags, which releases are made from: {names}."));
     }
     if reach.pushed.is_empty() && reach.tags.is_empty() {
-        lines.push("On no remote branch and in no tag, as of your last fetch.".to_owned());
+        lines.push(if reach.local.is_empty() {
+            "In no branch or tag: only stashes or old commits hold it.".to_owned()
+        } else {
+            let names = names(&reach.local);
+            format!("Only here, in {names}: on no remote branch or tag, as of your last fetch.")
+        });
     }
     if !reach.holding.is_empty() {
         let names = names(&reach.holding);
@@ -299,8 +305,15 @@ fn names(all: &[String]) -> String {
     }
 }
 
-fn print_purge(output: Output, commands: &[String], bfg: Option<&str>) {
+fn print_purge(output: Output, commands: &[String], bfg: Option<&str>, stashed: bool) {
     output.line("");
+    // Said before the commands: what they delete does not come back.
+    if stashed {
+        output.warn(
+            "This repository has stashes. Rewriting history can delete them, and the clean-up \
+             after BFG does: apply or drop them first.",
+        );
+    }
     output.line("Remove the files from every commit (install git-filter-repo first):");
     if commands.is_empty() {
         output.line("    There is no command to copy: a file has a name that is not safe in one.");
@@ -412,8 +425,10 @@ mod tests {
     fn says_where_a_file_still_is() {
         let mut reach = Reach::default();
         let lines = whereabouts(&reach);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].starts_with("On no remote branch"), "{lines:?}");
+        assert_eq!(lines, ["In no branch or tag: only stashes or old commits hold it."]);
+        reach.local = vec!["leak".to_owned()];
+        let lines = whereabouts(&reach);
+        assert!(lines[0].starts_with("Only here, in leak:"), "{lines:?}");
         reach.pushed = ["a", "b", "c", "d", "e"].map(str::to_owned).to_vec();
         let lines = whereabouts(&reach);
         assert_eq!(lines, ["Pushed, so others can have it: a, b, c and 2 more."]);

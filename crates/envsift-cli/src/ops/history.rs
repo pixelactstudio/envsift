@@ -119,6 +119,12 @@ pub fn is_shallow(git: &Git) -> bool {
     answer.is_some_and(|answer| answer.trim() == "true")
 }
 
+/// Whether there is a stash, which rewriting history can delete.
+pub fn has_stash(git: &Git) -> bool {
+    let found = git.optional(&["rev-parse", "-q", "--verify", "refs/stash"]);
+    found.is_some()
+}
+
 /// Finds env files in the history of every ref and stash. With `file`, only that path is
 /// searched (and templates are not filtered out).
 pub fn committed_env_files(git: &Git, file: Option<&str>) -> Result<Vec<CommittedFile>, CliError> {

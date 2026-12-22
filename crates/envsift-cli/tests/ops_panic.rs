@@ -132,6 +132,11 @@ fn finds_env_files_that_only_a_merged_branch_or_a_stash_holds() {
             "{stdout}"
         );
     }
+    // The clean-up after BFG would delete the stashes, so that is said first.
+    let mut command = sandbox.envsift(&repo);
+    command.args(["panic", "--yes"]);
+    let (_, stderr) = run(&mut command, 1);
+    assert!(stderr.contains("This repository has stashes."), "{stderr}");
 }
 
 #[cfg(unix)]
