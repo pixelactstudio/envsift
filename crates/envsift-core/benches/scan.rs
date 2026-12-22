@@ -11,6 +11,7 @@ use std::path::Path;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use envsift_core::fingerprint::Fingerprinter;
+use envsift_core::inventory::Inventory;
 use envsift_core::parser::parse;
 use envsift_core::report::ReportBuilder;
 use envsift_core::scanner::{ScanOptions, scan};
@@ -101,7 +102,8 @@ fn benchmarks(c: &mut Criterion) {
     });
     group.bench_function("report 5k files", |b| {
         b.iter(|| {
-            ReportBuilder::new(black_box(dir.path()))
+            let inventory = Inventory::read(black_box(dir.path())).expect("read the project");
+            ReportBuilder::new(&inventory)
                 .fingerprinter(Fingerprinter::with_salt(&[7; 32]))
                 .now(0)
                 .build()

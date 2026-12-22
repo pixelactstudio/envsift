@@ -7,7 +7,7 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 - [Terminal app](#terminal-app): `ui`
 - [Global flags and exit codes](#global-flags-and-exit-codes)
 - [Env files](#env-files)
-- [Understand](#understand): `scan`, `why`, `report`
+- [Understand](#understand): `scan`, `why`, `report`, `fix`
 - [Share](#share): `send`, `open`, `key`
 - [Team](#team): `team`, `run`
 - [AI agents](#ai-agents): `agent`, `exec`, `mcp`, `mask`
@@ -92,6 +92,10 @@ example `\u{1b}`.
 
 Apart from `envsift open`, which prints what you decrypt, commands never print values in full.
 Where one shows a value it is masked, for example `sk_t••••abc`.
+
+Names of files, folders and variables are quoted in the commands that EnvSift shows for copying,
+also in `--json`. Where no quotes make a name safe, such as one with a line break, there is no
+command.
 
 ## Env files
 
@@ -224,21 +228,28 @@ envsift why NEXT_PUBLIC_API_URL --mode production
 ### `envsift report`
 
 ```text
-envsift report [--html <FILE>] [--json-file <FILE>] [--no-open] [--port <N>] [--machine]
-               [--trace <FILE>]
+envsift report [--app <NAME|DIR>] [--html <FILE>] [--json-file <FILE>] [--no-open] [--port <N>]
+               [--machine] [--trace <FILE>]
 ```
 
-Builds a report of the project's env setup and opens it in your browser: env files, variables
-per file, usages, findings (missing from `.env.example`, unused, secrets with a public prefix,
-the same secret in several environments, weak values, expiring keys, committed env files, live
-keys in development and more) and a score from 0 to 100 with a grade. The report holds names,
-value shapes and salted fingerprints, never values.
+Says how the env setup of the project is doing: a score from 0 to 100 with a grade, what each
+point was lost for, and the command that solves it. Then it opens the full report in your browser:
+apps, env files, variables per file, usages and findings. The report holds names, what values look
+like and salted fingerprints, never values or parts of them.
+
+In a repository with several apps each app has a score of its own. Inside an app, or with `--app`,
+the report is only about that app. Files that could not be read are named, because their variables
+are missing.
+
+A repository without env files, such as a fresh clone, is "not set up yet". The score is then about
+what is in the repository, and the next step is `envsift setup`.
 
 By default it serves the report on `127.0.0.1` (random port) until you press Ctrl-C. With
 `--html` or `--json-file` it writes the file instead and does not start a server.
 
 | Flag                 | Effect                                                   |
 | -------------------- | -------------------------------------------------------- |
+| `--app <NAME\|DIR>`  | Look at one app of the repository, by name or folder.    |
 | `--html <FILE>`      | Write a self-contained HTML report.                      |
 | `--json-file <FILE>` | Write the report JSON.                                   |
 | `--no-open`          | Serve without opening a browser.                         |
@@ -246,15 +257,78 @@ By default it serves the report on `127.0.0.1` (random port) until you press Ctr
 | `--machine`          | Include secrets exposed on this machine (see `exposed`). |
 | `--trace <FILE>`     | Merge a runtime trace recorded with `envsift trace`.     |
 
+#### The score
+
+It starts at 100. Names that a list lacks cost their share of the points the list is worth. For
+everything else the first problem of a kind costs most, and there is a limit for each kind and
+severity, so that one long list does not hide everything else. Information costs nothing.
+
+| Problem                                                                                                                                       | Severity | Points                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------- |
+| A key or a database address in git, or sent to the browser                                                                                    | critical | 40, then 15 each, at most 70 |
+| A password in git, a live key in a development file, an expired value, one secret for development and production, a placeholder in production | high     | 15, then 5 each, at most 30  |
+| A value the code needs, a typo in a name, a broken line, a file with secrets that git does not ignore, a live key in `.env`                   | medium   | 6, then 2 each, at most 15   |
+| A name set twice, a placeholder in development                                                                                                | low      | 2, then 1 each, at most 10   |
+| Names that no example file lists, names that `turbo.json` does not list                                                                       | low      | their share of 10            |
+| Names in example files that nothing reads                                                                                                     | low      | their share of 5             |
+
+A template is not a leak, unless it holds a real key. Files that projects keep in git on purpose
+(`.env.development`, `.env.test`, `*.defaults`) are only a problem when they hold a key; passwords
+of a local database are normal there. `turbo.json` counts where the project lists names in it and
+does not run in loose mode.
+
 Exit codes: 0, 2 for a bad project root, 3 when a file cannot be written or the server cannot
 start. `--machine` names the places where secrets lie, so an AI agent is refused it.
 
-`--json`: prints the full report (schema in `packages/rules/report.schema.json`) and exits
-without serving. A JSON file you write with `--json-file` can be opened on
-[envsift.damnlabs.com/report](https://envsift.damnlabs.com/report).
+`--json`: prints the full report (schema in `packages/rules/report.schema.json`, version 2) and
+exits without serving. A JSON file you write with `--json-file` can be opened on
+[envsift.damnlabs.com/report](https://envsift.damnlabs.com/report), also one from an older version.
 
 ```sh
 envsift report --html envsift-report.html
+```
+
+### `envsift fix`
+
+```text
+envsift fix [NAME]... [--only <KIND>] [--dry-run] [-y|--yes] [--app <NAME|DIR>]
+```
+
+Does what `envsift report` asks for. It shows the exact lines of each change and asks before it
+makes it. Values are never changed and never shown (`…` stands for one). When a file changed after
+you saw the plan, nothing is written.
+
+| Kind        | What it does                                                                         | `--yes` |
+| ----------- | ------------------------------------------------------------------------------------ | ------- |
+| `example`   | Adds names that the code reads to the example file of the app, or makes one.         | yes     |
+| `gitignore` | Adds env files that git could pick up to `.gitignore`.                               | yes     |
+| `turbo`     | Adds names to the list in `turbo.json` that the project already uses. Comments stay. | yes     |
+| `git`       | Takes env files with secrets out of git, keeps them here and ignores them.           | asks    |
+| `rename`    | Renames a variable with a typo to the name the code reads. Its value stays.          | asks    |
+| `stale`     | Removes names that nothing reads from example files.                                 | asks    |
+
+`NAME` keeps the changes about these variables; `*` stands for anything, as in `scan`.
+
+| Flag                | Effect                                                      |
+| ------------------- | ----------------------------------------------------------- |
+| `--only <KIND>`     | Only these kinds of changes. Repeat it, or use commas.      |
+| `--dry-run`         | Show every change and make none.                            |
+| `--yes`             | Make the changes that only add names. The others still ask. |
+| `--app <NAME\|DIR>` | Look at one app of the repository, by name or folder.       |
+
+AI agents can run `envsift fix --yes`: it only adds names. Everything else is refused for them, and
+without a terminal it is left for later.
+
+A file that a link leads out of the repository is never changed.
+
+Exit codes: 0, 1 when a change could not be made (the others still are), 2 for a bad project root.
+
+`--json`: `{"root", "fixes": [{"kind", "title", "file", "names", "isSafe", "warning"?, "command"?,
+"changedFile", "changes": [{"line", "before"?, "after"?}], "done", "error"?: {"kind", "message",
+"why", "next"}}]}`. Without `--yes` nothing is changed.
+
+```sh
+envsift fix --only example,turbo --yes
 ```
 
 ## Share

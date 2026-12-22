@@ -3,6 +3,7 @@
 //! The command comes from an agent, so it is not trusted: secrets are replaced, and characters
 //! that could change what a terminal shows are written out.
 
+use envsift_core::quote::{is_hidden, quote};
 use envsift_core::rules::rules;
 use envsift_core::scrub::{Scrubber, is_secret_name, is_sensitive};
 
@@ -42,26 +43,13 @@ pub fn shorten(text: &str, limit: usize) -> String {
 pub fn printable(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        let hidden = matches!(
-            c,
-            '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}'
-        );
-        if c.is_control() || hidden {
+        if is_hidden(c) {
             shown.extend(c.escape_default());
         } else {
             shown.push(c);
         }
     }
     shown
-}
-
-fn quote(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
-    if !word.is_empty() && word.chars().all(plain) {
-        return word.to_owned();
-    }
-    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 /// Hides the value in `API_TOKEN=...` and `--token=...`, up to the end of the shell word.
