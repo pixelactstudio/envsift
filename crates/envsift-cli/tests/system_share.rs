@@ -43,9 +43,10 @@ fn send_asks_which_variables_go_out() {
         assert_eq!(code, Some(0), "{screen}");
         assert!(!screen.contains("not-a-real-token"), "{screen}");
         assert!(screen.contains("API_URL, DB_URL, TOKEN"), "{screen}");
-        let link = screen
-            .split_whitespace()
-            .find(|word| word.starts_with("https://envsift.damnlabs.com/o#v2."))?;
+        // The question before it ends with codes that show the cursor again. A code or a line
+        // break inside the link would keep it from opening.
+        let start = screen.find("https://envsift.damnlabs.com/o#v2.")?;
+        let link = screen[start..].split_whitespace().next()?;
         Some(stdout(&setup.open(&[link, "--print"])))
     };
     let whole = sent(&[(question, "\r")]);
@@ -55,10 +56,7 @@ fn send_asks_which_variables_go_out() {
         ("space: pick", "DB_URL"),
         ("DB_URL", " \r"),
     ]);
-    assert_eq!(
-        picked.as_deref(),
-        Some("DB_URL=postgres://localhost/app\n")
-    );
+    assert_eq!(picked.as_deref(), Some("DB_URL=postgres://localhost/app\n"));
     assert_eq!(sent(&[(question, "Stop\r")]), None);
 }
 
@@ -90,10 +88,7 @@ fn open_asks_where_the_values_go() {
         assert!(screen.contains(expected), "{expected}: {screen}");
     }
     assert!(!screen.contains("not-a-real-token"), "{screen}");
-    assert_eq!(
-        setup.read(".env"),
-        format!("{old}TOKEN=not-a-real-token\n")
-    );
+    assert_eq!(setup.read(".env"), format!("{old}TOKEN=not-a-real-token\n"));
     assert_eq!(mode(&setup.work.path().join(".env")), 0o600);
     assert!(setup.read(".gitignore").contains("/.env\n"));
 
@@ -125,10 +120,16 @@ fn a_backup_needs_the_same_passphrase_twice() {
     let backup = ["key", "backup", "key.age"];
     let (first, second) = ("Passphrase for the backup", "The same passphrase again");
 
-    let typo = [(first, "correct horse battery\r"), (second, "correct horse\r")];
+    let typo = [
+        (first, "correct horse battery\r"),
+        (second, "correct horse\r"),
+    ];
     let (code, screen) = in_terminal(&old, &backup, &typo);
     assert_eq!(code, Some(2), "{screen}");
-    assert!(screen.contains("the passphrases are not the same"), "{screen}");
+    assert!(
+        screen.contains("the passphrases are not the same"),
+        "{screen}"
+    );
     assert!(!file.exists());
 
     let same = [

@@ -60,7 +60,9 @@ pub fn is_tracked(root: &Path, name: &str) -> bool {
 
 /// Whether `git add .` would take `file`: it is in a repository, and nothing ignores it.
 pub fn is_exposed(file: &Path) -> bool {
-    let folder = file.parent().filter(|folder| !folder.as_os_str().is_empty());
+    let folder = file
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
     let name = file.file_name().and_then(OsStr::to_str);
     name.is_some_and(|name| git_ignores(folder.unwrap_or(Path::new(".")), name) == Some(false))
 }

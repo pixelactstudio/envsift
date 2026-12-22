@@ -156,10 +156,13 @@ fn a_signed_link_for_two_people_keeps_everything_together() {
     let sent = setup.run(&[&["send", "--to", "bob,carol"][..], &flags, &sender].concat());
     let shown = stderr(&sent);
     assert!(sent.status.success(), "{shown}");
-    assert!(shown.contains("STRIPE_SECRET_KEY works on live data"), "{shown}");
+    assert!(
+        shown.contains("STRIPE_SECRET_KEY works on live data"),
+        "{shown}"
+    );
     assert!(!shown.contains(&live), "{shown}");
     let sent = stdout(&sent);
-    for private in [setup.bob.private.clone(), carol.private] {
+    for private in [carol.private, setup.bob.private.clone()] {
         setup.bob.private = private;
         let opened = setup.open(&[sent.trim(), "--print"]);
         assert_eq!(stdout(&opened), text);
