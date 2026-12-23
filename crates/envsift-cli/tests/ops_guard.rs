@@ -972,3 +972,17 @@ fn allow_lets_one_value_through_and_only_that_one() {
     guard(&sandbox, &repo, &["scan"], 1);
     guard(&sandbox, &repo, &["allow", "missing.ts"], 2);
 }
+
+#[test]
+fn names_the_env_file_whose_values_it_cannot_look_for() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    write(&repo.join(".gitignore"), ".env\n");
+    let env = fs::File::create(repo.join(".env")).unwrap();
+    env.set_len(8 * 1024 * 1024 + 1).unwrap();
+    sandbox.git(&repo, &["add", "-A"]);
+    for args in [["run", "pre-commit"], ["scan", "--json"]] {
+        let (stdout, stderr) = guard(&sandbox, &repo, &args, 0);
+        assert!(format!("{stdout}{stderr}").contains(".env"), "{args:?}");
+    }
+}

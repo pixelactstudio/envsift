@@ -201,13 +201,14 @@ pub fn release(
         .err()
         .or_else(|| (policy.allow(request.env) == Allow::Deny).then(|| denied(request.env)));
     if let Some(error) = refused {
-        let scrubber = values::scrub_set(ctx, request.identity, None, None)?;
+        let (scrubber, _) = values::scrub_set(ctx, request.identity, None, None)?;
         let entry = new_entry(ctx, request, &caller, &scrubber);
         return Err(refuse(ctx, entry, Outcome::Denied, error));
     }
     let (mut loaded, identities) = values::load(ctx, request.env, request.identity)?;
     let policy = policy::in_force_for(ctx, &loaded.real_files)?;
-    let scrubber = values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
+    let (scrubber, _) =
+        values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
     let mut left_out = Vec::new();
     loaded.variables.retain(|variable| {
         let is_given = policy.rule_for(variable).allows_command(request.argv);

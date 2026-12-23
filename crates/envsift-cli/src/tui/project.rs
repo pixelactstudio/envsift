@@ -791,10 +791,14 @@ fn not_set_up(project: &Project) -> Vec<Problem> {
     .collect()
 }
 
-/// Code that could not be read, so its variables are missing here.
+/// Code or env files that could not be read.
 fn not_read(inventory: &Inventory) -> Option<Problem> {
-    let first = inventory.unreadable.first()?;
-    let count = plural(inventory.unreadable.len(), "file");
+    let first = inventory
+        .unreadable
+        .first()
+        .or_else(|| inventory.workspace.not_read_env_files.first())?;
+    let count = inventory.unreadable.len() + inventory.workspace.not_read_env_files.len();
+    let count = plural(count, "file");
     Some(Problem {
         severity: Severity::Low,
         what: format!("{count} not read"),

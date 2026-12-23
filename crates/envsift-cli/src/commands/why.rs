@@ -1071,6 +1071,10 @@ fn page(why: &Why, project: &Project, args: &WhyArgs) -> Page {
         };
         view.add_to(&mut page);
     }
+    let not_read = &project.inventory.workspace.not_read_env_files;
+    if !not_read.is_empty() {
+        page.add(super::scan::not_read(not_read));
+    }
     page
 }
 
