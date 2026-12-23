@@ -286,12 +286,6 @@
       { "variable": "NODE_ENV", "by": "react-dom", "count": 42 }
     ]
   },
-  "team": {
-    "environments": [
-      { "name": "development", "members": ["devtalan", "octocat"], "variables": 11 },
-      { "name": "production", "members": ["devtalan"], "variables": 6 }
-    ]
-  },
   "machine": {
     "findings": [
       { "location": "~/.zsh_history:1043", "kind": "Stripe live secret key", "provider": "Stripe", "fingerprint": "e4a7b2c91d0f3658", "severity": "critical" },

@@ -152,8 +152,7 @@ impl Source {
     }
 }
 
-const FIX_ENV_FILE: &str = "Delete stale copies and keep one .env per project, or share it \
-                            with `envsift team`.";
+const FIX_ENV_FILE: &str = "Delete stale copies and keep one .env per project.";
 const FIX_ONE_ENV_FILE: &str = "It is only in its env file, where it belongs. Keep that file out \
                                 of git and away from AI agents (`envsift agent init`).";
 const FIX_SHELL_HISTORY: &str = "Delete the line from the history file. Pass secrets with \

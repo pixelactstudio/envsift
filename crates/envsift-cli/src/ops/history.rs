@@ -18,7 +18,7 @@ use super::exposed::masked;
 use super::git::Git;
 use super::known::is_secret_entry;
 use super::sources::worth_reporting;
-use super::staged::{is_blocked_env_path, is_team_path, worktrees};
+use super::staged::{is_blocked_env_path, worktrees};
 use crate::error::CliError;
 
 /// Pathspecs for every env file at any depth: `.env.local`, `docker.env`, `.dev.vars`.
@@ -214,7 +214,7 @@ fn current_values(git: &Git) -> Vec<(Zeroizing<String>, String)> {
     let mut values = Vec::new();
     for (index, root) in worktrees(git).into_iter().enumerate() {
         for file in envfiles::discover(&root).unwrap_or_default() {
-            if file.is_example() || is_team_path(&file.path) {
+            if file.is_example() {
                 continue;
             }
             // The first folder is the one `panic` runs in.

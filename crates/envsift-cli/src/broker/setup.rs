@@ -325,7 +325,7 @@ mod tests {
             ".env.appStore.example",
             "apps/web/.env.sample",
             "src/environment.ts",
-            ".envsift/team.toml",
+            ".envsift/agent.toml",
         ] {
             assert!(!is_denied(path), "{path}");
         }

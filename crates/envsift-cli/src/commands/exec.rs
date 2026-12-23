@@ -5,11 +5,9 @@
 //! and every run is written to the audit log (names only). Commands of agents get fake keys where
 //! that works, and a proxy that puts the real ones into requests to their hosts.
 
-use std::path::PathBuf;
-
 use clap::Args;
 
-use super::{CommandResult, Context};
+use super::{CommandResult, Context, team};
 use crate::broker::caller::Person;
 use crate::broker::process::Finished;
 use crate::broker::{gate, lock, process, values};
@@ -23,10 +21,6 @@ pub struct ExecArgs {
     /// Environment to load (default: development).
     #[arg(long, value_name = "NAME")]
     pub env: Option<String>,
-
-    /// SSH key or envsift identity used to decrypt team values.
-    #[arg(short, long, value_name = "FILE")]
-    pub identity: Option<PathBuf>,
 
     /// Do not hide secrets in the output, and connect the command to your terminal. Only for
     /// people: agents cannot use it.
@@ -51,21 +45,16 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
     if args.raw {
         Person::at_terminal()?;
     }
-    if args.identity.is_some() && lock::is_inside() {
-        return Err(CliError::Usage("`-i` does not work inside a lock".into())
-            .why("the lock hides your keys from every program inside")
-            .next_step("set `ENVSIFT_IDENTITY` before you start `envsift agent run`"));
-    }
     let outside = lock::exec_outside(ctx, args.env.as_deref(), &args.command);
     if let Some(result) = outside {
         return result;
     }
-    let env = values::env_name(&ctx.root, args.env.as_deref())?;
+    team::warn_about_old_files(ctx);
+    let env = values::env_name(args.env.as_deref())?;
     let request = gate::Request {
         via: "exec",
         env: &env,
         argv: &args.command,
-        identity: args.identity.as_deref(),
         fake_keys: args.fake_keys,
     };
     let mut release = gate::release(ctx, &request, None)?;
@@ -82,9 +71,8 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
             .warn(&format!("no values found for the {env} environment"));
     }
     ctx.output.detail(&format!(
-        "Running {program} with {} variables from {env} ({})",
-        release.values.variables.len(),
-        release.values.source.as_str()
+        "Running {program} with {} variables from {env}",
+        release.values.variables.len()
     ));
     let mut notes = Page::new();
     for note in release.notes(ctx.output.is_verbose()) {

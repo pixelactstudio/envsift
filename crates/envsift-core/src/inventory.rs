@@ -9,7 +9,6 @@ mod imports;
 mod status;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::path::Path;
 use std::sync::{LazyLock, OnceLock};
 
@@ -24,7 +23,6 @@ use crate::comments::{Syntax, blank_comments};
 use crate::envfiles::{EnvFile, EnvFilesError};
 use crate::frameworks::dependencies;
 use crate::needs::{self, Need, runs_at_start};
-use crate::parser::parse;
 use crate::scanner::{
     Language, MAX_FILE_BYTES, ScanError, ScanOptions, ScanResult, Scope, Unreadable, Usage,
     UsageContext, read, read_code,
@@ -33,9 +31,6 @@ use crate::schema::constant_regex;
 use crate::tree::in_parallel;
 use crate::turbo::Turbo;
 use crate::workspace::{App, Workspace};
-
-/// Folder with the encrypted files of team mode. Their names are plain text.
-const TEAM_FOLDER: &str = ".envsift";
 
 /// A place in a file of the repository.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -93,8 +88,6 @@ pub struct Inventory {
     pub unreadable: Vec<Unreadable>,
     /// What `turbo.json` lists, when the workspace uses it.
     pub turbo: Option<Turbo>,
-    /// Names in the team files of [`TEAM_FOLDER`].
-    team: BTreeSet<String>,
     /// Package and scope of each usage. The package is its position in `workspace.apps`.
     owners: Vec<(usize, Scope)>,
     /// Positions in `usages` by name.
@@ -138,7 +131,6 @@ impl Inventory {
             known.push(position);
         }
         Self {
-            team: team_names(&workspace),
             turbo: Turbo::read(&workspace),
             sources: status::sources(&workspace),
             needs: OnceLock::new(),
@@ -291,7 +283,7 @@ impl Inventory {
             .collect()
     }
 
-    /// Whether a template or a team file lists `name` for the apps that read it: for every app
+    /// Whether a template lists `name` for the apps that read it: for every app
     /// whose own code does, or for one of the apps when only shared packages do. For an app
     /// without a template any template is enough, because it cannot list the name itself.
     pub fn is_documented(&self, name: &str, readers: &[Reader<'_>]) -> bool {
@@ -301,7 +293,7 @@ impl Inventory {
                 || (!has_template && !self.listed_in(name).is_empty())
         };
         let mut direct = readers.iter().filter(|reader| reader.direct).peekable();
-        if self.team.contains(name) || readers.is_empty() {
+        if readers.is_empty() {
             true
         } else if direct.peek().is_some() {
             direct.all(is_listed)
@@ -618,24 +610,6 @@ fn place_in(file: &EnvFile, name: &str) -> Option<Place> {
     })
 }
 
-/// Names in the team files at the root and in the apps. The values in them are encrypted.
-fn team_names(workspace: &Workspace) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for app in &workspace.apps {
-        let folder = workspace.root.join(&app.dir).join(TEAM_FOLDER);
-        let Ok(files) = fs::read_dir(folder) else {
-            continue;
-        };
-        for path in files.flatten().map(|file| file.path()) {
-            let is_env = path.extension().is_some_and(|extension| extension == "env");
-            if let Some(text) = is_env.then(|| fs::read_to_string(&path).ok()).flatten() {
-                names.extend(parse(&text).entries.into_iter().map(|entry| entry.key));
-            }
-        }
-    }
-    names
-}
-
 /// The first place in `files` that has each name as a word.
 fn named_in_code(root: &Path, files: &[String], names: &[&str]) -> BTreeMap<String, Place> {
     let search = AhoCorasick::new(names).ok();
@@ -686,6 +660,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     /// The web app loads the env file at the root, the API has a template of its own, and both
@@ -701,7 +677,6 @@ mod tests {
              APP_URL=http://$SITE_HOST\nPGHOST=db\nIMAGE_TAG=1\nSCHEMA_KEY=2\nOLD_KEY=3\n",
         ),
         (".env.example", "DATABASE_URL=\nSTALE_KEY=\n"),
-        (".envsift/production.env", "TEAM_KEY=sealed\n"),
         ("turbo.json", r#"{"globalEnv": ["DATABASE_URL"]}"#),
         (
             "docker/compose.yaml",
@@ -722,10 +697,7 @@ mod tests {
             "apps/web/next.config.js",
             "require(\"dotenv\").config({ path: \"../../.env\" });\n",
         ),
-        (
-            "apps/web/lib/keys.ts",
-            "process.env.WEB_KEY;\nprocess.env.TEAM_KEY;\n",
-        ),
+        ("apps/web/lib/keys.ts", "process.env.WEB_KEY;\n"),
         (
             "apps/web/lib/keys.test.ts",
             "process.env.WEB_KEY;\nprocess.env.TEST_KEY;\n",
@@ -797,7 +769,6 @@ mod tests {
         };
         assert!(is_documented("DATABASE_URL"));
         assert!(is_documented("API_KEY"));
-        assert!(is_documented("TEAM_KEY"));
         assert!(!is_documented("WEB_KEY"));
         assert_eq!(inventory.template_for("WEB_KEY"), Some(".env.example"));
         let own = Some("apps/api/.env.example");

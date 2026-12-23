@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use envsift_core::envfiles::environment_of;
-use envsift_crypto::team::DEFAULT_ENV;
 use zeroize::Zeroizing;
 
 use super::copy::without_secrets;
 use super::find::{Identity, holds_values, identity, mounts, other_paths};
 use super::namespace::Cover;
 use crate::broker::policy::{Allow, Policy};
+use crate::broker::values::DEFAULT_ENV;
 
 /// A larger file is no env file, and shows up empty.
 const MAX_COPIED: u64 = 1024 * 1024;

@@ -174,16 +174,6 @@ export type Trace = {
   reads: TraceRead[]
 }
 
-export type TeamEnvironment = {
-  name: string
-  members: string[]
-  variables: number
-}
-
-export type Team = {
-  environments: TeamEnvironment[]
-}
-
 export type MachineFinding = {
   location: string
   kind: string
@@ -274,7 +264,6 @@ export type Report = {
   findings: Finding[]
   unreadable?: Unreadable[]
   trace?: Trace
-  team?: Team
   machine?: Machine
   score: Score
 }

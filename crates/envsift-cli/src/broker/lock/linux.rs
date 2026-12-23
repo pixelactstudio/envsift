@@ -15,7 +15,6 @@ use std::time::Duration;
 use directories::BaseDirs;
 use envsift_core::parser::parse;
 use envsift_core::scrub::{Scrubber, is_sensitive};
-use envsift_crypto::team::Team;
 use nix::unistd::close;
 use rustix::fs::OFlags;
 use rustix::process::{Signal, getuid, set_parent_process_death_signal, setsid};
@@ -40,7 +39,7 @@ use crate::config::{Paths, process_env};
 use crate::error::{CliError, ExitStatus};
 use crate::ops::staged::is_blocked_env_path;
 use crate::share::files::{read_optional, write_private};
-use crate::share::identities::{IDENTITY_ENV, default_ssh_keys, explicit_identity};
+use crate::share::identities::{IDENTITY_ENV, explicit_identity};
 use crate::share::prompt::PASSPHRASE_ENV;
 use crate::share::{child, failed};
 use crate::telemetry;
@@ -308,12 +307,7 @@ fn spec(ctx: &Context, project: &Path, program: &str, folder: &Folder) -> Result
     emptied.extend(socket_folders(runtime, getuid().as_raw()));
 
     let mut closed = container_sockets(&home, process_env("DOCKER_HOST").as_deref());
-    let mut keys: Vec<PathBuf> = explicit_identity(ctx, None).into_iter().collect();
-    if Team::exists(project) || Team::exists(&ctx.root) {
-        // They open the team's env files.
-        keys.extend(default_ssh_keys());
-    }
-    closed.extend(keys);
+    closed.extend(explicit_identity(ctx, None));
 
     let table = mounts();
     let everywhere = |paths: Vec<PathBuf>| {

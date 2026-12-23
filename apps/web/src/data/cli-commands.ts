@@ -7,7 +7,7 @@ import reference from "./cli-commands.json"
 export type CliGroupId = "agents" | "understand" | "share" | "protect" | "setup"
 
 export type CliCommand = {
-  /** Full command name, e.g. `team add`. */
+  /** Full command name, e.g. `key publish`. */
   name: string
   usage: string
   summary: string
@@ -65,7 +65,7 @@ export const CLI_GROUPS: readonly CliGroup[] = [
   {
     id: "share",
     title: "Share",
-    description: "Send env files and keep team secrets encrypted in the repo.",
+    description: "Send env files and single values encrypted to a person.",
   },
   {
     id: "protect",

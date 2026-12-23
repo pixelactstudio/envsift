@@ -305,11 +305,22 @@ fn pre_commit_allows_templates_and_test_keys() {
     let repo = sandbox.repo("app");
     write(&repo.join(".env.example"), "STRIPE_SECRET_KEY=\n");
     let test_key = format!("STRIPE_SECRET_KEY={}\n", stripe_test());
-    let team = repo.join(".envsift").join("development.env");
-    write(&team, "A=enc:v1:x\n");
+    let legacy_file = repo.join(".envsift").join("development.env");
+    write(&legacy_file, "A=enc:v1:x\n");
     write(&repo.join("test").join("fixture.env.txt"), &test_key);
     sandbox.git(&repo, &["add", "-A"]);
     guard(&sandbox, &repo, &["run", "pre-commit"], 0);
+}
+
+#[test]
+fn pre_commit_blocks_plain_secret_in_envsift_folder() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let secret_file = repo.join(".envsift").join("production.env");
+    write(&secret_file, &format!("API_KEY={}\n", stripe_live()));
+    sandbox.git(&repo, &["add", "-A"]);
+    let (_, stderr) = guard(&sandbox, &repo, &["run", "pre-commit"], 1);
+    assert!(stderr.contains(".envsift"), "{stderr}");
 }
 
 #[test]

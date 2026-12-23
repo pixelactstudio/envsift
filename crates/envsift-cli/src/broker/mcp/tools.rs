@@ -13,7 +13,6 @@ use envsift_core::envfiles::{environment_of, is_env_file_name};
 use envsift_core::inventory::Inventory;
 use envsift_core::parser::is_env_name;
 use envsift_core::workspace::Workspace;
-use envsift_crypto::team::{self, Team};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
@@ -25,12 +24,12 @@ use crate::broker::display::{printable, shorten};
 use crate::broker::gate::{self, refuse_if_denied};
 use crate::broker::policy::canonical_env;
 use crate::broker::process::{self, Finished};
+use crate::broker::values::DEFAULT_ENV;
 use crate::broker::{lock, values};
 use crate::commands::Context;
 use crate::commands::project::{Project, find_app, inventory_error};
-use crate::commands::team::resolve_env;
 use crate::error::CliError;
-use crate::share::{failed, gitignore, merge, team_env};
+use crate::share::{Values, failed, gitignore, merge};
 
 /// Most output kept per stream of `run_with_env`.
 const OUTPUT_LIMIT: usize = 64 * 1024;
@@ -145,7 +144,7 @@ fn request_value_definition() -> Value {
     json!({
         "name": "request_value",
         "title": "Ask the user for a value",
-        "description": "Ask the user to enter the value of a variable. The value is saved to the team files or .env and is never returned to you.",
+        "description": "Ask the user to enter the value of a variable. The value is saved to .env and is never returned to you.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -218,9 +217,9 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
     fn env_describe(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
         let filter = filter_arg(arguments, &SORTS)?;
         let ctx = self.context_of(arguments)?;
-        let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
+        let env = values::env_name(string_arg(arguments, "env")?)?;
         refuse_if_denied(&ctx, &env)?;
-        let (loaded, _) = values::load(&ctx, &env, None)?;
+        let loaded = values::from_files(&ctx.root, &env)?;
         gate::refuse_if_denied_there(&ctx, &loaded)?;
         Ok(text_result(&answers::described(&loaded, &filter), false))
     }
@@ -228,14 +227,14 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
     fn env_missing(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
         let filter = filter_arg(arguments, &NEEDS)?;
         let ctx = self.context_of(arguments)?;
-        let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
+        let env = values::env_name(string_arg(arguments, "env")?)?;
         refuse_if_denied(&ctx, &env)?;
         // In development every app has files of its own.
-        let is_by_app = canonical_env(&env) == values::DEFAULT_ENV && !Team::exists(&ctx.root);
+        let is_by_app = canonical_env(&env) == DEFAULT_ENV;
         let defined = if is_by_app {
             None
         } else {
-            let (_, names) = values::defined_names(&ctx.root, &env)?;
+            let names = values::defined_names(&ctx.root, &env)?;
             Some(names.into_iter().collect::<BTreeSet<_>>())
         };
         let inventory = Inventory::read(&ctx.root).map_err(inventory_error)?;
@@ -246,14 +245,13 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
 
     fn run_with_env(&mut self, arguments: &Map<String, Value>) -> Result<Value, CliError> {
         let ctx = &self.context_of(arguments)?;
-        let env = values::env_name(&ctx.root, string_arg(arguments, "env")?)?;
+        let env = values::env_name(string_arg(arguments, "env")?)?;
         let argv = command_arg(arguments.get("command"))?;
         let timeout = timeout_arg(arguments)?;
         let request = gate::Request {
             via: "mcp",
             env: &env,
             argv: &argv,
-            identity: None,
             fake_keys: true,
         };
         let mut ask = |question: &Question| self.approve(question);
@@ -314,15 +312,14 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                 "`{name}` is not a valid variable name"
             )));
         }
-        // The files of a team count for every app.
-        let app = string_arg(arguments, "app")?.filter(|_| !Team::exists(&self.ctx.root));
+        let app = string_arg(arguments, "app")?;
         let ctx = match app {
             Some(_) => self.context_of(arguments)?,
             None => self.ctx.clone(),
         };
         let env = string_arg(arguments, "env")?;
         if env.is_some() {
-            let env = values::env_name(&ctx.root, env)?;
+            let env = values::env_name(env)?;
             refuse_if_denied(&ctx, &env)?;
         }
         if !self.elicitation {
@@ -330,12 +327,12 @@ impl<R: BufRead, W: Write> Server<'_, R, W> {
                 "no_elicitation",
                 format!(
                     "this MCP client cannot ask the user for input; ask the user to add {name} \
-                     with `envsift team set {name}` or to edit their .env file"
+                     to their .env file"
                 ),
             ));
         }
         let of_app = app.map_or_else(String::new, |app| format!(" of {}", printable(app)));
-        let destination = destination(&ctx.root, env)? + &of_app;
+        let destination = plain_file(env) + &of_app;
         let reason = string_arg(arguments, "reason")?
             .map(|reason| shorten(&printable(reason), MAX_REASON))
             .map(|reason| format!(" Reason the agent gives: {reason}"))
@@ -483,47 +480,27 @@ fn timeout_arg(arguments: &Map<String, Value>) -> Result<Duration, CliError> {
     Ok(Duration::from_secs(seconds.min(MAX_TIMEOUT_SECONDS)))
 }
 
-/// Where `request_value` saves a value: the team file of the environment in team mode, else
-/// `.env` (or `.env.<env>` for another environment).
-fn destination(root: &Path, env: Option<&str>) -> Result<String, CliError> {
-    if Team::exists(root) {
-        let team = Team::load(root)?;
-        let env = resolve_env(&team, env)?;
-        return Ok(format!("{}/{env}.env", team::DIR));
-    }
-    Ok(plain_file(env))
-}
-
+/// Where `request_value` saves a value: `.env`, or `.env.<env>` for another environment.
 fn plain_file(env: Option<&str>) -> String {
     match env {
-        None | Some(team::DEFAULT_ENV) => ".env".to_owned(),
+        None | Some(DEFAULT_ENV) => ".env".to_owned(),
         Some(env) => format!(".env.{env}"),
     }
 }
 
-/// Saves `value` for `name`: encrypted in team mode, else merged into the plain env file after
-/// making sure git ignores it. Returns the file it went to.
+/// Saves `value` for `name`: merged into the plain env file after making sure git ignores it.
+/// Returns the file it went to.
 fn store_value(
     ctx: &Context,
     env: Option<&str>,
     name: &str,
     value: &Zeroizing<String>,
 ) -> Result<String, CliError> {
-    if Team::exists(&ctx.root) {
-        let team = Team::load(&ctx.root)?;
-        let env = resolve_env(&team, env)?;
-        let mut file = team.read_env(&env)?;
-        let identities = crate::share::identities::load(ctx, None)?;
-        let key = file.unlock(&identities)?;
-        file.set_value(&key, name, value)?;
-        team.write_env(&file)?;
-        return Ok(format!("{}/{env}.env", team::DIR));
-    }
     let file_name = plain_file(env);
     gitignore::ensure_ignored(&ctx.root, &file_name)?;
     let path = ctx.root.join(&file_name);
     refuse_strange_link(&path)?;
-    let incoming: team_env::Values = vec![(name.to_owned(), value.clone())];
+    let incoming: Values = vec![(name.to_owned(), value.clone())];
     lock::change_env_file(&path, |text| Ok(merge::apply(text, &incoming)?))?;
     Ok(file_name)
 }

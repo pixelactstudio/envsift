@@ -20,15 +20,15 @@ test("CLI page lists install commands and the command reference", async ({
     "cmd-agent-init",
     "cmd-scan",
     "cmd-report",
-    "cmd-team-rotate-key",
+    "cmd-key-restore",
   ]) {
     await expect(page.locator(`#${anchor}`)).toBeAttached()
   }
 
   // Lines must not break inside a flag, and wrapping it must keep the text.
   const usage = page.locator("#cmd-exec pre").first()
-  await expect(usage).toContainText("[--env <name>] [--identity <file>]")
-  await expect(usage.locator("span", { hasText: "[--identity" })).toHaveCSS(
+  await expect(usage).toContainText("[--env <name>] [--raw]")
+  await expect(usage.locator("span", { hasText: "[--env" })).toHaveCSS(
     "white-space",
     "nowrap"
   )

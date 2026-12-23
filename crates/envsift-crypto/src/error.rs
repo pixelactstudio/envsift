@@ -58,17 +58,6 @@ pub enum Error {
     /// A link or `.envsift` file is malformed.
     #[error("invalid payload: {0}")]
     InvalidPayload(String),
-    /// A team mode file is malformed.
-    #[error("invalid team file {file}: {reason}")]
-    InvalidTeamFile {
-        /// Path of the file, relative to the project.
-        file: String,
-        /// What is wrong with it.
-        reason: String,
-    },
-    /// A team operation is not possible in the current state.
-    #[error("{0}")]
-    Team(String),
     /// A file system error.
     #[error("{context}: {source}")]
     Io {
@@ -105,8 +94,6 @@ impl Error {
             Self::Sign(_) => "sign",
             Self::InvalidSignature(_) => "signature",
             Self::InvalidPayload(_) => "payload",
-            Self::InvalidTeamFile { .. } => "team_file",
-            Self::Team(_) => "team",
             Self::Io { .. } => "io",
         }
     }

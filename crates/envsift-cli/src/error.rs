@@ -43,7 +43,7 @@ pub enum CliError {
     /// The command exists in the command tree but has no implementation yet.
     #[error("`envsift {command}` is not implemented yet")]
     NotImplemented {
-        /// Full command name, for example `team add`.
+        /// Full command name, for example `key publish`.
         command: &'static str,
     },
     /// The arguments are valid for clap but not for the command.

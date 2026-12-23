@@ -28,7 +28,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Understand",
         &["scan", "why", "report", "check", "drift", "fix", "trace"],
     ),
-    ("Share", &["send", "open", "key", "team"]),
+    ("Share", &["send", "open", "key"]),
     ("AI agents", &["agent", "exec", "run", "mask", "mcp"]),
     ("Protect", &["exposed", "guard", "panic"]),
     ("Set up", &["setup", "completions", "telemetry"]),

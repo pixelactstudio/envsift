@@ -222,7 +222,7 @@ pub enum Origin {
 }
 
 impl Origin {
-    /// Name stored in `keys.lock`.
+    /// Name for people and JSON.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SshKeys => "github",

@@ -3,7 +3,7 @@
 //! Everything that hands out values goes through [`gate`]: it applies the policy, asks a person
 //! when needed and writes the log.
 //!
-//! - [`values`]: values from team mode or the project's `.env*` files, and what to scrub.
+//! - [`values`]: values from the project's `.env*` files, and what to scrub.
 //! - [`policy`]: what agents may use, and which policy file changes a person trusted.
 //! - [`caller`]: whether a person, an agent or something else started envsift, and
 //!   [`unattended`]: whether anybody is there to ask.
