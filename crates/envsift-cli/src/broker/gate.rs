@@ -256,8 +256,11 @@ pub fn release(
             Err(error) => return Err(refuse(ctx, entry, Outcome::NotGranted, error)),
         }
     }
-    // Only these two come from somebody who has seen the hosts.
-    let is_seen = matches!(entry.approval, Some(Approval::Person | Approval::Client));
+    // Only these come from somebody who has seen the hosts.
+    let is_seen = matches!(
+        entry.approval,
+        Some(Approval::Person | Approval::PersonForMinutes | Approval::Client)
+    );
     if let Some(fakes) = fakes.as_mut().filter(|_| is_seen) {
         agreed.append(&mut fakes.open);
         *fakes = Fakes::plan(&loaded.variables, &policy, &agreed);
@@ -428,12 +431,12 @@ fn approve(
     ask_in_client: Option<AskInClient<'_>>,
 ) -> Result<Approval, CliError> {
     let grants = Grants::for_project(&ctx.paths.state, &ctx.root);
-    let now = now_unix();
-    if question
-        .grants
-        .iter()
-        .all(|env| grants.active(env, now).is_some())
-    {
+    let is_open = || {
+        let now = now_unix();
+        let mut envs = question.grants.iter();
+        envs.all(|env| grants.active(env, now).is_some())
+    };
+    if is_open() {
         return Ok(Approval::Grant);
     }
     if *caller == Caller::Unattended {
@@ -449,7 +452,13 @@ fn approve(
         let person = Person::at_terminal()?;
         return ask_here(ctx, &person, &grants, question);
     }
-    ask_in_queue(ctx, request, caller, question.clone())
+    let approval = ask_in_queue(ctx, request, caller, question.clone())?;
+    // The answer can be for some minutes there too.
+    Ok(if is_open() {
+        Approval::PersonForMinutes
+    } else {
+        approval
+    })
 }
 
 fn ask_here(
@@ -459,23 +468,25 @@ fn ask_here(
     question: &Question,
 ) -> Result<Approval, CliError> {
     let answer = person.ask(&format!(
-        "{}\n\nRun it? [y] once  [t] yes, for {GRANT_MINUTES} minutes  [N] no:",
-        question.text()
+        "{}\n\nRun it? {}",
+        question.text(),
+        question.choices(GRANT_MINUTES)
     ))?;
-    match answer.as_str() {
-        "y" | "yes" => {}
+    let approval = match answer.as_str() {
+        "y" | "yes" => Approval::Person,
         "t" => {
             for env in &question.grants {
                 grants.grant(person, env, GRANT_MINUTES, now_unix())?;
             }
+            Approval::PersonForMinutes
         }
         _ => return Err(not_approved(&question.env)),
-    }
+    };
     if !question.destinations.is_empty() {
         let agreed = Agreed::for_base(&ctx.paths.state, &question.project);
         agreed.add(person, &question.destinations)?;
     }
-    Ok(Approval::Person)
+    Ok(approval)
 }
 
 fn ask_in_queue(

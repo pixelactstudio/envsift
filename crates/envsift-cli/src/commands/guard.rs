@@ -5,6 +5,8 @@ use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
+use serde::Serialize;
+use serde_json::json;
 
 use super::{CommandResult, Context};
 use crate::broker::caller::refuse_agents;
@@ -154,44 +156,70 @@ fn git_hooks(git: &Git) -> Result<PathBuf, CliError> {
     Ok(git.dir().join(hooks.trim()))
 }
 
+/// What was done with one hook.
+#[derive(Serialize)]
+struct HookReport {
+    hook: &'static str,
+    status: &'static str,
+    path: String,
+}
+
+/// Says what was done with a hook. With `--json`, [`finish`] does that at the end.
+fn say(ctx: &Context, text: &str) {
+    if !ctx.output.is_json() {
+        ctx.output.success(text);
+    }
+}
+
+/// Ends `install` and `uninstall`. `by_hand` is the config file that a person has to change.
+fn finish(ctx: &Context, hooks: &[HookReport], by_hand: Option<&str>) -> CommandResult {
+    if ctx.output.is_json() {
+        ctx.output
+            .json(&json!({ "hooks": hooks, "byHand": by_hand }))?;
+    }
+    Ok(ExitStatus::Success)
+}
+
 fn install(ctx: &Context) -> CommandResult {
     let git = Git::toplevel(&ctx.root)?;
     let (directory, kind) = match target(&git)? {
         Target::Lefthook(file) => {
-            print_lefthook(ctx.output, &file);
-            return Ok(ExitStatus::Success);
+            if !ctx.output.is_json() {
+                print_lefthook(ctx.output, &file);
+            }
+            return finish(ctx, &[], Some(&file));
         }
         Target::PreCommitFramework => {
-            print_pre_commit_framework(ctx.output);
-            return Ok(ExitStatus::Success);
+            if !ctx.output.is_json() {
+                print_pre_commit_framework(ctx.output);
+            }
+            return finish(ctx, &[], Some(PRE_COMMIT_FILE));
         }
         Target::Directory(directory, kind) => (directory, kind),
     };
     fs::create_dir_all(&directory)
         .map_err(|error| CliError::io("could not create the hooks folder", error))?;
+    let mut done = Vec::new();
     for hook in HOOK_NAMES {
         let path = directory.join(hook);
         let shown = shown_path(git.dir(), &path);
         let existing = read_hook(&path)?;
-        let text = match hooks::install(existing.as_deref(), hook) {
+        let (status, text) = match hooks::install(existing.as_deref(), hook) {
             Install::Create(text) => {
-                ctx.output
-                    .success(&format!("{hook}: created {shown} ({kind})"));
-                text
+                say(ctx, &format!("{hook}: created {shown} ({kind})"));
+                ("created", Some(text))
             }
             Install::Chain(text) => {
-                ctx.output
-                    .success(&format!("{hook}: added to the existing {shown}"));
-                text
+                say(ctx, &format!("{hook}: added to the existing {shown}"));
+                ("added", Some(text))
             }
             Install::Update(text) => {
-                ctx.output.success(&format!("{hook}: updated {shown}"));
-                text
+                say(ctx, &format!("{hook}: updated {shown}"));
+                ("updated", Some(text))
             }
             Install::Unchanged => {
-                ctx.output
-                    .success(&format!("{hook}: already installed in {shown}"));
-                continue;
+                say(ctx, &format!("{hook}: already installed in {shown}"));
+                ("unchanged", None)
             }
             Install::NotShell => {
                 let message = format!(
@@ -199,30 +227,40 @@ fn install(ctx: &Context) -> CommandResult {
                      {hook}` with the same arguments and input."
                 );
                 ctx.output.warn(&message);
-                continue;
+                ("not-shell", None)
             }
         };
-        write_hook(&path, &text)?;
+        if let Some(text) = text {
+            write_hook(&path, &text)?;
+        }
+        done.push(HookReport {
+            hook,
+            status,
+            path: shown,
+        });
     }
-    Ok(ExitStatus::Success)
+    finish(ctx, &done, None)
 }
 
 fn uninstall(ctx: &Context) -> CommandResult {
     let git = Git::toplevel(&ctx.root)?;
+    let mut by_hand = None;
     let directory = match target(&git)? {
         Target::Lefthook(file) => {
             let message = format!("Remove the envsift commands from {file} yourself.");
             ctx.output.warn(&message);
-            return Ok(ExitStatus::Success);
+            return finish(ctx, &[], Some(&file));
         }
         Target::PreCommitFramework => {
             let message = format!("Remove the envsift hooks from {PRE_COMMIT_FILE} yourself.");
             ctx.output.warn(&message);
+            by_hand = Some(PRE_COMMIT_FILE);
             // Installed before the repository moved to pre-commit.
             git_hooks(&git)?
         }
         Target::Directory(directory, _) => directory,
     };
+    let mut done = Vec::new();
     for hook in HOOK_NAMES {
         let path = directory.join(hook);
         let shown = shown_path(git.dir(), &path);
@@ -232,17 +270,26 @@ fn uninstall(ctx: &Context) -> CommandResult {
         let Some(rest) = hooks::remove(&text) else {
             continue;
         };
-        if hooks::is_empty_hook(&rest) {
+        let status = if hooks::is_empty_hook(&rest) {
             fs::remove_file(&path)
                 .map_err(|error| CliError::io(format!("could not remove {shown}"), error))?;
-            ctx.output.success(&format!("{hook}: removed {shown}"));
+            say(ctx, &format!("{hook}: removed {shown}"));
+            "removed"
         } else {
             write_hook(&path, &rest)?;
-            ctx.output
-                .success(&format!("{hook}: removed the envsift block from {shown}"));
-        }
+            say(
+                ctx,
+                &format!("{hook}: removed the envsift block from {shown}"),
+            );
+            "updated"
+        };
+        done.push(HookReport {
+            hook,
+            status,
+            path: shown,
+        });
     }
-    Ok(ExitStatus::Success)
+    finish(ctx, &done, by_hand)
 }
 
 fn read_hook(path: &Path) -> Result<Option<String>, CliError> {

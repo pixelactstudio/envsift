@@ -469,6 +469,8 @@ those versions made still open.
 Exit codes: 0, 2 for bad input (such as `--sign` without a username), 3 for lookup or
 encryption errors.
 
+An AI agent cannot run `send`.
+
 `--json`: `{ to, recipients, kind, vars?, names, from?, signed, expiresAt?, link?, out? }`.
 
 ```sh
@@ -555,8 +557,8 @@ key for secrets.
 | `key show`    | Print only the public key.                                                                                                                                                                                 |
 | `key publish` | Publish the public key as a public gist file named `envsift.pub`, so `envsift send --to <you>` finds it. Uses the GitHub CLI (`gh`) and asks first (`-y` skips).                                           |
 | `key check`   | Show the keys that a file sent to a GitHub user is encrypted to. Without a name, your own, and which of them are on this machine.                                                                          |
-| `key backup`  | Write a copy of the private key that only a passphrase opens. Asks for the passphrase, or makes one.                                                                                                       |
-| `key restore` | Put the key from a backup, or from a copy of `identity.txt`, in its place.                                                                                                                                 |
+| `key backup`  | Write a copy of the private key that only a passphrase opens. Asks for the passphrase, or makes one. Refused to AI agents.                                                                                 |
+| `key restore` | Put the key from a backup, or from a copy of `identity.txt`, in its place. Refused to AI agents.                                                                                                           |
 
 `--force` makes a new key. The old one is kept next to it as `identity.old-1.txt`, and `envsift
 open` still uses it for what was sent to it. `key restore` keeps a key that it replaces in the same
@@ -617,7 +619,8 @@ stay readable in diffs; values are encrypted (XChaCha20-Poly1305).
 Exit codes: 0; `team status` exits 1 when a pinned key changed or a member has no key for an
 environment; 2 for bad input; 3 for decryption and I/O errors.
 
-`--json`: every subcommand prints what it did; `team status` prints `{ members, environments }`.
+`--json`: every subcommand prints what it did; `team status` prints `{ members, environments }`,
+`team set` and `unset` `{ action, variable, env }`, and `team rotate-key` `{ action, envs }`.
 
 ```sh
 envsift team add octocat --env development --env staging
@@ -1042,8 +1045,13 @@ below `PATH`, several at a time, and shows how far it is.
 
 Exit codes: 0; `guard run pre-commit`, `commit-msg`, `pre-push` and `guard scan` exit 1 when
 something is blocked.
-`--json`: `{ blocked, warnings, filesChecked, allowed, skipped, commitsNotChecked }`. A finding
-of `pre-push` has the `commit` that added it.
+
+`--json`: checks print `{ blocked, warnings, filesChecked, allowed, skipped, commitsNotChecked }`. A
+finding of `pre-push` has the `commit` that added it. `guard install` and `uninstall` print `{
+hooks: [{ hook, status, path }], byHand }`. `status` is `created`, `added` (to your own hook),
+`updated`, `unchanged`, `removed` or `not-shell` (your own hook is no shell script, so nothing was
+written). `byHand` is the file of Lefthook or pre-commit that you have to change yourself, or
+`null`. `guard allow` lists the findings that it lets through.
 
 ```sh
 envsift guard install

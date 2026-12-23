@@ -206,6 +206,21 @@ fn a_key_under_the_name_of_another_waits_for_a_person() {
     stays_fake(&put_key("two"));
 }
 
+#[test]
+fn an_answer_for_some_minutes_is_about_the_hosts_too() {
+    let provider = Provider::start();
+    let (project, _) = project_with_key(&provider);
+    let key = stripe_key("three");
+    project.write(".env.production", &format!("ACME_API_KEY={key}\n"));
+    let script = send_to(provider.port);
+    let run = ["exec", "--fake-keys", "--env", "production", "--"];
+    let send = [&run[..], &["sh", "-c", &script]].concat();
+    let (code, shown) = project.in_terminal(&send, "t\n");
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(shown.contains("a key of Stripe"), "{shown}");
+    assert_eq!(provider.received(), format!("Bearer {key}"));
+}
+
 /// One case in a line: the rules of a person, their `first.env`, the `more.env` of an agent, the
 /// variable that the command sends, the key that arrives, and whether a person is asked.
 const RULES: &str = "\

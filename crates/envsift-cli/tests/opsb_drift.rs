@@ -553,3 +553,17 @@ fn says_which_platforms_it_found_without_a_token() {
         assert!(next.contains(step), "{next}");
     }
 }
+
+#[test]
+fn fly_flag_without_fly_toml_exits_2() {
+    let project = Project::empty();
+    let out = output(project.envsift().args(["drift", "--fly", "--json"]), 2);
+    let error: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fly.toml"),
+        "{error}"
+    );
+}

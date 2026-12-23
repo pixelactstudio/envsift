@@ -425,12 +425,12 @@ fn does_not_open_for_an_agent_or_without_a_terminal() {
 }
 
 /// Starts a command with the production values as an agent, which waits for a person.
-fn ask_as_agent(project: &Project) -> Child {
+fn ask_as_agent(project: &Project, script: &str) -> Child {
     project
         .agent()
         .env("ENVSIFT_APPROVAL_WAIT", "60")
         .args(["exec", "--env", "production", "--"])
-        .args(["sh", "-c", "echo it ran"])
+        .args(["sh", "-c", script])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -445,7 +445,7 @@ fn a_person_answers_agents_in_the_app() {
     let mut session = Session::start(&project, &[ENVSIFT], |_| {});
     session.expect("Needs attention");
 
-    let agent = ask_as_agent(&project);
+    let agent = ask_as_agent(&project, "echo it ran");
     session.expect("needs your answer");
     session.press("3", "Allow this?");
     session.expect("echo it ran");
@@ -457,12 +457,22 @@ fn a_person_answers_agents_in_the_app() {
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert_eq!(stdout, "it ran\n");
 
-    let agent = ask_as_agent(&project);
+    let agent = ask_as_agent(&project, "echo it ran");
     session.expect("Allow this?");
     thread::sleep(Duration::from_secs(1));
     session.press("n", "Not allowed");
     let output = agent.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(3), "{}", texts(&output).1);
+
+    let agent = ask_as_agent(&project, "echo more");
+    session.expect("echo more");
+    thread::sleep(Duration::from_secs(1));
+    session.press("t", "for 15 minutes");
+    let output = agent.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", texts(&output).1);
+    let log = project.audit_log();
+    let last = log.lines().last().unwrap();
+    assert!(last.contains("person-for-minutes"), "{last}");
 
     session.keyboard.write_all(b"q").unwrap();
     let (code, shown) = session.end();

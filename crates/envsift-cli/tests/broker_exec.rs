@@ -225,6 +225,13 @@ fn a_person_is_asked_right_away() {
     assert_eq!(last_audit_entry(&project)["caller"], "a person");
     // Once means once.
     run_expecting(project.envsift().args(PRODUCTION), 3);
+
+    let (code, shown) = project.in_terminal(&PRODUCTION, "t\n");
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(shown.contains("[t] everything in production"), "{shown}");
+    assert_eq!(last_audit_entry(&project)["approval"], "person-for-minutes");
+    run_expecting(project.envsift().args(PRODUCTION), 0);
+    assert_eq!(last_audit_entry(&project)["approval"], "grant");
 }
 
 #[cfg(target_os = "linux")]

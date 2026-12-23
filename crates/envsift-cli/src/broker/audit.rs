@@ -57,6 +57,8 @@ pub enum Approval {
     Grant,
     /// A person approved this run.
     Person,
+    /// A person approved this run and everything else in the environment for some minutes.
+    PersonForMinutes,
     /// The MCP client says that a person approved this run.
     Client,
     /// A CI job or server, where nobody is there to ask.

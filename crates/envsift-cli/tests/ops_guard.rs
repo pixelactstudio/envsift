@@ -10,6 +10,7 @@ use std::path::Path;
 
 use envsift_crypto::encoding::b64url_encode;
 use ops_common::{Sandbox, run, stripe_live, stripe_test, write};
+use serde_json::Value;
 
 const BEGIN: &str = "# >>> envsift guard >>>";
 
@@ -985,4 +986,38 @@ fn names_the_env_file_whose_values_it_cannot_look_for() {
         let (stdout, stderr) = guard(&sandbox, &repo, &args, 0);
         assert!(format!("{stdout}{stderr}").contains(".env"), "{args:?}");
     }
+}
+
+#[test]
+fn json_lists_what_was_done_with_the_hooks() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo("app");
+    let hooks = repo.join(".git").join("hooks");
+    write(&hooks.join("pre-commit"), "#!/bin/sh\necho mine\n");
+    write(&hooks.join("pre-push"), "#!/usr/bin/env python3\n");
+    let report = |command: &str| {
+        let (stdout, _) = guard(&sandbox, &repo, &[command, "--json"], 0);
+        let report: Value = serde_json::from_str(&stdout).unwrap();
+        let hooks = report["hooks"].as_array().unwrap();
+        let hooks: Vec<String> = hooks
+            .iter()
+            .map(|it| format!("{} {}", it["hook"], it["status"]).replace('"', ""))
+            .collect();
+        (hooks, report["byHand"].clone())
+    };
+    let (installed, by_hand) = report("install");
+    for expected in [
+        "pre-commit added",
+        "commit-msg created",
+        "pre-push not-shell",
+    ] {
+        assert!(installed.iter().any(|it| it == expected), "{installed:?}");
+    }
+    assert_eq!(by_hand, Value::Null);
+    let (removed, _) = report("uninstall");
+    for expected in ["pre-commit updated", "commit-msg removed"] {
+        assert!(removed.iter().any(|it| it == expected), "{removed:?}");
+    }
+    write(&repo.join("lefthook.yml"), "");
+    assert_eq!(report("install"), (Vec::new(), "lefthook.yml".into()));
 }

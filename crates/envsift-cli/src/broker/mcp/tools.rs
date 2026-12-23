@@ -119,10 +119,11 @@ fn run_with_env_definition() -> Value {
             "type": "object",
             "properties": {
                 "command": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "minItems": 1,
-                    "description": "Program and arguments, for example [\"npm\", \"test\"]. A single string runs in the shell.",
+                    "anyOf": [
+                        { "type": "string", "minLength": 1 },
+                        { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    ],
+                    "description": "Program and arguments, for example [\"npm\", \"test\"], or a shell command string.",
                 },
                 "env": env_property(),
                 "app": app_property(),

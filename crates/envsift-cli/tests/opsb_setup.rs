@@ -753,3 +753,14 @@ fn an_app_that_needs_nothing_gets_nothing() {
     assert!(text.contains("api has no example file"), "{text}");
     assert!(!project.root.join("apps/web/.env").exists());
 }
+
+#[test]
+fn named_example_that_does_not_exist_exits_2() {
+    let project = Project::empty();
+    output(
+        project
+            .envsift()
+            .args(["setup", ".env.missing.example", "--yes"]),
+        2,
+    );
+}

@@ -236,12 +236,8 @@ fn answer(
     request: &Request,
 ) -> Result<(), CliError> {
     let is_about_hosts = request.question.is_about_hosts();
-    let choices = if is_about_hosts {
-        "[y] yes, from now on  [N] no:".to_owned()
-    } else {
-        format!("[y] once  [t] yes, for {DEFAULT_MINUTES} minutes  [N] no:")
-    };
     let text = request.question.text();
+    let choices = request.question.choices(DEFAULT_MINUTES);
     let answer = person.ask(&format!("{text}\n\nAllow it? {choices}"))?;
     let decision = match answer.as_str() {
         "y" | "yes" => Decision::Once,
