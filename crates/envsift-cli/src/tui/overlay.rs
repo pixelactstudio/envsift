@@ -9,11 +9,11 @@ use zeroize::Zeroizing;
 
 use super::app::{Action, Effect, Secret, Tab};
 use super::fuzzy;
-use super::input::Input;
 use super::look::{Canvas, List, ListId, Rows, cells, chunks, ends};
 use super::project::{AppInfo, Filter, Fix, Project, Random};
 use super::screens::step_for;
 use crate::commands::fix::{self, FixKind};
+use crate::ui::input::Input;
 use crate::ui::{Text, accent, bad, dim, good, marked, plural, strong, warn};
 
 /// Most rows in the palette.

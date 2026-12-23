@@ -14,7 +14,6 @@
 
 mod app;
 mod fuzzy;
-mod input;
 mod look;
 mod overlay;
 mod project;
