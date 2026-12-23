@@ -477,7 +477,7 @@ jobs:
 
       - name: Workflows
         if: ${{ !cancelled() }}
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.7
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
 
       - name: Shell scripts
         if: ${{ !cancelled() }}
