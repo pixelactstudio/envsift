@@ -44,7 +44,7 @@ npm install --global @envsift/cli
 npx @envsift/cli --help
 ```
 
-Pin a version with `ENVSIFT_VERSION=0.4.1` and choose the folder with `ENVSIFT_INSTALL_DIR`
+Pin a version with `ENVSIFT_VERSION=0.5.0` and choose the folder with `ENVSIFT_INSTALL_DIR`
 (default `~/.local/bin`, or `%LOCALAPPDATA%\envsift\bin` on Windows). The scripts verify the
 SHA-256 checksum of every download. Prebuilt binaries are on the
 [releases page](https://github.com/pixelactstudio/envsift/releases): Linux x64 (glibc and static
