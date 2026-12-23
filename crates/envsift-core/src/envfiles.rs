@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use crate::parser::{Document, parse};
-use crate::scanner::MAX_FILE_BYTES;
+use crate::scanner::Unreadable;
 use crate::tree::{relative_path, walk_files};
 
 /// How many folders deep [`discover`] looks below the root.
 pub const MAX_DEPTH: usize = 8;
+
+/// Env files larger than this are skipped: too large to be a hand-edited file.
+pub const MAX_ENV_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Extensions of encrypted or vault files that look like env files but are not plain text.
 const ENCRYPTED_EXTENSIONS: &[&str] = &["age", "enc", "gpg", "vault"];
@@ -207,6 +210,11 @@ pub fn main_example<'a>(files: impl IntoIterator<Item = &'a EnvFile>) -> Option<
 /// they lead to a file in the same repository. Git status comes from the `git` command when the
 /// root is inside a repository; otherwise both flags are false.
 pub fn discover(root: &Path) -> Result<Vec<EnvFile>, EnvFilesError> {
+    Ok(discover_all(root)?.0)
+}
+
+/// Like [`discover`], and also gives the env files that could not be read.
+pub fn discover_all(root: &Path) -> Result<(Vec<EnvFile>, Vec<Unreadable>), EnvFilesError> {
     if !root.is_dir() {
         return Err(EnvFilesError::NotADirectory(root.to_path_buf()));
     }
@@ -216,13 +224,15 @@ pub fn discover(root: &Path) -> Result<Vec<EnvFile>, EnvFilesError> {
     Ok(read_all(root, paths))
 }
 
-/// Reads the env files at `paths` (relative to `root`), sorted by path. Leaves out links that
-/// are broken or leave the repository.
-pub(crate) fn read_all(root: &Path, mut paths: Vec<String>) -> Vec<EnvFile> {
+/// Reads the env files at `paths` (relative to `root`), sorted by path. Returns parsed files and
+/// a list of files that could not be read. Leaves out links that are broken or leave the
+/// repository.
+pub(crate) fn read_all(root: &Path, mut paths: Vec<String>) -> (Vec<EnvFile>, Vec<Unreadable>) {
     paths.sort();
     let here = canonical(root);
     let repository = repository_of(&here);
     let mut files: Vec<EnvFile> = Vec::with_capacity(paths.len());
+    let mut not_read: Vec<Unreadable> = Vec::new();
     for path in paths {
         let full = root.join(&path);
         let link_to = if full.is_symlink() {
@@ -234,10 +244,34 @@ pub(crate) fn read_all(root: &Path, mut paths: Vec<String>) -> Vec<EnvFile> {
         } else {
             None
         };
-        let readable =
-            fs::metadata(&full).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_FILE_BYTES);
-        let Some(bytes) = readable.then(|| fs::read(&full).ok()).flatten() else {
-            continue;
+        match fs::metadata(&full) {
+            Ok(meta) if !meta.is_file() => continue,
+            Ok(meta) if meta.len() > MAX_ENV_FILE_BYTES => {
+                not_read.push(Unreadable {
+                    file: path,
+                    reason: "larger than 8 MB".to_owned(),
+                });
+                continue;
+            }
+            Ok(_) => {}
+            Err(_) if full.is_symlink() => continue, // broken symlink
+            Err(_) => {
+                not_read.push(Unreadable {
+                    file: path,
+                    reason: "not readable".to_owned(),
+                });
+                continue;
+            }
+        }
+        let bytes = match fs::read(&full) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                not_read.push(Unreadable {
+                    file: path,
+                    reason: format!("not readable: {error}"),
+                });
+                continue;
+            }
         };
         let bytes = Zeroizing::new(bytes);
         let text = Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned());
@@ -258,7 +292,7 @@ pub(crate) fn read_all(root: &Path, mut paths: Vec<String>) -> Vec<EnvFile> {
         file.gitignored = status.ignored.contains(real_path);
         file.tracked = status.tracked.contains(real_path);
     }
-    files
+    (files, not_read)
 }
 
 /// Whether a folder is the user's home or the top of a disk.

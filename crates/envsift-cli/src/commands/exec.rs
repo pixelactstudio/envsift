@@ -69,6 +69,14 @@ pub fn run(ctx: &Context, args: &ExecArgs) -> CommandResult {
         fake_keys: args.fake_keys,
     };
     let mut release = gate::release(ctx, &request, None)?;
+    if let Some(workspace) = &release.values.workspace {
+        for file in &workspace.not_read_env_files {
+            ctx.output.warn(&format!(
+                "{} was not read ({}), so its values are not used",
+                file.file, file.reason
+            ));
+        }
+    }
     if release.values.variables.is_empty() {
         ctx.output
             .warn(&format!("no values found for the {env} environment"));

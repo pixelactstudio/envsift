@@ -282,12 +282,16 @@ pub fn worktrees(git: &Git) -> Vec<PathBuf> {
 }
 
 /// Looks for secrets and for the values of the repository's env files. A value in one of the
-/// `unchanged` templates is a documented default.
-fn searcher(git: &Git, changed: &HashSet<String>) -> Searcher {
+/// `unchanged` templates is a documented default. Also gives the env files that could not be read:
+/// nobody looks for their values.
+fn searcher(git: &Git, changed: &HashSet<String>) -> (Searcher, Vec<String>) {
     let mut env_files = Vec::new();
     let mut templates = Vec::new();
+    let mut not_read = Vec::new();
     for root in worktrees(git) {
-        for file in envfiles::discover(&root).unwrap_or_default() {
+        let (env_found, unreadable) = envfiles::discover_all(&root).unwrap_or_default();
+        not_read.extend(unreadable.into_iter().map(|file| file.file));
+        for file in env_found {
             if is_team_path(&file.path) {
                 continue;
             }
@@ -299,7 +303,10 @@ fn searcher(git: &Git, changed: &HashSet<String>) -> Searcher {
             }
         }
     }
-    Searcher::new(KnownValues::load(&env_files, &templates))
+    not_read.sort();
+    not_read.dedup();
+    let known = KnownValues::load(&env_files, &templates);
+    (Searcher::new(known), not_read)
 }
 
 fn names_for(path: &str) -> Names {
@@ -755,7 +762,9 @@ pub fn check_staged(git: &Git) -> Result<Checked, CliError> {
     if files.is_empty() {
         return Ok(checked);
     }
-    Versions::new(git, &changed)?.check(files, &mut checked)?;
+    let mut versions = Versions::new(git, &changed)?;
+    checked.skipped.append(&mut versions.not_read);
+    versions.check(files, &mut checked)?;
     Ok(checked)
 }
 
@@ -771,15 +780,19 @@ fn keep_additions(files: &mut Vec<Staged>, checked: &mut Checked) {
 struct Versions<'a> {
     top: &'a Path,
     searcher: Searcher,
+    /// The env files that could not be read.
+    not_read: Vec<String>,
     allowed: AllowList,
     blobs: Blobs,
 }
 
 impl<'a> Versions<'a> {
     fn new(git: &'a Git, changed: &HashSet<String>) -> Result<Self, CliError> {
+        let (searcher, not_read) = searcher(git, changed);
         Ok(Self {
             top: git.dir(),
-            searcher: searcher(git, changed),
+            searcher,
+            not_read,
             allowed: AllowList::load(git.dir()),
             blobs: git.blobs()?,
         })
@@ -889,7 +902,8 @@ pub fn check_message(git: &Git, file: &Path) -> Result<Checked, CliError> {
         files_checked: 1,
         ..Checked::default()
     };
-    for found in searcher(git, &HashSet::new()).find(&message, Names::Source) {
+    let (searcher, _) = searcher(git, &HashSet::new());
+    for found in searcher.find(&message, Names::Source) {
         let line = written(&lines, &found);
         if let Some(level) = judge(&found, MESSAGE, line, &message) {
             let issue = secret_issue(MESSAGE, found, git.dir());
@@ -955,6 +969,7 @@ pub fn check_pushed(
         return Ok(checked);
     }
     let mut versions = Versions::new(git, &changed)?;
+    checked.skipped.append(&mut versions.not_read);
     for (commit, files, mut part) in found {
         versions.check(files, &mut part)?;
         checked.add_commit(commit, part);
@@ -979,14 +994,15 @@ pub fn check_tree(
     let spec = below.map(|path| format!(":(literal){path}"));
     let mut args = vec!["ls-files", "-z", "-c", "-o", "--exclude-standard", "--"];
     args.extend(spec.as_deref());
-    let (listed, unopened) = git.listing(&args)?;
+    let (listed, mut skipped) = git.listing(&args)?;
     let mut paths = nul_fields(&listed);
     // A file with a merge conflict is listed once per version.
     paths.dedup();
-    let searcher = searcher(git, &HashSet::new());
+    let (searcher, not_read) = searcher(git, &HashSet::new());
+    skipped.extend(not_read);
     let allowed = AllowList::load(git.dir());
     let mut checked = Checked {
-        skipped: unopened,
+        skipped,
         ..Checked::default()
     };
     let next = AtomicUsize::new(0);
@@ -1021,6 +1037,7 @@ pub fn check_tree(
     looked.sort_by_key(|(at, _)| *at);
     for (at, found) in looked {
         match found {
+            Looked::Unread if checked.skipped.contains(&paths[at]) => {}
             Looked::Unread => checked.skipped.push(paths[at].clone()),
             Looked::Read(issues) => {
                 checked.files_checked += 1;

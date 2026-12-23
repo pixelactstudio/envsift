@@ -29,7 +29,13 @@ pub fn run(ctx: &Context, args: &MaskArgs) -> CommandResult {
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let scrubber = values::scrub_set(ctx, args.identity.as_deref(), None, None)?;
+    let (scrubber, not_read) = values::scrub_set(ctx, args.identity.as_deref(), None, None)?;
+    for file in &not_read {
+        ctx.output.warn(&format!(
+            "{} was not read ({}), so its values are not hidden",
+            file.file, file.reason
+        ));
+    }
     ctx.output.detail(&format!(
         "Hiding the values of {} variables",
         scrubber.names().len()

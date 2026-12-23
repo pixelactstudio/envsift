@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 use envsift_core::envfiles::{canonical, is_env_file_name};
+use envsift_core::scanner::Unreadable;
 use envsift_core::scrub::is_sensitive;
 use envsift_core::time::{iso_from_unix, now_unix};
 use envsift_core::workspace::{App, Workspace, has_project};
@@ -74,6 +75,9 @@ pub struct Status {
     pub waiting: Vec<Request>,
     /// What to do, the most important first.
     pub gaps: Vec<Gap>,
+    /// Env files that could not be read.
+    #[serde(rename = "unreadable")]
+    pub not_read_env_files: Vec<Unreadable>,
 }
 
 /// Whether `envsift agent run` works on this machine.
@@ -223,6 +227,7 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
     }
     let workspace =
         Workspace::discover(&base).map_err(|error| failed("env_files", error.to_string()))?;
+    let not_read_env_files = workspace.not_read_env_files.clone();
     let folders = policy::folders(state, &ctx.root)?;
     let loose_rules: usize = folders.iter().map(|folder| folder.untrusted().len()).sum();
     let policy = FolderPolicy::combine(folders.clone());
@@ -260,6 +265,7 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
         environment.asks_in = asks_in(state, &workspace, &ctx.root, &grants);
     }
     status.hosts = hosts;
+    status.not_read_env_files = not_read_env_files;
     status.gaps = gaps(&status, loose_rules, unattended::is_on(state));
     Ok(status)
 }

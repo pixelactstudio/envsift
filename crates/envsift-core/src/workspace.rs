@@ -20,7 +20,7 @@ use crate::envfiles::{self, EnvFile, EnvFilesError, canonical, is_home_or_top, r
 use crate::frameworks::{Framework, framework, frameworks};
 use crate::loader::{self, Loaded, Loader, Shell, Values};
 use crate::parser::{Document, Entry};
-use crate::scanner::{MAX_FILE_BYTES, ScanOptions};
+use crate::scanner::{MAX_FILE_BYTES, ScanOptions, Unreadable};
 use crate::tree::{self, Code, relative_path};
 
 /// The tool that ties the packages of a repository together.
@@ -58,6 +58,8 @@ pub struct Workspace {
     pub apps: Vec<App>,
     /// Every env file of the repository, sorted by path. Holds values.
     pub env_files: Vec<EnvFile>,
+    /// Env files that could not be read (too large or no read permission).
+    pub not_read_env_files: Vec<Unreadable>,
 }
 
 /// One app or library.
@@ -317,11 +319,13 @@ impl Workspace {
     }
 
     fn new(root: PathBuf, mut files: Files) -> Self {
-        let mut env_files = envfiles::read_all(&root, std::mem::take(&mut files.env));
+        let (mut env_files, mut not_read) =
+            envfiles::read_all(&root, std::mem::take(&mut files.env));
         let apps = packages::read(&root, &files, &env_files);
         let missed = missed_files(&root, &apps, &env_files);
         if !missed.is_empty() {
-            let mut missed = envfiles::read_all(&root, missed);
+            let (mut missed, missed_not_read) = envfiles::read_all(&root, missed);
+            not_read.extend(missed_not_read);
             // An app really loads these, so their values count, also in `urls.defaults`.
             for file in missed.iter_mut().filter(|file| file.is_example()) {
                 "default".clone_into(&mut file.environment);
@@ -334,6 +338,7 @@ impl Workspace {
             root,
             apps,
             env_files,
+            not_read_env_files: not_read,
         };
         let app_files: Vec<Vec<AppEnvFile>> = workspace
             .apps

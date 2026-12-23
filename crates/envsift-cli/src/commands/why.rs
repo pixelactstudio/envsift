@@ -369,6 +369,13 @@ pub fn collect(
     }
 }
 
+/// Whether the variable counts as set, as in `Inventory::status`: an app that only depends on a
+/// package that reads it may never run that code, so it does not have to have a value.
+fn is_set(apps: &[AppAnswer]) -> bool {
+    let lacks_it = |app: &AppAnswer| app.source.is_none() && app.direct == Some(true);
+    apps.iter().any(|app| app.source.is_some()) && !apps.iter().any(lacks_it)
+}
+
 fn explain(
     project: &Project,
     name: &str,
@@ -412,7 +419,7 @@ fn explain(
         .then(|| inventory.named_in_code(name))
         .flatten();
     let set_by = automatic::set_by(name);
-    let verdict = if !apps.is_empty() && apps.iter().all(has_value) {
+    let verdict = if is_set(&apps) {
         Verdict::Set
     } else if apps.iter().any(has_value) {
         Verdict::Partly
@@ -1063,6 +1070,10 @@ fn page(why: &Why, project: &Project, args: &WhyArgs) -> Page {
             details: args.details,
         };
         view.add_to(&mut page);
+    }
+    let not_read = &project.inventory.workspace.not_read_env_files;
+    if !not_read.is_empty() {
+        page.add(super::scan::not_read(not_read));
     }
     page
 }

@@ -393,6 +393,9 @@ impl<'a> Repository<'a> {
             Some(self.place(example)?)
         } else if let Some(example) = app.and_then(|app| self.example_for(app)) {
             app.map(|app| self.job_for(app, example)).transpose()?
+        } else if let Some(app) = app.filter(|app| app.is_app && !app.dir.is_empty()) {
+            // Inside an app the answer is never another app, as with `--app`.
+            Some(self.app(&self.name_of(&app.dir))?)
         } else {
             None
         };

@@ -7,7 +7,7 @@ mod core_common;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use core_common::{assert_no_values, envsift, fixture, project, stdout};
+use core_common::{Project, assert_no_values, envsift, fixture, project, stdout};
 use serde_json::{Value, json};
 
 /// Variable names in `scan --json` output.
@@ -328,4 +328,66 @@ fn rejects_a_missing_directory() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
+}
+
+/// Two apps that depend on a package which reads `DB_URL`. Only `api` has a value.
+fn apps_around_a_package(code_of_web: &str) -> Project {
+    project(&[
+        ("package.json", r#"{"workspaces":["apps/*","packages/*"]}"#),
+        ("packages/db/package.json", r#"{"name":"db"}"#),
+        ("packages/db/index.js", "connect(process.env.DB_URL);\n"),
+        (
+            "apps/api/package.json",
+            r#"{"name":"api","dependencies":{"db":"*"}}"#,
+        ),
+        (
+            "apps/web/package.json",
+            r#"{"name":"web","dependencies":{"db":"*"}}"#,
+        ),
+        ("apps/api/index.js", "require('db');\n"),
+        ("apps/api/.env", "DB_URL=postgres://localhost/api\n"),
+        ("apps/web/index.js", code_of_web),
+    ])
+}
+
+/// What `scan` and `why` say about `DB_URL`.
+fn verdicts(project: &Project) -> [Value; 2] {
+    let scan = stdout(envsift(project).args(["scan", "--all", "--json"]), 0);
+    let scan: Value = serde_json::from_str(&scan).unwrap();
+    let variables = scan["variables"].as_array().unwrap();
+    let variable = variables.iter().find(|it| it["name"] == "DB_URL");
+    let why = envsift(project)
+        .args(["why", "DB_URL", "--json"])
+        .output()
+        .unwrap();
+    let why: Value = serde_json::from_slice(&why.stdout).unwrap();
+    [
+        variable.unwrap()["status"].clone(),
+        why["variables"][0]["verdict"].clone(),
+    ]
+}
+
+#[test]
+fn an_app_that_only_depends_on_the_package_needs_no_value() {
+    let project = apps_around_a_package("require('db');\n");
+    assert_eq!(verdicts(&project), ["set", "set"]);
+}
+
+#[test]
+fn an_app_that_reads_it_and_gets_no_value_makes_it_partly_set() {
+    let project = apps_around_a_package("connect(process.env.DB_URL);\n");
+    assert_eq!(verdicts(&project), ["partly", "partly"]);
+}
+
+#[test]
+fn says_which_env_files_it_could_not_read() {
+    let project = project(&[("index.js", "start(process.env.API_URL);\n")]);
+    let env = std::fs::File::create(project.root.join(".env")).unwrap();
+    env.set_len(8 * 1024 * 1024 + 1).unwrap();
+    let unreadable = json!([{ "file": ".env", "reason": "larger than 8 MB" }]);
+    let text = stdout(envsift(&project).args(["scan", "--json"]), 0);
+    let output: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(output["unreadable"], unreadable);
+    let text = stdout(envsift(&project).args(["why", "API_URL"]), 1);
+    assert_eq!(text.matches("larger than 8 MB").count(), 1, "{text}");
 }

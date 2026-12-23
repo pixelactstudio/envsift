@@ -12,6 +12,7 @@ use envsift_core::envfiles::{self, EnvFile, environment_of};
 use envsift_core::loader::{Loaded, Loader};
 use envsift_core::parser::{Document, is_env_name, parse};
 use envsift_core::rules;
+use envsift_core::scanner::Unreadable;
 use envsift_core::scrub::{
     LOCAL_ENVIRONMENTS, Scrubber, Together, UNNAMED, is_secret_name, is_sensitive,
 };
@@ -582,7 +583,7 @@ pub fn scrub_set(
     identity: Option<&Path>,
     identities: Option<&Identities>,
     loaded: Option<&EnvValues>,
-) -> Result<Scrubber, CliError> {
+) -> Result<(Scrubber, Vec<Unreadable>), CliError> {
     // What stands together, and the environment it is for.
     let mut files: Vec<(Option<String>, team_env::Values)> = Vec::new();
     let mut pairs: team_env::Values = Vec::new();
@@ -600,6 +601,7 @@ pub fn scrub_set(
     files.push((environment, std::mem::take(&mut pairs)));
     let known = loaded.and_then(|loaded| loaded.workspace.as_ref());
     let mut folders = scrubbed_folders(&ctx.root);
+    let mut not_read: Vec<Unreadable> = Vec::new();
     for folder in &folders {
         let read;
         let workspace = if let Some(known) = known.filter(|known| known.root == *folder) {
@@ -609,6 +611,7 @@ pub fn scrub_set(
                 .map_err(|error| failed("env_files", error.to_string()))?;
             &read
         };
+        not_read.extend(workspace.not_read_env_files.iter().cloned());
         // The files in a folder say together whether a password is for this computer.
         let mut local: BTreeMap<&str, team_env::Values> = BTreeMap::new();
         for file in &workspace.env_files {
@@ -666,7 +669,9 @@ pub fn scrub_set(
                 .collect(),
         })
         .collect();
-    Scrubber::for_files(&files).map_err(|error| failed("scrub", error.to_string()))
+    let scrubber =
+        Scrubber::for_files(&files).map_err(|error| failed("scrub", error.to_string()))?;
+    Ok((scrubber, not_read))
 }
 
 /// Whether an env file is only for the computer of a developer. A link can lead to any other one.
