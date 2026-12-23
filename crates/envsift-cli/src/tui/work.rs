@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anstream::adapter::StripBytes;
-use envsift_core::envfiles::in_git_repo;
+use envsift_core::envfiles::{canonical, in_git_repo};
 use envsift_core::parser::parse;
 use envsift_core::schema;
 use envsift_core::time::now_unix;
@@ -258,10 +258,9 @@ impl Work {
     /// The settings to look at the agents with, once the repository is known: in the folder that
     /// the app was started in, as `envsift agent status` does there.
     fn here(&self) -> Option<Context> {
-        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.has_root().then(|| {
             let start = &self.ctx.root;
-            let is_inside = real(start).starts_with(real(&self.root));
+            let is_inside = canonical(start).starts_with(canonical(&self.root));
             Context {
                 root: if is_inside { start } else { &self.root }.clone(),
                 ..self.ctx.clone()

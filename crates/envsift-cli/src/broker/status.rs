@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
-use envsift_core::envfiles::is_env_file_name;
+use envsift_core::envfiles::{canonical, is_env_file_name};
 use envsift_core::scrub::is_sensitive;
 use envsift_core::time::{iso_from_unix, now_unix};
 use envsift_core::workspace::{App, Workspace, has_project};
@@ -278,8 +278,7 @@ fn rules_for(
 /// The apps outside of `here` where a command without a named environment has to ask now, each with
 /// its own rules. Leaves out folders with a team: only the key of the person opens those values.
 fn asks_in(state: &Path, workspace: &Workspace, here: &Path, grants: &Grants) -> Vec<AsksIn> {
-    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let here = real(here);
+    let here = canonical(here);
     let has_files = |app: &App| {
         let mut files = workspace.env_files.iter();
         !app.env_files.is_empty()
@@ -298,7 +297,7 @@ fn asks_in(state: &Path, workspace: &Workspace, here: &Path, grants: &Grants) ->
     // Libraries do not run by themselves.
     let apps = apps.filter(|app| (app.is_app || app.dir.is_empty()) && has_files(app));
     let found = apps.filter_map(|app| {
-        let folder = real(&workspace.root.join(&app.dir));
+        let folder = canonical(&workspace.root.join(&app.dir));
         if folder == here || Team::exists(&folder) {
             return None;
         }

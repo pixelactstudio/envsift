@@ -250,8 +250,8 @@ fn repo_path(cwd: &Path, top: &Path, file: &Path) -> String {
 
 /// The canonical path, or the canonical parent joined with the name when the file is gone.
 fn canonical(path: &Path) -> PathBuf {
-    if let Ok(path) = std::fs::canonicalize(path) {
-        return path;
+    if path.exists() {
+        return envsift_core::envfiles::canonical(path);
     }
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {

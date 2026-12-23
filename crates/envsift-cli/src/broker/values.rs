@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use envsift_core::envfiles::{EnvFile, environment_of};
+use envsift_core::envfiles::{self, EnvFile, environment_of};
 use envsift_core::loader::{Loaded, Loader};
 use envsift_core::parser::{Document, is_env_name, parse};
 use envsift_core::rules;
@@ -311,7 +311,7 @@ pub(super) fn from_workspace(
             real_files.push(real);
             Cow::Owned(parse(&text))
         } else {
-            real_files.push(std::fs::canonicalize(&path).unwrap_or(path));
+            real_files.push(envfiles::canonical(&path));
             Cow::Borrowed(&file.document)
         };
         documents.push((file.path.as_str(), document));
@@ -450,10 +450,9 @@ fn process_variables() -> impl Iterator<Item = (String, String)> {
 
 /// `folder` as env files name it: relative to the root of the workspace, empty for the root.
 fn folder_in(workspace: &Workspace, folder: &Path) -> String {
-    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let folder = real(folder);
+    let folder = envfiles::canonical(folder);
     let below = folder
-        .strip_prefix(real(&workspace.root))
+        .strip_prefix(envfiles::canonical(&workspace.root))
         .unwrap_or(&folder);
     let parts = below.iter().map(|part| part.to_string_lossy());
     parts.collect::<Vec<_>>().join("/")
@@ -648,7 +647,7 @@ pub fn scrub_set(
         let local = local.into_values();
         files.extend(local.map(|values| (Some(DEFAULT_ENV.to_owned()), values)));
     }
-    let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
+    let root = envfiles::canonical(&ctx.root);
     if !folders.contains(&root) {
         folders.push(root);
     }
