@@ -450,7 +450,7 @@ pub fn suggestion(entry: &Entry) -> Option<(Text, &Source)> {
     Some((value, source))
 }
 
-/// Where a value comes from as a part of a sentence: `from the team`, `random`.
+/// Where a value comes from as a part of a sentence: `from .env.example`, `random`.
 pub fn phrase(source: &Source) -> String {
     match source {
         Source::Generated | Source::Input | Source::Current => origin(source),
@@ -462,7 +462,6 @@ pub fn phrase(source: &Source) -> String {
 fn origin(source: &Source) -> String {
     match source {
         Source::File(name) => name.clone(),
-        Source::Team => "the team".to_owned(),
         Source::Compose(service) => format!("Compose service {service}"),
         Source::Generated => "random".to_owned(),
         Source::Default => "the example file".to_owned(),

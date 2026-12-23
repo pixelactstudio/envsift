@@ -21,9 +21,7 @@ describe("CLI command reference", () => {
     const anchors = CLI_COMMANDS.map(commandAnchor)
 
     expect(new Set(anchors).size).toBe(anchors.length)
-    expect(commandAnchor({ name: "team rotate-key" })).toBe(
-      "cmd-team-rotate-key"
-    )
+    expect(commandAnchor({ name: "key restore" })).toBe("cmd-key-restore")
   })
 
   it("puts every command in a known group", () => {

@@ -327,25 +327,6 @@ export function Overview({
           <EmptyState>No env files found.</EmptyState>
         )}
       </section>
-
-      {report.team ? (
-        <section className="esr-card">
-          <SectionHeading title="Team environments" />
-          <ul className="esr-file-list">
-            {report.team.environments.map((environment) => (
-              <li key={environment.name}>
-                <code>{environment.name}</code>
-                <span className="esr-muted">
-                  {plural(environment.variables, "variable")}
-                </span>
-                <span className="esr-muted">
-                  {environment.members.join(", ")}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
     </div>
   )
 }

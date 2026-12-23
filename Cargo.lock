@@ -1152,7 +1152,6 @@ dependencies = [
  "age",
  "age-core",
  "base64 0.22.1",
- "chacha20poly1305",
  "miniz_oxide",
  "mockito",
  "proptest",
@@ -1164,7 +1163,6 @@ dependencies = [
  "ssh-key",
  "tempfile",
  "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
  "ureq",
  "zeroize",
 ]

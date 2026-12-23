@@ -1,8 +1,8 @@
 # GitHub Action
 
 The EnvSift action runs `envsift check` on pull requests. It finds environment variables that
-the code starts to read and that are not documented in `.env.example`, `.env.schema` or the team
-files in `.envsift/`, and keeps one comment on the pull request up to date.
+the code starts to read and that are not documented in `.env.example` or `.env.schema`, and
+keeps one comment on the pull request up to date.
 
 Only variable names are read and posted. Values never leave the runner.
 

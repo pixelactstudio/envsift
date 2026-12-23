@@ -71,8 +71,7 @@ What the inside looks like:
   appear or change later are hidden too. So are other ways to a file: links, a second mount, other
   names (hard links), and files that your shell has open.
 - **EnvSift's own files** (keys, approvals, the log) do not exist, whatever `HOME` or
-  `XDG_STATE_HOME` say. A program that moves them away is stopped, with everything in the lock. The
-  SSH keys that open your team's env files cannot be read either.
+  `XDG_STATE_HOME` say. A program that moves them away is stopped, with everything in the lock.
 - **Other processes** do not exist, so nobody can read their environment or memory. The terminals
   you have open cannot be written to.
 - **Docker, D-Bus, tmux, X11 and Wayland** cannot be reached, because what they start runs outside.
@@ -143,14 +142,10 @@ The message names the step that failed. The command was not started then.
 
 ## Where values come from
 
-For an environment such as `development`, the broker uses:
-
-1. **Team mode** when `.envsift/<environment>.env` exists (see `envsift team`). Values are
-   decrypted in memory with your key.
-2. Otherwise the **`.env*` files** that the app around this folder loads: in the order of its
-   framework (for `development` often `.env.development.local`, `.env.local`, `.env.development`,
-   `.env`), and with the files that its code and scripts name, such as `../../.env`. Files for
-   another environment are left out.
+For an environment such as `development`, the broker uses the **`.env*` files** that the app around
+this folder loads: in the order of its framework (for `development` often `.env.development.local`,
+`.env.local`, `.env.development`, `.env`), and with the files that its code and scripts name, such
+as `../../.env`. Files for another environment are left out.
 
 An environment that has no file of its own is an error. `--env production` never falls back to the
 values in `.env`. `prod` and `production` are the same environment, and so are `dev` and
@@ -400,7 +395,7 @@ or 2024-11-05 are accepted). Its tools never return a value:
 | `env_describe`  | The variables of an environment: secrets, configuration and empty ones, what each value looks like (provider, URL host), whose secret it holds, and its files.           |
 | `env_missing`   | Variables that the code reads but that have no value, with the place in the code. The ones that the code cannot run without come first.                                  |
 | `run_with_env`  | Runs a command (argv array, or a string for the shell) with the values. Scrubbed stdout and stderr (64 KiB each), exit code, timeout 120 s by default and 600 s at most. |
-| `request_value` | Asks you, through the client's elicitation prompt, to enter a value. It is saved to the team file or `.env` (kept gitignored) and never returned to the agent.           |
+| `request_value` | Asks you, through the client's elicitation prompt, to enter a value. It is saved to `.env` (kept gitignored) and never returned to the agent.                            |
 
 Every tool takes an optional `env` (default `development`) and, in a monorepo, an `app` by name or
 folder. `run_with_env` runs the command in the folder of that app, with the values of its env files.
@@ -416,14 +411,13 @@ context. When there is too much to say, an answer has the names alone. `env_desc
 | `details` | `true` says more about each variable: its length and every file, or every place in the code. The answer can be five times longer. |
 
 A tool asked for a `deny` environment refuses. `request_value` needs a client that supports
-elicitation; otherwise it tells the agent to ask you to run `envsift team set <NAME>` or edit `.env`
-yourself.
+elicitation; otherwise it tells the agent to ask you to edit `.env` yourself.
 
 ## The scrubber
 
 `exec`, `mask`, `run_with_env` and `trace` hide the same secrets, whatever environment they use: those in
-every env file of the repository (templates excluded, commented-out values included), in every team
-environment you can open, and in variables of the current environment that look secret.
+every env file of the repository (templates excluded, commented-out values included), and in
+variables of the current environment that look secret.
 
 **What is hidden.** Secrets, not configuration. `development`, `us-east-1`, `http://localhost:3000`
 and passwords such as `postgres` stay readable. A value is hidden when a rule recognizes it, when
@@ -513,4 +507,3 @@ time-limited human decision.
 ## Related commands
 
 - [`envsift agent`, `exec`, `mcp` and `mask` reference](./cli.md#ai-agents)
-- [`envsift team`](./cli.md#envsift-team) for encrypted values the broker can decrypt

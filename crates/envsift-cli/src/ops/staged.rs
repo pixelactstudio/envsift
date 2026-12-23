@@ -5,7 +5,7 @@
 //! times, not once per file. `commit-msg` reads the message. `pre-push` reads what each commit
 //! adds that the remote does not have, so a secret that a later commit removed is found too.
 //! Values of the local env files are looked for in any form. `post-merge` and `post-checkout`
-//! compare variable names in templates and team files with the local env files.
+//! compare variable names in templates with the local env files.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -187,13 +187,9 @@ impl Checked {
 }
 
 /// Whether a path is an env file that must not be committed. Templates (`.env.example`,
-/// `.env.sample`, `.env.template`) and encrypted team files in `.envsift/` are fine.
+/// `.env.sample`, `.env.template`) are fine.
 pub fn is_blocked_env_path(path: &str) -> bool {
-    !is_team_path(path) && is_secret_env_file(file_name(path))
-}
-
-pub fn is_team_path(path: &str) -> bool {
-    path.starts_with(".envsift/") || path.contains("/.envsift/")
+    is_secret_env_file(file_name(path))
 }
 
 fn file_name(path: &str) -> &str {
@@ -292,9 +288,6 @@ fn searcher(git: &Git, changed: &HashSet<String>) -> (Searcher, Vec<String>) {
         let (env_found, unreadable) = envfiles::discover_all(&root).unwrap_or_default();
         not_read.extend(unreadable.into_iter().map(|file| file.file));
         for file in env_found {
-            if is_team_path(&file.path) {
-                continue;
-            }
             let path = root.join(&file.path);
             if !file.is_example() {
                 env_files.push(path);
@@ -1060,7 +1053,7 @@ fn look_at(top: &Path, path: &str, searcher: &Searcher) -> Option<Looked> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(_) => return Some(Looked::Unread),
     };
-    if !meta.is_file() || is_team_path(path) {
+    if !meta.is_file() {
         return None;
     }
     if meta.len() > MAX_CHECKED_BYTES {
@@ -1092,7 +1085,7 @@ fn look_at(top: &Path, path: &str, searcher: &Searcher) -> Option<Looked> {
     Some(Looked::Read(issues.collect()))
 }
 
-/// Variables listed in templates or team files but set in no local env file.
+/// Variables listed in templates but set in no local env file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Missing {
     /// Files the names come from, for example `.env.example`.
@@ -1103,8 +1096,8 @@ pub struct Missing {
     pub names: Vec<String>,
 }
 
-/// Compares the names in `.env.example`-style templates and `.envsift/*.env` team files at the
-/// repository root with the local env files there.
+/// Compares the names in `.env.example`-style templates at the repository root with the local env
+/// files there.
 pub fn missing_locally(root: &Path) -> Missing {
     let mut expected = BTreeSet::new();
     let mut present = BTreeSet::new();
@@ -1120,13 +1113,6 @@ pub fn missing_locally(root: &Path) -> Missing {
         } else {
             present.extend(keys);
             missing.local.push(name);
-        }
-    }
-    let team = root.join(".envsift");
-    for name in sorted_names(&team) {
-        if Path::new(&name).extension().is_some_and(|ext| ext == "env") {
-            expected.extend(keys_of(&team.join(&name)));
-            missing.sources.push(format!(".envsift/{name}"));
         }
     }
     missing.names = expected.difference(&present).cloned().collect();
@@ -1193,15 +1179,19 @@ mod tests {
 
     #[test]
     fn blocks_real_env_files_only() {
-        for path in [".env", ".env.local", "apps/web/.env.production"] {
+        for path in [
+            ".env",
+            ".env.local",
+            "apps/web/.env.production",
+            ".envsift/production.env",
+            "apps/api/.envsift/development.env",
+        ] {
             assert!(is_blocked_env_path(path), "{path}");
         }
         let allowed = [
             ".env.example",
             ".env.sample",
             ".env.template",
-            ".envsift/production.env",
-            "apps/api/.envsift/development.env",
             "src/env.ts",
             ".envrc",
         ];
@@ -1373,13 +1363,9 @@ mod tests {
         fs::write(root.join(".env.example"), "A=\nB=\nC=\n").unwrap();
         fs::write(root.join(".env"), "A=1\n").unwrap();
         fs::write(root.join(".env.local"), "B=2\n").unwrap();
-        fs::create_dir(root.join(".envsift")).unwrap();
-        let team = "# envsift:v1 env=development\nD=enc:v1:abc\n";
-        fs::write(root.join(".envsift").join("development.env"), team).unwrap();
         let missing = missing_locally(root);
-        assert_eq!(missing.names, vec!["C", "D"]);
-        let sources = vec![".env.example", ".envsift/development.env"];
-        assert_eq!(missing.sources, sources);
+        assert_eq!(missing.names, vec!["C"]);
+        assert_eq!(missing.sources, vec![".env.example"]);
         assert_eq!(missing.local, vec![".env", ".env.local"]);
     }
 }

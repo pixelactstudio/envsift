@@ -1,7 +1,7 @@
 //! `envsift setup`: fill in `.env` from `.env.example`.
 //!
 //! The example file and the code say which variables the app needs. Values that are known (the
-//! example's defaults, team mode, compose services, random secrets) are written after one
+//! example's defaults, compose services, random secrets) are written after one
 //! question, a person is only asked for what is left, and every answer is saved right away. The
 //! rest is optional and offered by group. Values are never printed. Names that only the code has
 //! can go into the example file at the end, so that the next person gets them from there.
@@ -37,7 +37,7 @@ use self::session::Session;
 pub use self::template::{EXAMPLE_FILE, example_file, read_schema};
 use super::fix::{self, Filter, FixKind};
 use super::project::{AppArg, Project};
-use super::{CommandResult, Context};
+use super::{CommandResult, Context, team};
 use crate::error::{CliError, ExitStatus};
 use crate::share::files::{check_link, name_in, relative};
 use crate::share::gitignore;
@@ -82,14 +82,6 @@ pub struct SetupArgs {
     /// Check that the local databases and services in the file answer.
     #[arg(long)]
     pub check: bool,
-
-    /// Team environment to take values from (default: development).
-    #[arg(long, value_name = "NAME")]
-    pub env: Option<String>,
-
-    /// SSH key or envsift identity that opens team values.
-    #[arg(short, long, value_name = "FILE")]
-    pub identity: Option<PathBuf>,
 }
 
 /// Most apps named in the hint about the other ones.
@@ -97,6 +89,7 @@ const MAX_NAMED: usize = 3;
 
 /// Runs `envsift setup`.
 pub fn run(ctx: &Context, args: &SetupArgs) -> CommandResult {
+    team::warn_about_old_files(ctx);
     let Picked { jobs, more } = apps::pick(ctx, args)?;
     let mut reports = Vec::new();
     for job in &jobs {

@@ -77,7 +77,7 @@ fn walk<T: Send>(
     let enter = |entry: &DirEntry| {
         let is_ignored = folders.enter(entry.path());
         let is_near = pick.is_some() && entry.depth() <= depth;
-        // `.env` as a folder is a Python virtualenv; `.envsift` holds encrypted team files.
+        // `.env` as a folder is a Python virtualenv; `.envsift` holds agent config.
         let is_env = entry.depth() > 0 && entry.file_name().to_string_lossy().starts_with(".env");
         if options.is_some() && !is_ignored || is_near && !is_env {
             WalkState::Continue

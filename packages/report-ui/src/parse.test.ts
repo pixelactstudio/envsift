@@ -116,13 +116,19 @@ describe("parseReport", () => {
   it("keeps optional sections optional", () => {
     const report = sampleJson()
     delete report.trace
-    delete report.team
     delete report.machine
     const result = parseReport(report)
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.report.trace).toBeUndefined()
     expect(result.report.machine).toBeUndefined()
+  })
+
+  it("ignores the team field in old reports", () => {
+    // Old reports that still carry the team section must still parse.
+    const report = { ...sampleJson(), team: { environments: [] } }
+    const result = parseReport(report)
+    expect(result.ok).toBe(true)
   })
 })
 

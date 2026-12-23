@@ -47,14 +47,14 @@ fn page() -> Page {
     serde_json::from_str(PAGE).unwrap()
 }
 
-/// Every command a person can run, such as `team add`. Hidden ones are not offered.
+/// Every command a person can run, such as `key publish`. Hidden ones are not offered.
 fn runnable(command: &Command, prefix: &str, found: &mut Vec<String>) {
     for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
         let name = format!("{prefix}{}", sub.get_name());
         if sub.has_subcommands() {
             runnable(sub, &format!("{name} "), found);
         }
-        // `key` runs without a subcommand, `team` does not.
+        // `key` runs without a subcommand.
         if !sub.has_subcommands() || !sub.is_subcommand_required_set() {
             found.push(name);
         }

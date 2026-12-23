@@ -2,7 +2,7 @@
 //!
 //! Compares the working tree with the merge base of `--base` (default: the pull request's base
 //! branch or `origin`'s default branch) and reports variables that the change starts to read and
-//! no example file or team file lists, and names in example files that lost their last reader. When
+//! no example file lists, and names in example files that lost their last reader. When
 //! platform tokens are set (Vercel, Netlify, Cloudflare, Railway, Fly.io), platform drift is
 //! included. Exit code 1 means the check failed.
 
@@ -84,7 +84,7 @@ pub struct NewVariable {
     pub context: &'static str,
     /// The apps that run the code, by folder. `.` is the root.
     pub apps: Vec<String>,
-    /// Whether an example file or a team file lists it.
+    /// Whether an example file lists it.
     pub documented: bool,
     /// Whether the code can do without it. An empty line for it in an env file would take the
     /// place of its default, so it can stay out of the example file.

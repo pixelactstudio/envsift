@@ -54,7 +54,7 @@ const TOOLS = [
   },
   {
     name: "request_value",
-    what: "Asks you to type a missing value, through your agent's own prompt. It is saved to .env or the team file and never shown to the agent.",
+    what: "Asks you to type a missing value, through your agent's own prompt. It is saved to .env and never shown to the agent.",
   },
 ]
 
@@ -350,10 +350,7 @@ function AgentsPage() {
               <Code>hidden-by-envsift</Code>. That covers other projects in your
               home folder, build output and editor backups too.
             </li>
-            <li>
-              EnvSift&apos;s keys, approvals and log do not exist, and the SSH
-              keys that open your team&apos;s env files cannot be read.
-            </li>
+            <li>EnvSift&apos;s keys, approvals and log do not exist.</li>
             <li>
               Other processes, Docker, D-Bus and tmux cannot be reached. Start
               containers yourself.

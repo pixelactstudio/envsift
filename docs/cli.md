@@ -9,7 +9,6 @@ nothing anywhere unless a command says so below. Install it with the snippet in 
 - [Env files](#env-files)
 - [Understand](#understand): `scan`, `why`, `report`, `fix`
 - [Share](#share): `send`, `open`, `key`
-- [Team](#team): `team`, `run`
 - [AI agents](#ai-agents): `agent`, `exec`, `mcp`, `mask`
 - [Runtime](#runtime): `trace`
 - [Protect this machine and repository](#protect-this-machine-and-repository): `exposed`,
@@ -140,7 +139,7 @@ from which files and in which order. The commands in `$(...)`, which some of the
 run and stay as text. When nothing in the project says which library it is, `exec` and `why` tell
 you about values that these libraries do not agree on.
 
-Everything else, such as `send` and team mode, reads a file like dotenv:
+Everything else, such as `send`, reads a file like dotenv:
 
 - Quotes are `"`, `'` or backticks. A quoted value can have several lines. Only a comment may
   follow the closing quote.
@@ -202,7 +201,7 @@ anything: `envsift scan 'STRIPE_*'`.
 | ------------------- | --------------------------------------------------------------------------- |
 | `--missing`         | Only what an app does not start without and nothing sets. Counts the rest.  |
 | `--unused`          | Only what env files and example files list but nothing reads.               |
-| `--undocumented`    | Only what no example file or team file lists for the apps that read it.     |
+| `--undocumented`    | Only what no example file lists for the apps that read it.                  |
 | `--client`          | Only what code in the browser reads.                                        |
 | `--all`             | Every variable, also those that only tests, scripts or CI workflows use.    |
 | `--details`         | List every usage under its variable instead of the table.                   |
@@ -585,47 +584,6 @@ warnings }`, `key backup` `{ file, publicKey }`.
 envsift key publish
 ```
 
-## Team
-
-### `envsift team`
-
-```text
-envsift team [-i <FILE>] <init|add|remove|list|status|pull|set|unset|edit|rotate-key>
-```
-
-Team mode keeps encrypted env files in the repository under `.envsift/`: `team.toml` (members
-and their environments), `keys.lock` (pinned keys) and one `<environment>.env` per environment.
-Each environment has its own data key, wrapped for every member's pinned keys. Variable names
-stay readable in diffs; values are encrypted (XChaCha20-Poly1305).
-
-`-i`, `--identity <FILE>` works with every subcommand and picks the key used to decrypt.
-
-| Subcommand                                                            | What it does                                                                                                      |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `init [--env <NAME>] [--user <USER>]`                                 | Start team mode and import the existing `.env`. `--env` defaults to `development`.                                |
-| `add <USER> [--env <NAME>]... [--age <RECIPIENT>] [--no-github] [-y]` | Add a member by GitHub username, show and pin their keys. `--no-github` uses only `--age` (CI machines, servers). |
-| `remove <USER> [-y]`                                                  | Remove a member, rotate the data keys, re-encrypt and print the offboarding list.                                 |
-| `list`                                                                | List members and their environments.                                                                              |
-| `status`                                                              | Show pinned keys and warn when they changed on GitHub.                                                            |
-| `pull [--env <NAME>] [-y]`                                            | Write `.env` (or `.env.<environment>`) from the team files and keep it gitignored.                                |
-| `set <VAR> [--env <NAME>]`                                            | Set a value from a hidden prompt or stdin.                                                                        |
-| `unset <VAR> [--env <NAME>]`                                          | Remove a variable.                                                                                                |
-| `edit [--env <NAME>]`                                                 | Decrypt to a private temp file, open `$EDITOR`, re-encrypt, delete the temp file.                                 |
-| `rotate-key [--env <NAME>]`                                           | New data key and re-encryption for one environment, or all of them.                                               |
-
-`--env` defaults to `development`, or to the only environment there is. `--user` defaults to
-`ENVSIFT_GITHUB_USER` or `git config --global github.user`; without one, your local public keys are used.
-
-Exit codes: 0; `team status` exits 1 when a pinned key changed or a member has no key for an
-environment; 2 for bad input; 3 for decryption and I/O errors.
-
-`--json`: every subcommand prints what it did; `team status` prints `{ members, environments }`,
-`team set` and `unset` `{ action, variable, env }`, and `team rotate-key` `{ action, envs }`.
-
-```sh
-envsift team add octocat --env development --env staging
-```
-
 ## AI agents
 
 These commands let coding agents use secrets without reading them. The workflow and the threat
@@ -685,19 +643,23 @@ envsift agent approve
 ### `envsift exec`
 
 ```text
-envsift exec [--env <NAME>] [-i <FILE>] [--raw] [--fake-keys] -- <COMMAND>...
+envsift exec [--env <NAME>] [--raw] [--fake-keys] -- <COMMAND>...
 ```
 
-Runs a command with the values of an environment (team mode first, else the project's `.env*`
-files in the framework's load order, [read like the app reads them](#env-files)). Nothing is
-written to disk. `envsift run` is another name for it. A variable of the files counts more than one
-of your shell, also where another value refers to it as `${NAME}`.
+Runs a command with the values of an environment: the project's `.env*` files in the framework's
+load order, [read like the app reads them](#env-files). Nothing is written to disk. `envsift run`
+is another name for it. A variable of the files counts more than one of your shell, also where
+another value refers to it as `${NAME}`.
 
 The policy in `.envsift/agent.toml` decides whether the environment may be used. Protected
 environments and live keys need approval: in your terminal you are asked right away, a command
 started by an agent waits for `envsift agent approve`. Secrets in the command's output are replaced
 with `[NAME]`; configuration stays readable. Every run, allowed or refused, is written to the audit
 log (names only).
+
+Team mode is gone since 0.5.0. When its env files are still in `.envsift/`, `exec`, `mask` and
+`setup` say so and go on without their values. `npx @envsift/cli@0.4.1 team pull` writes them into
+`.env`; then the files can go.
 
 When the output goes to a terminal, the command sees one too and keeps its colors and progress. On
 Windows it writes to a pipe.
@@ -707,8 +669,7 @@ EnvSift knows. The real key is only put into requests to that service.
 
 | Flag                      | Effect                                                                                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------- |
-| `--env <NAME>`            | Environment to load. Default: `development`, or the only environment of the team.               |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values.                                             |
+| `--env <NAME>`            | Environment to load. Default: `development`.                                                    |
 | `--raw`                   | Leave the output alone and connect the command to your terminal. Only for a person, not agents. |
 | `--fake-keys`             | Give the command [fake keys](./agents.md#fake-keys). Always on for agents.                      |
 
@@ -739,18 +700,13 @@ Exit codes: 0 when the client disconnects.
 ### `envsift mask`
 
 ```text
-envsift mask [-i <FILE>] -- <COMMAND>...
+envsift mask -- <COMMAND>...
 ```
 
 Runs a command and replaces secrets in its output with `[NAME]`: those in every env file of the
-repository, in every team environment you can decrypt, and in variables of the current environment
-that look secret. Configuration such as `development` stays readable. The command gets the
-environment it would get anyway; only its output changes. Values shorter than 6 characters are not
-hidden.
-
-| Flag                      | Effect                                              |
-| ------------------------- | --------------------------------------------------- |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity to decrypt team values. |
+repository, and in variables of the current environment that look secret. Configuration such as
+`development` stays readable. The command gets the environment it would get anyway; only its output
+changes. Values shorter than 6 characters are not hidden.
 
 Exit codes: the command's exit code.
 
@@ -1037,8 +993,8 @@ version, run `install` again to add the new ones.
   public, so a weak value in it can be guessed. Change a real secret instead of allowing it.
 - Guard is a safety net, not a barrier against AI agents: one can still use `git commit
   --no-verify` or edit `.guard-allow` by hand.
-- `post-merge` and `post-checkout` print variables that `.env.example` or the team files gained
-  and your local `.env` lacks.
+- `post-merge` and `post-checkout` print variables that `.env.example` gained and your local `.env`
+  lacks.
 
 `guard scan` runs the same checks on every file git tracks or would add, in the repository or
 below `PATH`, several at a time, and shows how far it is.
@@ -1186,7 +1142,7 @@ schemas, `ENV.fetch`, `${NAME:?}` in a Compose file, or a default next to every 
 variable optional); and the words in the example file ("optional", a heading such as "REQUIRED"). If
 nothing says so and only a few variables are blank, it asks for all of them.
 
-**Where values come from**, in order: `--from` files, team mode, `@from compose:<service>`,
+**Where values come from**, in order: `--from` files, `@from compose:<service>`,
 `@generate`, a command in the comment (`openssl rand -base64 32`), the value in the example file, a
 Compose service that fits the name and publishes its port, and a random value for well known
 secrets. For a well known secret with a default in a Compose file (`${AUTH_SECRET:-secret}`), the
@@ -1230,15 +1186,13 @@ SESSION_SECRET= # @generate hex:32
 | `--only <NAME>`           | Only these variables, also when they have a value. Separate names with commas; `*` matches any text.       |
 | `--from <FILE>`           | Take values from another env file on this machine. Repeat it for more files.                               |
 | `--check`                 | Check that the databases and services in the file answer. Only connects to this machine and sends nothing. |
-| `--env <NAME>`            | Team environment to take values from. Default: `development`.                                              |
-| `-i`, `--identity <FILE>` | SSH key or envsift identity that opens team values.                                                        |
 
 Exit codes: 0; 1 when a value the app needs is still missing, when the file is in git and nobody can
 be asked, or when `--check` finds a service that does not answer; 2 for bad input; 3 for errors.
 
 `--json`: `{ app?, example, file, dryRun, written, filled: [{ name, source }], kept, keptIn,
 missing: [{ name, reason, section?, docs? }], skipped, standIns, unlisted, gitignoreUpdated, checks?
-}`. `source` is `file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`.
+}`. `source` is `file:<path>`, `compose:<service>`, `generated`, `default` or `input`.
 `example` is `null` without an example file, `keptIn` are the files that have the values in `kept`,
 `standIns` are values that are no real keys, and `unlisted` are names that the code needs and no
 example file has. When the file is in git and nothing was written, `error` has `{ kind: "in_git",
@@ -1340,8 +1294,8 @@ envsift check [--base <REF>] [--app <NAME|DIR>] [--markdown] [--github-comment]
 The pull request check. It compares the working tree with the merge base of `--base` (default: the
 pull request's base branch, or `origin`'s default branch) and reports:
 
-- variables that code starts to read and that no example file (`.env.example`, `.env.schema`) or
-  team file lists, with the example file they belong in and whether the app stops without them. In a
+- variables that code starts to read and that no example file (`.env.example`, `.env.schema`)
+  lists, with the example file they belong in and whether the app stops without them. In a
   repository with several apps that is the file of the app that reads them. A variable that moved
   to another file is not new, and an optional one (see [`envsift scan`](#envsift-scan)) can stay out.
 - names in example files that lost their last reader, or were added without one. They are a warning
@@ -1416,13 +1370,13 @@ envsift completions zsh > "${fpath[1]}/_envsift"
 | `COLUMNS`                                                                                      | Width to use when stdout is not a terminal.                                                          |
 | `ENVSIFT_CONFIG_DIR`                                                                           | Config directory (telemetry settings, envsift identity).                                             |
 | `ENVSIFT_STATE_DIR`                                                                            | State directory (agent audit log, grants).                                                           |
-| `ENVSIFT_IDENTITY`                                                                             | Default key for decryption (`open`, `team`, `run`, `exec`, `mask`, `setup`).                         |
-| `ENVSIFT_GITHUB_USER`                                                                          | Your GitHub username for `send --from` and `team init --user`.                                       |
+| `ENVSIFT_IDENTITY`                                                                             | Default key for `open`.                                                                              |
+| `ENVSIFT_GITHUB_USER`                                                                          | Your GitHub username for `send --from`.                                                              |
 | `GITHUB_TOKEN`, `GH_TOKEN`                                                                     | Raise GitHub API rate limits for key lookups; used by `drift --github` and `check --github-comment`. |
 | `ENVSIFT_GITHUB_API`                                                                           | GitHub API base URL for key lookups (tests, GitHub Enterprise).                                      |
 | `ENVSIFT_TRACE_LIB`                                                                            | Path of `libenvsift_trace.so` for `trace`; empty turns native tracing off.                           |
 | `VERCEL_TOKEN`, `NETLIFY_AUTH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `RAILWAY_TOKEN`, `FLY_API_TOKEN` | Platform tokens for `drift` and `check`.                                                             |
-| `EDITOR`                                                                                       | Editor for `team edit`.                                                                              |
+| `VISUAL`, `EDITOR`                                                                             | Editor that `o` opens a file with in the app.                                                        |
 
 Defaults for the config and state directories follow each platform's conventions, for example
 `~/.config/envsift` on Linux.

@@ -203,7 +203,6 @@ fn using_commands_that_show_or_share_values() {
     for args in [
         &["open", "v1.link"][..],
         &["send", ".env", "--to", "octocat"],
-        &["team", "edit"],
     ] {
         let (_, stderr) = run_expecting(project.agent().args(args), 3);
         assert!(

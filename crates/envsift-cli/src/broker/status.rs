@@ -12,7 +12,6 @@ use envsift_core::scanner::Unreadable;
 use envsift_core::scrub::is_sensitive;
 use envsift_core::time::{iso_from_unix, now_unix};
 use envsift_core::workspace::{App, Workspace, has_project};
-use envsift_crypto::team::{self, Team};
 use serde::Serialize;
 
 use super::agreed::{Agreed, Destination};
@@ -24,7 +23,7 @@ use super::fakes::Fakes;
 use super::gate::Needs;
 use super::grants::Grants;
 use super::policy::{self, Allow, FolderPolicy, Policy, canonical_env};
-use super::values::{self, DEFAULT_ENV, EnvValues};
+use super::values::{self, DEFAULT_ENV, EnvValues, is_valid_env_name};
 use super::{lock, pause, project_base, setup, unattended};
 use crate::commands::Context;
 use crate::error::CliError;
@@ -245,8 +244,7 @@ pub fn collect(ctx: &Context) -> Result<Status, CliError> {
         project,
         ..Status::default()
     };
-    // Team values need the person's key, and reading a page must not ask for it.
-    if !Team::exists(&ctx.root) && policy.allow(DEFAULT_ENV) != Allow::Deny {
+    if policy.allow(DEFAULT_ENV) != Allow::Deny {
         let mut loaded = values::from_files(&ctx.root, DEFAULT_ENV)?;
         let policy = rules_for(state, folders, &loaded)?;
         if policy.allow(DEFAULT_ENV) != Allow::Deny {
@@ -282,7 +280,7 @@ fn rules_for(
 }
 
 /// The apps outside of `here` where a command without a named environment has to ask now, each with
-/// its own rules. Leaves out folders with a team: only the key of the person opens those values.
+/// its own rules.
 fn asks_in(state: &Path, workspace: &Workspace, here: &Path, grants: &Grants) -> Vec<AsksIn> {
     let here = canonical(here);
     let has_files = |app: &App| {
@@ -304,7 +302,7 @@ fn asks_in(state: &Path, workspace: &Workspace, here: &Path, grants: &Grants) ->
     let apps = apps.filter(|app| (app.is_app || app.dir.is_empty()) && has_files(app));
     let found = apps.filter_map(|app| {
         let folder = canonical(&workspace.root.join(&app.dir));
-        if folder == here || Team::exists(&folder) {
+        if folder == here {
             return None;
         }
         let because = match look(&folder) {
@@ -433,10 +431,7 @@ fn environments(
             other => canonical_env(other),
         })
         .collect();
-    if let Ok(team) = Team::load(&ctx.root) {
-        names.extend(team.environments().unwrap_or_default());
-    }
-    names.retain(|name| team::is_valid_env_name(name));
+    names.retain(|name| is_valid_env_name(name));
     let grants = Grants::for_base(&ctx.paths.state, project);
     let now = now_unix();
     names

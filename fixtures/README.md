@@ -11,7 +11,7 @@ Cross-language test data. Every value here is fake and exists only for tests.
 | `loaders/`  | What the real env file loaders read, and the scripts that ask them |
 | `projects/` | Small sample projects for the scanner and framework detection  |
 | `scanner/`  | Code whose comments say which variables each line reads        |
-| `crypto/`   | Interop vectors for send/open and team mode (test-only keys)   |
+| `crypto/`   | Interop vectors for send/open (test-only keys)                 |
 | `platforms/` | Answers of hosting platforms for `envsift drift`, after their public API docs |
 
 Add a case once and run it from both languages. Never copy a real key or token

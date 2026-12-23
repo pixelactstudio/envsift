@@ -18,7 +18,7 @@ EnvSift is two things:
   validate, encrypt and decrypt `.env` files in your browser tab.
 
 Values stay on your machine. The only time anything leaves it is when you ask a command to send
-encrypted data (`envsift send`, team files you commit) or to list variable _names_ on a hosting
+encrypted data (`envsift send`) or to list variable _names_ on a hosting
 platform (`envsift drift`, `envsift check`). Reports hold names, shapes and salted fingerprints,
 never values.
 
@@ -61,13 +61,12 @@ envsift report                     # health report in your browser (names and sh
 envsift fix                        # does what the report asks for, one change at a time
 envsift send --to octocat          # encrypt .env to a GitHub user's SSH keys, get a link
 envsift open 'https://envsift.damnlabs.com/o#v2...' --merge   # into the env files your app reads
-envsift team init && envsift team add octocat --env development
 envsift agent init                 # give AI agents the envsift MCP server instead of your .env
 envsift agent run -- claude        # Linux: start an agent in a lock, where env files look empty
-envsift exec -- npm test           # run with env or team values; secrets in output become [NAME]
+envsift exec -- npm test           # run with your env files; secrets in output become [NAME]
 envsift mask -- docker compose up  # hide secret values in any command's output
 envsift trace -- node server.js    # which files load and which packages read which variables
-envsift setup                      # fill .env from .env.example or the code, compose services and team
+envsift setup                      # fill .env from .env.example or the code, and compose services
 envsift check --base origin/main   # PR check: new variables missing from .env.example
 envsift drift --vercel             # variables that your hosting platform lacks, per environment
 envsift exposed --ai               # which secrets your AI chats have already seen
@@ -147,7 +146,7 @@ The exact events and properties are in [docs/telemetry.md](./docs/telemetry.md).
 | `packages/trace-python`        | Python hook used by `envsift trace`                        |
 | `packages/npm`                 | npm launcher and per-platform binary packages              |
 | `crates/envsift-core`          | Rust parser, rules, scanner, scrubber and report model     |
-| `crates/envsift-crypto`        | Rust encryption, signing and team mode                     |
+| `crates/envsift-crypto`        | Rust encryption and signing                                |
 | `crates/envsift-proxy`         | Local proxy that puts the real key in place of a fake one  |
 | `crates/envsift-cli`           | The `envsift` binary                                       |
 | `crates/envsift-trace-preload` | Linux `LD_PRELOAD` shim for tracing native programs        |

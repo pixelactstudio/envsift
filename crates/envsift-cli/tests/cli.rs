@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::fs;
 use std::process::Command;
 
 use assert_cmd::prelude::*;
@@ -46,6 +47,38 @@ fn prints_the_version() {
         .assert()
         .success()
         .stdout(predicate::str::contains(expected));
+}
+
+#[test]
+fn says_what_to_do_with_the_files_of_team_mode() {
+    let config = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let mut command = envsift(&config);
+        command.current_dir(project.path()).args(args).assert()
+    };
+    let way_out = predicate::str::contains("`npx @envsift/cli@0.4.1 team pull`");
+    for args in [&["team"][..], &["team", "add", "octocat", "--env", "a"]] {
+        run(args).code(2).stderr(way_out.clone());
+    }
+
+    let folder = project.path().join(".envsift");
+    fs::create_dir(&folder).unwrap();
+    fs::write(project.path().join(".env.example"), "PORT=3000\n").unwrap();
+    fs::write(folder.join("staging.env"), "PORT=3000\n").unwrap();
+    let commands = [
+        &["exec", "--", "git", "--version"][..],
+        &["mask", "--", "git", "--version"],
+        &["setup", "--dry-run"],
+    ];
+    for args in commands {
+        run(args).success().stderr(way_out.clone().not());
+    }
+    let encrypted = "# envsift:v1 env=staging\nPORT=enc:v1:x\n";
+    fs::write(folder.join("staging.env"), encrypted).unwrap();
+    for args in commands {
+        run(args).success().stderr(way_out.clone());
+    }
 }
 
 #[test]
