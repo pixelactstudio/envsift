@@ -32,6 +32,9 @@ impl From<envsift_crypto::Error> for CliError {
     fn from(error: envsift_crypto::Error) -> Self {
         match error {
             envsift_crypto::Error::Io { context, source } => CliError::Io { context, source },
+            envsift_crypto::Error::Team(message) if message.contains("no team files") => {
+                CliError::Usage(message)
+            }
             other => CliError::Failed {
                 kind: other.kind(),
                 message: other.to_string(),

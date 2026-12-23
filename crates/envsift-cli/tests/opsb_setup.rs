@@ -717,3 +717,14 @@ fn asks_for_yes_without_a_terminal() {
     output(project.envsift().arg("setup"), 2);
     assert!(!project.root.join(".env").exists());
 }
+
+#[test]
+fn named_example_that_does_not_exist_exits_2() {
+    let project = Project::empty();
+    output(
+        project
+            .envsift()
+            .args(["setup", ".env.missing.example", "--yes"]),
+        2,
+    );
+}

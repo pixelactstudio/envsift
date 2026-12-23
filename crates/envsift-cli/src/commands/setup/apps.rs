@@ -230,6 +230,9 @@ pub fn pick(ctx: &Context, args: &SetupArgs) -> Result<Picked, CliError> {
 fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, CliError> {
     let name = path.display().to_string();
     let source = resolve(ctx, path);
+    if !source.exists() {
+        return Err(CliError::Usage(format!("{name} does not exist")));
+    }
     let out = args.out.as_deref().map(|out| resolve(ctx, out));
     let target = out.or_else(|| without_ending(&source)).ok_or_else(|| {
         CliError::Usage(format!("{name} does not end in .example"))
