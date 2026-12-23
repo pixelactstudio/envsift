@@ -6,10 +6,9 @@
 //! share. Without any example file, the code of an app says which variables there are.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use envsift_core::envfiles::{EnvFile, environment_of, main_example};
+use envsift_core::envfiles::{EnvFile, canonical, environment_of, main_example};
 use envsift_core::inventory::label;
 use envsift_core::loader::Loader;
 use envsift_core::parser::{Document, parse};
@@ -230,6 +229,9 @@ pub fn pick(ctx: &Context, args: &SetupArgs) -> Result<Picked, CliError> {
 fn named_example(ctx: &Context, args: &SetupArgs, path: &Path) -> Result<Job, CliError> {
     let name = path.display().to_string();
     let source = resolve(ctx, path);
+    if !source.exists() {
+        return Err(CliError::Usage(format!("{name} does not exist")));
+    }
     let out = args.out.as_deref().map(|out| resolve(ctx, out));
     let target = out.or_else(|| without_ending(&source)).ok_or_else(|| {
         CliError::Usage(format!("{name} does not end in .example"))
@@ -370,9 +372,8 @@ impl<'a> Repository<'a> {
         for file in &mut outline.env_files {
             file.document = Document::default();
         }
-        let full = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         Self {
-            here: relative(&full(&workspace.root), &full(&ctx.root)),
+            here: relative(&canonical(&workspace.root), &canonical(&ctx.root)),
             ctx,
             args,
             workspace,
@@ -395,6 +396,9 @@ impl<'a> Repository<'a> {
             Some(self.place(example)?)
         } else if let Some(example) = app.and_then(|app| self.example_for(app)) {
             app.map(|app| self.job_for(app, example)).transpose()?
+        } else if let Some(app) = app.filter(|app| app.is_app && !app.dir.is_empty()) {
+            // Inside an app the answer is never another app, as with `--app`.
+            Some(self.app(&self.name_of(&app.dir))?)
         } else {
             None
         };

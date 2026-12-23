@@ -279,6 +279,15 @@ pub fn collect(project: &Project, args: &ScanArgs, in_shell: &dyn Fn(&str) -> bo
     let apps = apps.filter(|app| readers.contains(label(app)));
     let unreadable = inventory.unreadable.iter();
     let unreadable = unreadable.filter(|it| project.is_in_focus(&it.file));
+    let mut unreadable: Vec<Unreadable> = unreadable.cloned().collect();
+    // Show unread env files only for the focused app when scoped with --app.
+    let env_unread = inventory.workspace.not_read_env_files.iter();
+    let env_unread = env_unread.filter(|it| {
+        project
+            .app()
+            .is_none_or(|app| inventory.concerns(app, &it.file))
+    });
+    unreadable.extend(env_unread.cloned());
     Scan {
         root: inventory.workspace.root.clone(),
         files_scanned: inventory.files_scanned,
@@ -286,7 +295,7 @@ pub fn collect(project: &Project, args: &ScanArgs, in_shell: &dyn Fn(&str) -> bo
         variables,
         total: inventory.variables(project.app()).len(),
         hidden,
-        unreadable: unreadable.cloned().collect(),
+        unreadable,
     }
 }
 

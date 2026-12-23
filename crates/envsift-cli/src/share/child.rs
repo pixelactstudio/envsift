@@ -4,6 +4,8 @@
 //! which is in the same process group) and forwards SIGTERM and SIGHUP to the child on Unix.
 //! When envsift is not attached to a terminal, SIGINT and SIGQUIT are forwarded too.
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 
 #[cfg(unix)]
@@ -119,10 +121,89 @@ pub fn exit_code(status: ExitStatus) -> u8 {
     1
 }
 
-#[cfg(all(test, unix))]
+/// What to start for `name` in `folder`. Windows itself only finds `.exe` files, and tools such as
+/// `npm` are `.cmd` files, so there it is the full path of the file that a shell would take.
+/// [`Command`] starts those safely when it gets the full path.
+pub fn program(name: &str, folder: &Path) -> OsString {
+    let found = cfg!(windows).then(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        let endings = std::env::var("PATHEXT").ok();
+        let endings = endings.filter(|endings| !endings.is_empty());
+        let endings = endings.as_deref().unwrap_or(".COM;.EXE;.BAT;.CMD");
+        find_program(name, folder, &folders, endings)
+    });
+    found.flatten().map_or_else(|| name.into(), Into::into)
+}
+
+/// The file that a Windows shell runs for `name`. Never one without an ending: next to `npm.cmd`
+/// lies a script `npm` for other systems. Unlike a shell it does not look for a bare name in
+/// `folder`, where a repository could put one.
+fn find_program(name: &str, folder: &Path, folders: &[PathBuf], endings: &str) -> Option<PathBuf> {
+    let endings: Vec<&str> = endings.split(';').filter(|it| !it.is_empty()).collect();
+    let lower = name.to_ascii_lowercase();
+    let mut known = endings.iter();
+    let endings = if known.any(|ending| lower.ends_with(&ending.to_ascii_lowercase())) {
+        vec![""]
+    } else {
+        endings
+    };
+    let places = if name.contains(['/', '\\']) {
+        vec![folder.join(name)]
+    } else {
+        let folders = folders.iter().filter(|folder| folder.is_absolute());
+        folders.map(|folder| folder.join(name)).collect()
+    };
+    let mut files = places.iter().flat_map(|place| {
+        endings.iter().map(move |ending| {
+            let mut file = place.clone().into_os_string();
+            file.push(ending);
+            PathBuf::from(file)
+        })
+    });
+    files.find(|file| file.is_file())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn finds_programs_like_a_windows_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        let bin = dir.path().join("bin");
+        for folder in [&first, &second, &bin] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let files = [
+            first.join("npm"),
+            first.join("npm.cmd"),
+            second.join("npm.exe"),
+            second.join("tool.bat"),
+            second.join("tool.exe"),
+            bin.join("tsc"),
+            bin.join("tsc.cmd"),
+            dir.path().join("planted.cmd"),
+        ];
+        for file in &files {
+            std::fs::write(file, "").unwrap();
+        }
+        let folders = [PathBuf::from("."), PathBuf::new(), first, second];
+        let find = |name| {
+            let found = find_program(name, dir.path(), &folders, ".COM;.exe;.bat;;.cmd")?;
+            Some(files.iter().position(|file| *file == found).unwrap())
+        };
+        assert_eq!(find("npm"), Some(1));
+        assert_eq!(find("tool"), Some(4));
+        assert_eq!(find("tool.bat"), Some(3));
+        assert_eq!(find("bin/tsc"), Some(6));
+        assert_eq!(find("bin/tsc.cmd"), Some(6));
+        assert_eq!(find("planted"), None);
+        assert_eq!(find("none"), None);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn passes_exit_codes_through() {
         let mut command = Command::new("sh");
@@ -130,6 +211,7 @@ mod tests {
         assert_eq!(run(&mut command, "sh").unwrap(), 7);
     }
 
+    #[cfg(unix)]
     #[test]
     fn reports_signals_as_128_plus_signal() {
         let mut command = Command::new("sh");

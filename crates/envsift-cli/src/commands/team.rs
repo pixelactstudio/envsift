@@ -18,6 +18,7 @@ use envsift_crypto::team::{
 };
 use envsift_crypto::time;
 use serde::Serialize;
+use serde_json::json;
 use zeroize::Zeroizing;
 
 use super::{CommandResult, Context};
@@ -1003,10 +1004,15 @@ fn set(ctx: &Context, identity: Option<&Path>, variable: &str, env: Option<&str>
     let value = secret_value(&format!("Value for {variable} in {env} (hidden): "))?;
     file.set_value(&key, variable, &value)?;
     team.write_env(&file)?;
-    ctx.output.success(&format!(
-        "Set {variable} in {env}. Commit {}.",
-        display_env_file(&env)
-    ));
+    if ctx.output.is_json() {
+        ctx.output
+            .json(&json!({"action": "set", "variable": variable, "env": env}))?;
+    } else {
+        ctx.output.success(&format!(
+            "Set {variable} in {env}. Commit {}.",
+            display_env_file(&env)
+        ));
+    }
     Ok(ExitStatus::Success)
 }
 
@@ -1015,13 +1021,18 @@ fn unset(ctx: &Context, variable: &str, env: Option<&str>) -> CommandResult {
     let env = resolve_env(&team, env)?;
     let mut file = team.read_env(&env)?;
     if !file.remove(variable) {
-        return Err(failed("not_set", format!("{variable} is not set in {env}")));
+        return Err(CliError::Usage(format!("{variable} is not set in {env}")));
     }
     team.write_env(&file)?;
-    ctx.output.success(&format!(
-        "Removed {variable} from {env}. Commit {}.",
-        display_env_file(&env)
-    ));
+    if ctx.output.is_json() {
+        ctx.output
+            .json(&json!({"action": "unset", "variable": variable, "env": env}))?;
+    } else {
+        ctx.output.success(&format!(
+            "Removed {variable} from {env}. Commit {}.",
+            display_env_file(&env)
+        ));
+    }
     Ok(ExitStatus::Success)
 }
 
@@ -1138,9 +1149,14 @@ fn rotate_key(ctx: &Context, identity: Option<&Path>, env: Option<&str>) -> Comm
     for file in &rotated {
         team.write_env(file)?;
     }
-    ctx.output.success(&format!(
-        "New data key for {}. Commit .envsift/.",
-        envs.join(", ")
-    ));
+    if ctx.output.is_json() {
+        ctx.output
+            .json(&json!({"action": "rotate-key", "envs": envs}))?;
+    } else {
+        ctx.output.success(&format!(
+            "New data key for {}. Commit .envsift/.",
+            envs.join(", ")
+        ));
+    }
     Ok(ExitStatus::Success)
 }

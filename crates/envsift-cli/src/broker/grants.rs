@@ -5,6 +5,7 @@
 //! `<state>/grants/<project>/production.grant`. Grants are per project: `<project>` is a hash of
 //! the path of the repository.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ use envsift_core::time::iso_from_unix;
 use serde::{Deserialize, Serialize};
 
 use super::caller::Person;
+use super::policy::canonical_env;
 use super::seal::Seal;
 use super::{project_base, project_key};
 use crate::error::CliError;
@@ -66,9 +68,9 @@ impl Grants {
         }
     }
 
-    /// Path of the grant file of `env`.
+    /// Path of the grant file of `env`. `prod` and `production` are one environment.
     pub fn path(&self, env: &str) -> PathBuf {
-        self.dir.join(format!("{env}.{KIND}"))
+        self.dir.join(format!("{}.{KIND}", canonical_env(env)))
     }
 
     /// Grants `env` for `minutes` from `now` (Unix seconds), replacing an earlier grant. Only a
@@ -81,7 +83,7 @@ impl Grants {
         now: i64,
     ) -> Result<Grant, CliError> {
         let grant = Grant {
-            env: env.to_owned(),
+            env: canonical_env(env),
             project: self.project.clone(),
             granted_at: iso_from_unix(now),
             expires_at: iso_from_unix(now + i64::from(minutes) * 60),
@@ -98,14 +100,15 @@ impl Grants {
             return None;
         }
         let grant: Grant = Seal::open(&self.state).ok()?.read(&path, KIND)?;
-        let valid = grant.env == env && grant.project == self.project && grant.is_active(now);
+        let is_asked = grant.env == canonical_env(env) && grant.project == self.project;
+        let valid = is_asked && grant.is_active(now);
         valid.then_some(grant)
     }
 
     /// Active grants, sorted by environment.
     pub fn list(&self, now: i64) -> Vec<Grant> {
-        let mut envs = self.stored_envs();
-        envs.sort();
+        let envs = self.stored().into_iter().map(|name| canonical_env(&name));
+        let envs: BTreeSet<String> = envs.collect();
         envs.iter()
             .filter_map(|env| self.active(env, now))
             .collect()
@@ -114,13 +117,14 @@ impl Grants {
     /// Removes the grant of `env`, or every grant of the project. Returns the environments
     /// whose grant files were removed.
     pub fn revoke(&self, env: Option<&str>) -> Result<Vec<String>, CliError> {
-        let envs = match env {
-            Some(env) => vec![env.to_owned()],
-            None => self.stored_envs(),
-        };
+        let wanted = env.map(canonical_env);
         let mut removed = Vec::new();
-        for env in envs {
-            let path = self.path(&env);
+        for name in self.stored() {
+            let env = canonical_env(&name);
+            if wanted.as_ref().is_some_and(|wanted| *wanted != env) {
+                continue;
+            }
+            let path = self.dir.join(format!("{name}.{KIND}"));
             match fs::remove_file(&path) {
                 Ok(()) => removed.push(env),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -131,10 +135,12 @@ impl Grants {
             }
         }
         removed.sort();
+        removed.dedup();
         Ok(removed)
     }
 
-    fn stored_envs(&self) -> Vec<String> {
+    /// The names of the grant files. Older versions have written `prod.grant` too.
+    fn stored(&self) -> Vec<String> {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -240,6 +246,26 @@ mod tests {
         assert_eq!(none, Vec::<String>::new());
         assert_eq!(grants.revoke(None).unwrap(), ["staging"]);
         assert_eq!(grants.list(now), Vec::<Grant>::new());
+    }
+
+    #[test]
+    fn short_and_long_names_are_one_environment() {
+        let state = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let grants = Grants::for_project(state.path(), project.path());
+        let now = 1_900_000_000;
+        grants.grant(&Person::for_tests(), "prod", 15, now).unwrap();
+        // An older version wrote the short name.
+        let file = grants.path("production");
+        fs::copy(&file, file.with_file_name("prod.grant")).unwrap();
+
+        for name in ["prod", "production"] {
+            assert!(grants.active(name, now).is_some(), "{name}");
+        }
+        assert_eq!(grants.list(now).len(), 1);
+        assert_eq!(grants.revoke(Some("staging")).unwrap(), [""; 0]);
+        assert_eq!(grants.revoke(Some("prod")).unwrap(), ["production"]);
+        assert_eq!(grants.stored(), Vec::<String>::new());
     }
 
     #[test]

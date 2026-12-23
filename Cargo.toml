@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.86"
 license = "Apache-2.0"
@@ -12,9 +12,9 @@ homepage = "https://envsift.damnlabs.com"
 authors = ["Pixelact Studio"]
 
 [workspace.dependencies]
-envsift-core = { path = "crates/envsift-core", version = "0.4.0" }
-envsift-crypto = { path = "crates/envsift-crypto", version = "0.4.0" }
-envsift-proxy = { path = "crates/envsift-proxy", version = "0.4.0" }
+envsift-core = { path = "crates/envsift-core", version = "0.4.1" }
+envsift-crypto = { path = "crates/envsift-crypto", version = "0.4.1" }
+envsift-proxy = { path = "crates/envsift-proxy", version = "0.4.1" }
 
 aho-corasick = "1.1"
 anstream = "1"
@@ -71,7 +71,6 @@ base64 = "0.22"
 chacha20poly1305 = "0.10.1"
 miniz_oxide = "0.9"
 rand_core = { version = "0.6.4", features = ["getrandom"] }
-rpassword = "7.3"
 sha2 = "0.10"
 ssh-key = { version = "0.6.7", default-features = false, features = [
   "ed25519",

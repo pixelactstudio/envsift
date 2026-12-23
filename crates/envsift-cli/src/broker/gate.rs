@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anstream::eprintln;
+use envsift_core::envfiles::canonical;
 use envsift_core::rules::rules;
 use envsift_core::scrub::{Scrubber, is_sensitive};
 use envsift_core::shape::KeyMode;
@@ -201,13 +202,14 @@ pub fn release(
         .err()
         .or_else(|| (policy.allow(request.env) == Allow::Deny).then(|| denied(request.env)));
     if let Some(error) = refused {
-        let scrubber = values::scrub_set(ctx, request.identity, None, None)?;
+        let (scrubber, _) = values::scrub_set(ctx, request.identity, None, None)?;
         let entry = new_entry(ctx, request, &caller, &scrubber);
         return Err(refuse(ctx, entry, Outcome::Denied, error));
     }
     let (mut loaded, identities) = values::load(ctx, request.env, request.identity)?;
     let policy = policy::in_force_for(ctx, &loaded.real_files)?;
-    let scrubber = values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
+    let (scrubber, _) =
+        values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
     let mut left_out = Vec::new();
     loaded.variables.retain(|variable| {
         let is_given = policy.rule_for(variable).allows_command(request.argv);
@@ -254,8 +256,11 @@ pub fn release(
             Err(error) => return Err(refuse(ctx, entry, Outcome::NotGranted, error)),
         }
     }
-    // Only these two come from somebody who has seen the hosts.
-    let is_seen = matches!(entry.approval, Some(Approval::Person | Approval::Client));
+    // Only these come from somebody who has seen the hosts.
+    let is_seen = matches!(
+        entry.approval,
+        Some(Approval::Person | Approval::PersonForMinutes | Approval::Client)
+    );
     if let Some(fakes) = fakes.as_mut().filter(|_| is_seen) {
         agreed.append(&mut fakes.open);
         *fakes = Fakes::plan(&loaded.variables, &policy, &agreed);
@@ -426,12 +431,12 @@ fn approve(
     ask_in_client: Option<AskInClient<'_>>,
 ) -> Result<Approval, CliError> {
     let grants = Grants::for_project(&ctx.paths.state, &ctx.root);
-    let now = now_unix();
-    if question
-        .grants
-        .iter()
-        .all(|env| grants.active(env, now).is_some())
-    {
+    let is_open = || {
+        let now = now_unix();
+        let mut envs = question.grants.iter();
+        envs.all(|env| grants.active(env, now).is_some())
+    };
+    if is_open() {
         return Ok(Approval::Grant);
     }
     if *caller == Caller::Unattended {
@@ -447,7 +452,13 @@ fn approve(
         let person = Person::at_terminal()?;
         return ask_here(ctx, &person, &grants, question);
     }
-    ask_in_queue(ctx, request, caller, question.clone())
+    let approval = ask_in_queue(ctx, request, caller, question.clone())?;
+    // The answer can be for some minutes there too.
+    Ok(if is_open() {
+        Approval::PersonForMinutes
+    } else {
+        approval
+    })
 }
 
 fn ask_here(
@@ -457,23 +468,25 @@ fn ask_here(
     question: &Question,
 ) -> Result<Approval, CliError> {
     let answer = person.ask(&format!(
-        "{}\n\nRun it? [y] once  [t] yes, for {GRANT_MINUTES} minutes  [N] no:",
-        question.text()
+        "{}\n\nRun it? {}",
+        question.text(),
+        question.choices(GRANT_MINUTES)
     ))?;
-    match answer.as_str() {
-        "y" | "yes" => {}
+    let approval = match answer.as_str() {
+        "y" | "yes" => Approval::Person,
         "t" => {
             for env in &question.grants {
                 grants.grant(person, env, GRANT_MINUTES, now_unix())?;
             }
+            Approval::PersonForMinutes
         }
         _ => return Err(not_approved(&question.env)),
-    }
+    };
     if !question.destinations.is_empty() {
         let agreed = Agreed::for_base(&ctx.paths.state, &question.project);
         agreed.add(person, &question.destinations)?;
     }
-    Ok(Approval::Person)
+    Ok(approval)
 }
 
 fn ask_in_queue(
@@ -539,7 +552,7 @@ fn not_approved(env: &str) -> CliError {
 
 /// Everything that must stay the same between the question and the run.
 fn fingerprint(ctx: &Context, request: &Request<'_>) -> String {
-    let folder = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
+    let folder = canonical(&ctx.root);
     let folder = folder.to_string_lossy();
     let mut hash = Sha256::new();
     let parts = [&*folder, request.via, request.env];

@@ -17,6 +17,10 @@ enum Key<'a> {
     Text(&'a str),
     Enter,
     Erase,
+    /// Ctrl-U: clear the whole line.
+    Clear,
+    /// Ctrl-W: delete the previous word.
+    DeleteWord,
     Stop,
     /// The terminal marks where a paste starts (`true`) and ends.
     Paste(bool),
@@ -50,7 +54,15 @@ pub fn read_line(
                 Key::Erase if !is_pasting => {
                     text.pop();
                 }
-                Key::Stop | Key::Erase | Key::Other => {}
+                Key::Clear if !is_pasting => {
+                    text.clear();
+                }
+                Key::DeleteWord if !is_pasting => {
+                    let end = text.trim_end_matches(' ').len();
+                    let start = text[..end].rfind(' ').map_or(0, |i| i + 1);
+                    text.truncate(start);
+                }
+                Key::Stop | Key::Erase | Key::Clear | Key::DeleteWord | Key::Other => {}
             }
         }
         bytes.drain(..used);
@@ -76,6 +88,9 @@ fn first_key(bytes: &[u8]) -> Option<(Key<'_>, usize)> {
         0x08 | 0x7f => return Some((Key::Erase, 1)),
         // Ctrl-C and Ctrl-D.
         0x03 | 0x04 => return Some((Key::Stop, 1)),
+        // Ctrl-U and Ctrl-W.
+        0x15 => return Some((Key::Clear, 1)),
+        0x17 => return Some((Key::DeleteWord, 1)),
         _ if first.is_ascii_control() => return Some((Key::Other, 1)),
         _ if first.is_ascii() => 1,
         0xe0..=0xef => 3,
@@ -182,6 +197,8 @@ fn byte_form(key: ratatui_crossterm::crossterm::event::KeyEvent) -> Option<Strin
         KeyCode::Backspace => '\u{7f}',
         KeyCode::Esc => '\u{1b}',
         KeyCode::Char('c' | 'd') if is_control => '\u{3}',
+        KeyCode::Char('u') if is_control => '\u{15}',
+        KeyCode::Char('w') if is_control => '\u{17}',
         KeyCode::Char(c) if !is_control => c,
         _ => return None,
     };
@@ -260,5 +277,27 @@ mod tests {
         assert_eq!(answer(&[b"\r", PAUSED, b"a\r", PAUSED]).unwrap(), "a");
         assert_eq!(answer(&[b"a\x03"]), None);
         assert_eq!(answer(&[b"a\x1b", PAUSED]), None);
+    }
+
+    #[test]
+    fn ctrl_u_clears_the_line() {
+        assert_eq!(in_any_parts("hello\x15world\r").unwrap(), "world");
+    }
+
+    #[test]
+    fn ctrl_w_deletes_last_word() {
+        assert_eq!(in_any_parts("one two\x17\r").unwrap(), "one ");
+    }
+
+    #[test]
+    fn ctrl_u_inside_paste_is_dropped() {
+        let sent = "\x1b[200~hello\x15world\x1b[201~\r";
+        assert_eq!(in_any_parts(sent).unwrap(), "helloworld");
+    }
+
+    #[test]
+    fn ctrl_w_inside_paste_is_dropped() {
+        let sent = "\x1b[200~one two\x17three\x1b[201~\r";
+        assert_eq!(in_any_parts(sent).unwrap(), "one twothree");
     }
 }

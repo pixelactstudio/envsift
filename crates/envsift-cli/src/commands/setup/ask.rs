@@ -2,13 +2,11 @@
 //! on stdout stays clean.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 
 use envsift_core::rules::{known_var, rules};
 use envsift_core::schema::ValueType;
 use inquire::ui::RenderConfig;
-use inquire::validator::Validation;
-use inquire::{CustomUserError, InquireError, MultiSelect, Password, PasswordDisplayMode, Select};
+use inquire::{InquireError, MultiSelect, Select};
 use regex::Regex;
 use regex_syntax::hir::literal::Extractor;
 use zeroize::Zeroizing;
@@ -19,6 +17,7 @@ use super::session::{Group, Prompter, Question, ReadyChoice, Reply};
 use crate::error::CliError;
 use crate::output::Output;
 use crate::share::live_keys;
+use crate::ui::prompt::{Line, Reply as Typed};
 use crate::ui::{Page, Pairs, accent, dim, link, plural, prompt, stderr_width};
 
 /// Typed instead of a value to go back one question.
@@ -99,44 +98,32 @@ impl Prompter for Terminal {
         let is_random = hidden && can_be_random(&entry.item);
         let help = prompt::shown(&help_text(entry, is_random));
         let item = entry.item.clone();
-        let doubted = Rc::new(RefCell::new(Zeroizing::new(String::new())));
-        let validator = move |input: &str| -> Result<Validation, CustomUserError> {
+        let doubted = RefCell::new(Zeroizing::new(String::new()));
+        let check = move |input: &str| -> Result<(), String> {
             let input = clean(&item.name, input);
             if input.is_empty() || input == BACK || (is_random && input == RANDOM) {
-                return Ok(Validation::Valid);
+                return Ok(());
             }
-            if let Err(message) = item.validate(input) {
-                return Ok(Validation::Invalid(message.into()));
-            }
+            item.validate(input)?;
             // Whoever sees the doubt and presses enter again knows better.
             let last = doubted.replace(Zeroizing::new(input.to_owned()));
-            Ok(match doubt(&item.name, input) {
+            match doubt(&item.name, input) {
                 Some(why) if last.as_str() != input => {
-                    Validation::Invalid(format!("{why}. Enter again uses it anyway").into())
+                    Err(format!("{why}. Enter again uses it anyway"))
                 }
-                _ => Validation::Valid,
-            })
+                _ => Ok(()),
+            }
         };
 
-        let answer = if hidden {
-            let mut prompt = Password::new(&message)
-                .without_confirmation()
-                .with_display_mode(PasswordDisplayMode::Masked)
-                .with_validator(validator)
-                .with_help_message(&help);
-            call_it_skipped(&mut prompt.render_config);
-            prompt.prompt_skippable()
+        let line = if hidden {
+            Line::dots(&message)
         } else {
-            let mut prompt = inquire::Text::new(&message)
-                .with_validator(validator)
-                .with_help_message(&help);
-            call_it_skipped(&mut prompt.render_config);
-            prompt.prompt_skippable()
+            Line::plain(&message)
         };
-        let answer = match read(answer)? {
-            Answer::Given(answer) => Zeroizing::new(answer),
-            Answer::Skipped => return Ok(Reply::Skip),
-            Answer::Stopped => return Ok(Reply::Stop),
+        let answer = match line.with_help(&help).with_check(check).ask()? {
+            Typed::Given(answer) => answer,
+            Typed::Skipped => return Ok(Reply::Skip),
+            Typed::Stopped => return Ok(Reply::Stop),
         };
         Ok(match clean(&entry.item.name, &answer) {
             "" if entry.proposal.is_some() => Reply::Accept,

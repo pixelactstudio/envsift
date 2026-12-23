@@ -312,8 +312,10 @@ static JS_SCHEMA_FILE: LazyLock<Regex> = LazyLock::new(|| {
     constant_regex(r"\b(?:createEnv|cleanEnv|defineEnv)\(|(?:process|import\.meta)\.env\b")
 });
 
-static JS_ENTRY: LazyLock<Regex> =
-    LazyLock::new(|| constant_regex(r#"(?m)^[ \t]*["']?([A-Z][A-Z0-9_]*)["']?\s*:\s*"#));
+/// Matches a schema entry key: at the start of a line, after `{` or after `,`.
+static JS_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+    constant_regex(r#"(?m)(?:^[ \t]*|[{,]\s*)["']?([A-Z][A-Z0-9_]*)["']?\s*:\s*"#)
+});
 
 /// A zod, valibot, yup or Joi validator, or one of envalid's.
 static JS_VALIDATOR: LazyLock<Regex> = LazyLock::new(|| {
@@ -775,6 +777,27 @@ export const env = createEnv({
         );
         let other = "const labels = {\n  KEY: z.string(),\n}\n";
         assert_eq!(found("labels.ts", other, &["KEY"]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn schemas_can_have_several_entries_in_a_line() {
+        let texts = [
+            "z.object({ PORT: z.string().default('1'), KEY: z.string() }).parse(process.env)",
+            "z.object({ PORT: z.string().default('1'),\n KEY: z.string(),\n}).parse(process.env)",
+            "z.object({\n PORT: z.string().default('1'), KEY: z.string(),\n}).parse(process.env)",
+            "cleanEnv(process.env, { PORT: port({ default: 1 }), KEY: str() })",
+            "v.parse(v.object({ PORT: v.optional(v.string()), KEY: v.string() }), process.env)",
+            "createEnv({ server: { PORT: z.string().optional(), KEY: z.string() } })",
+        ];
+        let lines = [(1, 1), (1, 2), (2, 2), (1, 1), (1, 1), (1, 1)];
+        for (text, (port, key)) in texts.into_iter().zip(lines) {
+            let wanted = [format!("PORT?{port}"), format!("KEY!{key}")];
+            assert_eq!(
+                found("src/env.ts", text, &["PORT", "KEY"]),
+                wanted,
+                "{text}"
+            );
+        }
     }
 
     #[test]

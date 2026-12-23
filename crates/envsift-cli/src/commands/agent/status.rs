@@ -8,7 +8,9 @@ use crate::broker::policy::Allow;
 use crate::broker::status::{Agent, AsksIn, Environment, Status};
 use crate::commands::{CommandResult, Context};
 use crate::error::ExitStatus;
-use crate::ui::{Page, Pairs, Spinner, Text, Tone, dim, good, mark, marked, plural, strong, warn};
+use crate::ui::{
+    Callout, Page, Pairs, Spinner, Text, Tone, dim, good, mark, marked, plural, strong, warn,
+};
 
 /// Runs `envsift agent status`.
 pub fn run(ctx: &Context) -> CommandResult {
@@ -74,9 +76,22 @@ pub fn page(status: &Status) -> Page {
         values.row("agreed", format!("commands may {}", host.text()));
     }
     if values.is_empty() {
-        values.row("found", dim("no env files"));
+        let none = if status.not_read_env_files.is_empty() {
+            "no env files"
+        } else {
+            "no env file that could be read"
+        };
+        values.row("found", dim(none));
     }
     page.add(values);
+    if !status.not_read_env_files.is_empty() {
+        let mut callout = Callout::new(Tone::Warn, "Not every env file could be read")
+            .detail("Nobody knows whether they have secrets in them:");
+        for file in &status.not_read_env_files {
+            callout = callout.detail(format!("{}: {}", file.file, file.reason));
+        }
+        page.add(callout);
+    }
     add_gaps(&mut page, status);
     page
 }
@@ -107,11 +122,16 @@ fn headline(status: &Status) -> (Tone, String) {
         return (Tone::Dim, "This folder is not a project.".to_owned());
     }
     let files = match status.secret_files.len() {
-        0 => {
+        0 if status.not_read_env_files.is_empty() => {
             return (
                 Tone::Good,
                 "No env file here has a secret in it.".to_owned(),
             );
+        }
+        0 => {
+            let count = plural(status.not_read_env_files.len(), "env file");
+            let text = format!("{count} could not be read, so there may be secrets.");
+            return (Tone::Warn, text);
         }
         count => plural(count, "env file"),
     };

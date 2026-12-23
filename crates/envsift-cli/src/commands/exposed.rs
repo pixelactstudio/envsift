@@ -4,10 +4,10 @@ mod redact;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use envsift_core::envfiles::canonical;
 use envsift_core::fingerprint::Fingerprinter;
 use envsift_core::rules::Severity;
 use envsift_core::time::{iso_from_unix, now_unix};
@@ -239,7 +239,7 @@ pub fn scan_options(
         let message = format!("could not find the home directory; set {HOME_ENV}");
         return Err(CliError::Usage(message));
     };
-    let home = fs::canonicalize(&home).unwrap_or(home);
+    let home = canonical(&home);
     let mut candidates: Vec<PathBuf> = if roots.is_empty() {
         let code = CODE_DIRS.iter().map(|name| home.join(name));
         std::iter::once(project.to_path_buf()).chain(code).collect()
@@ -275,7 +275,7 @@ pub fn scan_options(
 fn distinct_roots(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = candidates
         .into_iter()
-        .map(|root| fs::canonicalize(&root).unwrap_or(root))
+        .map(|root| canonical(&root))
         .collect();
     roots.sort();
     roots.dedup();
@@ -714,12 +714,14 @@ fn inside<'a>(file: &'a str, project: Option<&str>) -> &'a str {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
     fn drops_nested_and_missing_roots() {
         let dir = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(dir.path()).unwrap();
+        let base = canonical(dir.path());
         let code = base.join("code");
         let app = code.join("app");
         fs::create_dir_all(&app).unwrap();

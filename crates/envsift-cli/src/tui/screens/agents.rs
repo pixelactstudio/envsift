@@ -634,6 +634,7 @@ fn details(entry: &Entry, folder: Text, width: usize) -> Vec<Text> {
         Some(Approval::Policy) => "the policy allows it",
         Some(Approval::Grant) => "you allowed it for some minutes",
         Some(Approval::Person) => "you allowed it once",
+        Some(Approval::PersonForMinutes) => "you allowed it and more, for some minutes",
         Some(Approval::Client) => "allowed in the agent's own window",
         Some(Approval::Unattended) => "a machine without a person",
         None => "",
@@ -643,13 +644,17 @@ fn details(entry: &Entry, folder: Text, width: usize) -> Vec<Text> {
         "By",
         Text::from(who) + good(place) + dim(format!("  {why}")),
     );
-    let count = plural(entry.variables.len(), "variable");
-    pairs.row(
-        "Gave",
-        strong(&entry.env) + dim(format!("  {count}: {}", entry.variables.join(" "))),
-    );
-    if !entry.fake.is_empty() {
-        pairs.row("Fake keys", names(&entry.fake));
+    if entry.outcome == Outcome::Ran {
+        let count = plural(entry.variables.len(), "variable");
+        pairs.row(
+            "Gave",
+            strong(&entry.env) + dim(format!("  {count}: {}", entry.variables.join(" "))),
+        );
+        if !entry.fake.is_empty() {
+            pairs.row("Fake keys", names(&entry.fake));
+        }
+    } else {
+        pairs.row("Wanted", strong(&entry.env));
     }
     let uses = entry.uses.iter().map(|used| {
         let keys = names(&used.keys);
@@ -667,4 +672,31 @@ fn details(entry: &Entry, folder: Text, width: usize) -> Vec<Text> {
     }
     pairs.row("In", folder);
     pairs.lines(width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::Theme;
+
+    #[test]
+    fn a_refused_command_got_nothing() {
+        let mut entry = Entry::new("exec", Path::new("/"), "production", "npm", "npm test");
+        entry.variables = vec!["API_KEY".to_owned()];
+        entry.fake = entry.variables.clone();
+        let mut shown = |outcome, approval| {
+            entry.outcome = outcome;
+            entry.approval = approval;
+            let lines = details(&entry, Text::from("/"), 80);
+            let lines = lines.iter().map(|line| Theme::plain().paint(line));
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        let ran = shown(Outcome::Ran, Some(Approval::PersonForMinutes));
+        for part in ["Gave", "Fake keys", "for some minutes"] {
+            assert!(ran.contains(part), "{part}: {ran}");
+        }
+        let refused = shown(Outcome::Denied, None);
+        assert!(refused.contains("Wanted"), "{refused}");
+        assert!(!refused.contains("API_KEY"), "{refused}");
+    }
 }

@@ -78,3 +78,18 @@ fn mask_reports_a_missing_program() {
     );
     assert!(stderr.contains("envsift-no-such-program"), "{stderr}");
 }
+
+#[test]
+fn says_which_env_file_it_could_not_read() {
+    let project = Project::empty();
+    let env = std::fs::File::create(project.root.join(".env")).unwrap();
+    env.set_len(8 * 1024 * 1024 + 1).unwrap();
+    for (command, effect) in [("mask", "hidden"), ("exec", "used")] {
+        let (stdout, stderr) =
+            run_expecting(project.envsift().args([command, "--", "echo", "done"]), 0);
+        assert_eq!(stdout, "done\n");
+        let warning =
+            format!(".env was not read (larger than 8 MB), so its values are not {effect}");
+        assert!(stderr.contains(&warning), "{stderr}");
+    }
+}

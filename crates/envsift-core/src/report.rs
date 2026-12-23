@@ -506,6 +506,8 @@ impl<'a> ReportBuilder<'a> {
         };
         let unreadable = inventory.unreadable.iter();
         let unreadable = unreadable.filter(|it| facts.runs(&it.file));
+        let mut unreadable: Vec<Unreadable> = unreadable.cloned().collect();
+        unreadable.extend(workspace.not_read_env_files.iter().cloned());
         Ok(Report {
             schema_version: SCHEMA_VERSION,
             generated_at: iso_from_unix(now),
@@ -528,7 +530,7 @@ impl<'a> ReportBuilder<'a> {
             variables: variables(&facts, &fingerprinter),
             score: findings::score(&findings, facts.totals(None)),
             findings,
-            unreadable: unreadable.cloned().collect(),
+            unreadable,
             trace: self.trace,
             team: None,
             machine: self.machine,

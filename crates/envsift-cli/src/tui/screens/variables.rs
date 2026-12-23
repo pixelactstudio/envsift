@@ -14,10 +14,10 @@ use zeroize::Zeroizing;
 use super::{search_line, step_for};
 use crate::tui::app::{Action, Effect, View};
 use crate::tui::fuzzy;
-use crate::tui::input::Input;
 use crate::tui::look::{Canvas, List, ListId, Rows, Step, cells, chunks, ends, fill, focus};
 use crate::tui::overlay::highlighted;
 use crate::tui::project::{Cell, Filter, Place, Project, Random, Read, Value, Variable};
+use crate::ui::input::Input;
 use crate::ui::{Block, Pairs, Text, Tone, accent, bad, badge, dim, good, plural, strong, warn};
 
 /// How long a value stays visible.

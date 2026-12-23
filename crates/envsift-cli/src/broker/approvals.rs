@@ -104,6 +104,15 @@ impl Question {
         self.grants.is_empty()
     }
 
+    /// The possible answers in a terminal.
+    pub fn choices(&self, minutes: u32) -> String {
+        if self.is_about_hosts() {
+            return "[y] yes, from now on  [N] no:".to_owned();
+        }
+        let envs = self.grants.join(" and ");
+        format!("[y] this command, once  [t] everything in {envs}, for {minutes} minutes  [N] no:")
+    }
+
     /// The question in words, without the possible answers.
     pub fn text(&self) -> String {
         let hosts = self.destinations.iter().map(Destination::text);

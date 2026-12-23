@@ -418,6 +418,10 @@ fn nothing_compared(report: &Report) -> CliError {
     if !report.errors.is_empty() {
         let errors = report.errors.iter().map(NotChecked::to_string);
         let message = errors.collect::<Vec<_>>().join("; ");
+        // Nobody was asked when the project is not linked to the platform.
+        if report.errors.iter().all(|it| it.found_in.is_none()) {
+            return CliError::Usage(message);
+        }
         return failed("drift_provider", message);
     }
     if report.not_checked.is_empty() {

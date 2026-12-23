@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use aho_corasick::{AhoCorasick, MatchKind};
-use envsift_core::envfiles::environment_of;
+use envsift_core::envfiles::{MAX_ENV_FILE_BYTES, environment_of};
 use envsift_core::parser::parse;
 use envsift_core::rules::rules;
 use envsift_core::scrub::encoded_forms;
@@ -14,9 +14,6 @@ use regex::bytes::{RegexSet, RegexSetBuilder};
 use zeroize::Zeroizing;
 
 use super::detect::{self, ALLOW_MARKER, Detection, EnvUse, Found, Names};
-
-/// Env files larger than this are not read.
-const MAX_ENV_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Values shorter than this are not tracked: they match too much ordinary text.
 const MIN_TRACKED: usize = 6;
@@ -180,7 +177,7 @@ impl KnownValues {
 }
 
 fn read(file: &Path) -> Option<Zeroizing<String>> {
-    let small = fs::metadata(file).is_ok_and(|meta| meta.len() <= MAX_ENV_BYTES);
+    let small = fs::metadata(file).is_ok_and(|meta| meta.len() <= MAX_ENV_FILE_BYTES);
     let bytes = Zeroizing::new(small.then(|| fs::read(file).ok()).flatten()?);
     Some(Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned()))
 }

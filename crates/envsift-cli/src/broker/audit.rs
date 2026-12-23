@@ -8,6 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use envsift_core::envfiles::canonical;
 use envsift_core::time::{iso_from_unix, now_unix};
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,8 @@ pub enum Approval {
     Grant,
     /// A person approved this run.
     Person,
+    /// A person approved this run and everything else in the environment for some minutes.
+    PersonForMinutes,
     /// The MCP client says that a person approved this run.
     Client,
     /// A CI job or server, where nobody is there to ask.
@@ -128,7 +131,7 @@ impl Entry {
     /// An entry stamped with the current time, without variables or exit code. `command_line` has
     /// its secrets replaced already (see [`super::display::command_line`]).
     pub fn new(via: &str, root: &Path, env: &str, program: &str, command_line: &str) -> Self {
-        let project = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let project = canonical(root);
         Self {
             time: iso_from_unix(now_unix()),
             via: via.to_owned(),

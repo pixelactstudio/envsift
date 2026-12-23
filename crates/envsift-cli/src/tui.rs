@@ -14,7 +14,6 @@
 
 mod app;
 mod fuzzy;
-mod input;
 mod look;
 mod overlay;
 mod project;
@@ -32,7 +31,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use envsift_core::envfiles::is_env_file_name;
+use envsift_core::envfiles::{canonical, is_env_file_name};
 use ratatui_crossterm::crossterm::event;
 
 pub use self::terminal::is_usable;
@@ -92,7 +91,7 @@ pub fn run(ctx: &Context) -> CommandResult {
 
 /// The name of the project for the corner: its folder.
 fn name_of(root: &Path) -> String {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical(root);
     // The repository, when envsift was started in a folder of it.
     let repository = root.ancestors().find(|folder| folder.join(".git").exists());
     let folder = repository.unwrap_or(&root).file_name();

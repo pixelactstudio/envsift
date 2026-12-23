@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{ed25519_key, envsift, git_repo, mock_user, stdout_of};
+use serde_json::Value;
 
 const ENV_TEXT: &str = "DATABASE_URL=postgres://localhost/dev\nSTRIPE_SECRET_KEY=not-a-real-key\n";
 
@@ -95,7 +96,7 @@ fn team_init_add_pull_set_remove() {
     assert!(read(&root.join(".env")).contains("API_TOKEN=not-a-real-api-token"));
     stdout_of(team(&alice.private).args(["unset", "DATABASE_URL"]));
     assert!(!read(&root.join(".envsift/development.env")).contains("DATABASE_URL"));
-    fails_with(team(&alice.private).args(["unset", "DATABASE_URL"]), 3);
+    fails_with(team(&alice.private).args(["unset", "DATABASE_URL"]), 2);
 
     // status: pinned keys match GitHub.
     stdout_of(team(&alice.private).arg("status"));
@@ -193,4 +194,57 @@ fn run_passes_values_and_exit_code() {
     fails_with(&mut run(&exit[..]), 7);
     // Nothing was written to disk.
     assert!(!root.join(".env").exists());
+}
+
+#[test]
+fn team_set_unset_emit_json() {
+    let config = tempfile::tempdir().unwrap();
+    let repo = git_repo();
+    let root = repo.path();
+    let mut server = mockito::Server::new();
+    let api = server.url();
+    let alice = ed25519_key(50, config.path(), "alice");
+    let _alice = mock_user(&mut server, "alice", &[&alice.public]);
+    fs::write(root.join(".env"), ENV_TEXT).unwrap();
+    let team = |key: &std::path::Path| {
+        let mut command = envsift(config.path(), &api);
+        command.current_dir(root).arg("team").arg("-i").arg(key);
+        command
+    };
+    stdout_of(team(&alice.private).args(["init", "--user", "alice"]));
+
+    // set --json
+    let out = {
+        let mut set = assert_cmd::Command::from_std(team(&alice.private));
+        set.args(["set", "CACHE_URL", "--json"])
+            .write_stdin("redis://localhost\n");
+        String::from_utf8(set.assert().success().get_output().stdout.clone()).unwrap()
+    };
+    let set_json: Value = serde_json::from_str(&out).expect("valid JSON from team set");
+    assert_eq!(set_json["action"], "set");
+    assert_eq!(set_json["variable"], "CACHE_URL");
+
+    // unset --json
+    let out = stdout_of(team(&alice.private).args(["unset", "CACHE_URL", "--json"]));
+    let unset_json: Value = serde_json::from_str(&out).expect("valid JSON from team unset");
+    assert_eq!(unset_json["action"], "unset");
+    assert_eq!(unset_json["variable"], "CACHE_URL");
+}
+
+#[test]
+fn team_pull_without_team_files_exits_2() {
+    let config = tempfile::tempdir().unwrap();
+    let repo = git_repo();
+    let root = repo.path();
+    let key = ed25519_key(99, config.path(), "tester");
+    let api = "http://127.0.0.1:1";
+    fails_with(
+        envsift(config.path(), api)
+            .current_dir(root)
+            .arg("team")
+            .arg("-i")
+            .arg(&key.private)
+            .arg("pull"),
+        2,
+    );
 }

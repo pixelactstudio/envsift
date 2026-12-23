@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use envsift_core::envfiles::environment_of;
+use envsift_core::envfiles::{canonical, environment_of};
 use envsift_crypto::team;
 use envsift_proxy::without_tls;
 use serde::{Deserialize, Serialize};
@@ -632,7 +632,7 @@ impl FolderPolicy {
 /// The policy files that apply in `root`: its own and those of the folders above it, so running
 /// in a subfolder does not avoid the rules of the project.
 pub fn folders(state: &Path, root: &Path) -> Result<Vec<FolderPolicy>, CliError> {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical(root);
     let mut found = Vec::new();
     for folder in root.ancestors() {
         found.extend(FolderPolicy::load(state, folder)?);
@@ -1013,7 +1013,7 @@ mod tests {
         let mut other = context(dir.path());
         other.root = dir.path().join("other");
         write_policy(&other.root, &format!("{PRODUCTION}\"auto\"\n"));
-        let folder = |ctx: &Context| fs::canonicalize(&ctx.root).unwrap();
+        let folder = |ctx: &Context| canonical(&ctx.root);
         fs::copy(
             FolderPolicy::record(&ctx.paths.state, &folder(&ctx)),
             FolderPolicy::record(&ctx.paths.state, &folder(&other)),

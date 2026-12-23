@@ -354,7 +354,7 @@ fn a_backup_needs_the_same_passphrase_twice() {
 
     let restore = ["key", "restore", file.to_str().unwrap()];
     let identity = new.config.path().join("identity.txt");
-    let ask = "Passphrase of the backup:";
+    let ask = "Passphrase of the backup";
     let (code, screen) = in_terminal(&new, &restore, &[(ask, "correct horse\r")]);
     assert_eq!(code, Some(3), "{screen}");
     assert!(screen.contains("wrong passphrase"), "{screen}");
@@ -382,7 +382,7 @@ fn a_passphrase_that_envsift_makes_opens_the_backup() {
     let file = old.work.path().join("key.age");
     let restore = ["key", "restore", file.to_str().unwrap()];
     let typed = format!("{passphrase}\r");
-    let steps = [("Passphrase of the backup:", typed.as_str())];
+    let steps = [("Passphrase of the backup", typed.as_str())];
     let (code, screen) = in_terminal(&new, &restore, &steps);
     assert_eq!(code, Some(0), "{screen}");
     let key = |setup: &Setup| fs::read_to_string(setup.config.path().join("identity.txt")).unwrap();

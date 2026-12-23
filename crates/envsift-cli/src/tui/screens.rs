@@ -10,9 +10,9 @@ pub mod variables;
 use ratatui_core::layout::Rect;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::input::Input;
 use super::look::{Canvas, Step};
 use crate::ui::accent;
+use crate::ui::input::Input;
 
 /// From this width on details are next to a list instead of below it.
 const WIDE: u16 = 110;

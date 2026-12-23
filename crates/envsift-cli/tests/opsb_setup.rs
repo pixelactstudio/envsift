@@ -717,3 +717,50 @@ fn asks_for_yes_without_a_terminal() {
     output(project.envsift().arg("setup"), 2);
     assert!(!project.root.join(".env").exists());
 }
+
+/// Two apps: only `web` has an example file.
+fn with_an_example_for_web(code_of_api: &str) -> Project {
+    let project = Project::empty();
+    project.write("package.json", r#"{"workspaces":["apps/*"]}"#);
+    project.write("apps/api/package.json", r#"{"name":"api"}"#);
+    project.write("apps/api/server.js", code_of_api);
+    project.write("apps/web/package.json", r#"{"name":"web"}"#);
+    project.write("apps/web/.env.example", "PORT=3000\n");
+    project
+}
+
+#[test]
+fn in_the_folder_of_an_app_it_sets_up_that_app() {
+    let code = "if (!process.env.DATABASE_URL) throw new Error('Set DATABASE_URL');\n";
+    let project = with_an_example_for_web(code);
+    project.write("apps/api/src/index.js", "require('../server');\n");
+    for folder in ["apps/api", "apps/api/src"] {
+        let mut command = project.envsift();
+        command.current_dir(project.root.join(folder));
+        let out = stdout(command.args(["setup", "--dry-run", "--json"]), 0);
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(names(&report["missing"]), ["DATABASE_URL"], "{folder}");
+    }
+}
+
+#[test]
+fn an_app_that_needs_nothing_gets_nothing() {
+    let project = with_an_example_for_web("module.exports = {};\n");
+    let mut command = project.envsift();
+    command.current_dir(project.root.join("apps/api"));
+    let out = output(command.args(["setup", "--yes"]), 2);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("api has no example file"), "{text}");
+    assert!(!project.root.join("apps/web/.env").exists());
+}
+
+#[test]
+fn named_example_that_does_not_exist_exits_2() {
+    let project = Project::empty();
+    output(
+        project
+            .envsift()
+            .args(["setup", ".env.missing.example", "--yes"]),
+        2,
+    );
+}

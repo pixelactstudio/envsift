@@ -529,3 +529,29 @@ fn nobody_approves_their_own_run() {
     assert_hidden(&stdout, &[&live]);
     assert!(!project.audit_log().contains("\"outcome\":\"ran\""));
 }
+
+#[test]
+fn run_with_env_schema_allows_string_or_array_command() {
+    let project = Project::empty();
+    project.write(".env", "K=v\n");
+    let mut session = Session::start(&project);
+    session.initialize(false);
+
+    let tools = session.request("tools/list", json!({}));
+    let run_tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "run_with_env")
+        .expect("run_with_env tool");
+    let command_schema = &run_tool["inputSchema"]["properties"]["command"];
+    assert!(
+        command_schema["anyOf"].is_array(),
+        "command should use anyOf, got: {command_schema}"
+    );
+    let any_of = command_schema["anyOf"].as_array().unwrap();
+    let has_string = any_of.iter().any(|s| s["type"] == "string");
+    let has_array = any_of.iter().any(|s| s["type"] == "array");
+    assert!(has_string, "command anyOf must include string type");
+    assert!(has_array, "command anyOf must include array type");
+}

@@ -229,7 +229,9 @@ put a rule that has to hold in any case at the root of the repository.
 When a command needs approval, envsift asks the person who can give it:
 
 - **You, in your own terminal**: `envsift exec --env production -- npm run migrate` shows the
-  command and asks `[y] once  [t] yes, for 15 minutes  [N] no`.
+  command and asks
+  `[y] this command, once  [t] everything in production, for 15 minutes  [N] no`. With `t` other
+  commands get the values of that environment too, without a question.
 - **An agent over MCP**: the client shows the question, when it supports elicitation. Its answer
   only counts when a known agent started `envsift mcp` itself. For everything else that speaks MCP,
   in a lock, and when Claude Code has a hook that answers such questions (`Elicitation`), envsift
