@@ -83,7 +83,7 @@ The site loads PostHog only when the build has a project key, and runs it with:
   must have cookieless mode turned on, or it discards every event.
 - `person_profiles: "never"`, session recording, surveys, feature flags, exception capture,
   dead-click and rage-click capture all off.
-- `respect_dnt: true`: browsers that send Do Not Track send nothing.
+- `respect_dnt: true`: browsers with the Do Not Track setting enabled send nothing.
 - GeoIP enrichment disabled.
 - Addresses reduced to origin and path wherever they appear, including web vital measurements
   and heatmap data: no query string and no `#` fragment (where `/o` links keep their encrypted
@@ -135,10 +135,24 @@ context properties: session, window and pageview ids, cleaned URL, path, host, b
 version, OS and version, user agent, device type, viewport and screen size, browser language
 prefix, cleaned referrer and referring domain, and the PostHog library and version.
 
+### Cloudflare Web Analytics
+
+Cloudflare Pages injects `static.cloudflareinsights.com/beacon.min.js` into every page at
+the CDN edge, independently of EnvSift's own analytics. It sends to Cloudflare:
+
+- Page address (without query string or fragment), page load time, and browser/OS name and
+  version.
+- The visitor's IP address, from which Cloudflare derives the country.
+
+No cookies, `localStorage`, or `sessionStorage` are written. Cloudflare Web Analytics does
+not respect the Do Not Track setting.
+
 ### Opting out
 
-- Turn on Do Not Track in your browser, or block `e.damnlabs.com`.
-- Self-hosted or local builds send nothing unless `VITE_POSTHOG_KEY` is set.
+- Block `e.damnlabs.com` to suppress PostHog. PostHog also respects the Do Not Track setting.
+- Block `static.cloudflareinsights.com` to suppress Cloudflare Web Analytics.
+- Self-hosted or local builds send nothing unless `VITE_POSTHOG_KEY` is set, and are not
+  served through Cloudflare Pages.
 
 ## Where data goes
 
