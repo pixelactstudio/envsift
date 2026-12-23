@@ -97,6 +97,9 @@ With `--json` an error is a JSON document too, next to the message on stderr:
 `kind` is stable, so scripts can rely on it. `why`, `next` and `usage` are `null` when there is
 nothing to add.
 
+In the descriptions below, a field with a `?` is left out when it has no value. The others are
+always there, with `null` or an empty list when there is nothing to say.
+
 Names and paths from a repository are shown with control and invisible characters escaped, for
 example `\u{1b}`.
 
@@ -226,16 +229,16 @@ default, so no command asks for one.
 
 Exit codes: 0, or 2 when the root is not a directory or there is no such app.
 
-`--json`: `{ root, filesScanned, apps: [{ app, name, framework, isApp }], variables: [{ name,
-status, setBy, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, optional,
-neededBy, missingIn, maybeReadBy, scope, contexts, usages }], total, hidden: { scripts, tests, ci,
-optional, unclear }, unreadable: [{ file, reason }] }`. `status` is `set`, `partly` (not every app
-that reads it gets a value), `missing`, `automatic`, `unset` (only config, scripts, tests or CI
-mention it) or `unused`. It is about the value only, so an `optional` name can have the status
-`missing`; the apps that do not start without it are in `missingIn`. `total` counts every variable,
-also those that only env files have. `hidden.optional` and `hidden.unclear` (nothing says whether
-the code needs it) count what `--missing` leaves out. `documented` is false when an example file
-should list the name and none does. `app` is a folder, `.` for the root. `source`, `setIn`,
+`--json`: `{ root, filesScanned, apps: [{ app, name, framework?, isApp }], variables: [{ name,
+status, setBy?, inShell, apps: [{ app, direct, source }], setIn, documentedIn, documented, optional,
+neededBy?, missingIn, maybeReadBy?, scope?, contexts, usages }], total, hidden: { scripts, tests,
+ci, optional, unclear }, unreadable: [{ file, reason }] }`. `status` is `set`, `partly` (another app
+that reads it in its own code gets no value), `missing`, `automatic`, `unset` (only config, scripts,
+tests or CI mention it) or `unused`. It is about the value only, so an `optional` name can have the
+status `missing`; the apps that do not start without it are in `missingIn`. `total` counts every
+variable, also those that only env files have. `hidden.optional` and `hidden.unclear` (nothing says
+whether the code needs it) count what `--missing` leaves out. `documented` is false when an example
+file should list the name and none does. `app` is a folder, `.` for the root. `source`, `setIn`,
 `documentedIn` and `neededBy` hold `{ file, line }`.
 
 ```sh
@@ -466,7 +469,7 @@ those versions made still open.
 Exit codes: 0, 2 for bad input (such as `--sign` without a username), 3 for lookup or
 encryption errors.
 
-`--json`: `{ to, recipients, kind, vars, names, from, signed, expiresAt, link, out }`.
+`--json`: `{ to, recipients, kind, vars?, names, from?, signed, expiresAt?, link?, out? }`.
 
 ```sh
 envsift send .env.staging --to octocat,hubot --only 'STRIPE_*' --expires 7d
@@ -522,9 +525,10 @@ Without `-i`, envsift tries `ENVSIFT_IDENTITY`, your envsift identity, `~/.ssh/i
 Exit codes: 0, 2 for bad input, 3 when the payload cannot be read, checked or decrypted, or when
 the sender's end date has passed.
 
-`--json`: `{ from, to, kind, signature, note, expiresAt, text, written, merge, files }`. `signature`
-is `verified`, `unsigned` or `unchecked`; `text` is included only when nothing is written. After a
-merge, `files` has the names per file, `merge` those of all files, and `written` is the first file.
+`--json`: `{ from?, to, kind?, signature, note?, expiresAt?, text?, written?, merge?, files? }`.
+`signature` is `verified`, `unsigned` or `unchecked`; `text` is included only when nothing is
+written. After a merge, `files` has the names per file, `merge` those of all files, and `written` is
+the first file.
 
 ```sh
 envsift open ./from-octocat.envsift --merge
@@ -570,9 +574,9 @@ whoever has it can guess the passphrase as often as they like.
 Exit codes: 0, 2 for bad input, 3 on errors (no key yet, `gh` missing or signed out, a user without
 keys, a wrong passphrase).
 
-`--json`: `key` prints `{ path, publicKey, created, previous, others }`, `key show` and `key
+`--json`: `key` prints `{ path, publicKey, created, previous?, others? }`, `key show` and `key
 restore` the same without `others`, `key publish` `{ user, publicKey, published, alreadyPublished,
-url, otherKeys }`, `key check` `{ user, keys: [{ type, fingerprint, source, onThisMachine }],
+url?, otherKeys }`, `key check` `{ user, keys: [{ type, fingerprint, source, onThisMachine }],
 warnings }`, `key backup` `{ file, publicKey }`.
 
 ```sh
@@ -662,14 +666,14 @@ a grant for an environment that the policy denies; 3 when no person is there to 
 system has no lock. `run` exits with the code of the command.
 
 `--json`: `status` prints `{ project, paused, insideLock, outsideProject, lock, secretFiles, agents,
-environments, fake, real, hosts, runs, waiting, gaps }`. Each of `environments` is `{ name, allow,
-because, grantedUntil, asksIn }`, about the folder it runs in; `asksIn` lists the other apps whose
-commands have to ask for development values although those here do not, as `{ folder, because }`.
-`init` prints `{ changed }`, `approve` the
-waiting requests without asking (with an id, the answered request), `grant` the grant (`env`,
-`project`, `grantedAt`, `expiresAt`), `trust` `{ trusted }`, `revoke` `{ revoked, hosts }`, `pause`
-and `resume` `{ paused }` (since when, or `null`), `unattended` `{ unattended }`, `log` the list of
-entries.
+environments, fake, real, hosts, runs, waiting, gaps, unreadable: [{ file, reason }] }`. Each of
+`environments` is `{ name, allow, because, grantedUntil, asksIn }`, about the folder it runs in;
+`asksIn` lists the other apps whose commands have to ask for development values although those here
+do not, as `{ folder, because }`. `unreadable` lists env files that could not be read.
+`init` prints `{ changed }`, `approve` the waiting requests without asking (with an id, the answered
+request), `grant` the grant (`env`, `project`, `grantedAt`, `expiresAt`), `trust` `{ trusted }`,
+`revoke` `{ revoked, hosts }`, `pause` and `resume` `{ paused }` (since when, or `null`),
+`unattended` `{ unattended }`, `log` the list of entries.
 
 ```sh
 envsift agent approve
@@ -830,9 +834,10 @@ Node.js, Python or Deno process besides the package manager could be traced, or 
 run could not be seen, for example when `npm test` runs Bun. An install (`npm ci`, `npm install`, `pnpm install`, `yarn`) is checked by
 its install scripts, so one that runs none passes. Ctrl-C stops a server and the result follows.
 
-`--json`: `{ traceFile, exitCode, needsReview, check, saved, ...summary }`. The command's
-standard output then goes to stderr, so stdout holds one JSON document. Use `--summary` to keep
-the command's output where it is. Feed the trace file to `envsift report --trace <FILE>`.
+`--json`: `{ traceFile, exitCode, needsReview, check?, saved?, allowFile?, stoppedAfterSeconds?,
+...summary }`. The command's standard output then goes to stderr, so stdout holds one JSON document.
+Use `--summary` to keep the command's output where it is. Feed the trace file to
+`envsift report --trace <FILE>`.
 
 ```sh
 envsift trace -- npm run dev
@@ -1223,8 +1228,8 @@ SESSION_SECRET= # @generate hex:32
 Exit codes: 0; 1 when a value the app needs is still missing, when the file is in git and nobody can
 be asked, or when `--check` finds a service that does not answer; 2 for bad input; 3 for errors.
 
-`--json`: `{ app, example, file, dryRun, written, filled: [{ name, source }], kept, keptIn,
-missing: [{ name, reason, section, docs }], skipped, standIns, unlisted, gitignoreUpdated, checks
+`--json`: `{ app?, example, file, dryRun, written, filled: [{ name, source }], kept, keptIn,
+missing: [{ name, reason, section?, docs? }], skipped, standIns, unlisted, gitignoreUpdated, checks?
 }`. `source` is `file:<path>`, `team`, `compose:<service>`, `generated`, `default` or `input`.
 `example` is `null` without an example file, `keptIn` are the files that have the values in `kept`,
 `standIns` are values that are no real keys, and `unlisted` are names that the code needs and no
@@ -1307,8 +1312,8 @@ Exit codes: 0 when nothing drifted, 1 when something did, 2 when no platform cou
 one, or a part of it such as one Worker, gave no answer. The other answers are still shown. A Worker
 that is not deployed yet is a note.
 
-`--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment, names, missing,
-neededToStart, namedInCode, optional, extra, commands }], notChecked: [{ provider, app, foundIn,
+`--json`: `{ drift, providers: [{ provider, app, target, foundIn, environment?, names, missing,
+neededToStart, namedInCode, optional, extra, commands }], notChecked: [{ provider, app, foundIn?,
 reason }], errors, notes }`, with one entry in `providers` for each environment. `errors` looks like
 `notChecked`. `names` is a count, `neededToStart` lists those of `missing` that the app does not
 start without, `namedInCode` those that the code only has as a word, and `commands` add what is
