@@ -6,10 +6,9 @@
 //! share. Without any example file, the code of an app says which variables there are.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use envsift_core::envfiles::{EnvFile, environment_of, main_example};
+use envsift_core::envfiles::{EnvFile, canonical, environment_of, main_example};
 use envsift_core::inventory::label;
 use envsift_core::loader::Loader;
 use envsift_core::parser::{Document, parse};
@@ -370,9 +369,8 @@ impl<'a> Repository<'a> {
         for file in &mut outline.env_files {
             file.document = Document::default();
         }
-        let full = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         Self {
-            here: relative(&full(&workspace.root), &full(&ctx.root)),
+            here: relative(&canonical(&workspace.root), &canonical(&ctx.root)),
             ctx,
             args,
             workspace,

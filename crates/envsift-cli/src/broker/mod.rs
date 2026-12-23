@@ -43,10 +43,10 @@ pub mod unattended;
 pub mod values;
 
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
+use envsift_core::envfiles::canonical;
 use sha2::{Digest, Sha256};
 
 /// The guide for people, for messages: they do not have this repository.
@@ -56,8 +56,8 @@ pub const GUIDE: &str = "https://github.com/pixelactstudio/envsift/blob/main/doc
 /// `root`, or `root` itself outside one. The home folder does not count, because some people keep
 /// their dotfiles in a repository.
 pub fn project_base(root: &Path) -> PathBuf {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let home = BaseDirs::new().and_then(|base| fs::canonicalize(base.home_dir()).ok());
+    let root = canonical(root);
+    let home = BaseDirs::new().map(|base| canonical(base.home_dir()));
     let outermost = root
         .ancestors()
         .take_while(|folder| Some(*folder) != home.as_deref())
@@ -81,12 +81,14 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
     fn the_base_is_the_outermost_repository() {
         let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = canonical(dir.path());
         let app = root.join("repo").join("apps").join("web");
         fs::create_dir_all(&app).unwrap();
         assert_eq!(project_base(&app), app);

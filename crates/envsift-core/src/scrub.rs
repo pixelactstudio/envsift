@@ -28,7 +28,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use aho_corasick::{AhoCorasick, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use memchr::{memchr3, memmem};
 
 pub use forms::encoded_forms;
@@ -55,6 +55,14 @@ const KEY_BLOCK: &[u8] = b"-----begin";
 const MAX_COLOR_CODE: usize = 32;
 
 const ESCAPE: u8 = 0x1b;
+
+/// Values longer than this, such as certificates, are searched with an automaton that is a bit
+/// slower and much faster to build.
+const LONG: usize = 1024;
+
+/// How much of a text says whether a secret can start there. All of a long value would be compared
+/// again at every byte of a value that repeats itself.
+const ENOUGH: usize = 64;
 
 /// Errors from [`Scrubber::new`].
 #[derive(Debug, thiserror::Error)]
@@ -203,7 +211,7 @@ impl Scrubber {
     fn held_from(&self, text: &[u8], from: usize) -> usize {
         let first = from.max(text.len().saturating_sub(self.longest.saturating_sub(1)));
         (first..text.len())
-            .find(|&at| self.starts_a_pattern(&text[at..]))
+            .find(|&at| self.starts_a_pattern(&text[at..text.len().min(at + ENOUGH)]))
             .unwrap_or(text.len())
     }
 
@@ -317,8 +325,13 @@ impl Patterns {
         let mut pairs: Vec<(Vec<u8>, usize)> = self.label_of.into_iter().collect();
         pairs.sort_unstable();
         let (patterns, label_of): (Vec<Vec<u8>>, Vec<usize>) = pairs.into_iter().unzip();
+        let longest = patterns.iter().map(Vec::len).max().unwrap_or(0);
+        // The automatic choice is a DFA, which takes the square of the length to build for a value
+        // that repeats itself.
+        let kind = (longest > LONG).then_some(AhoCorasickKind::ContiguousNFA);
         let automaton = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)
+            .kind(kind)
             .build(&patterns)?;
         let labels = self
             .names
@@ -328,7 +341,7 @@ impl Patterns {
         Ok(Scrubber {
             automaton: Some(automaton),
             heads: Heads::new(&patterns),
-            longest: patterns.iter().map(Vec::len).max().unwrap_or(0),
+            longest,
             known: patterns.iter().map(|it| known_start(it)).collect(),
             patterns,
             label_of,
@@ -1148,5 +1161,17 @@ mod tests {
             prop_assert_eq!(&scrub_with_pauses(&scrubber, &text, &pauses), &text);
             prop_assert_eq!(scrub_chunked(&scrubber, &text, &sizes), text);
         }
+    }
+
+    #[test]
+    fn a_long_value_that_repeats_itself_is_not_slow() {
+        let value = "abcdefghij".repeat(9_000);
+        let start = std::time::Instant::now();
+        let scrubber = scrubber(&[("BIG_SECRET", value.as_str())]);
+        let input = format!("before {value} after");
+        let output = scrub_chunked(&scrubber, input.as_bytes(), &[1024]);
+        assert_eq!(output, b"before [BIG_SECRET] after");
+        // Two minutes and more before; well under a second in a release build.
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 }

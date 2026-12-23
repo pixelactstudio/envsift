@@ -14,6 +14,7 @@ use std::io::{self, IsTerminal};
 use std::path::Path;
 
 use directories::BaseDirs;
+use envsift_core::envfiles::canonical;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -541,7 +542,7 @@ fn stdin_is_connected() -> bool {
 
 /// Whether Claude Code has a hook that answers MCP questions instead of the person.
 fn has_answering_hook(root: &Path) -> bool {
-    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical(root);
     let base = BaseDirs::new();
     let home = base.as_ref().map(BaseDirs::home_dir);
     root.ancestors().chain(home).any(|folder| {

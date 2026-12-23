@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread;
@@ -114,16 +115,16 @@ fn stream<O: Write + Send, E: Write + Send>(
     started(child.id());
     let shown = screen.as_ref().map(Screen::output);
     let mut shown = shown.map(|shown| Box::new(shown) as Source<'_>);
-    let stdout: Option<Source<'_>> = match child.stdout.take() {
-        Some(pipe) => Some(Box::new(pipe)),
-        None => shown.take(),
+    let stdout: Option<(Source<'_>, bool)> = match child.stdout.take() {
+        Some(pipe) => Some((Box::new(pipe), false)),
+        None => shown.take().map(|s| (s, true)),
     };
-    let stderr: Option<Source<'_>> = match child.stderr.take() {
-        Some(pipe) => Some(Box::new(pipe)),
-        None => shown,
+    let stderr: Option<(Source<'_>, bool)> = match child.stderr.take() {
+        Some(pipe) => Some((Box::new(pipe), false)),
+        None => shown.map(|s| (s, true)),
     };
-    let stdout = stdout.map(|source| Pipe::new(source, output));
-    let stderr = stderr.map(|source| Pipe::new(source, errors));
+    let stdout = stdout.map(|(source, is_screen)| Pipe::new(source, output, is_screen));
+    let stderr = stderr.map(|(source, is_screen)| Pipe::new(source, errors, is_screen));
     let pipes: Vec<Pipe<'_>> = stdout.into_iter().chain(stderr).collect();
     thread::scope(|scope| {
         let pump = scope.spawn(move || pump(pipes, scrubber));
@@ -275,7 +276,7 @@ where
 {
     let sink = SharedCapped(Arc::clone(sink));
     let scrubber = Arc::clone(scrubber);
-    thread::spawn(move || pump(vec![Pipe::new(pipe, sink)], &scrubber))
+    thread::spawn(move || pump(vec![Pipe::new(pipe, sink, false)], &scrubber))
 }
 
 fn take_text(capped: &Arc<Mutex<Capped>>) -> (String, bool) {
@@ -287,13 +288,17 @@ fn take_text(capped: &Arc<Mutex<Capped>>) -> (String, bool) {
 struct Pipe<'a> {
     from: Source<'a>,
     to: Box<dyn Write + Send + 'a>,
+    /// True when the source is a pseudoterminal shared by both outputs; do not stop reading it on
+    /// write failure because the child needs its terminal to remain readable.
+    is_screen: bool,
 }
 
 impl<'a> Pipe<'a> {
-    fn new(from: impl Read + Send + 'a, to: impl Write + Send + 'a) -> Self {
+    fn new(from: impl Read + Send + 'a, to: impl Write + Send + 'a, is_screen: bool) -> Self {
         Self {
             from: Box::new(from),
             to: Box::new(to),
+            is_screen,
         }
     }
 }
@@ -301,26 +306,36 @@ impl<'a> Pipe<'a> {
 /// What was read, and from which pipe. Empty at its end.
 type Chunk = (usize, Vec<u8>);
 
-/// Copies the pipes through the scrubber until their end. Write errors (a closed stdout, for
-/// example) stop the copying but not the reading, so the child never blocks on a full pipe.
+/// Copies the pipes through the scrubber until their end. When the write end of a real pipe is
+/// closed, the reader thread is stopped so the child gets a broken-pipe signal.
 fn pump(pipes: Vec<Pipe<'_>>, scrubber: &Scrubber) -> Passed {
     let (sender, chunks) = mpsc::sync_channel(READS_IN_FLIGHT);
     thread::scope(|scope| {
         let mut sinks = Vec::new();
         for (index, pipe) in pipes.into_iter().enumerate() {
-            sinks.push(Sink::new(scrubber, pipe.to));
+            // Screen sources must keep reading even when their write end closes.
+            let stop = (!pipe.is_screen).then(|| Arc::new(AtomicBool::new(false)));
+            sinks.push(Sink::new(scrubber, pipe.to, stop.clone()));
             // Reading blocks, so each pipe gets a thread: that is how pauses are noticed.
             let sender = sender.clone();
-            scope.spawn(move || read_chunks(index, pipe.from, &sender));
+            scope.spawn(move || read_chunks(index, pipe.from, &sender, stop.as_deref()));
         }
         drop(sender);
         write_scrubbed(&chunks, sinks)
     })
 }
 
-fn read_chunks(index: usize, mut from: impl Read, sender: &SyncSender<Chunk>) {
+fn read_chunks(
+    index: usize,
+    mut from: impl Read,
+    sender: &SyncSender<Chunk>,
+    stop: Option<&AtomicBool>,
+) {
     let mut buffer = vec![0u8; READ_BUFFER];
     loop {
+        if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            break;
+        }
         let read = match from.read(&mut buffer) {
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -342,16 +357,23 @@ struct Sink<'a> {
     /// Scrubbed output that is not written yet.
     output: Vec<u8>,
     passed: Passed,
+    /// Set when write fails; signals the reader thread to stop and close its end of the pipe.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl<'a> Sink<'a> {
-    fn new(scrubber: &'a Scrubber, to: Box<dyn Write + Send + 'a>) -> Self {
+    fn new(
+        scrubber: &'a Scrubber,
+        to: Box<dyn Write + Send + 'a>,
+        stop: Option<Arc<AtomicBool>>,
+    ) -> Self {
         Self {
             stream: Some(scrubber.stream()),
             to,
             is_writable: true,
             output: Vec::with_capacity(READ_BUFFER),
             passed: Passed::default(),
+            stop,
         }
     }
 
@@ -391,6 +413,13 @@ impl<'a> Sink<'a> {
         if self.is_writable && !self.output.is_empty() {
             let written = self.to.write_all(&self.output);
             self.is_writable = written.and_then(|()| self.to.flush()).is_ok();
+            if !self.is_writable {
+                // Signal the reader thread to stop. When it drops its end of the pipe the
+                // child gets a broken-pipe signal and can exit.
+                if let Some(stop) = &self.stop {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
         }
         self.output.clear();
     }
@@ -548,7 +577,7 @@ mod tests {
     fn pumps_through_the_scrubber() {
         let scrubber = Scrubber::new([("TOKEN", "value-that-is-secret")]).unwrap();
         let mut output = Vec::new();
-        let pipe = Pipe::new(&b"a value-that-is-secret b"[..], &mut output);
+        let pipe = Pipe::new(&b"a value-that-is-secret b"[..], &mut output, false);
         let passed = pump(vec![pipe], &scrubber);
         assert_eq!(output, b"a [TOKEN] b");
         assert_eq!(passed.hidden, 1);
@@ -580,7 +609,7 @@ mod tests {
         let sink = SharedCapped(Arc::clone(&shown));
         thread::scope(|scope| {
             let writer = scope.spawn(move || {
-                let sink = Sink::new(&scrubber, Box::new(sink));
+                let sink = Sink::new(&scrubber, Box::new(sink), None);
                 write_scrubbed(&chunks, vec![sink])
             });
             sender.send((0, b"Name of v".to_vec())).unwrap();
@@ -623,7 +652,7 @@ mod tests {
             (0, "", ""),
         ];
         let shown = Arc::new(Mutex::new(Capped::new(1024)));
-        let sink = || Sink::new(&scrubber, Box::new(SharedCapped(Arc::clone(&shown))));
+        let sink = || Sink::new(&scrubber, Box::new(SharedCapped(Arc::clone(&shown))), None);
         let sinks = vec![sink(), sink()];
         let (sender, chunks) = mpsc::sync_channel(turns.len());
         let mut expected = String::new();
@@ -749,5 +778,68 @@ mod tests {
         let captured = run_captured(&mut shell, "sh", &scrubber, 1024, patience).unwrap();
         assert!(captured.timed_out);
         assert_eq!(captured.stdout, "started\n");
+    }
+
+    /// A writer that refuses all writes.
+    #[cfg(unix)]
+    struct ClosedWriter;
+
+    #[cfg(unix)]
+    impl io::Write for ClosedWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("closed"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closed_reader_stops_endless_command() {
+        // The command writes forever; the writer refuses all bytes immediately.
+        // With the stop flag the reader thread exits quickly; without it the pump
+        // would run until the process is killed.
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "while true; do printf x; done"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let scrubber = Scrubber::empty();
+        let pipe = Pipe::new(stdout, ClosedWriter, false);
+        let start = std::time::Instant::now();
+        pump(vec![pipe], &scrubber);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "pump did not stop within 5 s after writer closed: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_completes_when_stdout_is_closed() {
+        // stdout writer closes immediately; stderr should still deliver its output.
+        let script = "echo stdout; echo error >&2";
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", script])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let captured = Arc::new(Mutex::new(Capped::new(1024)));
+        let scrubber = Scrubber::empty();
+        let pipes = vec![
+            Pipe::new(stdout, ClosedWriter, false),
+            Pipe::new(stderr, SharedCapped(Arc::clone(&captured)), false),
+        ];
+        pump(pipes, &scrubber);
+        let _ = child.wait();
+        assert_eq!(take_text(&captured).0, "error\n");
     }
 }

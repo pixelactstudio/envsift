@@ -629,3 +629,22 @@ fn status_says_what_is_open() {
     assert!(page.contains("1 env file with secrets"), "{page}");
     assert_hidden(&page, &[&token]);
 }
+
+#[cfg(windows)]
+#[test]
+fn starts_cmd_files_by_their_name() {
+    let project = Project::empty();
+    project.write("bin/hello", "#!/bin/sh\n");
+    let script = "@echo off\r\necho first=%~1\r\necho second=%2\r\n";
+    project.write("bin/hello.cmd", script);
+    let mut path = vec![project.root.join("bin")];
+    path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(path).unwrap();
+    for command in ["exec", "run", "mask", "trace"] {
+        let arguments = [command, "--", "hello", "two words", "a&b"];
+        let mut envsift = project.envsift();
+        let (stdout, _) = run_expecting(envsift.args(arguments).env("PATH", &path), 0);
+        assert!(stdout.contains("first=two words"), "{command}: {stdout}");
+        assert!(stdout.contains("second=\"a&b\""), "{command}: {stdout}");
+    }
+}

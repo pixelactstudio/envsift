@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use envsift_core::envfiles::{environment_of, is_env_file_name};
+use envsift_core::envfiles::{canonical, environment_of, is_env_file_name};
 use envsift_core::parser::parse;
 use envsift_core::rules::rules;
 use envsift_core::scanner::SKIP_DIRS;
@@ -228,7 +228,7 @@ impl Collector {
     /// Linked worktrees of the repositories seen that lie outside `roots`.
     pub fn worktrees(&mut self, roots: &[PathBuf], max_depth: usize) {
         for folder in std::mem::take(&mut self.worktrees) {
-            let folder = fs::canonicalize(&folder).unwrap_or(folder);
+            let folder = canonical(&folder);
             if !roots.iter().any(|root| folder.starts_with(root)) {
                 self.walk(&folder, 0, max_depth);
             }
@@ -638,10 +638,6 @@ fn is_terraform_file(name: &str) -> bool {
         Some("json") => parts.next() == Some("tfvars"),
         _ => false,
     }
-}
-
-fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The files directly in `folder`, sorted.

@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anstream::eprintln;
+use envsift_core::envfiles::canonical;
 use envsift_core::rules::rules;
 use envsift_core::scrub::{Scrubber, is_sensitive};
 use envsift_core::shape::KeyMode;
@@ -539,7 +540,7 @@ fn not_approved(env: &str) -> CliError {
 
 /// Everything that must stay the same between the question and the run.
 fn fingerprint(ctx: &Context, request: &Request<'_>) -> String {
-    let folder = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
+    let folder = canonical(&ctx.root);
     let folder = folder.to_string_lossy();
     let mut hash = Sha256::new();
     let parts = [&*folder, request.via, request.env];
