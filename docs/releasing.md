@@ -34,7 +34,7 @@ runs `npm pack --dry-run` instead of publishing. Use it to check a release befor
 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `.tar.gz` | glibc 2.39+, ships `libenvsift_trace.so` |
 | `x86_64-unknown-linux-musl` | `ubuntu-24.04`     | `.tar.gz` | static binary for Alpine and old distros |
 | `aarch64-apple-darwin`      | `macos-latest`     | `.tar.gz` |                                          |
-| `x86_64-apple-darwin`       | `macos-latest`     | `.tar.gz` | cross-compiled, not smoke tested         |
+| `x86_64-apple-darwin`       | `macos-15-intel`   | `.tar.gz` | GitHub ends this runner in November 2027 |
 | `x86_64-pc-windows-msvc`    | `windows-latest`   | `.zip`    |                                          |
 
 Each archive is named `envsift-<version>-<target>.<ext>` and contains a top-level

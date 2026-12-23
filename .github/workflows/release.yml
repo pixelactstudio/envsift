@@ -154,8 +154,8 @@ jobs:
             os: macos-latest
             run: true
           - target: x86_64-apple-darwin
-            os: macos-latest
-            run: false
+            os: macos-15-intel
+            run: true
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             run: true
