@@ -1,5 +1,14 @@
 import { SITE_CONFIG } from "@/constants/site"
 
+export function notFoundHead() {
+  return {
+    meta: [
+      { title: `Page not found | ${SITE_CONFIG.name}` },
+      { name: "robots", content: "noindex, nofollow" },
+    ],
+  }
+}
+
 type SeoKind = "website" | "tool" | "article" | "page"
 
 export function seoHead(
