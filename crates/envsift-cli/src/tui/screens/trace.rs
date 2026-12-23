@@ -13,8 +13,8 @@ use crate::commands::trace::{DEFAULT_ALLOW_FILE, TraceData, deeds, why_unseen};
 use crate::error::CliError;
 use crate::tui::app::{Action, Effect};
 use crate::tui::fuzzy;
-use crate::tui::input::Input;
 use crate::tui::look::{Canvas, List, ListId, Rows, Step, behind, cells, ends, focus};
+use crate::ui::input::Input;
 use crate::ui::{Block, Pairs, Text, accent, bad, dim, good, marked, plural, strong, warn};
 
 /// Lines of the box below the list, with the border.

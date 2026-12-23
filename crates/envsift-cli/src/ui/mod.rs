@@ -63,6 +63,7 @@
 //!   escaped.
 
 mod blocks;
+pub mod input;
 pub mod prompt;
 mod spinner;
 mod table;

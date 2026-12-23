@@ -8,7 +8,7 @@ mod opsb_common;
 mod terminal;
 
 use std::net::TcpListener;
-use std::process::Output;
+use std::process::{Command, Output};
 
 use opsb_common::{Project, describe};
 
@@ -224,4 +224,54 @@ fn asks_before_it_writes_into_a_file_in_git() {
     assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
     assert_eq!(project.read(".env"), "OTHER=1\nPORT=3000\n");
     assert!(!project.root.join(".gitignore").exists());
+}
+
+#[test]
+fn typed_answers_can_be_edited() {
+    let project = Project::empty();
+    project.write(".env.example", "API_TOKEN=\nREGION=\nLATER=\n");
+    let run = in_terminal(
+        &project,
+        "setup",
+        &[
+            ("[1/3] API_TOKEN", "wrong\u{15}right\r"),
+            ("[2/3] REGION", "junk\u{17}eu\r"),
+            ("[3/3] LATER", "typed\u{1b}"),
+        ],
+    );
+    // `LATER` is still needed.
+    assert_eq!(run.status.code(), Some(1), "{}", describe(&run));
+    assert_eq!(project.read(".env"), "API_TOKEN=right\nREGION=eu\n");
+}
+
+#[test]
+fn a_narrow_terminal_works_and_is_left_as_it_was() {
+    let project = Project::empty();
+    project.write(".env.example", "STRIPE_SECRET_KEY=\n");
+    let envsift = project.envsift();
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", "stty cols 40; \"$0\" setup; stty -a"])
+        .arg(envsift.get_program())
+        .current_dir(&project.root);
+    for (name, value) in envsift.get_envs() {
+        match value {
+            Some(value) => shell.env(name, value),
+            None => shell.env_remove(name),
+        };
+    }
+    let key = format!("pk_test_{}", "0123456789abcdef".repeat(2));
+    let pasted = format!("\u{1b}[200~{key}\n\u{1b}[201~\r");
+    let steps = [
+        ("[1/1] STRIPE_SECRET_KEY", pasted.as_str()),
+        ("anyway", "\r"),
+    ];
+    let run = terminal::in_terminal(&shell, &steps);
+    let screen = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert!(!screen.contains(&key), "{screen}");
+    assert_eq!(project.read(".env"), format!("STRIPE_SECRET_KEY={key}\n"));
+    // The shell reads lines and shows what is typed again.
+    assert!(screen.contains(" icanon "), "{screen}");
+    assert!(screen.contains(" echo "), "{screen}");
 }

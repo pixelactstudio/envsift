@@ -11,15 +11,15 @@ use inquire::list_option::ListOption;
 use inquire::validator::Validation;
 use inquire::{CustomUserError, MultiSelect};
 use ratatui_crossterm::crossterm::cursor::MoveToColumn;
-use ratatui_crossterm::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui_crossterm::crossterm::execute;
 use ratatui_crossterm::crossterm::style::Print;
-use ratatui_crossterm::crossterm::terminal::{self, Clear, ClearType};
+use ratatui_crossterm::crossterm::terminal::{Clear, ClearType};
 use zeroize::Zeroizing;
 
 use super::line::{read_line, typed};
 use crate::config::process_env;
 use crate::error::CliError;
+use crate::ui::prompt::{Line, RawMode};
 use crate::ui::{Text, Theme, accent, dim, prompt, stderr_width, strong};
 
 /// Environment variable with the passphrase of an SSH key, for non-interactive use.
@@ -108,32 +108,11 @@ fn show_line(theme: Theme, text: &str) -> io::Result<()> {
     )
 }
 
-/// The terminal hands over every key and shows none, until this is dropped.
-struct RawMode;
-
-impl RawMode {
-    fn start() -> io::Result<Self> {
-        terminal::enable_raw_mode()?;
-        // An old Windows console cannot mark pastes.
-        let _marked = execute!(io::stderr(), EnableBracketedPaste);
-        Ok(Self)
-    }
-}
-
-impl Drop for RawMode {
-    fn drop(&mut self) {
-        let _marked = execute!(io::stderr(), DisableBracketedPaste);
-        let _restored = terminal::disable_raw_mode();
-    }
-}
-
 /// Reads a value: a hidden prompt on a terminal, otherwise all of stdin without the final
 /// line break.
 pub fn secret_value(prompt: &str) -> Result<Zeroizing<String>, CliError> {
     if interactive() {
-        return rpassword::prompt_password(prompt)
-            .map(Zeroizing::new)
-            .map_err(|error| CliError::io("reading the value", error));
+        return Line::silent(prompt).answer();
     }
     let mut value = Zeroizing::new(String::new());
     io::stdin()
@@ -158,6 +137,6 @@ pub fn passphrase_prompt() -> PassphrasePrompt {
         if !interactive() {
             return None;
         }
-        rpassword::prompt_password(prompt).ok().map(Zeroizing::new)
+        Line::silent(prompt).answer().ok()
     })
 }
