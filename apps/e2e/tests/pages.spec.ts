@@ -24,6 +24,11 @@ const OLD_LINK = readFileSync(
   new URL("../fixtures/handover-link.txt", import.meta.url),
   "utf8"
 ).trim()
+// Cloudflare Pages serves this file for every unknown path with status 404.
+const NOT_FOUND_PAGE = new URL(
+  "../../web/dist/client/404.html",
+  import.meta.url
+)
 
 const PAGES = [
   "/",
@@ -145,6 +150,16 @@ function largeReport() {
   }
 }
 
+test("privacy page discloses Cloudflare Web Analytics", async ({ request }) => {
+  const html = await (await request.get("/privacy")).text()
+  expect(html).toContain("Cloudflare Web Analytics")
+})
+
+test("sitemap does not list /404", async ({ request }) => {
+  const xml = await (await request.get("/sitemap.xml")).text()
+  expect(xml).not.toContain("/404")
+})
+
 test("every internal link leads to a page", async ({ request }) => {
   const targets = new Set<string>()
   for (const path of PAGES) {
@@ -194,6 +209,46 @@ for (const { device, viewport, touch } of DEVICES) {
       )
       await shoot(page, `404-${device}`)
     })
+
+    for (const unknownPath of ["/no-such-page", "/no/such/page"]) {
+      test(`${unknownPath} shows the not found page`, async ({ page }) => {
+        const pageErrors: Error[] = []
+        const consoleErrors: string[] = []
+        page.on("pageerror", (error) => pageErrors.push(error))
+        page.on("console", (msg) => {
+          // Chrome logs the 404 of the page itself as an error.
+          const isOwn404 =
+            msg.text().startsWith("Failed to load resource") &&
+            msg.location().url.endsWith(unknownPath)
+          if (msg.type() === "error" && !isOwn404)
+            consoleErrors.push(msg.text())
+        })
+
+        // Simulate Cloudflare Pages serving 404.html for unknown paths.
+        const notFoundHtml = readFileSync(NOT_FOUND_PAGE, "utf8")
+        await page.route(`**${unknownPath}`, (route) =>
+          route.fulfill({
+            status: 404,
+            contentType: "text/html; charset=utf-8",
+            body: notFoundHtml,
+          })
+        )
+
+        const response = await page.goto(unknownPath)
+        expect(response?.status()).toBe(404)
+        await page.waitForLoadState("networkidle")
+
+        await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+          "Page not found"
+        )
+        await expect(page).toHaveTitle("Page not found | EnvSift")
+        await expect(
+          page.getByRole("link", { name: "Back to tools" })
+        ).toHaveAttribute("href", "/")
+        expect(pageErrors).toEqual([])
+        expect(consoleErrors).toEqual([])
+      })
+    }
 
     test("an opened link fits", async ({ page }) => {
       await page.goto(`/o${OLD_LINK.slice(OLD_LINK.indexOf("#"))}`)

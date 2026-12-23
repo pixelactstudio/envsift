@@ -96,8 +96,15 @@ function PrivacyPage() {
             identifier in cookies, localStorage, or sessionStorage. Its servers
             hash your IP address and browser user agent with a daily salt into
             an identifier, then drop both, so visitors cannot be recognized
-            across days. Browser Do Not Track is respected. EnvSift does not
-            create accounts, upload files, or persist editor contents.
+            across days. PostHog respects the Do Not Track setting. EnvSift does
+            not create accounts, upload files, or persist editor contents.
+          </p>
+          <p className="mt-3 text-sm/relaxed text-muted-foreground">
+            Cloudflare Web Analytics is added to every page by Cloudflare Pages.
+            It records page views, page load times, and the page address without
+            query string or fragment. Cloudflare sees your IP address and
+            derives your country from it. No cookies or browser storage are
+            written by Cloudflare Web Analytics.
           </p>
           <p className="mt-3 text-sm/relaxed text-muted-foreground">
             The share pages ask GitHub's public API for the public keys of the

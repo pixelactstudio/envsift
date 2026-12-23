@@ -122,9 +122,10 @@ pages.
 
 ## Privacy and telemetry
 
-- The website uses PostHog in cookieless mode: no analytics identifier in cookies or browser
-  storage, Do Not Track respected, URLs stripped of query strings and fragments, and only
-  allowlisted event properties with bucketed counts.
+- The website uses PostHog in cookieless mode (no analytics identifier in cookies or browser
+  storage, Do Not Track respected, URLs stripped of query strings and fragments, only
+  allowlisted event properties with bucketed counts) and Cloudflare Web Analytics (page views
+  and load times; no cookies or browser storage; Cloudflare derives country from IP).
 - The CLI sends one anonymous event per command (command name, result, error code, duration
   bucket, version, OS, architecture, CI). Turn it off with `envsift telemetry disable`,
   `ENVSIFT_TELEMETRY=0` or `DO_NOT_TRACK=1`.
