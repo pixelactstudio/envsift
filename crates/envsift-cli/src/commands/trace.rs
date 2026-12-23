@@ -375,7 +375,7 @@ fn hooked_command(
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let mut command = Command::new(program);
+    let mut command = Command::new(child::program(program, &ctx.root));
     command.args(rest).current_dir(&ctx.root).envs(vars);
     // Without the pipe a Deno run is reported as not seen.
     let folder = installed.node.parent().unwrap_or(&cache);

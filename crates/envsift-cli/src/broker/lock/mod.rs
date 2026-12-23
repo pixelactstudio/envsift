@@ -66,6 +66,7 @@ pub use unavailable::{
 
 use crate::config::process_env;
 use crate::error::CliError;
+use crate::share::child;
 
 /// Prefix of the variables that are for the command in a lock, and not for the programs that set
 /// the lock up.
@@ -128,7 +129,7 @@ pub fn launch(program: &str, arguments: &[String], folder: &Path) -> Result<Laun
     if let Some(launch) = locked(program, arguments, folder)? {
         return Ok(launch);
     }
-    let mut command = Command::new(program);
+    let mut command = Command::new(child::program(program, folder));
     command.args(arguments).current_dir(folder);
     Ok(command.into())
 }
