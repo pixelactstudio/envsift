@@ -45,7 +45,7 @@
     },
     {
       "name": "exec",
-      "usage": "envsift exec [--env <name>] [--identity <file>] [--raw] [--fake-keys] -- <command>",
+      "usage": "envsift exec [--env <name>] [--raw] [--fake-keys] -- <command>",
       "summary": "Run a command with your env values. Agents get fake keys for the services EnvSift knows, and the real ones only go into requests to the right host. Secrets in the output are replaced with [NAME]. envsift run is another name.",
       "example": "envsift exec -- npm test",
       "group": "agents"
@@ -115,7 +115,7 @@
     },
     {
       "name": "mask",
-      "usage": "envsift mask [--identity <file>] -- <command>",
+      "usage": "envsift mask -- <command>",
       "summary": "Run a command that already has its environment and hide secrets in its output.",
       "example": "envsift mask -- docker compose config",
       "group": "agents"
@@ -233,76 +233,6 @@
       "group": "share"
     },
     {
-      "name": "team init",
-      "usage": "envsift team init [--env <name>] [--user <user>]",
-      "summary": "Start team mode and import the existing .env into encrypted files under .envsift/.",
-      "example": "envsift team init --env development",
-      "group": "share"
-    },
-    {
-      "name": "team add",
-      "usage": "envsift team add <user> [--env <name>]... [--age <recipient>] [--no-github] [--yes]",
-      "summary": "Add a teammate by GitHub username. Their keys are pinned after you confirm the fingerprints.",
-      "example": "envsift team add octocat --env development",
-      "group": "share"
-    },
-    {
-      "name": "team remove",
-      "usage": "envsift team remove <user> [--yes]",
-      "summary": "Remove a teammate, rotate the data key and print what they could read.",
-      "example": "envsift team remove octocat",
-      "group": "share"
-    },
-    {
-      "name": "team list",
-      "usage": "envsift team list",
-      "summary": "List members and the environments they can read.",
-      "example": "envsift team list",
-      "group": "share"
-    },
-    {
-      "name": "team status",
-      "usage": "envsift team status",
-      "summary": "Show environments, members and warnings such as changed GitHub keys.",
-      "example": "envsift team status",
-      "group": "share"
-    },
-    {
-      "name": "team pull",
-      "usage": "envsift team pull [--env <name>] [--yes]",
-      "summary": "Decrypt an environment into a gitignored .env file.",
-      "example": "envsift team pull --env development",
-      "group": "share"
-    },
-    {
-      "name": "team set",
-      "usage": "envsift team set <VAR> [--env <name>]",
-      "summary": "Set a value from a hidden prompt or stdin.",
-      "example": "envsift team set STRIPE_SECRET_KEY --env production",
-      "group": "share"
-    },
-    {
-      "name": "team unset",
-      "usage": "envsift team unset <VAR> [--env <name>]",
-      "summary": "Remove a variable from an environment.",
-      "example": "envsift team unset LEGACY_API_KEY",
-      "group": "share"
-    },
-    {
-      "name": "team edit",
-      "usage": "envsift team edit [--env <name>]",
-      "summary": "Edit an environment in $EDITOR through a private temporary file that is wiped afterwards.",
-      "example": "envsift team edit --env production",
-      "group": "share"
-    },
-    {
-      "name": "team rotate-key",
-      "usage": "envsift team rotate-key [--env <name>]",
-      "summary": "Generate a new data key and re-encrypt every value.",
-      "example": "envsift team rotate-key --env production",
-      "group": "share"
-    },
-    {
       "name": "exposed",
       "usage": "envsift exposed [--ai] [--roots <dir>...] [--no-history] [--only <kind>...] [--since <day>] [--ignore <id>...] [--no-ignore] [--redact <id>...] [--restore <dir>]",
       "summary": "Has your AI already seen your secrets? Scan AI chats, shell history, tool configs and stray .env files. Fully offline. Narrow it with --only and --since, and leave a secret out from then on with --ignore. Take a secret out of your AI chats with --redact, which keeps copies that --restore puts back.",
@@ -360,7 +290,7 @@
     },
     {
       "name": "setup",
-      "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>] [--env <name>] [--identity <file>]",
+      "usage": "envsift setup [EXAMPLE | --app <name> | --all] [--yes | --dry-run] [--only <name>] [--from <file>] [--check] [--out <file>]",
       "summary": "Fill in .env from .env.example, or from the variables the code reads when there is none, for one app of a monorepo or all of them. Asks only for what the app needs, saves each answer and points out example values that are no real keys. A variable you emptied stays empty unless the app needs it. --yes exits with 1 if something is missing.",
       "example": "envsift setup",
       "group": "setup"

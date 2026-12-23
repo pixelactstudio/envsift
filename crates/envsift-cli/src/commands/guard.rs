@@ -799,8 +799,7 @@ fn post_update(ctx: &Context) -> CommandResult {
     ctx.output.warn(&format!(
         "envsift: {count} variable(s) from {sources} are not set locally: {names}"
     ));
-    ctx.output
-        .warn("Run `envsift setup` or `envsift team pull` to fill them in.");
+    ctx.output.warn("Run `envsift setup` to fill them in.");
     // Informational only: never fail a pull or a checkout.
     Ok(ExitStatus::Success)
 }

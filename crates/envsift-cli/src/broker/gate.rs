@@ -9,7 +9,6 @@
 //! environment. It comes from an active grant, from the person at this terminal, from the
 //! question the MCP client shows, or from the approval queue.
 
-use std::path::Path;
 use std::time::Duration;
 
 use anstream::eprintln;
@@ -67,8 +66,6 @@ pub struct Request<'a> {
     pub env: &'a str,
     /// Program and arguments.
     pub argv: &'a [String],
-    /// Key for team values.
-    pub identity: Option<&'a Path>,
     /// Whether the command gets fake keys, whoever runs it. Commands of agents always do.
     pub fake_keys: bool,
 }
@@ -202,14 +199,13 @@ pub fn release(
         .err()
         .or_else(|| (policy.allow(request.env) == Allow::Deny).then(|| denied(request.env)));
     if let Some(error) = refused {
-        let (scrubber, _) = values::scrub_set(ctx, request.identity, None, None)?;
+        let (scrubber, _) = values::scrub_set(ctx, None)?;
         let entry = new_entry(ctx, request, &caller, &scrubber);
         return Err(refuse(ctx, entry, Outcome::Denied, error));
     }
-    let (mut loaded, identities) = values::load(ctx, request.env, request.identity)?;
+    let mut loaded = values::from_files(&ctx.root, request.env)?;
     let policy = policy::in_force_for(ctx, &loaded.real_files)?;
-    let (scrubber, _) =
-        values::scrub_set(ctx, request.identity, identities.as_ref(), Some(&loaded))?;
+    let (scrubber, _) = values::scrub_set(ctx, Some(&loaded))?;
     let mut left_out = Vec::new();
     loaded.variables.retain(|variable| {
         let is_given = policy.rule_for(variable).allows_command(request.argv);
@@ -343,7 +339,7 @@ fn denied(what: &str) -> CliError {
         format!(
             "the policy does not allow the use of {what} values; a person can change it in \
              {}/{} and run `envsift agent trust`",
-            envsift_crypto::team::DIR,
+            policy::DIR,
             policy::FILE
         ),
     )
@@ -577,12 +573,10 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::broker::values::Source;
 
     fn values(env: &str, pairs: &[(&str, &str)]) -> EnvValues {
         EnvValues {
             env: env.into(),
-            source: Source::Files,
             variables: pairs
                 .iter()
                 .map(|(name, value)| Variable {
@@ -630,7 +624,6 @@ mod tests {
             via: "mcp",
             env: "development",
             argv: &argv,
-            identity: None,
             fake_keys: true,
         };
         let release = release(&ctx, &request, None).unwrap();
@@ -841,7 +834,6 @@ mod tests {
                 via: "exec",
                 env,
                 argv: &argv,
-                identity: None,
                 fake_keys: false,
             };
             fingerprint(&ctx(root), &request)

@@ -1,18 +1,15 @@
-//! Helpers shared by `send`, `open`, `key`, `team`, `run` and the secret broker: prompts,
-//! identities, choosing variables, merging into `.env` files, `.gitignore` upkeep, revoke hints,
-//! decrypting team environments and running child processes.
+//! Helpers shared by `send`, `open`, `key` and the secret broker: prompts, identities, choosing
+//! variables, merging into `.env` files, `.gitignore` upkeep and running child processes.
 
 pub mod child;
 pub mod files;
 pub mod gitignore;
-pub mod hints;
 pub mod identities;
 pub mod line;
 pub mod merge;
 pub mod prompt;
 pub mod select;
 pub mod signer;
-pub mod team_env;
 pub mod tools;
 
 use std::path::Path;
@@ -20,21 +17,22 @@ use std::path::Path;
 use envsift_core::git;
 use envsift_core::rules::rules;
 use envsift_core::shape::KeyMode;
+use zeroize::Zeroizing;
 
 use crate::config::process_env;
 use crate::error::CliError;
 use crate::output::Output;
 
-/// Environment variable with the user's GitHub username (for `send --from` and `team init`).
+/// Names and values of variables. The values are wiped from memory at the end.
+pub type Values = Vec<(String, Zeroizing<String>)>;
+
+/// Environment variable with the user's GitHub username (for `send --from`).
 pub const GITHUB_USER_ENV: &str = "ENVSIFT_GITHUB_USER";
 
 impl From<envsift_crypto::Error> for CliError {
     fn from(error: envsift_crypto::Error) -> Self {
         match error {
             envsift_crypto::Error::Io { context, source } => CliError::Io { context, source },
-            envsift_crypto::Error::Team(message) if message.contains("no team files") => {
-                CliError::Usage(message)
-            }
             other => CliError::Failed {
                 kind: other.kind(),
                 message: other.to_string(),

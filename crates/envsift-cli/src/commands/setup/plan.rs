@@ -7,7 +7,7 @@
 //! Variables that the code reads but the example file does not have count too: all of them when
 //! there is no example file, else those that the app needs.
 //!
-//! A value comes from the first of: `--from` files, team mode, `@from compose:`, `@generate`, a
+//! A value comes from the first of: `--from` files, `@from compose:`, `@generate`, a
 //! generator named in a comment, the example file, a Compose service that fits the name, and the
 //! generator of a well known secret. A secret that another app of the repository has already is
 //! not made twice, because apps that share its name share it. Guesses are only used for variables
@@ -39,7 +39,6 @@ use crate::error::CliError;
 use crate::share::failed;
 use crate::share::files::{read_optional, relative, resolve};
 use crate::share::select::{self, matches};
-use crate::share::team_env;
 use crate::ui::Spinner;
 
 /// With at most this many undecided blank variables, `setup` asks for all of them. Larger files
@@ -57,8 +56,6 @@ type FileValues = Vec<(String, Values)>;
 pub enum Source {
     /// A file passed with `--from`, or the env file of another app.
     File(String),
-    /// Team mode (`.envsift/<env>.env`).
-    Team,
     /// A compose service.
     Compose(String),
     /// Random text, from `@generate`, a comment or a well known name.
@@ -76,7 +73,6 @@ impl Source {
     pub fn label(&self) -> String {
         match self {
             Self::File(name) => format!("file:{name}"),
-            Self::Team => "team".to_owned(),
             Self::Compose(service) => format!("compose:{service}"),
             Self::Generated => "generated".to_owned(),
             Self::Default => "default".to_owned(),
@@ -244,7 +240,6 @@ struct Sources<'a> {
     others: &'a [(String, Values)],
     /// The same without the values that everybody can read in the repository.
     private: &'a [(String, Values)],
-    team: Option<&'a Values>,
     composes: &'a [ComposeFile],
     local: &'a Local,
     /// Variables the compose files read, such as `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}`.
@@ -298,7 +293,6 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
     let private = without_public(&others, &public);
     let (composes, compose_reads) = read_composes(job, &current, &mut warnings);
     let local = read_local(job);
-    let team = read_team(ctx, args, &mut warnings);
     let is_open =
         |name: &&String| !evidence.contains_key(*name) && find_value(&current, name).is_none();
     // Without anybody to ask, nobody can say whether the app needs a name that its example does
@@ -319,7 +313,6 @@ pub fn collect(ctx: &Context, args: &SetupArgs, job: &Job) -> Result<Plan, CliEr
             files: &from,
             others: &others,
             private: &private,
-            team: team.as_ref(),
             composes: &composes,
             local: &local,
             compose_reads: &compose_reads,
@@ -432,8 +425,7 @@ impl Known<'_> {
     fn is_emptied(&self, item: &SchemaItem, evidence: Option<&Need>) -> bool {
         let has = |values: &Values| values.iter().any(|(name, _)| *name == item.name);
         let mut own = self.current.iter().filter(|(file, _)| file == self.file);
-        let is_given = self.sources.files.iter().any(|(_, values)| has(values))
-            || self.sources.team.is_some_and(has);
+        let is_given = self.sources.files.iter().any(|(_, values)| has(values));
         own.any(|(_, values)| has(values))
             && !self.is_named
             && !is_given
@@ -645,27 +637,6 @@ fn parse_composes(
     (composes, reads)
 }
 
-/// Team values when the project uses team mode and this machine can open them.
-fn read_team(ctx: &Context, args: &SetupArgs, warnings: &mut Vec<String>) -> Option<Values> {
-    if !team_env::exists(&ctx.root) {
-        return None;
-    }
-    match team_env::decrypt(ctx, args.env.as_deref(), args.identity.as_deref()) {
-        Ok(team) => {
-            ctx.output.detail(&format!(
-                "Using {} team values from {}",
-                team.values.len(),
-                team.env
-            ));
-            Some(team.values)
-        }
-        Err(error) => {
-            warnings.push(format!("team values are not available: {error}"));
-            None
-        }
-    }
-}
-
 /// Why the app needs the variable, or `None` when nothing says so. A decorator is a decision, so
 /// it wins; then the code, which is never out of date; then the words in the example file.
 fn needed(
@@ -730,14 +701,6 @@ fn propose(
     };
     if let Some((file, value)) = find_value(sources.files, &item.name) {
         return Ok(Some(found(value.clone(), Source::File(file.to_owned()))));
-    }
-    let team = sources.team.and_then(|values| {
-        values
-            .iter()
-            .find(|(name, value)| *name == item.name && !value.is_empty())
-    });
-    if let Some((_, value)) = team {
-        return Ok(Some(found(value.clone(), Source::Team)));
     }
     if item.from_compose.is_some() {
         if let Some(proposal) = from_compose(item, sources) {
@@ -947,12 +910,7 @@ mod tests {
     }
 
     /// `NAME=value (source)` for every proposal; an offer has a `?`.
-    fn proposals(
-        example: &str,
-        required: bool,
-        files: &[(String, Values)],
-        team: &Values,
-    ) -> Vec<String> {
+    fn proposals(example: &str, required: bool, files: &[(String, Values)]) -> Vec<String> {
         let composes = [ComposeFile {
             name: "compose.yaml".to_owned(),
             services: compose::parse(COMPOSE, &|_: &str| None).unwrap(),
@@ -973,7 +931,6 @@ mod tests {
             others: &others,
             private: &without_public(&others, &public),
             files,
-            team: Some(team),
             composes: &composes,
             local: &Local::default(),
             compose_reads: &compose_reads,
@@ -997,11 +954,11 @@ mod tests {
     }
 
     fn required(example: &str) -> Vec<String> {
-        proposals(example, true, &[], &Vec::new())
+        proposals(example, true, &[])
     }
 
     fn optional(example: &str) -> Vec<String> {
-        proposals(example, false, &[], &Vec::new())
+        proposals(example, false, &[])
     }
 
     #[test]
@@ -1157,18 +1114,14 @@ mod tests {
     }
 
     #[test]
-    fn files_and_team_values_win() {
-        let files = [("../old/.env".to_owned(), pairs(&[("A_URL", "from-file")]))];
-        let team = pairs(&[
-            ("A_URL", "from-team"),
-            ("DATABASE_URL", "team"),
-            ("PORT", ""),
-        ]);
+    fn files_win() {
+        let values = pairs(&[("A_URL", "a"), ("DATABASE_URL", "b"), ("PORT", "")]);
+        let files = [("../old/.env".to_owned(), values)];
         assert_eq!(
-            proposals("A_URL=\nDATABASE_URL=\nPORT=3000\n", true, &files, &team),
+            proposals("A_URL=\nDATABASE_URL=\nPORT=3000\n", true, &files),
             [
-                "A_URL=from-file (file:../old/.env)",
-                "DATABASE_URL=team (team)",
+                "A_URL=a (file:../old/.env)",
+                "DATABASE_URL=b (file:../old/.env)",
                 "PORT=3000 (default)"
             ]
         );
@@ -1215,7 +1168,6 @@ mod tests {
             Some("3000")
         );
         assert_eq!(shown("PORT=\n", "3000", Source::File("x".into())), None);
-        assert_eq!(shown("PORT=\n", "3000", Source::Team), None);
         assert_eq!(shown("API_TOKEN=\n", "abc", Source::Default), None);
         assert_eq!(shown("REDIS_AUTH=\n", "redispw1", Source::Default), None);
         assert_eq!(
@@ -1268,7 +1220,6 @@ mod tests {
     fn labels_sources() {
         let labels: Vec<String> = [
             Source::File("a".into()),
-            Source::Team,
             Source::Compose("db".into()),
             Source::Generated,
             Source::Default,
@@ -1282,7 +1233,6 @@ mod tests {
             labels,
             [
                 "file:a",
-                "team",
                 "compose:db",
                 "generated",
                 "default",

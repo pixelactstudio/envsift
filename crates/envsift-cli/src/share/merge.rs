@@ -1,9 +1,7 @@
 //! Merging decrypted values into an existing `.env` file.
 //!
-//! The preview uses names only: `+ NAME` (new), `~ NAME` (changed), `= NAME` (same) and, for
-//! `team pull`, `- NAME` (only in the local file, kept). Changed values are replaced in place,
-//! new ones are appended, and everything else in the file (comments, order) stays as it was, also
-//! the comment behind a changed value.
+//! Changed values are replaced in place, new ones are appended, and everything else in the file
+//! (comments, order) stays as it was, also the comment behind a changed value.
 
 use std::collections::BTreeMap;
 
@@ -32,22 +30,6 @@ impl MergePlan {
     /// Whether the merge would write anything.
     pub fn has_changes(&self) -> bool {
         !self.added.is_empty() || !self.changed.is_empty()
-    }
-
-    /// Preview lines, one per variable.
-    pub fn preview(&self, show_local_only: bool) -> Vec<String> {
-        let mut lines: Vec<String> = Vec::new();
-        lines.extend(self.added.iter().map(|name| format!("+ {name}")));
-        lines.extend(self.changed.iter().map(|name| format!("~ {name}")));
-        lines.extend(self.same.iter().map(|name| format!("= {name}")));
-        if show_local_only {
-            lines.extend(
-                self.local_only
-                    .iter()
-                    .map(|name| format!("- {name} (only here, kept)")),
-            );
-        }
-        lines
     }
 
     /// `2 new, 1 changed, 3 same`.
@@ -170,10 +152,6 @@ mod tests {
         assert_eq!(plan.local_only, ["LOCAL"]);
         assert!(plan.has_changes());
         assert_eq!(plan.summary(), "1 new, 1 changed, 1 same");
-        assert_eq!(
-            plan.preview(true),
-            ["+ C", "~ B", "= A", "- LOCAL (only here, kept)"]
-        );
     }
 
     #[test]

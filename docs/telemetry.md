@@ -18,7 +18,7 @@ One event per command run, after the command finishes:
 | ------------------------- | --------------------- | ------------------------------------------- |
 | `event`                   | `cli command`         | Always this name.                           |
 | `distinct_id`             | a random UUID v4      | The install id, see below.                  |
-| `command`                 | `team add`            | The command name only, never its arguments. |
+| `command`                 | `key publish`         | The command name only, never its arguments. |
 | `result`                  | `success` or `error`  |                                             |
 | `error_kind`              | `usage`, `io`, `null` | A fixed error code, never the message.      |
 | `duration_ms_bucket`      | `<1s`                 | One of `<100`, `<1s`, `<10s`, `10s+`.       |

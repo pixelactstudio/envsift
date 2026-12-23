@@ -36,20 +36,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use envsift_core::envfiles::{canonical, environment_of};
-use envsift_crypto::team;
 use envsift_proxy::without_tls;
 use serde::{Deserialize, Serialize};
 
 use super::caller::Person;
 use super::project_key;
 use super::seal::Seal;
-use super::values::Variable;
+use super::values::{DEFAULT_ENV, Variable};
 use crate::commands::Context;
 use crate::error::CliError;
 use crate::share::failed;
 use crate::share::files::read_optional;
 
-/// File name of the policy inside `.envsift`.
+/// Folder with the settings of a project.
+pub const DIR: &str = ".envsift";
+/// File name of the policy inside [`DIR`].
 pub const FILE: &str = "agent.toml";
 /// Kind of the sealed records with trusted policies.
 const RECORD: &str = "policy";
@@ -84,7 +85,7 @@ pub fn canonical_env(env: &str) -> String {
 
 /// The default for an environment that the policy file does not list.
 fn default_allow(canonical: &str) -> Allow {
-    if canonical == team::DEFAULT_ENV {
+    if canonical == DEFAULT_ENV {
         Allow::Auto
     } else {
         Allow::Grant
@@ -290,7 +291,7 @@ pub struct Policy {
 impl Policy {
     /// Path of the policy file under `root`.
     pub fn path(root: &Path) -> PathBuf {
-        root.join(team::DIR).join(FILE)
+        root.join(DIR).join(FILE)
     }
 
     /// Parses the policy file. Unknown keys are errors: a typo must not switch a rule off.

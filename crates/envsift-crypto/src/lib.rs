@@ -1,5 +1,5 @@
-//! Cryptography for EnvSift: encrypt env files to GitHub users' SSH keys (age format), sign
-//! payloads with SSH keys, and keep team secrets in committed, encrypted env files.
+//! Cryptography for EnvSift: encrypt env files to GitHub users' SSH keys (age format) and
+//! sign payloads with SSH keys.
 //!
 //! Secret values only leave the machine inside encrypted payloads the user creates.
 //!
@@ -9,7 +9,6 @@
 //! - [`seal`]: age encryption and decryption.
 //! - [`sign`]: SSHSIG signatures in the `envsift` namespace.
 //! - [`send`]: the link and file format of `envsift send`.
-//! - [`team`]: team mode files and the per-environment data key envelope.
 
 pub mod encoding;
 pub mod error;
@@ -19,7 +18,6 @@ pub mod keys;
 pub mod seal;
 pub mod send;
 pub mod sign;
-pub mod team;
 pub mod time;
 
 pub use error::{Error, Result};

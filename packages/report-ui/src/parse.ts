@@ -19,7 +19,6 @@ import type {
   Report,
   Score,
   Shape,
-  Team,
   Trace,
   Unreadable,
   Usage,
@@ -353,24 +352,6 @@ function parseTrace(value: unknown, path: string): Trace {
   }
 }
 
-function parseTeam(value: unknown, path: string): Team {
-  const input = object(value, path)
-  return {
-    environments: array(
-      input.environments,
-      `${path}.environments`,
-      (entry, entryPath) => {
-        const environment = object(entry, entryPath)
-        return {
-          name: string(environment.name, `${entryPath}.name`),
-          members: strings(environment.members, `${entryPath}.members`),
-          variables: count(environment.variables, `${entryPath}.variables`),
-        }
-      }
-    ),
-  }
-}
-
 function parseMachineFinding(value: unknown, path: string): MachineFinding {
   const input = object(value, path)
   return withOptional<MachineFinding>(
@@ -450,8 +431,6 @@ function validate(value: unknown): Report {
         input.trace === undefined
           ? undefined
           : parseTrace(input.trace, "trace"),
-      team:
-        input.team === undefined ? undefined : parseTeam(input.team, "team"),
       machine:
         input.machine === undefined
           ? undefined

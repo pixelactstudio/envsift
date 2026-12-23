@@ -57,7 +57,7 @@ pub fn dispatch(command: &Command, ctx: &Context) -> CommandResult {
         Command::Open(args) => open::run(ctx, args),
         Command::Key(args) => key::run(ctx, args),
         Command::Init(args) => key::run_init(ctx, args),
-        Command::Team(args) => team::run(ctx, args),
+        Command::Team(_) => team::run(),
         Command::Agent(args) => agent::run(ctx, args),
         Command::Exec(args) => exec::run(ctx, args),
         Command::Mcp(args) => mcp::run(ctx, args),

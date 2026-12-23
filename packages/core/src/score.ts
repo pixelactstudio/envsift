@@ -261,7 +261,7 @@ function checkSecrets(
           ? `${rule.label} (live) in a plain-text file`
           : `${rule.label} in a plain-text file`,
         fix: live
-          ? "Use a test or restricted key for local work. Keep live keys in your platform's secret store or share them encrypted (envsift send / envsift team)."
+          ? "Use a test or restricted key for local work. Keep live keys in your platform's secret store or share them with envsift send."
           : "Keep this file out of git and share it encrypted, never over chat.",
         variable: entry.key,
         line: entry.line,

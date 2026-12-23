@@ -291,24 +291,6 @@ pub struct TraceRead {
     pub count: usize,
 }
 
-/// Team mode section.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Team {
-    /// Shared environments.
-    pub environments: Vec<TeamEnvironment>,
-}
-
-/// One shared environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamEnvironment {
-    /// Environment name.
-    pub name: String,
-    /// GitHub users with access.
-    pub members: Vec<String>,
-    /// Number of variables.
-    pub variables: usize,
-}
-
 /// Machine exposure section (`envsift exposed`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -380,9 +362,6 @@ pub struct Report {
     /// Runtime trace, when one was merged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<Trace>,
-    /// Team mode. Old reports may have it; new ones do not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub team: Option<Team>,
     /// Machine exposure, when it was merged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Machine>,
@@ -532,7 +511,6 @@ impl<'a> ReportBuilder<'a> {
             findings,
             unreadable,
             trace: self.trace,
-            team: None,
             machine: self.machine,
         })
     }
@@ -677,7 +655,10 @@ mod tests {
     #[test]
     fn reads_a_report_of_version_1() {
         let sample = include_str!("../../../fixtures/reports/sample.json");
-        let report: Report = serde_json::from_str(sample).unwrap();
+        let mut sample: serde_json::Value = serde_json::from_str(sample).unwrap();
+        // Up to 0.4 a report could have this section.
+        sample["team"] = serde_json::json!({ "environments": [] });
+        let report: Report = serde_json::from_value(sample).unwrap();
         assert_eq!(report.schema_version, 1);
         assert_eq!(report.variables.len(), 12);
         assert_eq!((report.score.value, report.setup), (58, None));

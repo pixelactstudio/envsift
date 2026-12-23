@@ -6,7 +6,6 @@ use std::fs;
 
 use clap::{Args, Subcommand, ValueEnum};
 use envsift_core::time::now_unix;
-use envsift_crypto::team::is_valid_env_name;
 use serde_json::json;
 
 use super::{CommandResult, Context};
@@ -16,6 +15,7 @@ use crate::broker::caller::Person;
 use crate::broker::display::{ago, exact, printable, shorten, wrap};
 use crate::broker::grants::{Grants, MAX_MINUTES};
 use crate::broker::policy::{self, Allow, Change, FolderPolicy, Policy};
+use crate::broker::values::is_valid_env_name;
 use crate::broker::{audit, diff, lock, pause, project_base, setup, unattended};
 use crate::error::{CliError, ExitStatus};
 use crate::share::prompt::confirm;

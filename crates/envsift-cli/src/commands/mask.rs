@@ -1,24 +1,18 @@
 //! `envsift mask`: run a command and replace secret values in its output.
 //!
-//! Hidden: the secrets in every env file of the repository, in every team environment the user can
-//! decrypt, and in envsift's own environment. Configuration stays readable. The command runs with
-//! the environment it would get anyway; only its output changes.
-
-use std::path::PathBuf;
+//! Hidden: the secrets in every env file of the repository and in envsift's own environment.
+//! Configuration stays readable. The command runs with the environment it would get anyway;
+//! only its output changes.
 
 use clap::Args;
 
-use super::{CommandResult, Context};
+use super::{CommandResult, Context, team};
 use crate::broker::{lock, process, values};
 use crate::error::{CliError, ExitStatus};
 
 /// Arguments for `envsift mask`.
 #[derive(Debug, Clone, Args)]
 pub struct MaskArgs {
-    /// SSH key or envsift identity used to decrypt team values.
-    #[arg(short, long, value_name = "FILE")]
-    pub identity: Option<PathBuf>,
-
     /// Command to run, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,
@@ -29,7 +23,8 @@ pub fn run(ctx: &Context, args: &MaskArgs) -> CommandResult {
     let Some((program, rest)) = args.command.split_first() else {
         return Err(CliError::Usage("give a command after --".into()));
     };
-    let (scrubber, not_read) = values::scrub_set(ctx, args.identity.as_deref(), None, None)?;
+    team::warn_about_old_files(ctx);
+    let (scrubber, not_read) = values::scrub_set(ctx, None)?;
     for file in &not_read {
         ctx.output.warn(&format!(
             "{} was not read ({}), so its values are not hidden",

@@ -69,7 +69,8 @@ pub enum Command {
     /// The old name of `key`.
     #[command(hide = true)]
     Init(key::InitArgs),
-    /// Share encrypted env files with your team in the repository.
+    /// Team mode was removed in 0.5.0.
+    #[command(hide = true)]
     Team(team::TeamArgs),
     /// Let AI agents use secrets without reading them.
     Agent(agent::AgentArgs),
@@ -101,7 +102,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// Full command name used in messages and telemetry, for example `team add`.
+    /// Full command name used in messages and telemetry, for example `key publish`.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Ui => "ui",
@@ -113,7 +114,7 @@ impl Command {
             Self::Open(_) => "open",
             Self::Key(args) => args.name(),
             Self::Init(_) => "key",
-            Self::Team(args) => args.command.name(),
+            Self::Team(_) => "team",
             Self::Agent(args) => args.command.name(),
             Self::Exec(_) => "exec",
             Self::Mcp(_) => "mcp",
@@ -144,9 +145,6 @@ mod tests {
 
     #[test]
     fn names_nested_commands() {
-        let args = ["envsift", "team", "add", "octocat"];
-        let cli = Cli::try_parse_from(args).unwrap();
-        assert_eq!(cli.command.name(), "team add");
         let name = |args: &[&str]| Cli::try_parse_from(args).unwrap().command.name();
         assert_eq!(name(&["envsift", "key", "publish", "--yes"]), "key publish");
         assert_eq!(name(&["envsift", "init", "--force"]), "key");

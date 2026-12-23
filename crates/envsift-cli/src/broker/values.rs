@@ -1,5 +1,5 @@
-//! Where the broker gets values from: team mode (preferred) or the project's `.env*` files, and
-//! what has to stay out of the output of the commands that get them.
+//! Where the broker gets values from: the project's `.env*` files, and what has to stay out of
+//! the output of the commands that get them.
 //!
 //! Values stay in memory (zeroized on drop) and only ever reach a child process's environment.
 
@@ -18,41 +18,17 @@ use envsift_core::scrub::{
 };
 use envsift_core::shape::{Shape, ShapeKind, shape};
 use envsift_core::workspace::{App, Workspace, load_in};
-use envsift_crypto::identity::Identities;
-use envsift_crypto::team::{self, Team};
-use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::lock::{self, name_inside};
 use super::policy::canonical_env;
 use super::project_base;
 use crate::commands::Context;
-use crate::commands::team::resolve_env;
 use crate::error::CliError;
-use crate::share::{failed, identities, team_env};
+use crate::share::{Values, failed};
 
 /// Environment used when a command gets no `--env`.
-pub const DEFAULT_ENV: &str = team::DEFAULT_ENV;
-
-/// Where the values of an environment come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    /// `.envsift/<env>.env` (team mode).
-    Team,
-    /// Plain `.env*` files in the project root.
-    Files,
-}
-
-impl Source {
-    /// Lowercase name, as in JSON.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Team => "team",
-            Self::Files => "files",
-        }
-    }
-}
+pub const DEFAULT_ENV: &str = "development";
 
 /// One variable of an environment.
 #[derive(Clone)]
@@ -68,7 +44,7 @@ pub struct Variable {
     pub defined_in: Vec<String>,
     /// Secrets of other variables that are in the value, by name, the longest first. An env file
     /// can say `NOTE=${API_KEY}`: then everything that counts for `API_KEY` counts for `NOTE`.
-    pub holds: team_env::Values,
+    pub holds: Values,
     /// The names of those that are in it in another form, because the loader took a `$` in the
     /// secret for one more reference.
     pub holds_changed: BTreeSet<String>,
@@ -147,16 +123,14 @@ impl fmt::Debug for Variable {
 pub struct EnvValues {
     /// Environment name, for example `development`.
     pub env: String,
-    /// Where the values come from.
-    pub source: Source,
     /// Variables sorted by name.
     pub variables: Vec<Variable>,
-    /// Env files the values were read from, highest precedence first. Empty in team mode.
+    /// Env files the values were read from, highest precedence first.
     pub files: Vec<String>,
     /// The same files by their real path, which says more when one is a link.
     pub real_files: Vec<PathBuf>,
     /// The repository with all its env files but the templates, as it was read for these values,
-    /// so that [`scrub_set`] does not read it again. `None` in team mode.
+    /// so that [`scrub_set`] does not read it again.
     pub workspace: Option<Workspace>,
 }
 
@@ -190,20 +164,13 @@ impl EnvValues {
     }
 }
 
-/// The environment name from `--env`. Without one it is [`DEFAULT_ENV`], or the only
-/// environment of the team when it has no `development`.
-pub fn env_name(root: &Path, env: Option<&str>) -> Result<String, CliError> {
+/// The environment name from `--env`. Without one it is [`DEFAULT_ENV`].
+pub fn env_name(env: Option<&str>) -> Result<String, CliError> {
     let Some(env) = env else {
-        if Team::exists(root) {
-            let team = Team::load(root)?;
-            if !team.has_env(DEFAULT_ENV) && !team.environments()?.is_empty() {
-                return resolve_env(&team, None);
-            }
-        }
         return Ok(DEFAULT_ENV.to_owned());
     };
     // `.env.example` is a template. Agents may read it, so no value may go in or come from there.
-    if !team::is_valid_env_name(env) || canonical_env(env) == "example" {
+    if !is_valid_env_name(env) || canonical_env(env) == "example" {
         return Err(CliError::Usage(format!(
             "`{env}` is not a valid environment name"
         )));
@@ -211,66 +178,9 @@ pub fn env_name(root: &Path, env: Option<&str>) -> Result<String, CliError> {
     Ok(env.to_owned())
 }
 
-/// Loads the values of `env`: from team mode when the team has that environment, else from the
-/// project's env files in the framework's load order. Also returns the keys that opened the team
-/// file, so [`scrub_set`] does not ask for a passphrase again.
-pub fn load(
-    ctx: &Context,
-    env: &str,
-    identity: Option<&Path>,
-) -> Result<(EnvValues, Option<Identities>), CliError> {
-    if let Some(team) = team_with_env(&ctx.root, env)? {
-        let identities = identities::load(ctx, identity)?;
-        let values = team_env::decrypt_with(&team, env, &identities)?;
-        return Ok((from_team(env, values), Some(identities)));
-    }
-    Ok((from_files(&ctx.root, env)?, None))
-}
-
-/// Names defined for `env` without decrypting anything, and where they come from.
-pub fn defined_names(root: &Path, env: &str) -> Result<(Source, Vec<String>), CliError> {
-    if let Some(team) = team_with_env(root, env)? {
-        let file = team.read_env(env)?;
-        let mut names: Vec<String> = file.names().into_iter().map(str::to_owned).collect();
-        names.sort();
-        return Ok((Source::Team, names));
-    }
-    let values = from_files(root, env)?;
-    Ok((Source::Files, values.names()))
-}
-
-fn team_with_env(root: &Path, env: &str) -> Result<Option<Team>, CliError> {
-    if !Team::exists(root) {
-        return Ok(None);
-    }
-    let team = Team::load(root)?;
-    Ok(team.has_env(env).then_some(team))
-}
-
-fn from_team(env: &str, values: team_env::Values) -> EnvValues {
-    let file = format!("{}/{env}.env", team::DIR);
-    let mut by_name: BTreeMap<String, Variable> = BTreeMap::new();
-    for (name, value) in values {
-        let variable = Variable {
-            name: name.clone(),
-            value,
-            other_reading: None,
-            defined_in: vec![file.clone()],
-            holds: Vec::new(),
-            holds_changed: BTreeSet::new(),
-        };
-        by_name.insert(name, variable);
-    }
-    let mut variables: Vec<Variable> = by_name.into_values().collect();
-    find_held_secrets(&mut variables, Vec::new(), &Loaded::default());
-    EnvValues {
-        env: env.to_owned(),
-        source: Source::Team,
-        variables,
-        files: Vec::new(),
-        real_files: Vec::new(),
-        workspace: None,
-    }
+/// Names defined for `env`.
+pub fn defined_names(root: &Path, env: &str) -> Result<Vec<String>, CliError> {
+    Ok(from_files(root, env)?.names())
 }
 
 /// Loads `env` from the env files that the app around `root` loads (see [`load_order`]). An
@@ -301,7 +211,7 @@ pub(super) fn from_workspace(
     workspace.env_files = files;
     let loaded = load_order(&workspace, &here, env);
     if canonical != DEFAULT_ENV && !loaded.iter().any(|file| file.environment == canonical) {
-        return Err(missing_env(root, env, &here, &workspace, &others));
+        return Err(missing_env(env, &here, &workspace, &others));
     }
 
     let mut real_files = Vec::new();
@@ -343,7 +253,7 @@ pub(super) fn from_workspace(
     }
     let mut variables: Vec<Variable> = by_name.into_values().collect();
     // Also lines that another one overrides, and this process: a value can refer to all of them.
-    let mut known: team_env::Values = process_variables()
+    let mut known: Vec<(String, Zeroizing<String>)> = process_variables()
         .filter(|(name, _)| is_env_name(name))
         .map(|(name, value)| (name, Zeroizing::new(value)))
         .collect();
@@ -367,7 +277,6 @@ pub(super) fn from_workspace(
         .sort_by(|left, right| left.path.cmp(&right.path));
     Ok(EnvValues {
         env: env.to_owned(),
-        source: Source::Files,
         variables,
         files,
         real_files,
@@ -387,7 +296,7 @@ fn load_for_command(app: Option<&App>, files: &[(&str, &Document)]) -> Loaded {
 
 /// Fills in [`Variable::holds`] and [`Variable::holds_changed`]. `known` are the values, by name,
 /// that can be in one of `variables`, besides these themselves. `loaded` says what is in which.
-fn find_held_secrets(variables: &mut [Variable], known: team_env::Values, loaded: &Loaded) {
+fn find_held_secrets(variables: &mut [Variable], known: Values, loaded: &Loaded) {
     let mut secrets = known;
     // Some only exist once they are put together, such as `KEY=${START}${END}`.
     for variable in variables.iter() {
@@ -525,16 +434,10 @@ fn load_order<'a>(workspace: &'a Workspace, here: &str, env: &str) -> Vec<&'a En
     found
 }
 
-fn missing_env(
-    root: &Path,
-    env: &str,
-    here: &str,
-    workspace: &Workspace,
-    others: &[EnvFile],
-) -> CliError {
+fn missing_env(env: &str, here: &str, workspace: &Workspace, others: &[EnvFile]) -> CliError {
     let app = workspace.app_for_path(here);
     let app = app.map_or(here, |app| app.dir.as_str());
-    let mut known: BTreeSet<String> = workspace
+    let known: BTreeSet<String> = workspace
         .env_files
         .iter()
         .chain(others)
@@ -544,9 +447,6 @@ fn missing_env(
             other => other.to_owned(),
         })
         .collect();
-    if let Ok(team) = Team::load(root) {
-        known.extend(team.environments().unwrap_or_default());
-    }
     let known: Vec<String> = known.into_iter().collect();
     let known = if known.is_empty() {
         "no environments found".to_owned()
@@ -570,23 +470,20 @@ pub fn linked_envs(values: &EnvValues) -> Vec<String> {
             Some(environment_of(name))
         })
         .filter(|env| *env != own && !matches!(env.as_str(), "default" | "local" | "example"))
-        .filter(|env| team::is_valid_env_name(env))
+        .filter(|env| is_valid_env_name(env))
         .collect();
     linked.into_iter().collect()
 }
 
 /// The one scrubber for every command that runs something: the secrets in `loaded`, in every env
-/// file of the repository (templates excluded), in every team environment the user can open, and
-/// in the current process environment. `identities` are keys that are open already.
+/// file of the repository (templates excluded), and in the current process environment.
 pub fn scrub_set(
     ctx: &Context,
-    identity: Option<&Path>,
-    identities: Option<&Identities>,
     loaded: Option<&EnvValues>,
 ) -> Result<(Scrubber, Vec<Unreadable>), CliError> {
     // What stands together, and the environment it is for.
-    let mut files: Vec<(Option<String>, team_env::Values)> = Vec::new();
-    let mut pairs: team_env::Values = Vec::new();
+    let mut files: Vec<(Option<String>, Values)> = Vec::new();
+    let mut pairs: Values = Vec::new();
     for variable in loaded.into_iter().flat_map(|loaded| &loaded.variables) {
         for name in &variable.holds_changed {
             pairs.push((name.clone(), variable.value.clone()));
@@ -613,7 +510,7 @@ pub fn scrub_set(
         };
         not_read.extend(workspace.not_read_env_files.iter().cloned());
         // The files in a folder say together whether a password is for this computer.
-        let mut local: BTreeMap<&str, team_env::Values> = BTreeMap::new();
+        let mut local: BTreeMap<&str, Vec<(String, Zeroizing<String>)>> = BTreeMap::new();
         for file in &workspace.env_files {
             if file.is_example() {
                 continue;
@@ -654,9 +551,6 @@ pub fn scrub_set(
     if !folders.contains(&root) {
         folders.push(root);
     }
-    for folder in folders.iter().filter(|folder| Team::exists(folder)) {
-        pairs.extend(team_pairs(ctx, folder, identity, identities)?);
-    }
     pairs.extend(secret_process_env(process_variables()));
     files.push((None, pairs));
     let files: Vec<Together<'_>> = files
@@ -681,7 +575,7 @@ fn is_local(file: &EnvFile) -> bool {
 
 /// Values that are only complete when the loader of an app has filled in `${NAME}`, with the other
 /// values that the app gets.
-fn filled_in(workspace: &Workspace) -> Vec<(&App, team_env::Values)> {
+fn filled_in(workspace: &Workspace) -> Vec<(&App, Values)> {
     let files = workspace.env_files.iter().filter(|file| !file.is_example());
     let entries = files.flat_map(|file| &file.document.entries);
     let names: BTreeSet<&str> = entries
@@ -716,7 +610,7 @@ fn filled_in(workspace: &Workspace) -> Vec<(&App, team_env::Values)> {
 /// `name=value` on every line of an env file, without its grammar. Finds what the parser leaves
 /// out: old values in comments, names that are not valid, and lines after a quote that is never
 /// closed. From a line without a name, such as a part of a JSON file, it takes the secrets.
-fn written_values(text: &str) -> team_env::Values {
+fn written_values(text: &str) -> Values {
     let mut found = Vec::new();
     for line in text.lines() {
         let line = line.trim_start_matches(['#', ' ', '\t']);
@@ -755,43 +649,8 @@ fn scrubbed_folders(root: &Path) -> Vec<PathBuf> {
     std::iter::once(project).chain(other).collect()
 }
 
-/// Values of every team environment the user can decrypt. Environments that fail are skipped:
-/// what envsift cannot open, a command cannot print either.
-fn team_pairs(
-    ctx: &Context,
-    folder: &Path,
-    identity: Option<&Path>,
-    open: Option<&Identities>,
-) -> Result<team_env::Values, CliError> {
-    let team = Team::load(folder)?;
-    let loaded;
-    let identities = if let Some(open) = open {
-        open
-    } else {
-        loaded = match identities::load(ctx, identity) {
-            Ok(identities) => identities,
-            Err(error) => {
-                ctx.output.detail(&format!("skipped team values: {error}"));
-                return Ok(Vec::new());
-            }
-        };
-        &loaded
-    };
-    let mut pairs = Vec::new();
-    for env in team.environments()? {
-        match team_env::decrypt_with(&team, &env, identities) {
-            Ok(values) => pairs.extend(values),
-            Err(error) => {
-                let message = format!("skipped team environment {env}: {error}");
-                ctx.output.detail(&message);
-            }
-        }
-    }
-    Ok(pairs)
-}
-
 /// Variables of a process environment whose name or value looks secret.
-pub fn secret_process_env<I>(variables: I) -> team_env::Values
+pub fn secret_process_env<I>(variables: I) -> Values
 where
     I: IntoIterator<Item = (String, String)>,
 {
@@ -810,6 +669,17 @@ pub fn in_process_env(name: &str) -> bool {
     lock::shell()(name).is_some()
 }
 
+/// Whether `name` can be an environment name: 1 to 32 of `[A-Za-z0-9_-]`, starting with a
+/// letter or digit.
+pub(crate) fn is_valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -818,8 +688,7 @@ mod tests {
 
     #[test]
     fn validates_env_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let name = |env| env_name(dir.path(), env);
+        let name = env_name;
         assert_eq!(name(None).unwrap(), "development");
         assert_eq!(name(Some("production")).unwrap(), "production");
         for bad in ["../x", "", "example", "sample", "template"] {
@@ -937,7 +806,6 @@ mod tests {
         fs::write(root.join(".env.example"), "A=\nD=\n").unwrap();
 
         let values = from_files(root, "production").unwrap();
-        assert_eq!(values.source, Source::Files);
         assert_eq!(values.names(), ["A", "B", "C"]);
         let a = &values.variables[0];
         assert_eq!(a.value.as_str(), "prod");
@@ -948,8 +816,7 @@ mod tests {
         let development = from_files(root, "development").unwrap();
         assert_eq!(development.names(), ["A", "B"]);
         assert_eq!(development.variables[0].value.as_str(), "base");
-        let (source, names) = defined_names(root, "development").unwrap();
-        assert_eq!(source, Source::Files);
+        let names = defined_names(root, "development").unwrap();
         assert_eq!(names, ["A", "B"]);
     }
 
@@ -1227,7 +1094,6 @@ mod tests {
         std::os::unix::fs::symlink(".env.production", root.join(".env.local")).unwrap();
         let values = EnvValues {
             env: "development".into(),
-            source: Source::Files,
             variables: Vec::new(),
             files: vec![".env.local".into()],
             real_files: vec![root.join(".env.production")],

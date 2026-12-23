@@ -461,7 +461,7 @@ pub fn is_local_host(host: &str) -> bool {
         || is_placeholder(&host)
 }
 
-/// Whether a value was encrypted to be committed, as dotenvx and `envsift team` do.
+/// Whether a value was encrypted to be committed, as dotenvx does.
 pub fn is_encrypted(value: &str) -> bool {
     value.starts_with("enc:v1:") || value.starts_with("encrypted:")
 }

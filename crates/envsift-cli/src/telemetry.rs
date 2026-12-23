@@ -205,7 +205,7 @@ pub fn duration_bucket(duration: Duration) -> &'static str {
 /// What happened in one run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandEvent {
-    /// Full command name, for example `team add`.
+    /// Full command name, for example `key publish`.
     pub command: &'static str,
     /// Error code when the command failed, see [`crate::error::CliError::kind`].
     pub error_kind: Option<&'static str>,
@@ -395,7 +395,7 @@ mod tests {
 
     fn event() -> CommandEvent {
         CommandEvent {
-            command: "team add",
+            command: "key publish",
             error_kind: None,
             duration: Duration::from_millis(250),
         }
@@ -471,7 +471,7 @@ mod tests {
             "version",
         ];
         assert_eq!(names, expected);
-        assert_eq!(properties["command"], "team add");
+        assert_eq!(properties["command"], "key publish");
         assert_eq!(properties["result"], "error");
         assert_eq!(properties["error_kind"], "not_implemented");
         assert_eq!(properties["duration_ms_bucket"], "<1s");

@@ -196,24 +196,6 @@
         }
       }
     },
-    "team": {
-      "type": "object",
-      "required": ["environments"],
-      "properties": {
-        "environments": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["name", "members", "variables"],
-            "properties": {
-              "name": { "type": "string" },
-              "members": { "type": "array", "items": { "type": "string" } },
-              "variables": { "type": "integer", "minimum": 0 }
-            }
-          }
-        }
-      }
-    },
     "machine": {
       "type": "object",
       "required": ["findings"],

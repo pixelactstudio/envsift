@@ -30,8 +30,7 @@ use super::process::Finished;
 use super::values::Variable;
 use crate::config::process_env;
 use crate::error::CliError;
-use crate::share::failed;
-use crate::share::team_env::Values;
+use crate::share::{Values, failed};
 
 /// Different things that are remembered about the requests of a run.
 const MAX_USES: usize = 100;
